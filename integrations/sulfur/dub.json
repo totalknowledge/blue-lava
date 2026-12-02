@@ -1,0 +1,21 @@
+{
+  "name": "bluelava-sulfur",
+  "description": "Native Sulfur interoperability for Blue Lava.",
+  "authors": ["Bryan Patrick Coleman"],
+  "copyright": "Copyright (c) 2026 Bryan Patrick Coleman",
+  "license": "MIT",
+  "targetType": "library",
+  "targetName": "bluelava-sulfur",
+  "sourcePaths": ["source"],
+  "importPaths": ["source"],
+  "libs": ["sulfur_runtime", "sulfur_event", "sulfur_status"],
+  "lflags": ["-L$PACKAGE_DIR/../../external/sulfur/lib/linux-x86_64"],
+  "buildTypes": {
+    "debug": {
+      "buildOptions": ["debugMode", "debugInfo"]
+    },
+    "release": {
+      "buildOptions": ["releaseMode", "optimize", "inline", "noBoundsCheck"]
+    }
+  }
+}

@@ -8,6 +8,8 @@ Blue Lava is organized around reusable runtime components and development toolin
 
 Sulfur owns the native application runtime, event infrastructure, scheduling, graphics, mathematics, physics, scenes, windowing, input, UI, audio, networking and language embedding. Blue Lava must consume Sulfur public APIs and must not copy or modify Sulfur implementation.
 
+Native integration should prefer D ImportC for Sulfur public headers and direct linking against Sulfur's compiled libraries. Direct `extern(C)` declarations are a fallback only when direct header consumption is unsuitable. Generated bindings may be evaluated when they avoid maintaining duplicated declarations. Wrapper libraries and manually duplicated APIs require a demonstrated technical requirement.
+
 ## Wardrobe
 
 Wardrobe owns structured database and resource storage behavior. Blue Lava will use it for project, distribution, configuration and persistent-state storage. Blue Lava must not introduce a competing database or archive format.
@@ -21,3 +23,11 @@ The core is a headless reusable library. It is independent of player executables
 Capabilities must remain explicitly selectable. Multiple contexts, statically linked modules, dynamically loaded native modules and third-party modules must be possible without introducing mandatory global initialization.
 
 A future native module ABI, when implemented, must use a versioned C-compatible interface and must not expose D implementation details unnecessarily.
+
+## Spatial dimensions and coordinate contexts
+
+Blue Lava supports 2D, 2.5D, 3D and mixed-dimensional applications through a common architecture. It must not create separate dimensional engine cores or assume that every world is three-dimensional, Cartesian or rendered.
+
+Sulfur owns coordinate charts, dimensionality, reference-frame transformations, unit scaling, spatial measures and camera-relative rendering. Blue Lava uses those capabilities at world or spatial-context boundaries. Spatial dimensionality, coordinate systems, units and scale may vary between contexts; they must not become global engine assumptions.
+
+Spatial functionality is not implemented by the initial native interoperability task. This section defines constraints for later implementation.

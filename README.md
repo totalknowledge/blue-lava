@@ -13,6 +13,10 @@ The initial repository and compilable `bluelava-core` D library are implemented.
 
 Blue Lava is independent of both foundations. Dependency locations will remain configurable; the sibling repositories are not modified or copied into this repository.
 
+Native interoperability will prefer D ImportC for Sulfur public headers and direct linking against Sulfur compiled libraries. Direct `extern(C)` declarations or generated bindings will be used only where direct header consumption is unsuitable. No native wrapper or binding is implemented yet.
+
+The intended engine architecture supports 2D, 2.5D, 3D and mixed-dimensional worlds without separate dimensional cores. Sulfur's coordinate systems, reference frames, unit scaling and spatial transformations will be used at world or spatial-context boundaries. Spatial implementation is not part of the current initial core.
+
 ## Architecture
 
 - `core/` — reusable engine library.
