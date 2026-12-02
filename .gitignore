@@ -1,0 +1,72 @@
+# Local AI agent instructions
+/AGENTS.md
+/.agents/
+/.github/copilot-instructions.md
+
+# External dependencies
+/external/
+
+# DUB
+.dub/
+dub.selections.json
+
+# Build output
+/build/
+/dist/
+/bin/
+/lib/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.pdb
+
+# Compiled executables and libraries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.pdb
+
+# Local configuration
+.env
+.env.local
+
+# Editor configuration
+/.vscode/
+/.idea/
+
+# Dependency and build caches
+.external/
+vendor/
+
+# DUB generated and build output
+build/
+build-*/
+
+# IDE and editor state
+*.code-workspace
+
+# Temporary and secret files
+*.tmp
+*.temp
+*.swp
+*.swo
+.credentials/
+credentials.json
+secrets.json
+
+# OS metadata
+.DS_Store
+Thumbs.db

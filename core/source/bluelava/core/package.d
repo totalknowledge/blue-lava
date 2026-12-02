@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.core;
+
+/// Blue Lava library package version information.
+struct BlueLavaCoreVersion
+{
+    enum major = 0;
+    enum minor = 1;
+    enum patch = 0;
+
+    /// Returns the public core package version.
+    static string toString()
+    {
+        return "0.1.0";
+    }
+}
+
+/// Returns the public core package version.
+string coreVersion()
+{
+    return BlueLavaCoreVersion.toString();
+}
+
+unittest
+{
+    assert(coreVersion() == "0.1.0");
+}
