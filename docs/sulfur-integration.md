@@ -2,7 +2,7 @@
 
 ## Interoperability decision
 
-Blue Lava uses direct D declarations with LDC and DUB for the initial Sulfur bindings. LDC successfully consumed the representative Status, Event and Runtime C headers in an ImportC compilation check, but the integration package uses direct `extern(C)` declarations for this initial ABI boundary.
+Blue Lava uses direct D declarations with LDC and Bazel for the initial Sulfur bindings. LDC successfully consumed the representative Status, Event and Runtime C headers in an ImportC compilation check, but the integration package uses direct `extern(C)` declarations for this initial ABI boundary.
 
 This choice avoids maintaining headers through a wrapper library and keeps declarations limited to Status, Event and Runtime. Generated bindings and additional ImportC-based integration may be evaluated as later bindings expand.
 
@@ -10,7 +10,7 @@ Native ABI declarations are in `integrations/sulfur/source/bluelava/sulfur/nativ
 
 ## Acquisition
 
-Acquire local Sulfur artifacts from the Blue Lava repository root:
+Acquire the complete packaged Sulfur SDK from the Blue Lava repository root:
 
 ```bash
 ./tools/acquire-sulfur.sh
@@ -22,7 +22,9 @@ Dependency locations are configurable:
 ./tools/acquire-sulfur.sh --source /path/to/sulfur --destination /path/to/artifacts
 ```
 
-The default source is `../sulfur` and the default destination is `external/sulfur/`. The acquisition process copies public headers, Status, Event and Runtime libraries, the Sulfur license and a source-revision manifest.
+The default source is `../sulfur/dist/` and the default destination is `external/sulfur/`. Acquisition preserves the SDK distribution structure, headers, shared libraries, static archives, optional monolithic libraries, resources, licenses and metadata.
+
+The script validates `manifest.json`, `VERSION`, public headers, pkg-config metadata and the manifest artifact lists before replacing the existing acquired SDK. Missing or incompatible SDK content is reported as an acquisition error.
 
 `external/` is excluded from Git. The source Sulfur repository is not modified.
 
@@ -30,42 +32,53 @@ The default source is `../sulfur` and the default destination is `external/sulfu
 
 ```text
 external/sulfur/
+├── VERSION
+├── manifest.json
 ├── include/sulfur/
-├── lib/linux-x86_64/
-├── licenses/
-└── manifest.json
+├── lib/
+│   ├── pkgconfig/
+│   ├── modular libraries and archives/
+│   └── monolithic libraries and archives/
+└── share/sulfur/
+    ├── licenses/
+    └── resources/
 ```
 
-The initial package uses the Linux shared libraries for Event and Runtime and the Sulfur Status archive. No Vulkan, Windowing, Graphics, UI or Audio library is required.
+Blue Lava development builds use modular shared Sulfur libraries by default. The integration retains future support for modular shared, modular static, monolithic shared and monolithic static linking through manifest/pkg-config metadata. Blue Lava will not mix implementations between these models.
+
+No Vulkan, Windowing, Graphics, UI or Audio library is required for the Status, Event and Runtime integration.
+
+## Linking models
+
+`modular-shared` is the Blue Lava development default. Future build tooling may independently select:
+
+- modular shared libraries;
+- modular static archives;
+- monolithic shared libraries;
+- monolithic static archives.
+
+The selected model must be resolved from the distributed manifest and pkg-config metadata. A build must reject SDK entries that combine incompatible modular and monolithic implementations.
 
 ## Build and test
 
-From `integrations/sulfur/`:
+Use Bazel labels rather than package-local DUB commands:
 
 ```bash
-LD_LIBRARY_PATH=../../external/sulfur/lib/linux-x86_64 dub build --compiler=ldc2
-LD_LIBRARY_PATH=../../external/sulfur/lib/linux-x86_64 dub build --compiler=ldc2 --build=release
-LD_LIBRARY_PATH=../../external/sulfur/lib/linux-x86_64 dub test --compiler=ldc2
+bazel build //integrations/sulfur:bluelava_sulfur
+bazel test //integrations/sulfur:bluelava_sulfur_test
+bazel build --config=release //integrations/sulfur:bluelava_sulfur
+bazel test --config=release //integrations/sulfur:bluelava_sulfur_test
 ```
 
 The native test creates and destroys Event contexts and Runtime contexts, registers an Event handler and a Runtime phase hook implemented in D, executes runtime and event operations, checks native error values and repeats resource cleanup.
 
 ## Existing core
 
-From `core/`:
+Use Bazel labels for core build and tests:
 
 ```bash
-dub build --compiler=ldc2
-dub build --compiler=ldc2 --build=release
-dub test --compiler=ldc2
+bazel build //core:bluelava_core
+bazel test //core:bluelava_core_test
+bazel build --config=release //core:bluelava_core
+bazel test --config=release //core:bluelava_core_test
 ```
-
-The integration package does not modify or initialize the existing core package and does not initialize Sulfur automatically.
-
-## Ownership and linking limitations
-
-Sulfur Event and Runtime objects are created and destroyed through their public create/destroy functions. D callback functions use `extern(C)` and contain no D exceptions.
-
-At the inspected revision, the Sulfur Status target is restricted to Sulfur's test/internal build package and is distributed as a static archive. Event and Runtime are shared libraries; the Runtime shared library has unresolved Event symbols and does not itself provide an Event SONAME dependency. Blue Lava therefore links Runtime, Event and Status explicitly.
-
-Runtime and Event shared-library discovery requires `LD_LIBRARY_PATH` or an equivalent installed-library and RPATH configuration. These limitations are recorded for a focused Sulfur external-packaging implementation request.

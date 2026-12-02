@@ -1,0 +1,21 @@
+module(
+    name = "bluelava",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rules_d", version = "0.13.1")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "platforms", version = "1.0.0")
+
+D = use_extension("@rules_d//d:extensions.bzl", "d")
+D.toolchain(d_version = "ldc-1.43.0")
+use_repo(D, "d_toolchains")
+
+register_toolchains("@d_toolchains//:all")
+
+local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+
+local_repository(
+    name = "sulfur_sdk",
+    path = "external/sulfur",
+)

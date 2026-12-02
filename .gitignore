@@ -6,7 +6,10 @@
 # External dependencies
 /external/
 
-# DUB
+# Bazel
+/bazel-*
+
+# Legacy DUB migration artifacts
 .dub/
 dub.selections.json
 

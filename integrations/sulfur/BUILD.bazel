@@ -1,0 +1,22 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "bluelava_sulfur",
+    srcs = [
+        "source/bluelava/sulfur/package.d",
+        "source/bluelava/sulfur/native/package.d",
+    ],
+    imports = ["source"],
+    deps = ["@sulfur_sdk//:sulfur_modular_shared"],
+)
+
+d_test(
+    name = "bluelava_sulfur_test",
+    srcs = [
+        "source/bluelava/sulfur/native/package.d",
+    ],
+    imports = ["source"],
+    deps = ["@sulfur_sdk//:sulfur_modular_shared"],
+)

@@ -80,7 +80,7 @@ enum sulfurRuntimeState
 {
     sulfurRuntimeCreated,
     sulfurRuntimeInitializing,
-    sulfur_runtime_running,
+    sulfurRuntimeRunning,
     sulfurRuntimeStopping,
     sulfurRuntimeCleaningUp,
     sulfurRuntimeStopped,

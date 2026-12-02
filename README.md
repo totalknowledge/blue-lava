@@ -36,23 +36,61 @@ These directories represent architectural boundaries. Only implemented component
 
 ## Technology
 
-Blue Lava uses D and the LDC LLVM compiler. DUB is the initial build and package system. Git is the source-control system. Linux is the initial development platform, while the architecture accommodates Windows and Android.
+Blue Lava uses D and the LDC LLVM compiler. Bazel 9.3.3 with Bzlmod and `bazel-contrib/rules_d` is the sole build, test and dependency system. Git is the source-control system. Linux is the initial development platform, while the architecture accommodates Windows and Android.
 
 ## Development prerequisites
 
 ```bash
-sudo apt install ldc dub
+sudo apt install bazel bazelisk ldc clang pkg-config
 ```
 
 ## Build and test
 
-Run the initial core package operations from `core/`:
+Blue Lava uses Bazel 9.3.3, Bzlmod and `bazel-contrib/rules_d` with LDC 1.43.0.
+
+Build and test all registered targets:
 
 ```bash
-dub build --compiler=ldc2
-dub build --compiler=ldc2 --build=release
-dub test --compiler=ldc2
+bazel build //...
+bazel test //...
 ```
+
+Build or test individual targets with standard Bazel labels:
+
+```bash
+bazel build //core:bluelava_core
+bazel test //core:bluelava_core_test
+bazel build //integrations/sulfur:bluelava_sulfur
+bazel test //integrations/sulfur:bluelava_sulfur_test
+```
+
+Debug and release configurations:
+
+```bash
+bazel build --config=debug //...
+bazel build --config=release //...
+bazel test --config=debug //...
+bazel test --config=release //...
+```
+
+Clean and inspect the target graph:
+
+```bash
+bazel clean
+bazel query //...
+```
+
+The complete packaged Sulfur SDK must be acquired separately:
+
+```bash
+./tools/acquire-sulfur.sh
+```
+
+Acquisition preserves `../sulfur/dist/` under `external/sulfur/`, including headers, libraries, pkg-config metadata, resources, licenses and manifest data. It does not compile or modify Sulfur.
+
+Blue Lava development builds use Sulfur modular shared libraries by default. Modular static and optional monolithic configurations remain future native linking choices and must not be mixed.
+
+Acquired dependencies remain under `external/` and are not downloaded or updated by ordinary builds. A complete SDK is required for native Sulfur targets.
 
 ## Initial public API
 

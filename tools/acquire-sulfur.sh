@@ -1,52 +1,125 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source_root="${SULFUR_SOURCE_DIR:-$PWD/../sulfur}"
-destination_root="${SULFUR_ARTIFACTS_DIR:-$PWD/external/sulfur}"
+repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source_root="${SULFUR_SOURCE_DIR:-$repository_root/../sulfur}"
+source_distribution="$source_root/dist"
+destination_root="${SULFUR_ARTIFACTS_DIR:-$repository_root/external/sulfur}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --source) source_root="$2"; shift 2 ;;
-    --destination) destination_root="$2"; shift 2 ;;
-    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    --source)
+      [[ $# -ge 2 ]] || { echo "Error: --source requires a Sulfur source directory." >&2; exit 2; }
+      source_root="$2"
+      source_distribution="$source_root/dist"
+      shift 2
+      ;;
+    --destination)
+      [[ $# -ge 2 ]] || { echo "Error: --destination requires an output directory." >&2; exit 2; }
+      destination_root="$2"
+      shift 2
+      ;;
+    --help|-h)
+      cat <<'EOF'
+Usage: ./tools/acquire-sulfur.sh [--source /path/to/sulfur] [--destination /path/to/sdk]
+
+Preserve ../sulfur/dist/ in external/sulfur/ and validate its manifest and pkg-config metadata.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown argument '$1'." >&2
+      exit 2
+      ;;
   esac
 done
 
-source_root=$(cd "$source_root" && pwd)
-mkdir -p "$destination_root/include/sulfur/math" "$destination_root/include/sulfur/embed" "$destination_root/lib/linux-x86_64" "$destination_root/licenses"
+if [[ ! -d "$source_distribution" ]]; then
+  echo "Error: Packaged Sulfur SDK not found at '$source_distribution'." >&2
+  echo "Run Sulfur's SDK packaging process before acquiring dependencies." >&2
+  exit 1
+fi
 
-pushd "$source_root" >/dev/null
-bazel build //:sulfur_status //:sulfur_event //:sulfur_runtime
-revision=$(git rev-parse HEAD)
-popd >/dev/null
+for required_file in manifest.json VERSION include/sulfur/status.h; do
+  if [[ ! -e "$source_distribution/$required_file" ]]; then
+    echo "Error: Sulfur SDK is missing required artifact '$required_file'." >&2
+    exit 1
+  fi
+done
 
-cp "$source_root/include/sulfur/status.h" "$destination_root/include/sulfur/status.h"
-cp "$source_root/include/sulfur/event.h" "$destination_root/include/sulfur/event.h"
-cp "$source_root/include/sulfur/runtime.h" "$destination_root/include/sulfur/runtime.h"
-cp "$source_root/include/sulfur/device.h" "$destination_root/include/sulfur/device.h"
-cp "$source_root/bazel-bin/libsulfur_status.a" "$destination_root/lib/linux-x86_64/libsulfur_status.a"
-cp "$source_root/bazel-bin/libsulfur_event.so" "$destination_root/lib/linux-x86_64/libsulfur_event.so"
-cp "$source_root/bazel-bin/libsulfur_runtime.so" "$destination_root/lib/linux-x86_64/libsulfur_runtime.so"
-cp "$source_root/LICENSE" "$destination_root/licenses/SULFUR-MIT.txt"
+python3 - "$source_distribution/manifest.json" <<'PY'
+import json
+import sys
 
-cat > "$destination_root/manifest.json" <<EOF
-{
-  "provider": "Sulfur",
-  "sourceRevision": "$revision",
-  "platform": "linux-x86_64",
-  "headers": [
-    "include/sulfur/status.h",
-    "include/sulfur/event.h",
-    "include/sulfur/runtime.h",
-    "include/sulfur/device.h"
-  ],
-  "libraries": [
-    "lib/linux-x86_64/libsulfur_status.a",
-    "lib/linux-x86_64/libsulfur_event.so",
-    "lib/linux-x86_64/libsulfur_runtime.so"
-  ],
-  "license": "licenses/SULFUR-MIT.txt"
-}
+manifest_path = sys.argv[1]
+with open(manifest_path, "r", encoding="utf-8") as stream:
+    manifest = json.load(stream)
+
+required = ("project", "version", "target_os", "architecture", "public_headers", "artifacts")
+missing = [key for key in required if key not in manifest]
+if manifest.get("project") != "Sulfur":
+    raise SystemExit("Error: distribution manifest is not for Sulfur.")
+if missing:
+    raise SystemExit("Error: distribution manifest is missing fields: " + ", ".join(missing))
+if not manifest["public_headers"]:
+    raise SystemExit("Error: distribution manifest contains no public headers.")
+if not manifest["artifacts"]:
+    raise SystemExit("Error: complete Sulfur SDK artifacts are missing from the distribution manifest.")
+PY
+
+if ! command -v pkg-config >/dev/null 2>&1; then
+  echo "Error: pkg-config is required to validate and consume the Sulfur SDK." >&2
+  exit 127
+fi
+
+pkgconfig_dir="$source_distribution/lib/pkgconfig"
+if [[ ! -d "$pkgconfig_dir" ]]; then
+  echo "Error: Sulfur SDK is missing lib/pkgconfig metadata." >&2
+  exit 1
+fi
+
+pc_count=$(find "$pkgconfig_dir" -maxdepth 1 -type f -name '*.pc' | wc -l)
+if [[ "$pc_count" -eq 0 ]]; then
+  echo "Error: Sulfur SDK contains no pkg-config metadata in lib/pkgconfig/." >&2
+  exit 1
+fi
+
+mkdir -p "$destination_root"
+destination_parent=$(cd "$(dirname "$destination_root")" && pwd)
+destination_name=$(basename "$destination_root")
+staging_root=$(mktemp -d "$destination_parent/.sulfur-acquire.XXXXXX")
+trap 'rm -rf "$staging_root"' EXIT
+
+cp -a "$source_distribution/." "$staging_root/"
+printf 'repo(name = "sulfur_sdk")\n' > "$staging_root/REPO.bazel"
+cat > "$staging_root/MODULE.bazel" <<'EOF'
+module(
+    name = "sulfur_sdk",
+    version = "0.0.0",
+)
 EOF
 
-echo "Acquired Sulfur artifacts at $destination_root"
+PKG_CONFIG_PATH="$staging_root/lib/pkgconfig" pkg-config --exists sulfur-core 2>/dev/null || true
+
+for pc_file in "$staging_root/lib/pkgconfig"/*.pc; do
+  package_name=$(basename "$pc_file" .pc)
+  PKG_CONFIG_PATH="$staging_root/lib/pkgconfig" pkg-config --validate "$package_name" >/dev/null
+done
+
+old_destination=""
+if [[ -d "$destination_root" ]]; then
+  old_destination=$(mktemp -d "$destination_parent/.sulfur-old.XXXXXX")
+  mv "$destination_root" "$old_destination/$destination_name"
+fi
+
+if mv "$staging_root" "$destination_root"; then
+  staging_root=""
+else
+  if [[ -n "$old_destination" ]]; then mv "$old_destination/$destination_name" "$destination_root"; fi
+  exit 1
+fi
+
+if [[ -n "$old_destination" ]]; then rm -rf "$old_destination"; fi
+trap - EXIT
+
+echo "Acquired complete Sulfur SDK at $destination_root"

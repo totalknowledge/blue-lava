@@ -1,0 +1,17 @@
+build --enable_bzlmod
+build --repo_env=CC=clang
+build --color=yes
+
+test --test_output=errors
+
+build:debug --compilation_mode=dbg
+build:debug --copt=-g
+build:debug --copt=-O0
+
+build:release --compilation_mode=opt
+build:release --copt=-O3
+build:release --copt=-DNDEBUG
+
+test:debug --compilation_mode=dbg
+
+test:release --compilation_mode=opt

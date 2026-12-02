@@ -1,0 +1,15 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "bluelava_core",
+    srcs = ["source/bluelava/core/package.d"],
+    imports = ["source"],
+)
+
+d_test(
+    name = "bluelava_core_test",
+    srcs = ["source/bluelava/core/package.d"],
+    imports = ["source"],
+)
