@@ -1,4 +1,19 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
 package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "bluelava_module_headers",
+    hdrs = ["include/bluelava/module.h"],
+    includes = ["include"],
+)
+
+cc_binary(
+    name = "native_module_test.so",
+    srcs = ["tests/native_module_test.c"],
+    deps = [":bluelava_module_headers"],
+    linkshared = True,
+)
 
 exports_files([
     "LICENSE.md",

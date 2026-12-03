@@ -51,3 +51,7 @@ Blue Lava supports 2D, 2.5D, 3D and mixed-dimensional applications through a com
 Sulfur owns coordinate charts, dimensionality, reference-frame transformations, unit scaling, spatial measures and camera-relative rendering. Blue Lava uses those capabilities at domain or spatial-context boundaries. Spatial dimensionality, coordinate systems, units and scale may vary between contexts; they must not become global engine assumptions.
 
 Spatial functionality is not implemented by the initial native interoperability task. This section defines constraints for later implementation.
+
+Native module discovery and loading use a versioned C ABI independent of the Blue Lava release version. The public header at `include/bluelava/module.h` uses opaque handles, fixed-width integers, explicit structure sizes and function-pointer lifecycle tables. Linux discovery validates the exported `bluelava_module_entry` entry point and keeps libraries referenced while native resources remain active. Native modules must not expose D classes or runtime objects across the ABI.
+
+The module registry validates required, optional and capability dependencies, transitive graphs, semantic version constraints, engine compatibility and execution environments before activation. Activation uses deterministic dependency order and reverse cleanup order. Native ABI integration remains under development: external instances are not yet registered automatically as EngineModule factories or given automatic host callbacks.
