@@ -197,6 +197,8 @@ final class ModuleRegistry
 {
     private ModuleDescriptor[string] descriptors;
     private string[] identifiers;
+    private EngineModule[string] activeInstances;
+    private size_t[string] domainResourceCounts;
 
     /// Explicitly registers one built-in or statically linked module descriptor.
     ModuleRegistrationStatus registerDescriptor(ModuleDescriptor descriptor)
@@ -278,6 +280,138 @@ final class ModuleRegistry
     size_t count()
     {
         return identifiers.length;
+    }
+
+    private ModuleActivationStatus activateOne(string identifier)
+    {
+        ModuleDescriptor* found = identifier in descriptors;
+        if (found is null)
+        {
+            return ModuleActivationStatus.moduleNotFound;
+        }
+        if ((identifier in activeInstances) !is null)
+        {
+            return ModuleActivationStatus.alreadyActive;
+        }
+        foreach (dependency; found.requiredDependencies)
+        {
+            if ((dependency in descriptors) is null)
+            {
+                return ModuleActivationStatus.invalidDependency;
+            }
+            if ((dependency in activeInstances) is null)
+            {
+                ModuleActivationStatus status = activateModule(dependency);
+                if (status != ModuleActivationStatus.success)
+                {
+                    return status;
+                }
+            }
+        }
+        EngineModule instance = found.factory();
+        if (instance is null)
+        {
+            return ModuleActivationStatus.factoryFailed;
+        }
+        activeInstances[identifier] = instance;
+        return ModuleActivationStatus.success;
+    }
+
+    /// Activates a module and all of its registered required dependencies.
+    ModuleActivationStatus activateModule(string identifier)
+    {
+        if ((identifier in activeInstances) !is null)
+        {
+            return ModuleActivationStatus.alreadyActive;
+        }
+        return activateOne(identifier);
+    }
+
+    /// Releases an active module only when no dependents or domain resources remain.
+    ModuleActivationStatus deactivateModule(string identifier)
+    {
+        if ((identifier in activeInstances) is null)
+        {
+            return ModuleActivationStatus.moduleNotFound;
+        }
+        foreach (registeredIdentifier; identifiers)
+        {
+            ModuleDescriptor descriptor = descriptors[registeredIdentifier];
+            foreach (dependency; descriptor.requiredDependencies)
+            {
+                if (dependency == identifier &&
+                    (registeredIdentifier in activeInstances) !is null)
+                {
+                    return ModuleActivationStatus.dependentsActive;
+                }
+            }
+        }
+        auto resources = identifier in domainResourceCounts;
+        if (resources !is null && *resources != 0)
+        {
+            return ModuleActivationStatus.domainDependenciesActive;
+        }
+        activeInstances.remove(identifier);
+        return ModuleActivationStatus.success;
+    }
+
+    /// Retains module-owned resources for one domain lifecycle.
+    void retainDomainResource(string moduleIdentifier)
+    {
+        ++domainResourceCounts[moduleIdentifier];
+    }
+
+    /// Releases module-owned resources for one domain lifecycle.
+    void releaseDomainResource(string moduleIdentifier)
+    {
+        auto resources = moduleIdentifier in domainResourceCounts;
+        if (resources !is null && *resources > 0)
+        {
+            --*resources;
+        }
+    }
+
+    bool moduleIsActive(string identifier)
+    {
+        return (identifier in activeInstances) !is null;
+    }
+
+    EngineModule activeModule(string identifier)
+    {
+        EngineModule* found = identifier in activeInstances;
+        return found is null ? null : *found;
+    }
+
+    /// Returns active module instances in dependency-safe initialization order.
+    string[] activeModuleIdentifiers()
+    {
+        string[] result;
+        bool[string] visited;
+        foreach (identifier; identifiers)
+        {
+            if ((identifier in activeInstances) !is null)
+            {
+                appendInitializationOrder(identifier, visited, result);
+            }
+        }
+        return result;
+    }
+
+    private void appendInitializationOrder(string identifier,
+        ref bool[string] visited, ref string[] result)
+    {
+        if ((identifier in visited) !is null ||
+            (identifier in activeInstances) is null)
+        {
+            return;
+        }
+        visited[identifier] = true;
+        ModuleDescriptor descriptor = descriptors[identifier];
+        foreach (dependency; descriptor.requiredDependencies)
+        {
+            appendInitializationOrder(dependency, visited, result);
+        }
+        result ~= identifier;
     }
 }
 
@@ -405,6 +539,31 @@ unittest
     assert(registry.count() == 1);
     assert(registry.findByCapability("discovery").length == 1);
     assert(factoryCallCount == 0);
+}
+
+/// Lifecycle interface for modules that participate in domain-owned state.
+interface DomainModule
+{
+    bool initializeDomain(void* domain);
+    bool startDomain(void* domain);
+    bool pauseDomain(void* domain);
+    bool resumeDomain(void* domain);
+    bool stopDomain(void* domain);
+    void destroyDomain(void* domain);
+    bool fixedUpdateDomain(void* domain, ulong deltaNanoseconds);
+    bool variableUpdateDomain(void* domain, ulong deltaNanoseconds);
+}
+
+/// Result of module activation and unloading operations.
+enum ModuleActivationStatus
+{
+    success,
+    moduleNotFound,
+    alreadyActive,
+    invalidDependency,
+    factoryFailed,
+    dependentsActive,
+    domainDependenciesActive,
 }
 
 EngineModule noOpModuleFactory()

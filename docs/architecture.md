@@ -22,7 +22,11 @@ The core is a headless reusable library. It is independent of player executables
 
 EngineContext owns native Runtime resources and performs deterministic destruction. It has no global state or singleton lifecycle. Multiple EngineContext instances may exist independently. Sulfur Runtime retains ownership of its Event Context and Event Loop.
 
-EngineContext configuration covers only Sulfur execution modes and timing fields. It does not impose coordinate systems, dimensions, units or reference frames. Worlds and spatial contexts will configure those properties later.
+EngineContext configuration covers only Sulfur execution modes and timing fields. It does not impose coordinate systems, dimensions, units or reference frames. Domain management is engine-context-owned and may eventually contain Sulfur scenes and scene instances, but domain creation remains headless and spatially independent.
+
+Each EngineContext owns one independent DomainManager and may create multiple Domains. Domain identifiers are stable within the context, names and descriptions are descriptive metadata, and configuration is domain-specific. Domains have independent created, initializing, running, paused, stopping and stopped states. Domain simulation time is separate from real elapsed time and may use fixed, variable or manual execution. Time scaling and update frequencies are independent for each Domain.
+
+Domains provide ownership boundaries for future entities, components, systems, spatial representations and module-specific state. Modules may maintain independent state for each Domain and participate in initialization, start, pause, resume, stop and destruction. Dependency ordering is respected during initialization and domain-owned resources prevent module unloading until cleanup completes. No scene graph, entity system or environmental model is implemented in Core.
 
 Each EngineContext owns an independent ModuleRegistry. ModuleDescriptor values describe stable identifiers, display metadata, semantic versions, engine compatibility, dependencies, capabilities, execution environments and a factory. Registration stores descriptors only: it does not call factories, initialize native resources or execute module functionality.
 
@@ -38,8 +42,8 @@ A future native module ABI, when implemented, must use a versioned C-compatible 
 
 ## Spatial dimensions and coordinate contexts
 
-Blue Lava supports 2D, 2.5D, 3D and mixed-dimensional applications through a common architecture. It must not create separate dimensional engine cores or assume that every world is three-dimensional, Cartesian or rendered.
+Blue Lava supports 2D, 2.5D, 3D and mixed-dimensional applications through a common architecture. It must not create separate dimensional engine cores or assume that every domain is three-dimensional, Cartesian or rendered.
 
-Sulfur owns coordinate charts, dimensionality, reference-frame transformations, unit scaling, spatial measures and camera-relative rendering. Blue Lava uses those capabilities at world or spatial-context boundaries. Spatial dimensionality, coordinate systems, units and scale may vary between contexts; they must not become global engine assumptions.
+Sulfur owns coordinate charts, dimensionality, reference-frame transformations, unit scaling, spatial measures and camera-relative rendering. Blue Lava uses those capabilities at domain or spatial-context boundaries. Spatial dimensionality, coordinate systems, units and scale may vary between contexts; they must not become global engine assumptions.
 
 Spatial functionality is not implemented by the initial native interoperability task. This section defines constraints for later implementation.

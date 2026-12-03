@@ -7,6 +7,7 @@ public import bluelava.sulfur.native;
 public import bluelava.core.modules;
 public import bluelava.core.types;
 public import bluelava.core.type_registry;
+public import bluelava.core.domain;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -18,7 +19,7 @@ enum EngineExecutionMode
 }
 
 /// Configuration for an engine context. Spatial dimensions and units are
-/// intentionally omitted; those belong to later world or spatial contexts.
+/// intentionally omitted; those belong to later domain or spatial contexts.
 struct EngineConfig
 {
     EngineExecutionMode mode = EngineExecutionMode.manual;
@@ -37,6 +38,7 @@ final class EngineContext
     private bool initialized;
     private ModuleRegistry moduleRegistry;
     private TypeRegistry typeRegistry;
+    private DomainManager domainManager;
 
     /// Creates a native Sulfur Runtime for this context.
     /// Sulfur Runtime creates its own headless event context and event loop.
@@ -66,6 +68,7 @@ final class EngineContext
         nativeRuntime = runtime;
         moduleRegistry = new ModuleRegistry();
         typeRegistry = new TypeRegistry();
+        domainManager = new DomainManager(moduleRegistry, nativeRuntime);
     }
 
     /// Returns this context's independent module descriptor registry.
@@ -78,6 +81,12 @@ final class EngineContext
     TypeRegistry types()
     {
         return typeRegistry;
+    }
+
+    /// Returns this context's independent domain registry.
+    DomainManager domains()
+    {
+        return domainManager;
     }
 
     ~this()
@@ -220,6 +229,10 @@ final class EngineContext
     /// Destroys the owned Sulfur Runtime and any resources it owns.
     void destroy()
     {
+        if (domainManager !is null)
+        {
+            domainManager.destroyAll();
+        }
         if (nativeRuntime !is null)
         {
             if (initialized && state() != sulfurRuntimeState.sulfurRuntimeStopped)

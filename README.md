@@ -4,7 +4,7 @@ Blue Lava is a modular, general-purpose game and interactive simulation engine b
 
 ## Status
 
-The initial repository, compilable `bluelava-core` D library and reusable `EngineContext` lifecycle are implemented. Module registries, entity systems, world/spatial management and Wardrobe integration are planned and are not yet implemented.
+The initial repository, compilable `bluelava-core` D library, reusable `EngineContext` lifecycle and engine-context-owned Domain Management are implemented. Module registries and domain lifecycle support are implemented; entity systems, spatial management and Wardrobe integration remain future work.
 
 ## Foundations
 
@@ -15,7 +15,7 @@ Blue Lava is independent of both foundations. Dependency locations will remain c
 
 Native interoperability will prefer D ImportC for Sulfur public headers and direct linking against Sulfur compiled libraries. Direct `extern(C)` declarations or generated bindings will be used only where direct header consumption is unsuitable. No native wrapper or binding is implemented yet.
 
-The intended engine architecture supports 2D, 2.5D, 3D and mixed-dimensional worlds without separate dimensional cores. Sulfur's coordinate systems, reference frames, unit scaling and spatial transformations will be used at world or spatial-context boundaries. Spatial implementation is not part of the current initial core.
+The intended engine architecture supports 2D, 2.5D, 3D and mixed-dimensional domains without separate dimensional cores. Sulfur's coordinate systems, reference frames, unit scaling and spatial transformations will be used at domain or spatial-context boundaries. Spatial implementation is not part of the current initial core.
 
 ## Architecture
 
@@ -96,7 +96,9 @@ Acquired dependencies remain under `external/` and are not downloaded or updated
 
 The `bluelava.core` module provides `coreVersion()`, currently returning `0.1.0`, and `EngineContext` for independent headless runtime lifecycles.
 
-An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It also owns an independent in-memory type registry for reflected D metadata and equivalent explicit C-compatible native descriptors. It does not initialize graphics, devices, windowing, audio, networking or database state.
+An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It also owns independent in-memory module and type registries and a DomainManager for creating, enumerating, starting, pausing, resuming, stopping and destroying independent Domains.
+
+Domains maintain independent lifecycle and simulation state, fixed-variable-manual stepping, time scaling and update frequencies. Active modules may maintain per-Domain state and participate in ordered lifecycle operations. Domain resources prevent module unloading until cleanup completes. Domain creation does not initialize graphics, devices, windowing, audio, networking or database state.
 
 ## Licensing
 
