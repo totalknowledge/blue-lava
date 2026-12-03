@@ -142,6 +142,8 @@ sulfurStatus sulfur_event_enqueue(sulfurEventContext* context, const(sulfurEvent
     const(void)* payload);
 sulfurStatus sulfur_event_dispatch(sulfurEventContext* context, size_t limit,
     size_t* dispatched);
+sulfurStatus sulfur_event_off(sulfurEventContext* context,
+    sulfurEventSubscription subscription);
 
 sulfurStatus sulfur_runtime_create(const(sulfurRuntimeConfig)* config, sulfurRuntime** runtime);
 void sulfur_runtime_destroy(sulfurRuntime* runtime);
@@ -154,6 +156,7 @@ sulfurStatus sulfur_runtime_tick(sulfurRuntime* runtime);
 sulfurStatus sulfur_runtime_run(sulfurRuntime* runtime);
 sulfurStatus sulfur_runtime_request_stop(sulfurRuntime* runtime);
 sulfurStatus sulfur_runtime_shutdown(sulfurRuntime* runtime);
+sulfurStatus sulfur_runtime_request_render(sulfurRuntime* runtime);
 sulfurRuntimeState sulfur_runtime_get_state(const(sulfurRuntime)* runtime);
 
 unittest

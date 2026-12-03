@@ -4,12 +4,20 @@ package(default_visibility = ["//visibility:public"])
 
 d_library(
     name = "bluelava_core",
-    srcs = ["source/bluelava/core/package.d"],
+    srcs = [
+        "source/bluelava/core/package.d",
+        "source/bluelava/core/context.d",
+    ],
     imports = ["source"],
+    deps = ["//integrations/sulfur:bluelava_sulfur"],
 )
 
 d_test(
     name = "bluelava_core_test",
-    srcs = ["source/bluelava/core/package.d"],
+    srcs = [
+        "source/bluelava/core/package.d",
+        "source/bluelava/core/context.d",
+    ],
     imports = ["source"],
+    deps = ["//integrations/sulfur:bluelava_sulfur"],
 )

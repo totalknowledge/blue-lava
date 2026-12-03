@@ -18,6 +18,12 @@ Wardrobe owns structured database and resource storage behavior. Blue Lava will 
 
 The core is a headless reusable library. It is independent of player executables, servers, designers, builders and development CLIs.
 
+`bluelava.core` provides `EngineContext`, a reusable per-instance owner of one Sulfur Runtime. EngineContext exposes initialization, manual ticking, execution, stop, shutdown and destruction. It delegates Runtime phase hooks and Event Context registration and dispatch to Sulfur directly.
+
+EngineContext owns native Runtime resources and performs deterministic destruction. It has no global state or singleton lifecycle. Multiple EngineContext instances may exist independently. Sulfur Runtime retains ownership of its Event Context and Event Loop.
+
+EngineContext configuration covers only Sulfur execution modes and timing fields. It does not impose coordinate systems, dimensions, units or reference frames. Worlds and spatial contexts will configure those properties later.
+
 ## Modularity
 
 Capabilities must remain explicitly selectable. Multiple contexts, statically linked modules, dynamically loaded native modules and third-party modules must be possible without introducing mandatory global initialization.

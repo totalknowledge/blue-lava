@@ -4,7 +4,7 @@ Blue Lava is a modular, general-purpose game and interactive simulation engine b
 
 ## Status
 
-The initial repository and compilable `bluelava-core` D library are implemented. Engine contexts, module registries, entity systems, lifecycle coordination, Sulfur integration and Wardrobe integration are planned and are not yet implemented.
+The initial repository, compilable `bluelava-core` D library and reusable `EngineContext` lifecycle are implemented. Module registries, entity systems, world/spatial management and Wardrobe integration are planned and are not yet implemented.
 
 ## Foundations
 
@@ -94,7 +94,9 @@ Acquired dependencies remain under `external/` and are not downloaded or updated
 
 ## Initial public API
 
-The `bluelava.core` module provides `coreVersion()`, currently returning `0.1.0`. This minimal declaration verifies that the library package compiles and can be consumed.
+The `bluelava.core` module provides `coreVersion()`, currently returning `0.1.0`, and `EngineContext` for independent headless runtime lifecycles.
+
+An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It does not initialize graphics, devices, windowing, audio, networking or database state.
 
 ## Licensing
 
