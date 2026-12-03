@@ -12,7 +12,9 @@ Native integration should prefer D ImportC for Sulfur public headers and direct 
 
 ## Wardrobe
 
-Wardrobe owns structured database and resource storage behavior. Blue Lava will use it for project, distribution, configuration and persistent-state storage. Blue Lava must not introduce a competing database or archive format.
+Wardrobe owns structured database and resource storage behavior. Blue Lava uses it for project, distribution, configuration and persistent-state storage through an optional native integration. Blue Lava must not introduce a competing database or archive format.
+
+Core exposes a database-independent `ResourceProvider` contract and an explicit per-`EngineContext` provider registry. Providers remain independently owned and may target separate databases. Resource retrieval returns owned byte values and metadata; active simulation state remains in memory. The Wardrobe provider is outside Core and uses persistent C ABI handles. It closes owned handles during deterministic provider destruction.
 
 ## Core
 

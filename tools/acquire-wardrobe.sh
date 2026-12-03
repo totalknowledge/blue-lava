@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source_root="${WARDROBE_SOURCE_DIR:-$repository_root/../wardrobe}"
+source_distribution="$source_root/target/dist"
+destination_root="${WARDROBE_ARTIFACTS_DIR:-$repository_root/external/wardrobe}"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --source)
+            [[ $# -ge 2 ]] || { echo "Error: --source requires a Wardrobe source directory." >&2; exit 2; }
+            source_root="$2"
+            source_distribution="$source_root/target/dist"
+            shift 2
+            ;;
+        --source-dist)
+            [[ $# -ge 2 ]] || { echo "Error: --source-dist requires a packaged Wardrobe distribution directory." >&2; exit 2; }
+            source_distribution="$2"
+            shift 2
+            ;;
+        --destination)
+            [[ $# -ge 2 ]] || { echo "Error: --destination requires an output directory." >&2; exit 2; }
+            destination_root="$2"
+            shift 2
+            ;;
+        --help|-h)
+            cat <<'EOF'
+Usage: ./tools/acquire-wardrobe.sh [--source /path/to/wardrobe] [--source-dist /path/to/dist] [--destination /path/to/sdk]
+
+Extract the packaged Wardrobe client distribution into external/wardrobe/.
+EOF
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown argument '$1'." >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ ! -d "$source_distribution" ]]; then
+    echo "Error: Packaged Wardrobe distribution not found at '$source_distribution'." >&2
+    exit 1
+fi
+
+expanded_marker="$source_distribution/include/wardrobe-client.h"
+archive=$(find "$source_distribution" -maxdepth 1 -type f -name 'wardrobe-client_*_amd64.tar.gz' | sort | tail -n 1)
+if [[ -f "$expanded_marker" ]]; then
+    source_payload="$source_distribution"
+elif [[ -n "$archive" && -f "$archive" ]]; then
+    source_payload=$(mktemp -d)
+    trap 'rm -rf "$source_payload"' EXIT
+    tar -xzf "$archive" -C "$source_payload"
+else
+    echo "Error: Wardrobe client distribution contains no header or client archive." >&2
+    exit 1
+fi
+
+for required_file in include/wardrobe-client.h lib/libwardrobe-client.so lib/libwardrobe-client.a LICENSE BUILD-INFO; do
+    if [[ ! -e "$source_payload/$required_file" ]]; then
+        echo "Error: Wardrobe distribution is missing required artifact '$required_file'." >&2
+        exit 1
+    fi
+done
+
+if ! grep -q 'x86_64-unknown-linux-gnu' "$source_payload/BUILD-INFO"; then
+    echo "Error: Wardrobe package architecture is not supported by this Linux build." >&2
+    exit 1
+fi
+
+if ! file "$source_payload/lib/libwardrobe-client.so" | grep -q 'x86-64'; then
+    echo "Error: Wardrobe shared library is not x86-64." >&2
+    exit 1
+fi
+if ! file "$source_payload/lib/libwardrobe-client.a" | grep -q 'current ar archive'; then
+    echo "Error: Wardrobe static archive is invalid." >&2
+    exit 1
+fi
+if ! nm -D "$source_payload/lib/libwardrobe-client.so" | grep -q 'wardrobe_cabi_open'; then
+    echo "Error: Wardrobe shared library does not export wardrobe_cabi_open." >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$destination_root")"
+destination_parent=$(cd "$(dirname "$destination_root")" && pwd)
+destination_name=$(basename "$destination_root")
+staging_root=$(mktemp -d "$destination_parent/.wardrobe-acquire.XXXXXX")
+trap 'rm -rf "$staging_root"; [[ -n "${source_payload:-}" && "$source_payload" != "$source_distribution" ]] && rm -rf "$source_payload" || true' EXIT
+
+cp -a "$source_payload/." "$staging_root/"
+
+old_destination=""
+if [[ -d "$destination_root" ]]; then
+    old_destination=$(mktemp -d "$destination_parent/.wardrobe-old.XXXXXX")
+    mv "$destination_root" "$old_destination/$destination_name"
+fi
+
+if mv "$staging_root" "$destination_root"; then
+    staging_root=""
+else
+    if [[ -n "$old_destination" ]]; then mv "$old_destination/$destination_name" "$destination_root"; fi
+    exit 1
+fi
+if [[ -n "$old_destination" ]]; then rm -rf "$old_destination"; fi
+trap - EXIT
+
+echo "Acquired complete Wardrobe client SDK at $destination_root"

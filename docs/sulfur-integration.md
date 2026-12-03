@@ -82,3 +82,27 @@ bazel test //core:bluelava_core_test
 bazel build --config=release //core:bluelava_core
 bazel test --config=release //core:bluelava_core_test
 ```
+
+## Wardrobe Native Integration
+
+Acquire the packaged Wardrobe client with:
+
+```bash
+./tools/acquire-wardrobe.sh
+./tools/acquire-wardrobe.sh --source /path/to/wardrobe --destination /path/to/artifacts
+```
+
+The default source is `../wardrobe/target/dist/` and the default destination is `external/wardrobe/`. The acquisition preserves the public header, shared library, static archive, license files and `BUILD-INFO`, and validates the x86-64 library ABI.
+
+Wardrobe is optional. Core and Sulfur-only targets do not depend on `@wardrobe_sdk`. Wardrobe targets use `@wardrobe_sdk//:wardrobe_client_shared` by default and preserve a static target for explicit static linking.
+
+Build and test the integration with:
+
+```bash
+bazel build //integrations/wardrobe:bluelava_wardrobe
+bazel test //integrations/wardrobe:bluelava_wardrobe_test
+bazel build --config=release //integrations/wardrobe:bluelava_wardrobe
+bazel test --config=release //integrations/wardrobe:bluelava_wardrobe_test
+```
+
+Set `LD_LIBRARY_PATH=external/wardrobe/lib:external/sulfur/lib` for direct execution of development binaries when the packaged shared libraries are not located by the system loader.

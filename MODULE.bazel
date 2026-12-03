@@ -19,3 +19,8 @@ local_repository(
     name = "sulfur_sdk",
     path = "external/sulfur",
 )
+
+local_repository(
+    name = "wardrobe_sdk",
+    path = "external/wardrobe",
+)

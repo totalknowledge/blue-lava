@@ -1,0 +1,31 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "bluelava_wardrobe",
+    srcs = [
+        "source/bluelava/wardrobe/package.d",
+        "source/bluelava/wardrobe/native/package.d",
+        "source/bluelava/wardrobe/resource.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "@wardrobe_sdk//:wardrobe_client_shared",
+    ],
+)
+
+d_test(
+    name = "bluelava_wardrobe_test",
+    srcs = [
+        "source/bluelava/wardrobe/package.d",
+        "source/bluelava/wardrobe/native/package.d",
+        "source/bluelava/wardrobe/resource.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "@wardrobe_sdk//:wardrobe_client_shared",
+    ],
+)

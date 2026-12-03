@@ -9,6 +9,7 @@ public import bluelava.core.types;
 public import bluelava.core.type_registry;
 public import bluelava.core.domain;
 public import bluelava.core.domain_manager;
+public import bluelava.core.resource;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -40,6 +41,7 @@ final class EngineContext
     private ModuleRegistry moduleRegistry;
     private TypeRegistry typeRegistry;
     private DomainManager domainManager;
+    private ResourceProviderRegistry resourceProviders;
     private bool destroyed;
 
     /// Creates a native Sulfur Runtime for this context.
@@ -71,6 +73,7 @@ final class EngineContext
         moduleRegistry = new ModuleRegistry();
         typeRegistry = new TypeRegistry();
         domainManager = new DomainManager(moduleRegistry, nativeRuntime);
+        resourceProviders = new ResourceProviderRegistry();
     }
 
     /// Returns this context's independent module descriptor registry.
@@ -89,6 +92,12 @@ final class EngineContext
     DomainManager domains()
     {
         return domainManager;
+    }
+
+    /// Returns this context's independent resource provider registry.
+    ResourceProviderRegistry resources()
+    {
+        return resourceProviders;
     }
 
     ~this()
@@ -240,6 +249,11 @@ final class EngineContext
         if (domainManager !is null)
         {
             domainManager.destroyAll();
+        }
+        if (resourceProviders !is null)
+        {
+            resourceProviders.destroy();
+            resourceProviders = null;
         }
         if (nativeRuntime !is null)
         {
