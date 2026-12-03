@@ -34,6 +34,8 @@ ModuleDiscovery providers return explicit metadata. Built-in and statically link
 
 Each EngineContext owns an independent in-memory TypeRegistry. D types use compile-time reflection and Blue Lava UDA attributes to generate stable descriptors and type-safe property callbacks. C and other native modules provide equivalent C-compatible descriptors and callbacks explicitly; dynamic loading and runtime source inspection are not performed. Registered object instances retain the owning type and prevent module-owned unregistration until released. Future discovery implementations may support manifests or externally supplied metadata, but dynamic loading and native module ABIs are outside this registry infrastructure. Discovery and lookup remain metadata-only and do not require graphics or Wardrobe dependencies.
 
+Domains own independent EntityManagers. Entities have stable in-domain identifiers, optional names, descriptions, definition identifiers and tags. Active, inactive and destroyed states are independent of domain lifecycle; pause and stop preserve entities, while domain destruction deterministically destroys them. Named logical relationships remain within one domain and are cleaned without automatically destroying related entities. Entity identity and mutation are headless and spatially independent; future components and systems may attach without changing entity identity.
+
 ## Modularity
 
 Capabilities must remain explicitly selectable. Multiple contexts, statically linked modules, dynamically loaded native modules and third-party modules must be possible without introducing mandatory global initialization.

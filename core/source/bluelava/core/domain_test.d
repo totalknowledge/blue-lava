@@ -168,7 +168,7 @@ unittest
     descriptor.displayName = "Domain Test Module";
     descriptor.description = "Exercises domain module lifecycle";
     descriptor.semanticVersion = ModuleVersion(1, 0, 0);
-    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(1, 0, 0), ModuleVersion.init);
+    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
     descriptor.requiredDependencies = null;
     descriptor.providedCapabilities = ["domain-test"];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
@@ -216,7 +216,7 @@ unittest
     dependency.displayName = "Dependency";
     dependency.description = "Required domain module dependency";
     dependency.semanticVersion = ModuleVersion(1, 0, 0);
-    dependency.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(1, 0, 0), ModuleVersion.init);
+    dependency.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
     dependency.providedCapabilities = ["domain-dependency"];
     dependency.executionEnvironments = [ModuleExecutionEnvironment.headless];
     dependency.factory = &testDomainModuleFactory;

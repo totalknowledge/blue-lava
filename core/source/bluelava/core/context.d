@@ -8,6 +8,7 @@ public import bluelava.core.modules;
 public import bluelava.core.types;
 public import bluelava.core.type_registry;
 public import bluelava.core.domain;
+public import bluelava.core.domain_manager;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -39,6 +40,7 @@ final class EngineContext
     private ModuleRegistry moduleRegistry;
     private TypeRegistry typeRegistry;
     private DomainManager domainManager;
+    private bool destroyed;
 
     /// Creates a native Sulfur Runtime for this context.
     /// Sulfur Runtime creates its own headless event context and event loop.
@@ -97,7 +99,7 @@ final class EngineContext
     /// Initializes Sulfur runtime phases and starts the context lifecycle.
     sulfurStatus initialize()
     {
-        if (nativeRuntime is null || initialized)
+        if (destroyed || nativeRuntime is null || initialized)
         {
             return sulfurStatusInvalidArgument;
         }
@@ -229,6 +231,12 @@ final class EngineContext
     /// Destroys the owned Sulfur Runtime and any resources it owns.
     void destroy()
     {
+        if (destroyed)
+        {
+            return;
+        }
+        destroyed = true;
+
         if (domainManager !is null)
         {
             domainManager.destroyAll();

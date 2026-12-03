@@ -151,6 +151,8 @@ sulfurStatus sulfur_runtime_get_events(sulfurRuntime* runtime, sulfurEventContex
 sulfurStatus sulfur_runtime_hook_add(sulfurRuntime* runtime, sulfurRuntimePhase phase,
     int priority, sulfurRuntimeHookFn callback, void* user,
     sulfurRuntimeHook* hook);
+sulfurStatus sulfur_runtime_hook_remove(sulfurRuntime* runtime,
+    sulfurRuntimeHook hook);
 sulfurStatus sulfur_runtime_initialize(sulfurRuntime* runtime);
 sulfurStatus sulfur_runtime_tick(sulfurRuntime* runtime);
 sulfurStatus sulfur_runtime_run(sulfurRuntime* runtime);

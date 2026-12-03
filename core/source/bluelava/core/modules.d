@@ -199,11 +199,14 @@ final class ModuleRegistry
     private string[] identifiers;
     private EngineModule[string] activeInstances;
     private size_t[string] domainResourceCounts;
+    private ModuleVersion engineVersion = ModuleVersion(0, 1, 0);
+    private bool[string] activationStack;
 
     /// Explicitly registers one built-in or statically linked module descriptor.
     ModuleRegistrationStatus registerDescriptor(ModuleDescriptor descriptor)
     {
-        if (!validateModuleDescriptor(descriptor))
+        if (!validateModuleDescriptor(descriptor) ||
+            !descriptor.engineCompatibility.accepts(engineVersion))
         {
             return ModuleRegistrationStatus.invalidDescriptor;
         }
@@ -293,22 +296,30 @@ final class ModuleRegistry
         {
             return ModuleActivationStatus.alreadyActive;
         }
+        if ((identifier in activationStack) !is null)
+        {
+            return ModuleActivationStatus.invalidDependency;
+        }
+        activationStack[identifier] = true;
         foreach (dependency; found.requiredDependencies)
         {
             if ((dependency in descriptors) is null)
             {
+                activationStack.remove(identifier);
                 return ModuleActivationStatus.invalidDependency;
             }
             if ((dependency in activeInstances) is null)
             {
-                ModuleActivationStatus status = activateModule(dependency);
+                ModuleActivationStatus status = activateOne(dependency);
                 if (status != ModuleActivationStatus.success)
                 {
+                    activationStack.remove(identifier);
                     return status;
                 }
             }
         }
         EngineModule instance = found.factory();
+        activationStack.remove(identifier);
         if (instance is null)
         {
             return ModuleActivationStatus.factoryFailed;
@@ -324,7 +335,28 @@ final class ModuleRegistry
         {
             return ModuleActivationStatus.alreadyActive;
         }
-        return activateOne(identifier);
+        bool[string] before;
+        foreach (registeredIdentifier; identifiers)
+        {
+            if ((registeredIdentifier in activeInstances) !is null)
+            {
+                before[registeredIdentifier] = true;
+            }
+        }
+        ModuleActivationStatus status = activateOne(identifier);
+        if (status != ModuleActivationStatus.success)
+        {
+            foreach (registeredIdentifier; identifiers)
+            {
+                if ((registeredIdentifier in activeInstances) !is null &&
+                    (registeredIdentifier in before) is null)
+                {
+                    activeInstances.remove(registeredIdentifier);
+                }
+            }
+            activationStack = null;
+        }
+        return status;
     }
 
     /// Releases an active module only when no dependents or domain resources remain.
@@ -412,6 +444,16 @@ final class ModuleRegistry
             appendInitializationOrder(dependency, visited, result);
         }
         result ~= identifier;
+    }
+
+    ModuleVersion actualEngineVersion()
+    {
+        return engineVersion;
+    }
+
+    void setEngineVersion(ModuleVersion engineCompatibilityVersion)
+    {
+        engineVersion = engineCompatibilityVersion;
     }
 }
 
@@ -514,7 +556,7 @@ unittest
     first.displayName = "First";
     first.description = "First test module";
     first.semanticVersion = ModuleVersion(1, 0, 0);
-    first.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(1, 0, 0), ModuleVersion.init);
+    first.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
     first.providedCapabilities = ["simulation"];
     first.executionEnvironments = [ModuleExecutionEnvironment.sharedEnvironment];
     first.factory = &testModuleFactory;

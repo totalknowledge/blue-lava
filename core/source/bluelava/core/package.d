@@ -8,6 +8,8 @@ public import bluelava.core.modules;
 public import bluelava.core.types;
 public import bluelava.core.type_registry;
 public import bluelava.core.domain;
+public import bluelava.core.entity;
+public import bluelava.core.domain_manager;
 
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion

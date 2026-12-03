@@ -5,7 +5,9 @@ module bluelava.core.domain;
 
 import bluelava.core.modules;
 import bluelava.core.types;
+import bluelava.core.entity;
 import bluelava.sulfur.native;
+import std.math : isNaN, isInfinity;
 
 /// Independent execution policy for one domain.
 enum DomainStepMode
@@ -24,6 +26,7 @@ enum DomainLifecycleState
     paused,
     stopping,
     stopped,
+    destroyed,
 }
 
 /// Domain configuration. Spatial and environmental properties are intentionally absent.
@@ -75,13 +78,23 @@ final class Domain
     private ModuleRegistry moduleRegistry;
     private void*[string] moduleState;
     private string[] initializedModules;
+    private EntityManager entityManager;
+    private sulfurRuntime* nativeRuntime;
 
-    private this(ModuleRegistry modules, DomainConfig config,
-        ulong stableId)
+    /// Construct a domain instance.
+    this(ModuleRegistry modules, DomainConfig config,
+        ulong stableId, sulfurRuntime* runtime)
     {
         moduleRegistry = modules;
         configuration = config;
         stableIdentifier = stableId;
+        nativeRuntime = runtime;
+        entityManager = new EntityManager(config.identifier, stableId, runtime);
+    }
+
+    EntityManager entities()
+    {
+        return entityManager;
     }
 
     string identifier()
@@ -131,7 +144,11 @@ final class Domain
 
     DomainStatus setTimeScale(double value)
     {
-        if (value < 0.0)
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        if (value < 0.0 || isNaN(value) || isInfinity(value))
         {
             return DomainStatus.invalidConfiguration;
         }
@@ -183,8 +200,7 @@ final class Domain
 
     DomainStatus start()
     {
-        if (lifecycleState != DomainLifecycleState.created &&
-            lifecycleState != DomainLifecycleState.stopped)
+        if (lifecycleState != DomainLifecycleState.created)
         {
             return DomainStatus.invalidLifecycleTransition;
         }
@@ -279,6 +295,28 @@ final class Domain
         return DomainStatus.success;
     }
 
+    DomainStatus destroy()
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.success;
+        }
+        if (lifecycleState == DomainLifecycleState.running ||
+            lifecycleState == DomainLifecycleState.paused)
+        {
+            DomainStatus stopped = stop();
+            if (stopped != DomainStatus.success) return stopped;
+        }
+        if (lifecycleState == DomainLifecycleState.created ||
+            lifecycleState == DomainLifecycleState.stopped)
+        {
+            entityManager.destroyAll();
+            lifecycleState = DomainLifecycleState.destroyed;
+            return DomainStatus.success;
+        }
+        return DomainStatus.invalidLifecycleTransition;
+    }
+
     private void cleanupModules(string[] moduleIdentifiers)
     {
         foreach_reverse (moduleIdentifier; moduleIdentifiers)
@@ -339,15 +377,17 @@ final class Domain
             {
                 fixedAccumulatorNanoseconds -= fixedDelta;
                 simulationNanoseconds += fixedDelta;
+                entityManager.beginMutationBoundary();
                 foreach (moduleIdentifier; initializedModules)
                 {
                     DomainModule domainModule = cast(DomainModule)
                         moduleRegistry.activeModule(moduleIdentifier);
                     if (domainModule !is null)
                     {
-                        domainModule.fixedUpdateDomain(cast(void*) this, fixedDelta);
+                        (cast(void) domainModule.fixedUpdateDomain(cast(void*) this, fixedDelta));
                     }
                 }
+                entityManager.endMutationBoundary();
                 ++updates;
                 if (updates == uint.max)
                 {
@@ -363,17 +403,21 @@ final class Domain
             ulong interval = configuration.updateIntervalNanoseconds;
             if (interval != 0 && variableAccumulatorNanoseconds >= interval)
             {
+                ulong accumulatedElapsed = variableAccumulatorNanoseconds;
                 variableAccumulatorNanoseconds -= interval;
                 simulationNanoseconds += interval;
+                entityManager.beginMutationBoundary();
                 foreach (moduleIdentifier; initializedModules)
                 {
                     DomainModule domainModule = cast(DomainModule)
                         moduleRegistry.activeModule(moduleIdentifier);
                     if (domainModule !is null)
                     {
-                        domainModule.variableUpdateDomain(cast(void*) this, interval);
+                        (cast(void) domainModule.variableUpdateDomain(cast(void*) this,
+                            accumulatedElapsed));
                     }
                 }
+                entityManager.endMutationBoundary();
                 return interval;
             }
         }
@@ -404,138 +448,3 @@ final class Domain
     }
 }
 
-extern(C) private sulfurStatus domainRuntimeUpdate(sulfurRuntime* runtime,
-    const(sulfurRuntimeContext)* context, void* user)
-{
-    DomainManager manager = cast(DomainManager) user;
-    if (manager !is null && context !is null)
-    {
-        foreach (domain; manager.enumerate())
-        {
-            domain.advanceRealTime(context.deltaNs);
-        }
-    }
-    return sulfurStatusSuccess;
-}
-
-/// Engine-context-owned domain registry and lifecycle manager.
-final class DomainManager
-{
-    private ModuleRegistry moduleRegistry;
-    private Domain[string] domains;
-    private string[] identifiers;
-    private ulong nextStableIdentifier = 1;
-    private sulfurRuntime* nativeRuntime;
-    private sulfurRuntimeHook runtimeHook;
-
-    this(ModuleRegistry modules, sulfurRuntime* runtime)
-    {
-        moduleRegistry = modules;
-        nativeRuntime = runtime;
-    }
-
-    /// Creates and retains a domain in memory without initializing its modules.
-    DomainStatus create(DomainConfig config, out Domain domain)
-    {
-        domain = null;
-        if (!validIdentifier(config.identifier) || config.name.length == 0 ||
-            config.description.length == 0 || config.timeScale < 0.0)
-        {
-            return DomainStatus.invalidConfiguration;
-        }
-        if ((config.identifier in domains) !is null)
-        {
-            return DomainStatus.duplicateIdentifier;
-        }
-        if (config.stepMode == DomainStepMode.fixed &&
-            config.fixedDeltaNanoseconds == 0)
-        {
-            return DomainStatus.invalidConfiguration;
-        }
-        if (config.stepMode == DomainStepMode.variable &&
-            config.updateIntervalNanoseconds == 0)
-        {
-            return DomainStatus.invalidConfiguration;
-        }
-
-        ulong stableId = nextStableIdentifier++;
-        domain = new Domain(moduleRegistry, config, stableId);
-        domains[config.identifier] = domain;
-        identifiers ~= config.identifier;
-
-        if (nativeRuntime !is null && runtimeHook == 0)
-        {
-            sulfur_runtime_hook_add(nativeRuntime, sulfurRuntimePhaseUpdate,
-                0, &domainRuntimeUpdate, cast(void*) this, &runtimeHook);
-        }
-        return DomainStatus.success;
-    }
-
-    bool lookup(string identifier, out Domain domain)
-    {
-        Domain* found = identifier in domains;
-        if (found is null)
-        {
-            domain = null;
-            return false;
-        }
-        domain = *found;
-        return true;
-    }
-
-    Domain[] enumerate()
-    {
-        Domain[] result;
-        foreach (identifier; identifiers)
-        {
-            Domain* domain = identifier in domains;
-            if (domain !is null)
-            {
-                result ~= *domain;
-            }
-        }
-        return result;
-    }
-
-    size_t count()
-    {
-        return identifiers.length;
-    }
-
-    DomainStatus destroy(string identifier)
-    {
-        Domain* found = identifier in domains;
-        if (found is null)
-        {
-            return DomainStatus.domainNotFound;
-        }
-        Domain domain = *found;
-        if (domain.state() == DomainLifecycleState.running ||
-            domain.state() == DomainLifecycleState.paused)
-        {
-            DomainStatus stopped = domain.stop();
-            if (stopped != DomainStatus.success)
-            {
-                return stopped;
-            }
-        }
-        domains.remove(identifier);
-        foreach (index, registered; identifiers)
-        {
-            if (registered == identifier)
-            {
-                identifiers = identifiers[0 .. index] ~ identifiers[index + 1 .. $];
-                break;
-            }
-        }
-        return DomainStatus.success;
-    }
-
-    void destroyAll()
-    {
-        foreach (identifier; identifiers)
-        {
-            destroy(identifier);
-        }
-    }
-}
