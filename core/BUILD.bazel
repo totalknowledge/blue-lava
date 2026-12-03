@@ -7,6 +7,7 @@ d_library(
     srcs = [
         "source/bluelava/core/package.d",
         "source/bluelava/core/context.d",
+        "source/bluelava/core/modules.d",
     ],
     imports = ["source"],
     deps = ["//integrations/sulfur:bluelava_sulfur"],
@@ -17,6 +18,7 @@ d_test(
     srcs = [
         "source/bluelava/core/package.d",
         "source/bluelava/core/context.d",
+        "source/bluelava/core/modules.d",
     ],
     imports = ["source"],
     deps = ["//integrations/sulfur:bluelava_sulfur"],

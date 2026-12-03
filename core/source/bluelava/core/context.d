@@ -4,6 +4,7 @@
 module bluelava.core.context;
 
 public import bluelava.sulfur.native;
+public import bluelava.core.modules;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -32,6 +33,7 @@ final class EngineContext
 {
     private sulfurRuntime* nativeRuntime;
     private bool initialized;
+    private ModuleRegistry moduleRegistry;
 
     /// Creates a native Sulfur Runtime for this context.
     /// Sulfur Runtime creates its own headless event context and event loop.
@@ -59,6 +61,13 @@ final class EngineContext
     private this(sulfurRuntime* runtime)
     {
         nativeRuntime = runtime;
+        moduleRegistry = new ModuleRegistry();
+    }
+
+    /// Returns this context's independent module descriptor registry.
+    ModuleRegistry modules()
+    {
+        return moduleRegistry;
     }
 
     ~this()
@@ -329,4 +338,35 @@ unittest
     assert(context !is null);
     assert(context.shutdown() == sulfurStatusSuccess);
     context.destroy();
+}
+
+unittest
+{
+    EngineConfig config;
+    config.mode = EngineExecutionMode.manual;
+
+    EngineContext first = EngineContext.create(config);
+    EngineContext second = EngineContext.create(config);
+    assert(first !is null);
+    assert(second !is null);
+    assert(first.modules() !is second.modules());
+    assert(first.modules().count() == 0);
+    assert(second.modules().count() == 0);
+
+    ModuleDescriptor descriptor;
+    descriptor.identifier = "bluelava.test.context";
+    descriptor.displayName = "Context Module";
+    descriptor.description = "A module registered only in the first context";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    descriptor.providedCapabilities = ["context-test"];
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    descriptor.factory = &noOpModuleFactory;
+
+    assert(first.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+    assert(first.modules().count() == 1);
+    assert(second.modules().count() == 0);
+
+    first.destroy();
+    second.destroy();
 }

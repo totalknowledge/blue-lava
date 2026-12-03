@@ -4,6 +4,7 @@
 module bluelava.core;
 
 public import bluelava.core.context;
+public import bluelava.core.modules;
 
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion
