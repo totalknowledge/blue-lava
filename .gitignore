@@ -53,6 +53,7 @@ dub.selections.json
 # Dependency and build caches
 .external/
 vendor/
+third_party/
 
 # DUB generated and build output
 build/

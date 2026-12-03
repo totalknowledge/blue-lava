@@ -5,6 +5,8 @@ module bluelava.core.context;
 
 public import bluelava.sulfur.native;
 public import bluelava.core.modules;
+public import bluelava.core.types;
+public import bluelava.core.type_registry;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -34,6 +36,7 @@ final class EngineContext
     private sulfurRuntime* nativeRuntime;
     private bool initialized;
     private ModuleRegistry moduleRegistry;
+    private TypeRegistry typeRegistry;
 
     /// Creates a native Sulfur Runtime for this context.
     /// Sulfur Runtime creates its own headless event context and event loop.
@@ -62,12 +65,19 @@ final class EngineContext
     {
         nativeRuntime = runtime;
         moduleRegistry = new ModuleRegistry();
+        typeRegistry = new TypeRegistry();
     }
 
     /// Returns this context's independent module descriptor registry.
     ModuleRegistry modules()
     {
         return moduleRegistry;
+    }
+
+    /// Returns this context's independent type descriptor registry.
+    TypeRegistry types()
+    {
+        return typeRegistry;
     }
 
     ~this()

@@ -26,7 +26,9 @@ EngineContext configuration covers only Sulfur execution modes and timing fields
 
 Each EngineContext owns an independent ModuleRegistry. ModuleDescriptor values describe stable identifiers, display metadata, semantic versions, engine compatibility, dependencies, capabilities, execution environments and a factory. Registration stores descriptors only: it does not call factories, initialize native resources or execute module functionality.
 
-ModuleDiscovery providers return explicit metadata. Built-in and statically linked modules are registered explicitly. Future discovery implementations may support manifests or externally supplied metadata, but dynamic loading and native module ABIs are outside this registry infrastructure. Discovery and lookup remain metadata-only and do not require graphics or Wardrobe dependencies.
+ModuleDiscovery providers return explicit metadata. Built-in and statically linked modules are registered explicitly.
+
+Each EngineContext owns an independent in-memory TypeRegistry. D types use compile-time reflection and Blue Lava UDA attributes to generate stable descriptors and type-safe property callbacks. C and other native modules provide equivalent C-compatible descriptors and callbacks explicitly; dynamic loading and runtime source inspection are not performed. Registered object instances retain the owning type and prevent module-owned unregistration until released. Future discovery implementations may support manifests or externally supplied metadata, but dynamic loading and native module ABIs are outside this registry infrastructure. Discovery and lookup remain metadata-only and do not require graphics or Wardrobe dependencies.
 
 ## Modularity
 

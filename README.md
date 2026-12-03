@@ -96,7 +96,7 @@ Acquired dependencies remain under `external/` and are not downloaded or updated
 
 The `bluelava.core` module provides `coreVersion()`, currently returning `0.1.0`, and `EngineContext` for independent headless runtime lifecycles.
 
-An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It does not initialize graphics, devices, windowing, audio, networking or database state.
+An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It also owns an independent in-memory type registry for reflected D metadata and equivalent explicit C-compatible native descriptors. It does not initialize graphics, devices, windowing, audio, networking or database state.
 
 ## Licensing
 
