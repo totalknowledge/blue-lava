@@ -17,9 +17,10 @@ d_library(
         "source/bluelava/core/module_descriptors.d",
         "source/bluelava/core/module_registry.d",
         "source/bluelava/core/native_modules.d",
+        "include/bluelava_bindings.c",
     ],
-    imports = ["source"],
-    deps = ["//integrations/sulfur:bluelava_sulfur"],
+    imports = ["source", "include"],
+    deps = ["//integrations/sulfur:bluelava_sulfur", "//:bluelava_module_headers"],
 )
 
 d_test(
@@ -40,7 +41,13 @@ d_test(
         "source/bluelava/core/module_descriptors.d",
         "source/bluelava/core/module_registry.d",
         "source/bluelava/core/native_modules.d",
+        "include/bluelava_bindings.c",
     ],
-    imports = ["source"],
-    deps = ["//integrations/sulfur:bluelava_sulfur"],
+    imports = ["source", "include"],
+    deps = ["//integrations/sulfur:bluelava_sulfur", "//:bluelava_module_headers"],
+    data = [
+        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "//:native_module_test.so",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

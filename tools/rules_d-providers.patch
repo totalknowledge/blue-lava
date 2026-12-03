@@ -1,0 +1,29 @@
+--- a/d/private/providers.bzl
++++ b/d/private/providers.bzl
+@@ -6,6 +6,8 @@
+         compiler_flags = None,
+         imports = None,
+         interface_srcs = None,
++        native_headers = None,
++        native_include_dirs = None,
+         linker_flags = None,
+         linking_context = None,
+         source_only = False,
+@@ -17,6 +19,8 @@
+         "compiler_flags": compiler_flags or depset(),
+         "imports": imports or depset(),
+         "interface_srcs": interface_srcs or depset(),
++        "native_headers": native_headers or depset(),
++        "native_include_dirs": native_include_dirs or depset(),
+         "linker_flags": linker_flags or depset(),
+         "linking_context": linking_context or depset(),
+         "source_only": source_only,
+@@ -31,6 +35,8 @@
+         "compiler_flags": "List of compiler flags.",
+         "imports": "A depset of import paths.",
+         "interface_srcs": "A depset of interface source files, transitive sources included.",
++        "native_headers": "A depset of native headers required by ImportC translation units.",
++        "native_include_dirs": "A depset of native include directories for ImportC preprocessing.",
+         "linker_flags": "List of linker flags, passed directly to the linker.",
+         "linking_context": "A rules_cc LinkingContext (essentially a depset of needed libraries, including transitive ones).",
+         "source_only": "If true, the source files are compiled, but no library is produced.",

@@ -1,0 +1,4 @@
+exports_files([
+    "rules_d-providers.patch",
+    "rules_d-importc-compile.patch",
+])

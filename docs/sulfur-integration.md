@@ -2,107 +2,40 @@
 
 ## Interoperability decision
 
-Blue Lava uses direct D declarations with LDC and Bazel for the initial Sulfur bindings. LDC successfully consumed the representative Status, Event and Runtime C headers in an ImportC compilation check, but the integration package uses direct `extern(C)` declarations for this initial ABI boundary.
+Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/format/asset.h>`, and `<sulfur/format/gltf.h>`. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
 
-This choice avoids maintaining headers through a wrapper library and keeps declarations limited to Status, Event and Runtime. Generated bindings and additional ImportC-based integration may be evaluated as later bindings expand.
+The public package namespace remains `bluelava.sulfur`. Sulfur declarations are namespaced by the imported C headers and retain their native C names.
 
-Native ABI declarations are in `integrations/sulfur/source/bluelava/sulfur/native/package.d`. The public package namespace is `bluelava.sulfur`.
+## rules_d ImportC support
 
-## Acquisition
+rules_d 0.13.1 accepts only `.d` and `.di` sources and does not propagate CcInfo compilation contexts into D actions. Blue Lava applies two tracked unified-diff patches through a Bzlmod `single_version_override`:
 
-Acquire the complete packaged Sulfur SDK from the Blue Lava repository root:
+- `tools/rules_d-providers.patch` extends DInfo with native header and include-directory propagation.
+- `tools/rules_d-importc-compile.patch` permits `.c` sources, extracts CcInfo headers and include directories, passes `-P-I` to LDC for C preprocessing, declares native headers as action inputs, and sets `CC`/`CPP` for the sandboxed preprocessor.
 
-```bash
-./tools/acquire-sulfur.sh
-```
+The patch is intentionally limited to ImportC support. It does not replace rules_d linking or compilation behavior.
 
-Dependency locations are configurable:
+## SDK acquisition and linking
 
-```bash
-./tools/acquire-sulfur.sh --source /path/to/sulfur --destination /path/to/artifacts
-```
+Acquisition remains from `../sulfur/dist/` to `external/sulfur/`. The SDK supplies public headers and precompiled modular shared or static libraries. `@sulfur_sdk//:sulfur_modular_shared` is the development default. Static targets can be selected explicitly later. Blue Lava never builds Sulfur implementation sources.
 
-The default source is `../sulfur/dist/` and the default destination is `external/sulfur/`. Acquisition preserves the SDK distribution structure, headers, shared libraries, static archives, optional monolithic libraries, resources, licenses and metadata.
+Headers and libraries come from the same acquired SDK distribution. Header changes participate in Bazel action dependencies and invalidate affected D targets.
 
-The script validates `manifest.json`, `VERSION`, public headers, pkg-config metadata and the manifest artifact lists before replacing the existing acquired SDK. Missing or incompatible SDK content is reported as an acquisition error.
+## Resource resolution
 
-`external/` is excluded from Git. The source Sulfur repository is not modified.
+Blue Lava's `ResourceProviderRegistry` is the userdata owner passed to Sulfur asset callbacks. Direct resolution and relative resolution use only registered providers. Relative identifiers retain the source provider or location and reject absolute paths, traversal, and unauthorized provider boundaries. Zero-size and oversized resources are rejected using Sulfur's supplied byte limit.
 
-## Library layout
+Native callback-owned resource bytes are allocated outside the D GC and released exactly once through `sulfur_asset_resource.release`. A single native owner holds data, resolved, and effective location strings until Sulfur releases the resource.
 
-```text
-external/sulfur/
-├── VERSION
-├── manifest.json
-├── include/sulfur/
-├── lib/
-│   ├── pkgconfig/
-│   ├── modular libraries and archives/
-│   └── monolithic libraries and archives/
-└── share/sulfur/
-    ├── licenses/
-    └── resources/
-```
+## Wardrobe
 
-Blue Lava development builds use modular shared Sulfur libraries by default. The integration retains future support for modular shared, modular static, monolithic shared and monolithic static linking through manifest/pkg-config metadata. Blue Lava will not mix implementations between these models.
-
-No Vulkan, Windowing, Graphics, UI or Audio library is required for the Status, Event and Runtime integration.
-
-## Linking models
-
-`modular-shared` is the Blue Lava development default. Future build tooling may independently select:
-
-- modular shared libraries;
-- modular static archives;
-- monolithic shared libraries;
-- monolithic static archives.
-
-The selected model must be resolved from the distributed manifest and pkg-config metadata. A build must reject SDK entries that combine incompatible modular and monolithic implementations.
+Wardrobe remains optional. Its public `wardrobe-client.h` is consumed through `wardrobe_bindings.c` and the precompiled Wardrobe client library. The Wardrobe resource provider performs one pointer read and uses the returned record for both metadata and bytes.
 
 ## Build and test
 
-Use Bazel labels rather than package-local DUB commands:
-
 ```bash
-bazel build //integrations/sulfur:bluelava_sulfur
-bazel test //integrations/sulfur:bluelava_sulfur_test
-bazel build --config=release //integrations/sulfur:bluelava_sulfur
-bazel test --config=release //integrations/sulfur:bluelava_sulfur_test
+bazel build //...
+bazel test //...
+bazel build --config=release //...
+bazel test --config=release //...
 ```
-
-The native test creates and destroys Event contexts and Runtime contexts, registers an Event handler and a Runtime phase hook implemented in D, executes runtime and event operations, checks native error values and repeats resource cleanup.
-
-## Existing core
-
-Use Bazel labels for core build and tests:
-
-```bash
-bazel build //core:bluelava_core
-bazel test //core:bluelava_core_test
-bazel build --config=release //core:bluelava_core
-bazel test --config=release //core:bluelava_core_test
-```
-
-## Wardrobe Native Integration
-
-Acquire the packaged Wardrobe client with:
-
-```bash
-./tools/acquire-wardrobe.sh
-./tools/acquire-wardrobe.sh --source /path/to/wardrobe --destination /path/to/artifacts
-```
-
-The default source is `../wardrobe/target/dist/` and the default destination is `external/wardrobe/`. The acquisition preserves the public header, shared library, static archive, license files and `BUILD-INFO`, and validates the x86-64 library ABI.
-
-Wardrobe is optional. Core and Sulfur-only targets do not depend on `@wardrobe_sdk`. Wardrobe targets use `@wardrobe_sdk//:wardrobe_client_shared` by default and preserve a static target for explicit static linking.
-
-Build and test the integration with:
-
-```bash
-bazel build //integrations/wardrobe:bluelava_wardrobe
-bazel test //integrations/wardrobe:bluelava_wardrobe_test
-bazel build --config=release //integrations/wardrobe:bluelava_wardrobe
-bazel test --config=release //integrations/wardrobe:bluelava_wardrobe_test
-```
-
-Set `LD_LIBRARY_PATH=external/wardrobe/lib:external/sulfur/lib` for direct execution of development binaries when the packaged shared libraries are not located by the system loader.

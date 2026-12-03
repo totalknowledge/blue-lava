@@ -91,11 +91,91 @@ staging_root=$(mktemp -d "$destination_parent/.sulfur-acquire.XXXXXX")
 trap 'rm -rf "$staging_root"' EXIT
 
 cp -a "$source_distribution/." "$staging_root/"
-printf 'repo(name = "sulfur_sdk")\n' > "$staging_root/REPO.bazel"
+printf 'repo(default_package_metadata = [])\n' > "$staging_root/REPO.bazel"
 cat > "$staging_root/MODULE.bazel" <<'EOF'
 module(
     name = "sulfur_sdk",
     version = "0.0.0",
+)
+EOF
+cat > "$staging_root/BUILD.bazel" <<'EOF'
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "sulfur_headers",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+)
+
+cc_import(
+    name = "sulfur_core_static",
+    static_library = "lib/libsulfur-core.a",
+)
+
+cc_import(
+    name = "sulfur_math_static",
+    static_library = "lib/libsulfur-math.a",
+)
+
+cc_import(
+    name = "sulfur_scene_static",
+    static_library = "lib/libsulfur-scene.a",
+)
+
+cc_import(
+    name = "sulfur_format_static",
+    static_library = "lib/libsulfur-format.a",
+)
+
+cc_import(
+    name = "sulfur_core_soname_shared",
+    shared_library = "lib/libsulfur-core.so.0",
+)
+
+cc_import(
+    name = "sulfur_math_soname_shared",
+    shared_library = "lib/libsulfur-math.so.0",
+)
+
+cc_import(
+    name = "sulfur_scene_soname_shared",
+    shared_library = "lib/libsulfur-scene.so.0",
+)
+
+cc_import(
+    name = "sulfur_format_soname_shared",
+    shared_library = "lib/libsulfur-format.so.0",
+)
+
+cc_library(
+    name = "sulfur_modular_core_shared",
+    deps = [
+        ":sulfur_headers",
+        ":sulfur_core_soname_shared",
+    ],
+)
+
+cc_library(
+    name = "sulfur_modular_shared",
+    deps = [
+        ":sulfur_headers",
+        ":sulfur_core_soname_shared",
+        ":sulfur_math_soname_shared",
+        ":sulfur_scene_soname_shared",
+        ":sulfur_format_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_core_shared_runfiles",
+    srcs = glob([
+        "lib/libsulfur-core.so*",
+        "lib/libsulfur-math.so*",
+        "lib/libsulfur-scene.so*",
+        "lib/libsulfur-format.so*",
+    ]),
 )
 EOF
 

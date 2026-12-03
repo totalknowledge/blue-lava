@@ -7,8 +7,9 @@ d_library(
     srcs = [
         "source/bluelava/sulfur/package.d",
         "source/bluelava/sulfur/native/package.d",
+        "source/bluelava/sulfur/native/sulfur_bindings.c",
     ],
-    imports = ["source"],
+    imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_modular_shared"],
 )
 
@@ -16,7 +17,10 @@ d_test(
     name = "bluelava_sulfur_test",
     srcs = [
         "source/bluelava/sulfur/native/package.d",
+        "source/bluelava/sulfur/native/sulfur_bindings.c",
     ],
-    imports = ["source"],
+    imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_modular_shared"],
+    data = ["@sulfur_sdk//:sulfur_core_shared_runfiles"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

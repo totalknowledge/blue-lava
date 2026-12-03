@@ -1,0 +1,65 @@
+--- a/d/private/rules/compile.bzl
++++ b/d/private/rules/compile.bzl
+@@ -6,7 +6,7 @@
+ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+ load("//d/private:providers.bzl", "DInfo")
+ 
+-D_FILE_EXTENSIONS = [".d", ".di"]
++D_FILE_EXTENSIONS = [".d", ".di", ".c"]
+ 
+ COMPILATION_MODE_FLAGS = {
+     "dbg": ["-debug", "-g"],
+@@ -16,7 +16,7 @@
+ 
+ common_attrs = {
+     "srcs": attr.label_list(
+-        doc = "List of D '.d' or '.di' source files.",
++        doc = "List of D .d/.di or ImportC .c source files.",
+         allow_files = D_FILE_EXTENSIONS,
+         allow_empty = False,
+     ),
+@@ -98,6 +98,8 @@
+     """
+     c_deps = [d[CcInfo] for d in deps if CcInfo in d]
+     d_deps = [d[DInfo] for d in deps if DInfo in d]
++    native_headers = depset(transitive = [d.native_headers for d in d_deps] + [d.compilation_context.headers for d in c_deps])
++    native_include_dirs = depset(transitive = [d.native_include_dirs for d in d_deps] + [d.compilation_context.quote_includes for d in c_deps] + [d.compilation_context.includes for d in c_deps] + [d.compilation_context.system_includes for d in c_deps] + [d.compilation_context.external_includes for d in c_deps])
+     compiler_flags = depset(
+         dopts,
+         transitive = [d.compiler_flags for d in d_deps],
+@@ -120,6 +122,8 @@
+     args.add_all(COMPILATION_MODE_FLAGS[compilation_mode])
+     args.add_all(srcs)
+     args.add_all([i for i in imports.to_list() if i], format_each = "-I=%s")
++    args.add_all([i for i in native_include_dirs.to_list() if i], format_each = "-P-I%s")
++    args.add_all([i for i in native_include_dirs.to_list() if i], format_each = "-I=%s")
+     args.add_all([si for si in string_imports.to_list() if si], format_each = "-J=%s")
+     args.add_all(toolchain.compiler_flags)
+     args.add_all(compiler_flags.to_list())
+@@ -140,7 +144,7 @@
+     inputs = depset(
+         direct = srcs + string_srcs,
+         transitive = [toolchain.d_compiler[DefaultInfo].default_runfiles.files] +
+-                     [d.interface_srcs for d in d_deps],
++                     [d.interface_srcs for d in d_deps] + [native_headers],
+     )
+ 
+     actions.run(
+@@ -148,7 +152,7 @@
+         outputs = [output],
+         executable = toolchain.d_compiler[DefaultInfo].files_to_run,
+         arguments = [args],
+-        env = env,
++        env = dict(env, CC="/usr/bin/cc", CPP="/usr/bin/cpp"),
+         use_default_shell_env = False,
+         mnemonic = "Dcompile",
+         progress_message = "Compiling D %s %s" % (target_type, label.name),
+@@ -174,6 +178,8 @@
+             direct_imports,
+             transitive = [d.imports for d in d_deps],
+         ),
++        native_headers = native_headers,
++        native_include_dirs = native_include_dirs,
+         interface_srcs = depset(
+             srcs + string_srcs,
+             transitive = [d.interface_srcs for d in d_deps],

@@ -3,28 +3,10 @@
 
 module bluelava.wardrobe.native;
 
+public import wardrobe_bindings;
 import core.sync.mutex : Mutex;
 import core.stdc.string : strlen;
-import std.string : toStringz;
-
-extern(C):
-
-struct WardrobeCClient;
-enum wardrobeReadWrite = 0;
-enum wardrobeReadOnly = 1;
-
-struct WardrobeCStatus
-{
-    int ok;
-    size_t databaseCount;
-}
-
-WardrobeCClient* wardrobe_cabi_open(const(char)* target, int accessMode,
-    const(char)* profile, char** outError);
-char* wardrobe_cabi_execute(WardrobeCClient* client, const(char)* commandJson);
-void wardrobe_cabi_close(WardrobeCClient* client);
-void wardrobe_cabi_free_string(char* value);
-const(char)* wardrobe_cabi_version();
+import std.string : indexOf, toStringz;
 
 extern(D):
 
@@ -45,7 +27,7 @@ public final class WardrobeNativeClient
         mutex = new Mutex();
     }
 
-    static WardrobeNativeClient open(string target, int accessMode = wardrobeReadWrite)
+    static WardrobeNativeClient open(string target, int accessMode = WARDROBE_READ_WRITE)
     {
         char* nativeError;
         immutable(char)* targetText = toStringz(target);
@@ -116,7 +98,11 @@ public final class WardrobeNativeClient
 
     ~this()
     {
-        close();
+        if (handle !is null)
+        {
+            wardrobe_cabi_close(handle);
+            handle = null;
+        }
     }
 }
 
@@ -132,7 +118,6 @@ unittest
     import std.file : mkdirRecurse, rmdirRecurse;
     import std.format : format;
     import std.path : buildPath;
-    import std.string : indexOf;
 
     static ulong testSequence;
     string target = buildPath("/tmp",
@@ -140,7 +125,7 @@ unittest
     mkdirRecurse(target);
     scope (exit) rmdirRecurse(target);
 
-    WardrobeNativeClient writer = WardrobeNativeClient.open(target, wardrobeReadWrite);
+    WardrobeNativeClient writer = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
     assert(writer !is null);
     assert(writer.execute(`{"status":"Databases"}`) != null);
 
@@ -153,13 +138,13 @@ unittest
     assert(record !is null && record.indexOf("image/png") >= 0);
     writer.close();
 
-    WardrobeNativeClient recovery = WardrobeNativeClient.open(target, wardrobeReadWrite);
+    WardrobeNativeClient recovery = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
     assert(recovery !is null);
     recovery.close();
 
     string openError;
     WardrobeNativeClient reader = WardrobeNativeClient.open(target,
-        wardrobeReadOnly, openError);
+        WARDROBE_READ_ONLY, openError);
     assert(reader !is null, openError);
     assert(reader.execute(read).indexOf("image/png") >= 0);
     string rejected = reader.execute(upsert);

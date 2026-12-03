@@ -90,6 +90,49 @@ trap 'rm -rf "$staging_root"; [[ -n "${source_payload:-}" && "$source_payload" !
 
 cp -a "$source_payload/." "$staging_root/"
 
+printf 'repo(default_package_metadata = [])\n' > "$staging_root/REPO.bazel"
+printf 'module(name = "wardrobe_sdk", version = "0.0.0")\n' > "$staging_root/MODULE.bazel"
+cat > "$staging_root/BUILD.bazel" <<'EOF'
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "wardrobe_headers",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+)
+
+cc_import(
+    name = "wardrobe_shared",
+    shared_library = "lib/libwardrobe-client.so",
+)
+
+cc_import(
+    name = "wardrobe_static",
+    static_library = "lib/libwardrobe-client.a",
+)
+
+cc_library(
+    name = "wardrobe_client_shared",
+    deps = [":wardrobe_headers", ":wardrobe_shared"],
+)
+
+cc_library(
+    name = "wardrobe_client_static",
+    deps = [
+        ":wardrobe_headers",
+        ":wardrobe_static",
+    ],
+    linkopts = ["-lc", "-lm", "-lrt", "-lpthread", "-lgcc_s", "-lutil", "-ldl"],
+)
+
+filegroup(
+    name = "wardrobe_shared_runfiles",
+    srcs = ["lib/libwardrobe-client.so"],
+)
+EOF
+
 old_destination=""
 if [[ -d "$destination_root" ]]; then
     old_destination=$(mktemp -d "$destination_parent/.wardrobe-old.XXXXXX")

@@ -8,18 +8,18 @@ import bluelava.core.modules;
 import bluelava.core.types;
 import bluelava.sulfur.native;
 
-extern(C) private sulfurStatus domainRuntimeUpdate(sulfurRuntime* runtime,
-    const(sulfurRuntimeContext)* context, void* user)
+extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* context, void* user)
 {
     DomainManager manager = cast(DomainManager) user;
     if (manager !is null && context !is null)
     {
         foreach (domain; manager.enumerate())
         {
-            domain.advanceRealTime(context.deltaNs);
+            domain.advanceRealTime(context.delta_ns);
         }
     }
-    return sulfurStatusSuccess;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 final class DomainManager
@@ -28,10 +28,10 @@ final class DomainManager
     private Domain[string] domains;
     private string[] identifiers;
     private ulong nextStableIdentifier = 1;
-    private sulfurRuntime* nativeRuntime;
-    private sulfurRuntimeHook runtimeHook;
+    private sulfur_runtime* nativeRuntime;
+    private sulfur_runtime_hook runtimeHook;
 
-    this(ModuleRegistry modules, sulfurRuntime* runtime)
+    this(ModuleRegistry modules, sulfur_runtime* runtime)
     {
         moduleRegistry = modules;
         nativeRuntime = runtime;
@@ -65,10 +65,10 @@ final class DomainManager
 
         if (nativeRuntime !is null && runtimeHook == 0)
         {
-            sulfurStatus status = sulfur_runtime_hook_add(nativeRuntime,
-                sulfurRuntimePhaseUpdate, 0, &domainRuntimeUpdate,
+            sulfur_status status = sulfur_runtime_hook_add(nativeRuntime,
+                SULFUR_RUNTIME_UPDATE, 0, &domainRuntimeUpdate,
                 cast(void*) this, &runtimeHook);
-            if (status != sulfurStatusSuccess)
+            if (status != SULFUR_STATUS_SUCCESS)
             {
                 runtimeHook = 0;
                 domains.remove(config.identifier);

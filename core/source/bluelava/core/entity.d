@@ -42,7 +42,7 @@ struct EntityLifecycleEvent
 }
 
 /// Sulfur event type for entity lifecycle notifications.
-static sulfurEventType entityLifecycleEventType = sulfurEventType(
+static sulfur_event_type entityLifecycleEventType = sulfur_event_type(
     EntityLifecycleEvent.sizeof, null, null, null, null);
 
 enum EntityStatus
@@ -228,13 +228,13 @@ final class EntityManager
     private ulong[] identifiers;
     private ulong nextIdentifier = 1;
     private ulong domainIdentifier;
-    private sulfurRuntime* nativeRuntime;
+    private sulfur_runtime* nativeRuntime;
     private bool domainDestroyed;
     private ulong mutationDepth;
     private PendingEntityOperation[] pendingOperations;
     private string domainName;
 
-    this(string owningDomainName, ulong domainId, sulfurRuntime* runtime)
+    this(string owningDomainName, ulong domainId, sulfur_runtime* runtime)
     {
         domainName = owningDomainName;
         domainIdentifier = domainId;
@@ -456,8 +456,8 @@ final class EntityManager
     private void emitLifecycle(EntityLifecycleEventKind kind, ulong entityIdentifier)
     {
         if (nativeRuntime is null) return;
-        sulfurEventContext* events;
-        if (sulfur_runtime_get_events(nativeRuntime, &events) != sulfurStatusSuccess ||
+        sulfur_event_context* events;
+        if (sulfur_runtime_get_events(nativeRuntime, &events) != SULFUR_STATUS_SUCCESS ||
             events is null) return;
         EntityLifecycleEvent payload;
         payload.domainIdentifier = domainIdentifier;

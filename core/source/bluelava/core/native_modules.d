@@ -3,108 +3,45 @@
 
 module bluelava.core.native_modules;
 
-import core.stdc.stdint;
+public import bluelava_bindings;
 import bluelava.core.module_descriptors;
+import core.stdc.stdint;
+import core.stdc.stdlib : getenv;
 
 extern(C):
 
-enum BLUELAVA_NATIVE_ABI_VERSION = 1;
 enum RTLD_NOW = 2;
 void* dlopen(const(char)* filename, int flags);
 void* dlsym(void* handle, const(char)* name);
 int dlclose(void* handle);
 const(char)* dlerror();
 
-struct NativeModuleVersion
-{
-    uint32_t major;
-    uint32_t minor;
-    uint32_t patch;
-}
+alias NativeModuleVersion = bluelava_module_version;
+alias NativeModuleDescriptor = bluelava_module_descriptor;
+alias NativeModuleError = bluelava_module_error;
+alias NativeModuleEntry = bluelava_module_entry_info;
+alias NativeModuleLifecycle = bluelava_module_lifecycle;
+alias NativeDomainLifecycle = bluelava_module_domain_lifecycle;
+alias NativeModuleInstance = bluelava_module_instance;
+alias NativeModuleHost = bluelava_module_host;
+alias NativeStatus = bluelava_module_status;
+enum BLUELAVA_NATIVE_ABI_VERSION = BLUELAVA_MODULE_ABI_VERSION;
 
-struct NativeModuleDescriptor
-{
-    uint32_t structureSize;
-    const(char)* identifier;
-    const(char)* displayName;
-    const(char)* description;
-    NativeModuleVersion nativeVersion;
-    NativeModuleVersion engineMinimum;
-    NativeModuleVersion engineMaximum;
-    const(char)** requiredDependencies;
-    size_t requiredDependencyCount;
-    const(char)** optionalDependencies;
-    size_t optionalDependencyCount;
-    const(char)** providedCapabilities;
-    size_t providedCapabilityCount;
-    uint32_t executionEnvironmentMask;
-}
-
-struct NativeModuleError
-{
-    int32_t code;
-    const(char)* message;
-}
-
-struct NativeModuleEntry
-{
-    uint32_t structureSize;
-    uint32_t abiVersion;
-    const(NativeModuleDescriptor)* descriptor;
-    const(NativeModuleLifecycle)* lifecycle;
-    const(NativeDomainLifecycle)* domainLifecycle;
-}
-
-struct NativeModuleInstance;
-struct NativeModuleHost;
-
-alias NativeStatus = int;
-enum NativeStatus success = 0;
-enum NativeStatus invalidArgument = 1;
-enum NativeStatus unsupportedAbi = 2;
-enum NativeStatus invalidDescriptor = 3;
-enum NativeStatus initializationFailed = 4;
-enum NativeStatus runtimeFailure = 5;
-
-alias NativeCreate = int function(NativeModuleHost* host,
-    NativeModuleInstance** instance, NativeModuleError* error);
-alias NativeInitialize = int function(NativeModuleInstance* instance,
-    NativeModuleError* error);
-alias NativeStart = int function(NativeModuleInstance* instance,
-    NativeModuleError* error);
-alias NativeExecute = int function(NativeModuleInstance* instance,
-    ulong deltaNanoseconds, NativeModuleError* error);
-alias NativeShutdown = void function(NativeModuleInstance* instance);
-alias NativeDestroy = void function(NativeModuleInstance* instance);
-
-struct NativeModuleLifecycle
-{
-    uint32_t structureSize;
-    NativeCreate create;
-    NativeInitialize initialize;
-    NativeStart start;
-    NativeExecute execute;
-    NativeShutdown shutdown;
-    NativeDestroy destroy;
-}
-
-alias NativeDomainInitialize = int function(NativeModuleInstance* instance,
-    void* domain, NativeModuleError* error);
-alias NativeDomainStop = void function(NativeModuleInstance* instance, void* domain);
-
-struct NativeDomainLifecycle
-{
-    uint32_t structureSize;
-    NativeDomainInitialize initialize;
-    NativeDomainInitialize start;
-    NativeDomainInitialize pause;
-    NativeDomainInitialize resume;
-    NativeDomainStop stop;
-    NativeDomainStop destroy;
-}
-
-alias NativeEntry = int function(NativeModuleEntry* outInfo,
-    NativeModuleError* error);
+alias NativeCreate = bluelava_module_status function(bluelava_module_host* host,
+    bluelava_module_instance** instance, bluelava_module_error* error);
+alias NativeInitialize = bluelava_module_status function(bluelava_module_instance* instance,
+    bluelava_module_error* error);
+alias NativeStart = bluelava_module_status function(bluelava_module_instance* instance,
+    bluelava_module_error* error);
+alias NativeExecute = bluelava_module_status function(bluelava_module_instance* instance,
+    ulong delta_nanoseconds, bluelava_module_error* error);
+alias NativeShutdown = void function(bluelava_module_instance* instance);
+alias NativeDestroy = void function(bluelava_module_instance* instance);
+alias NativeDomainInitialize = bluelava_module_status function(bluelava_module_instance* instance,
+    void* domain, bluelava_module_error* error);
+alias NativeDomainStop = void function(bluelava_module_instance* instance, void* domain);
+alias NativeEntry = bluelava_module_status function(bluelava_module_entry_info* out_info,
+    bluelava_module_error* error);
 
 private string cString(const(char)* value)
 {
@@ -118,8 +55,8 @@ final class NativeLibrary
     private void* handle;
     private uint referenceCount;
     private string path;
-    private NativeModuleEntry nativeEntry;
-    private const(NativeModuleDescriptor)* descriptor;
+    private bluelava_module_entry_info nativeEntry;
+    private const(bluelava_module_descriptor)* descriptor;
 
     this(string libraryPath)
     {
@@ -148,10 +85,10 @@ final class NativeLibrary
         }
 
         NativeEntry entry = cast(NativeEntry) symbol;
-        NativeModuleError nativeError;
-        NativeModuleEntry info;
-        info.structureSize = NativeModuleEntry.sizeof;
-        if (entry(&info, &nativeError) != success)
+        bluelava_module_error nativeError;
+        bluelava_module_entry_info info;
+        info.structure_size = bluelava_module_entry_info.sizeof;
+        if (entry(&info, &nativeError) != BLUELAVA_MODULE_STATUS_SUCCESS)
         {
             dlclose(handle);
             handle = null;
@@ -159,8 +96,8 @@ final class NativeLibrary
                 ? cString(nativeError.message) : "native entry point failed";
             return false;
         }
-        if (info.structureSize != NativeModuleEntry.sizeof ||
-            info.abiVersion != BLUELAVA_NATIVE_ABI_VERSION ||
+        if (info.structure_size != bluelava_module_entry_info.sizeof ||
+            info.abi_version != BLUELAVA_NATIVE_ABI_VERSION ||
             info.descriptor is null || info.lifecycle is null)
         {
             dlclose(handle);
@@ -168,8 +105,8 @@ final class NativeLibrary
             error = "incompatible ABI or invalid module descriptor";
             return false;
         }
-        if (info.descriptor.structureSize != NativeModuleDescriptor.sizeof ||
-            info.lifecycle.structureSize != NativeModuleLifecycle.sizeof ||
+        if (info.descriptor.structure_size != bluelava_module_descriptor.sizeof ||
+            info.lifecycle.structure_size != bluelava_module_lifecycle.sizeof ||
             info.lifecycle.create is null || info.lifecycle.initialize is null ||
             info.lifecycle.start is null || info.lifecycle.execute is null ||
             info.lifecycle.shutdown is null || info.lifecycle.destroy is null)
@@ -189,8 +126,11 @@ final class NativeLibrary
 
     bool release(out string error)
     {
-        if (referenceCount > 0) --referenceCount;
-        if (referenceCount != 0) return false;
+        if (referenceCount > 0)
+        {
+            --referenceCount;
+            return false;
+        }
         if (handle is null) return true;
         if (dlclose(handle) != 0)
         {
@@ -203,7 +143,7 @@ final class NativeLibrary
     }
 
     bool isLoaded() { return handle !is null; }
-    const(NativeModuleDescriptor)* moduleDescriptor() { return descriptor; }
+    const(bluelava_module_descriptor)* moduleDescriptor() { return descriptor; }
 }
 
 unittest
@@ -213,11 +153,26 @@ unittest
     assert(!missing.load(missingError));
     assert(missingError.length != 0);
 
-    NativeLibrary native = new NativeLibrary("bazel-bin/native_module_test.so");
+    string nativePath = "native_module_test.so";
+    const(char)* testSrcdir = getenv("TEST_SRCDIR");
+    const(char)* testWorkspace = getenv("TEST_WORKSPACE");
+    if (testSrcdir !is null && testWorkspace !is null)
+    {
+        import core.stdc.string : strlen;
+        string srcdir = testSrcdir[0 .. strlen(testSrcdir)].idup;
+        string workspace = testWorkspace[0 .. strlen(testWorkspace)].idup;
+        nativePath = srcdir ~ "/" ~ workspace ~ "/native_module_test.so";
+    }
+
+    NativeLibrary native = new NativeLibrary(nativePath);
     string loadError;
-    assert(native.load(loadError), loadError);
+    if (!native.load(loadError))
+    {
+        native = new NativeLibrary("bazel-bin/native_module_test.so");
+        assert(native.load(loadError), loadError);
+    }
     assert(native.moduleDescriptor() !is null);
-    assert(native.moduleDescriptor().structureSize == NativeModuleDescriptor.sizeof);
+    assert(native.moduleDescriptor().structure_size == bluelava_module_descriptor.sizeof);
 
     native.retain();
     string unloadError;

@@ -79,11 +79,11 @@ final class Domain
     private void*[string] moduleState;
     private string[] initializedModules;
     private EntityManager entityManager;
-    private sulfurRuntime* nativeRuntime;
+    private sulfur_runtime* nativeRuntime;
 
     /// Construct a domain instance.
     this(ModuleRegistry modules, DomainConfig config,
-        ulong stableId, sulfurRuntime* runtime)
+        ulong stableId, sulfur_runtime* runtime)
     {
         moduleRegistry = modules;
         configuration = config;
