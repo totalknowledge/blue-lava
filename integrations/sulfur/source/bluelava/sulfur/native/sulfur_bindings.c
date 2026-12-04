@@ -18,6 +18,4 @@
 #include <sulfur/embed/javascript.h>
 #include <sulfur/embed/python.h>
 #include <sulfur/embed/java.h>
-#if __has_include(<sulfur/cache.h>)
 #include <sulfur/cache.h>
-#endif

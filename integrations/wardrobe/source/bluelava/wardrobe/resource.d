@@ -6,12 +6,13 @@ module bluelava.wardrobe.resource;
 public import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
     GameManifest, ManifestStatus, validateGameManifest;
+import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     ResourceProvider;
 import bluelava.core.types : validIdentifier;
 import bluelava.wardrobe.manifest_store : decodeConfigurationRecord,
-    decodeGameManifestRecord, decodeStringList, encodeConfigurationRecord,
-    encodeGameManifestRecord, encodeStringList;
+    decodeGameManifestRecord, decodePrefabRecord, decodeStringList, encodeConfigurationRecord,
+    encodeGameManifestRecord, encodePrefabRecord, encodeStringList;
 import bluelava.wardrobe.native;
 import std.string : indexOf;
 
@@ -41,8 +42,8 @@ private BsonValue makeFilterCommand(string op, string filterKind,
     ]);
 }
 
-/// Wardrobe-backed BSON resource, dynamic module, manifest, and configuration store.
-final class WardrobeResourceProvider : ResourceProvider
+/// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, and prefab store.
+final class WardrobeResourceProvider : ResourceProvider, PrefabProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -298,6 +299,46 @@ final class WardrobeResourceProvider : ResourceProvider
         }
         decodeGameManifestRecord(record, manifest);
         return true;
+    }
+
+    /// Stores an authored prefab at `@prefab:<identifier>` after structural validation.
+    bool upsertPrefab(const Prefab prefab, out string error)
+    {
+        string failedSubject;
+        PrefabStatus status = validatePrefabStructure(prefab, failedSubject);
+        if (status != PrefabStatus.success)
+        {
+            error = "Prefab failed validation prior to Wardrobe upsert: " ~ failedSubject;
+            return false;
+        }
+        string pointer = "@prefab:" ~ prefab.identifier;
+        BsonValue record;
+        if (!encodePrefabRecord(pointer, prefab, record, error))
+        {
+            return false;
+        }
+        return upsertPointerRecord(pointer, record, error);
+    }
+
+    bool prefabExists(string identifier)
+    {
+        return validIdentifier(identifier) && exists(ResourceId("@prefab:" ~ identifier));
+    }
+
+    bool loadPrefab(string identifier, out Prefab prefab, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(identifier))
+        {
+            error = "Invalid prefab identifier or closed provider";
+            return false;
+        }
+        BsonValue record = readPointerRecord("@prefab:" ~ identifier, BsonValue.makeDocument());
+        if (record.kind != BsonKind.document)
+        {
+            error = "Prefab record not found: " ~ identifier;
+            return false;
+        }
+        return decodePrefabRecord(record, prefab, error);
     }
 
     bool upsertConfiguration(const ConfigurationLayer layer, out string error)

@@ -92,7 +92,8 @@ private ScriptCallResult invoke(ScriptFunction[] functions, string name, sulfur_
 private ConfigurationManager scriptingConfiguration()
 {
     auto configuration = new ConfigurationManager();
-    assert(registerScriptingSettings(configuration) == ManifestStatus.success);
+    ManifestStatus registered = registerScriptingSettings(configuration);
+    assert(registered == ManifestStatus.success);
     return configuration;
 }
 

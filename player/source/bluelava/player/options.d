@@ -11,11 +11,16 @@ import std.conv : ConvException, to;
 
 enum playerUsage = `Usage: bluelava-player [options]
 
+  --game PATH                Load the game from the Wardrobe database at PATH (read-only).
+  --manifest ID              Use manifest ID from the game database. Required when it holds several.
+  --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
+  --module PATH              Load a native module from PATH. Repeat for more.
   --headless                 Run without client capabilities.
   --frames N                 Stop after N runtime ticks.
-  --title TEXT               Window title.
+  --title TEXT               Window title. Defaults to the game's title.
   --size WIDTHxHEIGHT        Window size in logical pixels.
-  --capability ID            Request a capability. Repeat for more. Replaces the default set.
+  --capability ID            Request a capability. Repeat for more. Replaces the default set,
+                             or adds to the game's capabilities when a game is loaded.
   --provider CAPABILITY=ID   Use module ID to provide CAPABILITY.
   --help                     Show this help.`;
 
@@ -26,11 +31,15 @@ struct PlayerOptions
     bool showHelp;
     bool headless;
     ulong frames;
-    string title = "Blue Lava Player";
+    string title;
     uint width = 1280;
     uint height = 720;
     string[] capabilities;
     string[string] providers;
+    string gamePath;
+    string manifestIdentifier;
+    string userConfigPath;
+    string[] modulePaths;
 }
 
 const(string)[] requestedCapabilities(const PlayerOptions options)
@@ -57,7 +66,9 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         }
 
         if (argument != "--frames" && argument != "--title" && argument != "--size" &&
-            argument != "--capability" && argument != "--provider")
+            argument != "--capability" && argument != "--provider" &&
+            argument != "--game" && argument != "--manifest" && argument != "--user-config" &&
+            argument != "--module")
         {
             error = "Unknown option '" ~ argument ~ "'.";
             return false;
@@ -99,6 +110,22 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     error = "--size dimensions must be greater than zero.";
                     return false;
                 }
+            }
+            else if (argument == "--game")
+            {
+                options.gamePath = value;
+            }
+            else if (argument == "--manifest")
+            {
+                options.manifestIdentifier = value;
+            }
+            else if (argument == "--user-config")
+            {
+                options.userConfigPath = value;
+            }
+            else if (argument == "--module")
+            {
+                options.modulePaths ~= value;
             }
             else if (argument == "--capability")
             {

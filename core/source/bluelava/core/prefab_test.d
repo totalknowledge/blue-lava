@@ -63,10 +63,14 @@ private EngineContext makePrefabContext()
         ModuleVersion(0, 1, 0), ModuleVersion.init);
     modDesc.executionEnvironments = [ModuleExecutionEnvironment.headless];
     modDesc.instanceFactory = () => cast(EngineModule) new PrefabTestModule();
-    assert(context.modules().registerDescriptor(modDesc) == ModuleRegistrationStatus.success);
-    assert(context.modules().activateModule(modDesc.identifier) == ModuleActivationStatus.success);
-    assert(context.types().register!PrefabHealth(modDesc.identifier) == TypeRegistrationStatus.success);
-    assert(context.types().register!PrefabMarker(modDesc.identifier) == TypeRegistrationStatus.success);
+    ModuleRegistrationStatus registered = context.modules().registerDescriptor(modDesc);
+    assert(registered == ModuleRegistrationStatus.success);
+    ModuleActivationStatus activated = context.modules().activateModule(modDesc.identifier);
+    assert(activated == ModuleActivationStatus.success);
+    TypeRegistrationStatus health = context.types().register!PrefabHealth(modDesc.identifier);
+    assert(health == TypeRegistrationStatus.success);
+    TypeRegistrationStatus marker = context.types().register!PrefabMarker(modDesc.identifier);
+    assert(marker == TypeRegistrationStatus.success);
     return context;
 }
 
@@ -78,7 +82,8 @@ private Domain makePrefabDomain(EngineContext context, string id)
     cfg.description = "Prefab test domain";
     cfg.stepMode = DomainStepMode.manual;
     Domain dom;
-    assert(context.domains().create(cfg, dom) == DomainStatus.success);
+    DomainStatus created = context.domains().create(cfg, dom);
+    assert(created == DomainStatus.success);
     return dom;
 }
 
@@ -165,6 +170,7 @@ unittest
 unittest
 {
     EngineContext context = makePrefabContext();
+    scope (exit) context.destroy();
     Domain dom = makePrefabDomain(context, "bluelava.test.prefab.domain");
     PrefabRegistry prefabs = context.prefabs();
 
@@ -209,6 +215,7 @@ unittest
 unittest
 {
     EngineContext context = makePrefabContext();
+    scope (exit) context.destroy();
     Domain dom = makePrefabDomain(context, "bluelava.test.prefab.invalid");
     PrefabRegistry prefabs = context.prefabs();
     PrefabInstantiationResult result;
@@ -238,6 +245,7 @@ unittest
 unittest
 {
     EngineContext context = makePrefabContext();
+    scope (exit) context.destroy();
     Domain dom = makePrefabDomain(context, "bluelava.test.prefab.inherit");
     PrefabRegistry prefabs = context.prefabs();
 
@@ -302,6 +310,7 @@ unittest
 unittest
 {
     EngineContext context = makePrefabContext();
+    scope (exit) context.destroy();
     Domain dom = makePrefabDomain(context, "bluelava.test.prefab.options");
     PrefabRegistry prefabs = context.prefabs();
     assert(prefabs.register(makeSquadPrefab()) == PrefabStatus.success);
@@ -344,6 +353,7 @@ unittest
 unittest
 {
     EngineContext context = makePrefabContext();
+    scope (exit) context.destroy();
     Domain dom = makePrefabDomain(context, "bluelava.test.prefab.provider");
     auto provider = new MemoryPrefabProvider();
     provider.stored["bluelava.test.prefab.squad"] = makeSquadPrefab();

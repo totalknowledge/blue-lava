@@ -6,6 +6,7 @@ module bluelava.core.resource_cache_test;
 import bluelava.core.prefab_model : Prefab, PrefabEntityTemplate, PrefabProvider;
 import bluelava.core.resource;
 import bluelava.core.resource_cache;
+import bluelava.core.context : EngineContext;
 import bluelava.sulfur.native;
 
 private final class MemoryResourceProvider : ResourceProvider
@@ -98,9 +99,11 @@ private ResourceCache makeCache(out MemoryResourceProvider provider)
     provider.stored["texture.png"] = cast(immutable(ubyte)[]) "texture";
     provider.dependencies["scene.x3d"] = ["mem://texture.png"];
     auto registry = new ResourceProviderRegistry();
-    assert(registry.add("mem", provider));
+    bool added = registry.add("mem", provider);
+    assert(added);
     ResourceCache cache;
-    assert(ResourceCache.create(registry, 0, cache) == SULFUR_STATUS_SUCCESS);
+    sulfur_status created = ResourceCache.create(registry, 0, cache);
+    assert(created == SULFUR_STATUS_SUCCESS);
     return cache;
 }
 
@@ -206,4 +209,35 @@ unittest
     assert(source.loads == 2);
     assert(!cached.loadPrefab("bluelava.test.cache.absent", loaded, error));
     assert(cache.destroy() == SULFUR_STATUS_SUCCESS);
+}
+
+// Each EngineContext owns one cache over its own providers and destroys it before them.
+unittest
+{
+    EngineContext context = EngineContext.create();
+    assert(context !is null);
+    assert(context.resourceCache() !is null);
+    auto provider = new MemoryResourceProvider();
+    provider.stored["level.bin"] = cast(immutable(ubyte)[]) "level";
+    bool added = context.resources().add("mem", provider);
+    assert(added);
+
+    ResourceHandle handle;
+    assert(context.resourceCache().acquireBytes("mem://level.bin", handle) == SULFUR_STATUS_SUCCESS);
+    assert(handle.bytes() == cast(const(ubyte)[]) "level");
+    ResourceHandle again;
+    assert(context.resourceCache().acquireBytes("mem://level.bin", again) == SULFUR_STATUS_SUCCESS);
+    assert(provider.retrievals == 1);
+    handle.release();
+    again.release();
+
+    EngineContext other = EngineContext.create();
+    assert(other.resourceCache() !is context.resourceCache());
+    ResourceHandle missing;
+    assert(other.resourceCache().acquireBytes("mem://level.bin", missing) != SULFUR_STATUS_SUCCESS);
+    other.destroy();
+
+    context.destroy();
+    assert(context.resourceCacheTeardownStatus() == SULFUR_STATUS_SUCCESS);
+    assert(context.resourceCache() is null);
 }

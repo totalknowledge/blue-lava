@@ -32,6 +32,7 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
     private TypeRegistry types;
     private string[] explicitPointers;
     private NativeLibrary[] loadedLibraries;
+    private string failure;
 
     this(WardrobeResourceProvider wardrobeProvider, ModuleRegistry moduleRegistry,
         TypeRegistry typeRegistry = null, string[] pointers = null)
@@ -45,8 +46,10 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
     ModuleDescriptor[] discoverDescriptors()
     {
         ModuleDescriptor[] descriptors;
+        failure = null;
         if (provider is null || modules is null)
         {
+            failure = "Wardrobe module discovery has no provider or module registry";
             return descriptors;
         }
 
@@ -56,6 +59,7 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
             string listError;
             if (!provider.listPointers("module", targets, listError))
             {
+                failure = "Unable to list stored modules: " ~ listError;
                 return null;
             }
         }
@@ -67,12 +71,14 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
             scope (exit) provider.release(resId);
             if (owned.bytes.length == 0)
             {
+                failure = "Stored module '" ~ resId.value ~ "' has no binary payload";
                 return null;
             }
             NativeLibrary lib = new NativeLibrary();
             string loadError;
             if (!lib.loadFromBytes(owned.bytes, resId.value, loadError))
             {
+                failure = "Unable to load stored module '" ~ resId.value ~ "': " ~ loadError;
                 return null;
             }
             loadedLibraries ~= lib;
@@ -84,5 +90,11 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
     NativeLibrary[] libraries()
     {
         return loadedLibraries;
+    }
+
+    /// Why the last `discoverDescriptors` call returned no descriptors, or null when it succeeded.
+    string error()
+    {
+        return failure;
     }
 }

@@ -48,6 +48,8 @@ enum ManifestStatus
     confidentialSettingViolation,
     circumstanceViolation,
     invalidSettingValue,
+    invalidStartupInstance,
+    startupInstantiationFailed,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -84,6 +86,13 @@ struct ConfigurationLayer
     ConfigurationEntry[] entries;
 }
 
+/// Prefab instantiated into a startup domain when the manifest is applied.
+struct StartupPrefabInstance
+{
+    string domainIdentifier;
+    string prefabIdentifier;
+}
+
 /// Declarative game or simulation manifest independent of storage transport.
 struct GameManifest
 {
@@ -101,6 +110,7 @@ struct GameManifest
     string[] requiredCapabilities;
     string[] optionalCapabilities;
     DomainConfig[] startupDomains;
+    StartupPrefabInstance[] startupInstances;
     ConfigurationSettingPolicy[] settings;
 }
 
@@ -274,6 +284,15 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
             return ManifestStatus.invalidDomainDeclaration;
         }
         seenDomains[dom.identifier] = true;
+    }
+
+    foreach (instance; manifest.startupInstances)
+    {
+        if (!validIdentifier(instance.prefabIdentifier) ||
+            (instance.domainIdentifier in seenDomains) is null)
+        {
+            return ManifestStatus.invalidStartupInstance;
+        }
     }
 
     bool[string] seenSettings;

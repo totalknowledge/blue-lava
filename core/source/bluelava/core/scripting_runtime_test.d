@@ -56,18 +56,22 @@ private Domain createScriptDomain(EngineContext context)
     config.description = "Script runtime test domain";
     config.stepMode = DomainStepMode.manual;
     Domain domain;
-    assert(context.domains().create(config, domain) == DomainStatus.success);
+    DomainStatus created = context.domains().create(config, domain);
+    assert(created == DomainStatus.success);
     return domain;
 }
 
 private sulfur_embed_registry* createRegistry()
 {
     sulfur_embed_registry* registry;
-    assert(sulfur_embed_registry_create(&registry) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_embed_registry_register(registry,
-        cast(sulfur_embed_adapter*) sulfur_embed_webassembly_adapter()) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_embed_registry_register(registry,
-        cast(sulfur_embed_adapter*) sulfur_embed_javascript_adapter()) == SULFUR_STATUS_SUCCESS);
+    sulfur_status created = sulfur_embed_registry_create(&registry);
+    assert(created == SULFUR_STATUS_SUCCESS);
+    sulfur_status webAssembly = sulfur_embed_registry_register(registry,
+        cast(sulfur_embed_adapter*) sulfur_embed_webassembly_adapter());
+    assert(webAssembly == SULFUR_STATUS_SUCCESS);
+    sulfur_status javaScript = sulfur_embed_registry_register(registry,
+        cast(sulfur_embed_adapter*) sulfur_embed_javascript_adapter());
+    assert(javaScript == SULFUR_STATUS_SUCCESS);
     return registry;
 }
 

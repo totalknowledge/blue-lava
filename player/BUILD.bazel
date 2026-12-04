@@ -2,28 +2,40 @@ load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Shared Player library: Core and Wardrobe only. Each executable supplies its own linked providers.
 PLAYER_SRCS = [
     "source/bluelava/player/options.d",
-    "source/bluelava/player/providers.d",
     "source/bluelava/player/player.d",
 ]
 
 PLAYER_DEPS = [
     "//core:bluelava_core",
+    "//integrations/wardrobe:bluelava_wardrobe",
     "//modules/input:input_api",
-    "//modules/input:input_sulfur",
     "//modules/ui:ui_api",
-    "//modules/ui:ui_sulfur",
     "//modules/window:window_api",
+]
+
+# Statically linked Sulfur client providers used by the windowed Player.
+CLIENT_PROVIDER_SRCS = ["source/bluelava/player/providers.d"]
+
+CLIENT_PROVIDER_DEPS = [
+    "//modules/input:input_sulfur",
+    "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",
 ]
 
-PLAYER_RUNFILES = [
+HEADLESS_RUNFILES = [
     "@sulfur_sdk//:sulfur_core_shared_runfiles",
-    "@sulfur_sdk//:sulfur_client_shared_runfiles",
+    "@wardrobe_sdk//:wardrobe_shared_runfiles",
 ]
 
-PLAYER_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]
+PLAYER_RUNFILES = HEADLESS_RUNFILES + ["@sulfur_sdk//:sulfur_client_shared_runfiles"]
+
+PLAYER_LINKOPTS = [
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+]
 
 d_library(
     name = "player",
@@ -34,18 +46,27 @@ d_library(
 
 d_binary(
     name = "bluelava-player",
-    srcs = ["source/bluelava/player/main.d"],
+    srcs = ["source/bluelava/player/main.d"] + CLIENT_PROVIDER_SRCS,
+    imports = ["source"],
+    deps = [":player"] + CLIENT_PROVIDER_DEPS,
+    data = PLAYER_RUNFILES,
+    linkopts = PLAYER_LINKOPTS,
+)
+
+d_binary(
+    name = "bluelava-player-headless",
+    srcs = ["source/bluelava/player/headless_main.d"],
     imports = ["source"],
     deps = [":player"],
-    data = PLAYER_RUNFILES,
+    data = HEADLESS_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
 d_test(
     name = "player_test",
-    srcs = PLAYER_SRCS + ["source/bluelava/player/player_test.d"],
+    srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + ["source/bluelava/player/player_test.d"],
     imports = ["source"],
-    deps = PLAYER_DEPS,
-    data = PLAYER_RUNFILES,
+    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS,
+    data = PLAYER_RUNFILES + ["//:native_module_test.so"],
     linkopts = PLAYER_LINKOPTS,
 )

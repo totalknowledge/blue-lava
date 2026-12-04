@@ -5,5 +5,6 @@ module bluelava.wardrobe;
 
 public import bluelava.wardrobe.native;
 public import bluelava.wardrobe.manifest_store;
+public import bluelava.wardrobe.game_database;
 public import bluelava.wardrobe.module_discovery;
 public import bluelava.wardrobe.resource;

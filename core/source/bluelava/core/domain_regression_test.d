@@ -117,8 +117,10 @@ private void registerActiveScriptedModule(EngineContext context, string id,
     desc.executionEnvironments = [ModuleExecutionEnvironment.headless];
     desc.instanceFactory = () => cast(EngineModule) instance;
 
-    assert(context.modules().registerDescriptor(desc) == ModuleRegistrationStatus.success);
-    assert(context.modules().activateModule(id) == ModuleActivationStatus.success);
+    ModuleRegistrationStatus registered = context.modules().registerDescriptor(desc);
+    assert(registered == ModuleRegistrationStatus.success);
+    ModuleActivationStatus activated = context.modules().activateModule(id);
+    assert(activated == ModuleActivationStatus.success);
 }
 
 private DomainConfig makeBaseConfig(string id, DomainStepMode mode)

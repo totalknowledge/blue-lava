@@ -13,6 +13,7 @@ public import bluelava.core.resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
+public import bluelava.core.resource_cache;
 import core.time : MonoTime;
 
 /// Execution mode for an independent engine context.
@@ -39,6 +40,22 @@ struct EngineConfig
     void* clockUser;
     sulfur_runtime_pace_fn externalPace;
     void* paceUser;
+    /// Bound on unreferenced resident bytes in the context's resource cache; 0 means unlimited.
+    size_t resourceCacheBudgetBytes;
+}
+
+extern(C) private sulfur_status collectResourceCache(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* frame, void* user)
+{
+    try
+    {
+        ResourceCache cache = cast(ResourceCache) user;
+        return cache is null ? SULFUR_STATUS_SUCCESS : cache.collect();
+    }
+    catch (Exception)
+    {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
 }
 
 /// Reusable Blue Lava engine context that owns exactly one Sulfur Runtime.
@@ -53,6 +70,9 @@ final class EngineContext
     private ResourceProviderRegistry resourceProviders;
     private ConfigurationManager configurationManager;
     private PrefabRegistry prefabRegistry;
+    private ResourceCache resourceCacheInstance;
+    private sulfur_runtime_hook resourceCacheHook;
+    private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
     private bool destroyed;
 
     /// Creates a native Sulfur Runtime for this context.
@@ -84,7 +104,17 @@ final class EngineContext
             return null;
         }
 
-        return new EngineContext(runtime);
+        EngineContext context = new EngineContext(runtime);
+        if (ResourceCache.create(context.resourceProviders, config.resourceCacheBudgetBytes,
+                context.resourceCacheInstance) != SULFUR_STATUS_SUCCESS ||
+            context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &collectResourceCache,
+                cast(void*) context.resourceCacheInstance, &context.resourceCacheHook) !=
+                SULFUR_STATUS_SUCCESS)
+        {
+            context.destroy();
+            return null;
+        }
+        return context;
     }
 
     private this(sulfur_runtime* runtime)
@@ -140,6 +170,20 @@ final class EngineContext
         return prefabRegistry;
     }
 
+    /// Context-owned Sulfur resource cache reading through `resources()`. It is collected at the
+    /// end of every runtime tick and destroyed before the resource providers.
+    ResourceCache resourceCache()
+    {
+        return resourceCacheInstance;
+    }
+
+    /// Result of destroying the resource cache during `destroy()`. SULFUR_STATUS_RESOURCE_BUSY
+    /// means resource handles were still held when the context was destroyed.
+    sulfur_status resourceCacheTeardownStatus() const
+    {
+        return resourceCacheTeardown;
+    }
+
     ManifestStatus applyManifest(GameManifest gameManifest,
         bool activateRequiredModules = true,
         bool createStartupDomains = true)
@@ -158,40 +202,16 @@ final class EngineContext
 
         if (activateRequiredModules)
         {
-            foreach (modId; gameManifest.requiredModules)
+            ManifestStatus activation = activateManifestModules(gameManifest);
+            if (activation != ManifestStatus.success)
             {
-                if (!moduleRegistry.moduleIsActive(modId))
-                {
-                    auto actStatus = moduleRegistry.activateModule(modId);
-                    if (actStatus != ModuleActivationStatus.success &&
-                        actStatus != ModuleActivationStatus.alreadyActive)
-                    {
-                        return ManifestStatus.invalidModuleRequirement;
-                    }
-                }
-            }
-            foreach (cap; gameManifest.requiredCapabilities)
-            {
-                ModuleDescriptor provider;
-                if (moduleRegistry.resolveCapabilityProvider(cap, provider) !=
-                    ModuleActivationStatus.success)
-                {
-                    return ManifestStatus.invalidModuleRequirement;
-                }
-                if (!moduleRegistry.moduleIsActive(provider.identifier))
-                {
-                    auto actStatus = moduleRegistry.activateModule(provider.identifier);
-                    if (actStatus != ModuleActivationStatus.success &&
-                        actStatus != ModuleActivationStatus.alreadyActive)
-                    {
-                        return ManifestStatus.invalidModuleRequirement;
-                    }
-                }
+                return activation;
             }
         }
 
         if (createStartupDomains)
         {
+            Domain[string] createdDomains;
             foreach (domConfig; gameManifest.startupDomains)
             {
                 Domain existing;
@@ -202,8 +222,80 @@ final class EngineContext
                     {
                         return ManifestStatus.invalidDomainDeclaration;
                     }
+                    createdDomains[domConfig.identifier] = created;
                 }
             }
+
+            // Instances go only into domains this call created, so applying a manifest again
+            // does not duplicate startup content.
+            foreach (instance; gameManifest.startupInstances)
+            {
+                Domain* target = instance.domainIdentifier in createdDomains;
+                if (target is null)
+                {
+                    continue;
+                }
+                PrefabInstantiationResult result;
+                if (prefabRegistry.instantiate(*target, instance.prefabIdentifier, result) !=
+                    PrefabStatus.success)
+                {
+                    return ManifestStatus.startupInstantiationFailed;
+                }
+            }
+        }
+        return ManifestStatus.success;
+    }
+
+    /// Activates the manifest's required modules and capabilities together, deactivating everything
+    /// this call activated when any of them fails, then activates the optional modules and
+    /// capabilities that can run in the current execution environment.
+    private ManifestStatus activateManifestModules(const GameManifest gameManifest)
+    {
+        bool[string] activeBefore;
+        foreach (identifier; moduleRegistry.activeModuleIdentifiers())
+        {
+            activeBefore[identifier] = true;
+        }
+
+        bool requiredActive = true;
+        foreach (modId; gameManifest.requiredModules)
+        {
+            ModuleActivationStatus status = moduleRegistry.activateModule(modId);
+            if (status != ModuleActivationStatus.success &&
+                status != ModuleActivationStatus.alreadyActive)
+            {
+                requiredActive = false;
+                break;
+            }
+        }
+        if (requiredActive && moduleRegistry.activateCapabilities(gameManifest.requiredCapabilities) !=
+            ModuleActivationStatus.success)
+        {
+            requiredActive = false;
+        }
+        if (!requiredActive)
+        {
+            foreach_reverse (identifier; moduleRegistry.activeModuleIdentifiers())
+            {
+                if ((identifier in activeBefore) is null)
+                {
+                    cast(void) moduleRegistry.deactivateModule(identifier);
+                }
+            }
+            return ManifestStatus.invalidModuleRequirement;
+        }
+
+        foreach (modId; gameManifest.optionalModules)
+        {
+            ModuleDescriptor ignored;
+            if (moduleRegistry.lookup(modId, ignored))
+            {
+                cast(void) moduleRegistry.activateModule(modId);
+            }
+        }
+        foreach (capability; gameManifest.optionalCapabilities)
+        {
+            cast(void) moduleRegistry.activateCapabilities([capability]);
         }
         return ManifestStatus.success;
     }
@@ -438,6 +530,12 @@ final class EngineContext
         if (moduleRegistry !is null)
         {
             moduleRegistry.deactivateAll();
+        }
+        if (resourceCacheInstance !is null)
+        {
+            cast(void) resourceCacheInstance.collect();
+            resourceCacheTeardown = resourceCacheInstance.destroy();
+            resourceCacheInstance = null;
         }
         if (resourceProviders !is null)
         {

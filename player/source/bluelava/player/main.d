@@ -5,6 +5,7 @@ module bluelava.player.main;
 
 import bluelava.player.options;
 import bluelava.player.player : runPlayer;
+import bluelava.player.providers : registerLinkedProviders;
 import std.stdio : stderr, writeln;
 
 int main(string[] arguments)
@@ -22,5 +23,5 @@ int main(string[] arguments)
         writeln(playerUsage);
         return 0;
     }
-    return runPlayer(options);
+    return runPlayer(options, &registerLinkedProviders);
 }

@@ -4,6 +4,11 @@
 module bluelava.core.manifest_test;
 
 import bluelava.core.configuration;
+import bluelava.core.context : EngineContext;
+import bluelava.core.domain : Domain, DomainConfig, DomainStepMode;
+import bluelava.core.entity_model : Entity;
+import bluelava.core.prefab_model : Prefab, PrefabEntityTemplate, PrefabStatus;
+import bluelava.core.module_descriptors : EngineModule, ModuleDescriptor, ModuleRegistrationStatus;
 import bluelava.core.manifest;
 import bluelava.core.module_descriptors : ModuleEngineCompatibility,
     ModuleExecutionEnvironment, ModuleVersion;
@@ -154,4 +159,140 @@ unittest
     manager.clearScope(ConfigurationScope.runtimeState);
     assert(manager.resolve("simulation.tickRate", resolved, winner));
     assert(resolved.unsignedValue == 144);
+}
+
+private final class ManifestTestModule : EngineModule {}
+
+private ModuleDescriptor manifestTestProvider(string identifier, string capability,
+    ModuleExecutionEnvironment environment)
+{
+    ModuleDescriptor descriptor;
+    descriptor.identifier = identifier;
+    descriptor.displayName = identifier;
+    descriptor.description = "Manifest activation test provider.";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    descriptor.providedCapabilities = [capability];
+    descriptor.executionEnvironments = [environment];
+    descriptor.instanceFactory = () => cast(EngineModule) new ManifestTestModule();
+    return descriptor;
+}
+
+private GameManifest activationManifest()
+{
+    GameManifest manifest;
+    manifest.identifier = "bluelava.test.manifest.activation";
+    manifest.title = "Activation";
+    manifest.gameVersion = ModuleVersion(1, 0, 0);
+    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+    return manifest;
+}
+
+private EngineContext activationContext()
+{
+    EngineContext context = EngineContext.create();
+    context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    foreach (descriptor; [
+        manifestTestProvider("bluelava.test.manifest.simulation", "bluelava.test.simulation",
+            ModuleExecutionEnvironment.headless),
+        manifestTestProvider("bluelava.test.manifest.telemetry", "bluelava.test.telemetry",
+            ModuleExecutionEnvironment.headless),
+        manifestTestProvider("bluelava.test.manifest.window", "bluelava.test.window",
+            ModuleExecutionEnvironment.client),
+    ])
+    {
+        ModuleRegistrationStatus registered = context.modules().registerDescriptor(descriptor);
+        assert(registered == ModuleRegistrationStatus.success);
+    }
+    return context;
+}
+
+// Required capabilities activate together or not at all; optional ones activate where they can run.
+unittest
+{
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        GameManifest manifest = activationManifest();
+        manifest.requiredModules = ["bluelava.test.manifest.simulation"];
+        manifest.requiredCapabilities = ["bluelava.test.missing"];
+        assert(context.applyManifest(manifest) == ManifestStatus.invalidModuleRequirement);
+        assert(context.modules().activeModuleIdentifiers().length == 0);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        GameManifest manifest = activationManifest();
+        manifest.requiredCapabilities = ["bluelava.test.window"];
+        assert(context.applyManifest(manifest) == ManifestStatus.invalidModuleRequirement);
+        assert(context.modules().activeModuleIdentifiers().length == 0);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        GameManifest manifest = activationManifest();
+        manifest.requiredCapabilities = ["bluelava.test.simulation"];
+        manifest.optionalCapabilities = ["bluelava.test.telemetry", "bluelava.test.window",
+            "bluelava.test.absent"];
+        assert(context.applyManifest(manifest) == ManifestStatus.success);
+        assert(context.modules().moduleIsActive("bluelava.test.manifest.simulation"));
+        assert(context.modules().moduleIsActive("bluelava.test.manifest.telemetry"));
+        assert(!context.modules().moduleIsActive("bluelava.test.manifest.window"));
+        assert(context.modules().capabilityProvider("bluelava.test.window") is null);
+    }
+}
+
+private GameManifest startupManifest()
+{
+    GameManifest manifest = activationManifest();
+    DomainConfig world;
+    world.identifier = "bluelava.test.manifest.world";
+    world.name = "World";
+    world.description = "Startup domain";
+    world.stepMode = DomainStepMode.manual;
+    manifest.startupDomains = [world];
+    manifest.startupInstances = [StartupPrefabInstance(world.identifier, "bluelava.test.manifest.beacon")];
+    return manifest;
+}
+
+// P08: startup instances name a startup domain and are instantiated once, after the domains exist.
+unittest
+{
+    GameManifest unknownDomain = startupManifest();
+    unknownDomain.startupInstances[0].domainIdentifier = "bluelava.test.manifest.elsewhere";
+    assert(validateGameManifest(unknownDomain) == ManifestStatus.invalidStartupInstance);
+    GameManifest unnamedPrefab = startupManifest();
+    unnamedPrefab.startupInstances[0].prefabIdentifier = null;
+    assert(validateGameManifest(unnamedPrefab) == ManifestStatus.invalidStartupInstance);
+
+    PrefabEntityTemplate beaconEntity;
+    beaconEntity.localId = "beacon";
+    beaconEntity.name = "Beacon";
+    beaconEntity.tags = ["startup"];
+    Prefab beacon;
+    beacon.identifier = "bluelava.test.manifest.beacon";
+    beacon.entities = [beaconEntity];
+
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        PrefabStatus registered = context.prefabs().register(beacon);
+        assert(registered == PrefabStatus.success);
+        assert(context.applyManifest(startupManifest()) == ManifestStatus.success);
+        Domain world;
+        assert(context.domains().lookup("bluelava.test.manifest.world", world));
+        Entity[] entities = world.entities().enumerate();
+        assert(entities.length == 1);
+        assert(entities[0].name() == "Beacon" && entities[0].hasTag("startup"));
+        assert(entities[0].definitionId() == "bluelava.test.manifest.beacon");
+
+        assert(context.applyManifest(startupManifest()) == ManifestStatus.success);
+        assert(world.entities().enumerate().length == 1);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        assert(context.applyManifest(startupManifest()) == ManifestStatus.startupInstantiationFailed);
+    }
 }

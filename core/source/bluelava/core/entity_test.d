@@ -15,7 +15,8 @@ private Domain createEntityTestDomain(EngineContext context, string identifier)
     config.description = "Headless entity test domain";
     config.stepMode = DomainStepMode.manual;
     Domain domain;
-    assert(context.domains().create(config, domain) == DomainStatus.success);
+    DomainStatus created = context.domains().create(config, domain);
+    assert(created == DomainStatus.success);
     return domain;
 }
 

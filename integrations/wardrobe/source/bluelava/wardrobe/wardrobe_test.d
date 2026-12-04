@@ -327,3 +327,166 @@ unittest
     sulfur_gltf_document_destroy(document);
     context.destroy();
 }
+
+private GameManifest minimalHeadlessManifest(string identifier)
+{
+    GameManifest manifest;
+    manifest.identifier = identifier;
+    manifest.title = "Game Database Test";
+    manifest.gameVersion = ModuleVersion(1, 0, 0);
+    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+    return manifest;
+}
+
+// The game database opens read-only, selects its only manifest, and refuses to guess between several.
+unittest
+{
+    import std.file : tempDir;
+
+    static ulong gameDatabaseSequence;
+    string baseDir = buildPath(tempDir(), format("bluelava-game-database-%s", ++gameDatabaseSequence));
+    string single = buildPath(baseDir, "single");
+    string several = buildPath(baseDir, "several");
+    mkdirRecurse(single);
+    mkdirRecurse(several);
+    scope (exit) rmdirRecurse(baseDir);
+
+    string err;
+    WardrobeResourceProvider writer = WardrobeResourceProvider.open(single, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertManifest(minimalHeadlessManifest("bluelava.test.game.single"), err), err);
+    writer.destroy();
+
+    writer = WardrobeResourceProvider.open(several, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertManifest(minimalHeadlessManifest("bluelava.test.game.first"), err), err);
+    assert(writer.upsertManifest(minimalHeadlessManifest("bluelava.test.game.second"), err), err);
+    writer.destroy();
+
+    foreach (database; [single, several])
+    {
+        WardrobeNativeClient checkpoint = WardrobeNativeClient.open(database, WARDROBE_READ_WRITE);
+        assert(checkpoint !is null);
+        checkpoint.close();
+    }
+
+    GameDatabase game;
+    assert(openGameDatabase(single, null, game, err), err);
+    assert(game.manifest.identifier == "bluelava.test.game.single");
+    ResourceMetadata ignored;
+    assert(!game.content.upsertResource(ResourceId("@asset:written-during-play"), [1, 2], ignored, err));
+    game.content.destroy();
+
+    assert(!openGameDatabase(several, null, game, err));
+    assert(err.indexOf("2 manifests") >= 0, err);
+    assert(game.content is null);
+
+    assert(openGameDatabase(several, "bluelava.test.game.second", game, err), err);
+    assert(game.manifest.identifier == "bluelava.test.game.second");
+    game.content.destroy();
+
+    assert(!openGameDatabase(several, "bluelava.test.game.absent", game, err));
+    assert(!openGameDatabase(null, null, game, err));
+    assert(!openGameDatabase(buildPath(baseDir, "missing"), null, game, err));
+}
+
+// P06: prefabs round-trip through Wardrobe and load on demand through the PrefabRegistry.
+unittest
+{
+    import bluelava.core.prefab;
+    import bluelava.core.entity_model : EntityReference;
+    import std.file : tempDir;
+
+    static ulong prefabSequence;
+    string location = buildPath(tempDir(), format("bluelava-wardrobe-prefab-%s", ++prefabSequence));
+    mkdirRecurse(location);
+    scope (exit) rmdirRecurse(location);
+
+    PrefabPropertyValue points;
+    points.identifier = "points";
+    points.value = PropertyValue(PropertyValueKind.signedInteger, false, 250, 0, 0, null);
+    PrefabPropertyValue label;
+    label.identifier = "label";
+    label.value = PropertyValue(PropertyValueKind.string, false, 0, 0, 0, "leader");
+    label.untypedNumeric = false;
+    PrefabComponentTemplate health;
+    health.typeIdentifier = "bluelava.test.wardrobe.health";
+    health.properties = [points, label];
+
+    PrefabEntityTemplate leader;
+    leader.localId = "leader";
+    leader.name = "Leader";
+    leader.tags = ["squad", "command"];
+    leader.components = [health];
+    PrefabRelationshipTemplate follows;
+    follows.name = "follows";
+    follows.targetLocalId = "leader";
+    PrefabEntityTemplate follower;
+    follower.localId = "follower";
+    follower.activation = PrefabActivation.inactive;
+    follower.relationships = [follows];
+
+    Prefab squad;
+    squad.identifier = "bluelava.test.wardrobe.squad";
+    squad.displayName = "Squad";
+    squad.entities = [leader, follower];
+
+    PrefabEntityTemplate eliteLeader;
+    eliteLeader.localId = "leader";
+    eliteLeader.tags = ["elite"];
+    Prefab elite;
+    elite.identifier = "bluelava.test.wardrobe.elite";
+    elite.displayName = "Elite Squad";
+    elite.basePrefabIdentifier = squad.identifier;
+    elite.entities = [eliteLeader];
+
+    string err;
+    WardrobeResourceProvider writer = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertPrefab(squad, err), err);
+    assert(writer.upsertPrefab(elite, err), err);
+
+    Prefab external = squad;
+    external.identifier = "bluelava.test.wardrobe.external";
+    external.entities = squad.entities.dup;
+    external.entities[1].relationships = [follows];
+    external.entities[1].relationships[0].targetLocalId = null;
+    external.entities[1].relationships[0].externalTarget = EntityReference("domain", 1, 7, 1, 1);
+    assert(!writer.upsertPrefab(external, err));
+    assert(err.indexOf("outside the prefab") >= 0, err);
+    Prefab empty;
+    empty.identifier = "bluelava.test.wardrobe.empty";
+    assert(!writer.upsertPrefab(empty, err));
+    writer.destroy();
+
+    WardrobeNativeClient checkpoint = WardrobeNativeClient.open(location, WARDROBE_READ_WRITE);
+    assert(checkpoint !is null);
+    checkpoint.close();
+
+    WardrobeResourceProvider content = WardrobeResourceProvider.open(location, WARDROBE_READ_ONLY, err);
+    assert(content !is null, err);
+    scope (exit) content.destroy();
+    assert(content.prefabExists(squad.identifier));
+    assert(!content.prefabExists("bluelava.test.wardrobe.external"));
+
+    Prefab loaded;
+    assert(content.loadPrefab(squad.identifier, loaded, err), err);
+    assert(loaded.identifier == squad.identifier && loaded.displayName == "Squad");
+    assert(loaded.entities.length == 2);
+    assert(loaded.entities[0].tags == ["squad", "command"]);
+    assert(loaded.entities[0].components[0].typeIdentifier == "bluelava.test.wardrobe.health");
+    assert(loaded.entities[0].components[0].properties[0].value.signedValue == 250);
+    assert(loaded.entities[0].components[0].properties[1].value.stringValue == "leader");
+    assert(loaded.entities[1].activation == PrefabActivation.inactive);
+    assert(loaded.entities[1].relationships[0].targetLocalId == "leader");
+    assert(!content.loadPrefab("bluelava.test.wardrobe.absent", loaded, err));
+
+    auto registry = new PrefabRegistry(null, content);
+    assert(registry.has(elite.identifier));
+    Prefab merged;
+    string subject;
+    assert(registry.resolveMerged(elite.identifier, merged, subject) == PrefabStatus.success, subject);
+    assert(merged.entities.length == 2);
+    assert(merged.entities[0].components.length == 1);
+}

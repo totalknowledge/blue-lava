@@ -11,10 +11,11 @@ import bluelava.modules.window.api : WindowRequest;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
 import bluelava.player.options : PlayerOptions;
 
-ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const PlayerOptions options)
+ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const PlayerOptions options,
+    string windowTitle)
 {
     WindowRequest request;
-    request.title = options.title;
+    request.title = windowTitle;
     request.width = options.width;
     request.height = options.height;
 

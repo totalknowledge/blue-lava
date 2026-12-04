@@ -104,7 +104,8 @@ private Domain makeSystemTestDomain(EngineContext context, string id,
     cfg.fixedDeltaNanoseconds = 10;
     cfg.updateIntervalNanoseconds = 10;
     Domain dom;
-    assert(context.domains().create(cfg, dom) == DomainStatus.success);
+    DomainStatus created = context.domains().create(cfg, dom);
+    assert(created == DomainStatus.success);
     return dom;
 }
 

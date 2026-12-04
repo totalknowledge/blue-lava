@@ -20,7 +20,8 @@ private Domain createTestDomain(EngineContext context, string id,
     cfg.fixedDeltaNanoseconds = 10;
     cfg.updateIntervalNanoseconds = 10;
     Domain dom;
-    assert(context.domains().create(cfg, dom) == DomainStatus.success);
+    DomainStatus created = context.domains().create(cfg, dom);
+    assert(created == DomainStatus.success);
     return dom;
 }
 
@@ -38,13 +39,14 @@ private final class MutatingDomainModule : EngineModule, DomainModule
             ++seen;
             Entity spawned;
             EntityOperationOutcome createOut;
-            assert(dom.entities().create(EntityConfig.init, spawned, createOut) ==
-                EntityStatus.success);
+            EntityStatus createStatus = dom.entities().create(EntityConfig.init, spawned, createOut);
+            assert(createStatus == EntityStatus.success);
             assert(createOut.state == EntityOperationState.pending);
             if (seen == 1)
             {
                 EntityOperationOutcome destroyOut;
-                assert(dom.entities().destroy(ent.id(), destroyOut) == EntityStatus.success);
+                EntityStatus destroyStatus = dom.entities().destroy(ent.id(), destroyOut);
+                assert(destroyStatus == EntityStatus.success);
                 assert(destroyOut.state == EntityOperationState.pending);
             }
         }

@@ -2,7 +2,7 @@
 
 ## Interoperability decision
 
-Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/input.h>`, `<sulfur/window.h>`, `<sulfur/ui.h>`, `<sulfur/format/asset.h>`, `<sulfur/format/gltf.h>`, `<sulfur/execution_policy.h>`, and the Embed headers `<sulfur/embed.h>` and `<sulfur/embed/{binding,runtime,webassembly,javascript,python,java}.h>` used by scripting (see `docs/scripting.md`). Including a header only declares its functions; a target links only the Sulfur libraries it depends on. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
+Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/input.h>`, `<sulfur/window.h>`, `<sulfur/ui.h>`, `<sulfur/format/asset.h>`, `<sulfur/format/gltf.h>`, `<sulfur/execution_policy.h>`, `<sulfur/cache.h>`, and the Embed headers `<sulfur/embed.h>` and `<sulfur/embed/{binding,runtime,webassembly,javascript,python,java}.h>` used by scripting (see `docs/scripting.md`). Including a header only declares its functions; a target links only the Sulfur libraries it depends on. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
 
 The public package namespace remains `bluelava.sulfur`. Sulfur declarations are namespaced by the imported C headers and retain their native C names.
 

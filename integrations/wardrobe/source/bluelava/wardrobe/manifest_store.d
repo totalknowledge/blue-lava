@@ -6,7 +6,10 @@ module bluelava.wardrobe.manifest_store;
 import bluelava.core.domain : DomainConfig, DomainStepMode;
 import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
-    GameManifest;
+    GameManifest, StartupPrefabInstance;
+import bluelava.core.entity_model : EntityReference;
+import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
+    PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
@@ -224,6 +227,15 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         ]);
     }
 
+    BsonValue[] instancesArray;
+    foreach (instance; manifest.startupInstances)
+    {
+        instancesArray ~= BsonValue.makeDocument([
+            BsonEntry("domainIdentifier", BsonValue.fromString(instance.domainIdentifier)),
+            BsonEntry("prefabIdentifier", BsonValue.fromString(instance.prefabIdentifier)),
+        ]);
+    }
+
     BsonValue[] settingsArray;
     foreach (setting; manifest.settings)
     {
@@ -234,9 +246,9 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
             BsonEntry("valueKind", BsonValue.fromInt32(cast(int) setting.valueKind)),
             BsonEntry("hasDefault", BsonValue.fromBool(setting.hasDefault)),
             BsonEntry("hasMinimum", BsonValue.fromBool(setting.hasMinimum)),
-            BsonEntry("minimum", BsonValue.fromDouble(setting.minimum)),
+            BsonEntry("minimum", BsonValue.fromDouble(setting.hasMinimum ? setting.minimum : 0.0)),
             BsonEntry("hasMaximum", BsonValue.fromBool(setting.hasMaximum)),
-            BsonEntry("maximum", BsonValue.fromDouble(setting.maximum)),
+            BsonEntry("maximum", BsonValue.fromDouble(setting.hasMaximum ? setting.maximum : 0.0)),
             BsonEntry("confidential", BsonValue.fromBool(setting.confidential)),
             BsonEntry("overridableScopes", encodeScopes(setting.overridableScopes)),
             BsonEntry("allowedEnvironments", encodeEnvironments(setting.allowedEnvironments)),
@@ -266,6 +278,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("requiredCapabilities", encodeStringList(manifest.requiredCapabilities)),
         BsonEntry("optionalCapabilities", encodeStringList(manifest.optionalCapabilities)),
         BsonEntry("startupDomains", BsonValue.fromArray(domainsArray)),
+        BsonEntry("startupInstances", BsonValue.fromArray(instancesArray)),
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
     ]);
 }
@@ -347,6 +360,17 @@ package void decodeGameManifestRecord(const BsonValue record, out GameManifest m
             dom.updateIntervalNanoseconds = cast(ulong) bsonInt(item, "updateIntervalNanoseconds", 16_666_667);
             dom.stepMode = cast(DomainStepMode) bsonInt(item, "stepMode");
             manifest.startupDomains ~= dom;
+        }
+    }
+
+    if (record.tryGet("startupInstances", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            StartupPrefabInstance instance;
+            instance.domainIdentifier = bsonStr(item, "domainIdentifier");
+            instance.prefabIdentifier = bsonStr(item, "prefabIdentifier");
+            manifest.startupInstances ~= instance;
         }
     }
 
@@ -434,6 +458,146 @@ package bool decodeConfigurationRecord(const BsonValue record,
             }
             layer.entries ~= entry;
         }
+    }
+    return true;
+}
+
+/// Encodes an authored Prefab. Relationships to entities outside the prefab hold runtime
+/// references, which have no meaning in stored content, so they are rejected.
+package bool encodePrefabRecord(string pointer, const ref Prefab prefab, out BsonValue record,
+    out string error)
+{
+    BsonValue[] entitiesArray;
+    foreach (ref const entity; prefab.entities)
+    {
+        BsonValue[] componentsArray;
+        foreach (ref const component; entity.components)
+        {
+            BsonValue[] propertiesArray;
+            foreach (ref const property; component.properties)
+            {
+                propertiesArray ~= BsonValue.makeDocument([
+                    BsonEntry("identifier", BsonValue.fromString(property.identifier)),
+                    BsonEntry("value", encodePropertyValue(property.value)),
+                    BsonEntry("untypedNumeric", BsonValue.fromBool(property.untypedNumeric)),
+                ]);
+            }
+            componentsArray ~= BsonValue.makeDocument([
+                BsonEntry("typeIdentifier", BsonValue.fromString(component.typeIdentifier)),
+                BsonEntry("properties", BsonValue.fromArray(propertiesArray)),
+            ]);
+        }
+
+        BsonValue[] relationshipsArray;
+        foreach (ref const relationship; entity.relationships)
+        {
+            if (relationship.externalTarget != EntityReference.init)
+            {
+                error = "Prefab entity '" ~ entity.localId ~ "' relates to an entity outside the prefab; " ~
+                    "stored prefabs may only relate to their own entities.";
+                return false;
+            }
+            relationshipsArray ~= BsonValue.makeDocument([
+                BsonEntry("name", BsonValue.fromString(relationship.name)),
+                BsonEntry("targetLocalId", BsonValue.fromString(relationship.targetLocalId)),
+            ]);
+        }
+
+        entitiesArray ~= BsonValue.makeDocument([
+            BsonEntry("localId", BsonValue.fromString(entity.localId)),
+            BsonEntry("name", BsonValue.fromString(entity.name)),
+            BsonEntry("description", BsonValue.fromString(entity.description)),
+            BsonEntry("tags", encodeStringList(entity.tags)),
+            BsonEntry("activation", BsonValue.fromInt32(cast(int) entity.activation)),
+            BsonEntry("components", BsonValue.fromArray(componentsArray)),
+            BsonEntry("relationships", BsonValue.fromArray(relationshipsArray)),
+        ]);
+    }
+
+    record = BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("identifier", BsonValue.fromString(prefab.identifier)),
+        BsonEntry("displayName", BsonValue.fromString(prefab.displayName)),
+        BsonEntry("description", BsonValue.fromString(prefab.description)),
+        BsonEntry("basePrefabIdentifier", BsonValue.fromString(prefab.basePrefabIdentifier)),
+        BsonEntry("entities", BsonValue.fromArray(entitiesArray)),
+    ]);
+    return true;
+}
+
+package bool decodePrefabRecord(const BsonValue record, out Prefab prefab, out string error)
+{
+    prefab = Prefab.init;
+    if (record.kind != BsonKind.document)
+    {
+        error = "Invalid prefab BSON document";
+        return false;
+    }
+    prefab.identifier = bsonStr(record, "identifier");
+    prefab.displayName = bsonStr(record, "displayName");
+    prefab.description = bsonStr(record, "description");
+    prefab.basePrefabIdentifier = bsonStr(record, "basePrefabIdentifier");
+
+    BsonValue entities;
+    if (!record.tryGet("entities", entities) || entities.kind != BsonKind.array)
+    {
+        return true;
+    }
+    foreach (entityDoc; entities.arrayValues)
+    {
+        PrefabEntityTemplate entity;
+        entity.localId = bsonStr(entityDoc, "localId");
+        entity.name = bsonStr(entityDoc, "name");
+        entity.description = bsonStr(entityDoc, "description");
+        long activation = bsonInt(entityDoc, "activation");
+        if (activation < PrefabActivation.min || activation > PrefabActivation.max)
+        {
+            error = "Prefab entity '" ~ entity.localId ~ "' has an unknown activation value";
+            return false;
+        }
+        entity.activation = cast(PrefabActivation) activation;
+
+        BsonValue field;
+        if (entityDoc.tryGet("tags", field))
+        {
+            entity.tags = decodeStringList(field);
+        }
+        if (entityDoc.tryGet("components", field) && field.kind == BsonKind.array)
+        {
+            foreach (componentDoc; field.arrayValues)
+            {
+                PrefabComponentTemplate component;
+                component.typeIdentifier = bsonStr(componentDoc, "typeIdentifier");
+                BsonValue properties;
+                if (componentDoc.tryGet("properties", properties) && properties.kind == BsonKind.array)
+                {
+                    foreach (propertyDoc; properties.arrayValues)
+                    {
+                        PrefabPropertyValue property;
+                        property.identifier = bsonStr(propertyDoc, "identifier");
+                        property.untypedNumeric = bsonBool(propertyDoc, "untypedNumeric");
+                        BsonValue value;
+                        if (propertyDoc.tryGet("value", value))
+                        {
+                            property.value = decodePropertyValue(value);
+                        }
+                        component.properties ~= property;
+                    }
+                }
+                entity.components ~= component;
+            }
+        }
+        if (entityDoc.tryGet("relationships", field) && field.kind == BsonKind.array)
+        {
+            foreach (relationshipDoc; field.arrayValues)
+            {
+                PrefabRelationshipTemplate relationship;
+                relationship.name = bsonStr(relationshipDoc, "name");
+                relationship.targetLocalId = bsonStr(relationshipDoc, "targetLocalId");
+                entity.relationships ~= relationship;
+            }
+        }
+        prefab.entities ~= entity;
     }
     return true;
 }
