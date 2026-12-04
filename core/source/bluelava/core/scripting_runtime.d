@@ -8,10 +8,26 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : EntityLifecycleEvent, entityLifecycleEventType;
 import bluelava.core.scripting;
-import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemPhase, SystemStatus;
+import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemExecutionMode,
+    SystemPhase, SystemStatus, validateSystemDescriptor;
 import bluelava.sulfur.native;
 import std.conv : to;
-import std.string : toStringz;
+import std.string : fromStringz, toStringz;
+
+/// Loads a game's scripts into a context Core created for one parallel script system. Core
+/// calls it on the thread that created the `ScriptRuntime`; the Player or Server loads the same
+/// sources it loads into `ScriptRuntime.context()`, so the system's callback name resolves.
+alias ScriptContextLoader = sulfur_status delegate(sulfur_embed_context* context,
+    ScriptLanguage language, string systemIdentifier, ref sulfur_embed_diagnostic diagnostic);
+
+/// True once Core can hand a script context to a scheduler worker (Sulfur request 004,
+/// `sulfur-requests/004-embed-context-thread-handoff.md`). Until then `parallel` script systems
+/// are refused. Package-visible so tests can run the parallel path on the creating thread.
+package __gshared bool contextHandoffAvailable = false;
+
+/// `SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS` from `<sulfur/embed.h>`.
+/// ImportC cannot expand their `UINT64_C` definitions.
+private enum ulong concurrentContextCapabilities = (1UL << 32) | (1UL << 39);
 
 /// One Sulfur Embed context bound to the Blue Lava engine API of one engine context.
 ///
@@ -26,6 +42,10 @@ final class ScriptRuntime
     private EngineContext engine;
     private ScriptApi api;
     private ScriptLanguage scriptLanguage;
+    private const(sulfur_embed_adapter)* adapter;
+    private sulfur_embed_config embedConfiguration;
+    private ScriptExecutionPolicy executionPolicy;
+    private ScriptContextLoader contextLoader;
     private sulfur_embed_context* nativeContext;
     private ScriptFunction[] boundFunctions;
     private sulfur_embed_binding[] bindings;
@@ -77,71 +97,27 @@ final class ScriptRuntime
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Invalid scripting execution policy");
             return status;
         }
-        embedConfig.execution_policy = &policy.policy;
-        status = sulfur_embed_context_create(cast(sulfur_embed_adapter*) adapter, &embedConfig,
-            &created.nativeContext, &diagnostic);
+        created.adapter = adapter;
+        created.executionPolicy = policy;
+        created.embedConfiguration = embedConfig;
+        created.embedConfiguration.execution_policy = &created.executionPolicy.policy;
+        ScriptFunction[] permitted = permittedScriptFunctions(created.executionPolicy, functions);
+        status = createBoundContext(adapter, created.embedConfiguration, permitted,
+            created.nativeContext, created.bindings, diagnostic);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             return status;
         }
-        status = sulfur_embed_context_initialize(created.nativeContext);
-        if (status == SULFUR_STATUS_SUCCESS)
-        {
-            status = created.bind(adapter, permittedScriptFunctions(policy, functions));
-        }
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            const(sulfur_embed_diagnostic)* last = sulfur_embed_last_diagnostic(created.nativeContext);
-            if (last !is null)
-            {
-                diagnostic = *last;
-            }
-            (cast(void) sulfur_embed_context_destroy(created.nativeContext));
-            created.nativeContext = null;
-            return status;
-        }
+        created.boundFunctions = permitted;
         runtime = created;
         return SULFUR_STATUS_SUCCESS;
     }
 
-    private sulfur_status bind(const(sulfur_embed_adapter)* adapter, ScriptFunction[] permitted)
+    /// Sets the loader that fills the context of each parallel script system. Without one,
+    /// `system_register` refuses `parallel`.
+    void setParallelContextLoader(ScriptContextLoader loader)
     {
-        boundFunctions = permitted;
-        bindings.length = permitted.length;
-        foreach (index, function_; permitted)
-        {
-            bindings[index].space = scriptBindingSpace.ptr;
-            bindings[index].name = function_.name.toStringz;
-            bindings[index].kind = SULFUR_EMBED_BIND_FUNCTION;
-            __traits(getMember, bindings[index].as, "function").call = function_.call;
-            __traits(getMember, bindings[index].as, "function").user = function_.user;
-        }
-        if (bindings.length == 0)
-        {
-            return SULFUR_STATUS_SUCCESS;
-        }
-        if (adapter is sulfur_embed_webassembly_adapter())
-        {
-            foreach (index, function_; permitted)
-            {
-                if (function_.webassemblySignature is null)
-                {
-                    continue;
-                }
-                sulfur_status status = sulfur_embed_webassembly_register_import(nativeContext,
-                    &bindings[index], function_.webassemblySignature.toStringz);
-                if (status != SULFUR_STATUS_SUCCESS)
-                {
-                    return status;
-                }
-            }
-            return SULFUR_STATUS_SUCCESS;
-        }
-        if ((adapter.capabilities & (1UL << SULFUR_EMBED_REGISTER_BINDINGS)) == 0)
-        {
-            return SULFUR_STATUS_UNSUPPORTED;
-        }
-        return sulfur_embed_register_bindings(nativeContext, bindings.ptr, bindings.length);
+        contextLoader = loader;
     }
 
     /// Borrowed Sulfur Embed context for loading and calling scripts with Sulfur's API.
@@ -226,14 +202,105 @@ final class ScriptRuntime
         return false;
     }
 
-    /// system_register(domain, identifier, phase, callback): the callback receives
-    /// (domain, deltaNanoseconds) each phase update; returning false reports failure.
+    private string parallelRefusal()
+    {
+        if (!contextHandoffAvailable)
+        {
+            return "parallel script systems need Sulfur Embed context hand-off (Sulfur request 004)";
+        }
+        if ((adapter.capabilities & concurrentContextCapabilities) != concurrentContextCapabilities)
+        {
+            return scriptLanguage == ScriptLanguage.webassembly
+                ? "parallel WebAssembly systems need several WebAssembly contexts (Sulfur request 005)"
+                : "the " ~ to!string(scriptLanguage) ~ " adapter cannot run concurrent contexts";
+        }
+        if (contextLoader is null)
+        {
+            return "no parallel context loader was supplied";
+        }
+        return null;
+    }
+
+    private bool componentList(ref ScriptCall call, const(sulfur_embed_value)* value, string key,
+        out string[] list)
+    {
+        if (value.kind != SULFUR_EMBED_ARRAY)
+        {
+            call.fail(SULFUR_EMBED_ERROR_CONVERSION, "option " ~ key ~ " must be a list of component types");
+            return false;
+        }
+        foreach (index; 0 .. value.as.array.count)
+        {
+            const(sulfur_embed_value)* item = &value.as.array.items[index];
+            if (item.kind != SULFUR_EMBED_STRING || item.as.string.size == 0)
+            {
+                call.fail(SULFUR_EMBED_ERROR_CONVERSION, "option " ~ key ~ " must be a list of component types");
+                return false;
+            }
+            list ~= item.as.string.data[0 .. item.as.string.size].idup;
+        }
+        return true;
+    }
+
+    /// Options map: `parallel` (boolean) and the `read`, `write` and `exclude` component lists.
+    private bool systemOptions(ref ScriptCall call, size_t index, ref SystemDescriptor descriptor)
+    {
+        const(sulfur_embed_value)* options = &call.arguments[index];
+        if (options.kind != SULFUR_EMBED_MAP)
+        {
+            call.fail(SULFUR_EMBED_ERROR_CONVERSION, "argument " ~ to!string(index) ~ " must be an options map");
+            return false;
+        }
+        foreach (pairIndex; 0 .. options.as.map.count)
+        {
+            const(sulfur_embed_pair)* pair = &options.as.map.items[pairIndex];
+            string key = pair.key is null ? "" : pair.key[0 .. pair.key_size].idup;
+            switch (key)
+            {
+            case "parallel":
+                if (pair.value.kind != SULFUR_EMBED_BOOL)
+                {
+                    call.fail(SULFUR_EMBED_ERROR_CONVERSION, "option parallel must be a boolean");
+                    return false;
+                }
+                descriptor.executionMode = pair.value.as.boolean
+                    ? SystemExecutionMode.parallel : SystemExecutionMode.serial;
+                break;
+            case "read":
+                if (!componentList(call, &pair.value, key, descriptor.readComponents))
+                {
+                    return false;
+                }
+                break;
+            case "write":
+                if (!componentList(call, &pair.value, key, descriptor.writeComponents))
+                {
+                    return false;
+                }
+                break;
+            case "exclude":
+                if (!componentList(call, &pair.value, key, descriptor.excludedComponents))
+                {
+                    return false;
+                }
+                break;
+            default:
+                call.fail(SULFUR_EMBED_ERROR_CONVERSION, "unknown system option " ~ key);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// system_register(domain, identifier, phase, callback[, options]): the callback receives
+    /// (domain, deltaNanoseconds) each phase update; returning false reports failure. A
+    /// `parallel` system runs in its own context, so its callback must be a function name.
     sulfur_status systemRegister(ref ScriptCall call)
     {
         Domain domain;
         string identifier;
         string phaseName;
-        if (!call.expectArguments(4) || !api.domainArgument(call, 0, domain) ||
+        if ((call.arguments.length != 5 && !call.expectArguments(4)) || !api.domainArgument(call, 0, domain) ||
             !call.text(1, identifier) || !call.text(2, phaseName) || !callbackArgument(call, 3))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -254,6 +321,29 @@ final class ScriptRuntime
         {
             return call.fail(SULFUR_EMBED_ERROR_CONVERSION, "unknown system phase " ~ phaseName);
         }
+        if (call.arguments.length == 5 && !systemOptions(call, 4, descriptor))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        bool parallel = descriptor.executionMode == SystemExecutionMode.parallel;
+        if (parallel)
+        {
+            if (call.arguments[3].kind != SULFUR_EMBED_STRING)
+            {
+                return call.fail(SULFUR_EMBED_ERROR_CONVERSION,
+                    "a parallel system's callback must be a function name");
+            }
+            string refusal = parallelRefusal();
+            if (refusal !is null)
+            {
+                return call.fail(SULFUR_EMBED_ERROR_POLICY, refusal, SULFUR_STATUS_UNSUPPORTED);
+            }
+        }
+        SystemStatus valid = validateSystemDescriptor(descriptor);
+        if (valid != SystemStatus.success)
+        {
+            return call.failRuntime(to!string(valid));
+        }
 
         auto system = new ScriptSystem(this, domain.id(), identifier);
         sulfur_status status = sulfur_embed_value_retain(
@@ -266,10 +356,21 @@ final class ScriptRuntime
         {
             system.callbackName = system.callback.as.string.data[0 .. system.callback.as.string.size].idup;
         }
+        if (parallel)
+        {
+            sulfur_embed_diagnostic contextDiagnostic;
+            status = system.createContext(descriptor, contextDiagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                system.release();
+                return call.failRuntime("parallel system context: " ~
+                    fromStringz(contextDiagnostic.message.ptr).idup);
+            }
+        }
         SystemStatus registered = domain.systems().register(descriptor, &system.execute);
         if (registered != SystemStatus.success)
         {
-            sulfur_embed_value_release(&system.callback);
+            system.release();
             return call.failRuntime(to!string(registered));
         }
         system.registered = true;
@@ -403,6 +504,9 @@ private final class ScriptSystem
     string callbackName;
     sulfur_embed_value callback;
     bool registered;
+    sulfur_embed_context* ownContext;
+    ScriptApi ownApi;
+    sulfur_embed_binding[] ownBindings;
 
     this(ScriptRuntime owner, ulong owningDomainId, string systemIdentifier)
     {
@@ -411,10 +515,36 @@ private final class ScriptSystem
         identifier = systemIdentifier;
     }
 
+    /// Creates this parallel system's context with an API limited to the declared components,
+    /// then lets the Player or Server load the game's scripts into it.
+    sulfur_status createContext(const SystemDescriptor descriptor, ref sulfur_embed_diagnostic diagnostic)
+    {
+        ownApi = new ScriptApi(runtime.engine, descriptor.readComponents, descriptor.writeComponents);
+        ScriptFunction[] permitted = permittedScriptFunctions(runtime.executionPolicy, ownApi.functions());
+        sulfur_status status = createBoundContext(runtime.adapter, runtime.embedConfiguration, permitted,
+            ownContext, ownBindings, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        status = runtime.contextLoader(ownContext, runtime.scriptLanguage, identifier, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            (cast(void) sulfur_embed_context_destroy(ownContext));
+            ownContext = null;
+        }
+        return status;
+    }
+
     bool execute(ref SystemExecutionContext context)
     {
-        sulfur_embed_context* scriptContext = runtime.nativeContext;
-        if (runtime.destroyed || scriptContext is null || !sulfur_embed_context_is_owner(scriptContext))
+        sulfur_embed_context* scriptContext = ownContext !is null ? ownContext : runtime.nativeContext;
+        if (runtime.destroyed || scriptContext is null)
+        {
+            return false;
+        }
+        if (ownContext !is null ? acquireScriptContext(ownContext) != SULFUR_STATUS_SUCCESS
+            : !sulfur_embed_context_is_owner(scriptContext))
         {
             return false;
         }
@@ -462,7 +592,89 @@ private final class ScriptSystem
             registered = false;
         }
         sulfur_embed_value_release(&callback);
+        if (ownContext !is null)
+        {
+            (cast(void) sulfur_embed_context_destroy(ownContext));
+            ownContext = null;
+        }
     }
+}
+
+/// Makes the calling scheduler worker the owner of a parallel system's context. Until Sulfur
+/// request 004 a context can only run on the thread that created it.
+private sulfur_status acquireScriptContext(sulfur_embed_context* context)
+{
+    return sulfur_embed_context_is_owner(context) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_RESOURCE_BUSY;
+}
+
+/// Creates and initializes a context with the runtime's adapter and policy, and binds
+/// `permitted` to it. On failure the context is destroyed and `diagnostic` explains why.
+private sulfur_status createBoundContext(const(sulfur_embed_adapter)* adapter,
+    sulfur_embed_config config, ScriptFunction[] permitted, out sulfur_embed_context* context,
+    out sulfur_embed_binding[] bindings, ref sulfur_embed_diagnostic diagnostic)
+{
+    sulfur_status status = sulfur_embed_context_create(cast(sulfur_embed_adapter*) adapter, &config,
+        &context, &diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+    status = sulfur_embed_context_initialize(context);
+    if (status == SULFUR_STATUS_SUCCESS)
+    {
+        status = bindScriptFunctions(adapter, context, permitted, bindings);
+    }
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        const(sulfur_embed_diagnostic)* last = sulfur_embed_last_diagnostic(context);
+        if (last !is null)
+        {
+            diagnostic = *last;
+        }
+        (cast(void) sulfur_embed_context_destroy(context));
+        context = null;
+    }
+    return status;
+}
+
+private sulfur_status bindScriptFunctions(const(sulfur_embed_adapter)* adapter,
+    sulfur_embed_context* context, ScriptFunction[] permitted, out sulfur_embed_binding[] bindings)
+{
+    bindings.length = permitted.length;
+    foreach (index, function_; permitted)
+    {
+        bindings[index].space = scriptBindingSpace.ptr;
+        bindings[index].name = function_.name.toStringz;
+        bindings[index].kind = SULFUR_EMBED_BIND_FUNCTION;
+        __traits(getMember, bindings[index].as, "function").call = function_.call;
+        __traits(getMember, bindings[index].as, "function").user = function_.user;
+    }
+    if (bindings.length == 0)
+    {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (adapter is sulfur_embed_webassembly_adapter())
+    {
+        foreach (index, function_; permitted)
+        {
+            if (function_.webassemblySignature is null)
+            {
+                continue;
+            }
+            sulfur_status status = sulfur_embed_webassembly_register_import(context,
+                &bindings[index], function_.webassemblySignature.toStringz);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return status;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if ((adapter.capabilities & (1UL << SULFUR_EMBED_REGISTER_BINDINGS)) == 0)
+    {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return sulfur_embed_register_bindings(context, bindings.ptr, bindings.length);
 }
 
 private void setDiagnostic(ref sulfur_embed_diagnostic diagnostic, sulfur_embed_error_kind kind, string message)

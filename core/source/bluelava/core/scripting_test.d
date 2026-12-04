@@ -3,6 +3,7 @@
 
 module bluelava.core.scripting_test;
 
+import bluelava.core.component : ComponentStatus;
 import bluelava.core.configuration;
 import bluelava.core.context;
 import bluelava.core.domain;
@@ -25,6 +26,13 @@ private struct ScriptHealth
 
     @Editable
     long level = 1;
+}
+
+@Component("bluelava.test.script.armor")
+private struct ScriptArmor
+{
+    @Editable
+    long rating = 3;
 }
 
 private final class ScriptTestModule : EngineModule {}
@@ -377,4 +385,83 @@ unittest
 
     context.destroy();
     assert(invoke(functions, "domain_count").message() == "domain_count: engine context destroyed");
+}
+
+// A parallel system's API reaches only the components it declared and cannot control domains.
+unittest
+{
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+
+    ModuleDescriptor moduleDescriptor;
+    moduleDescriptor.identifier = "bluelava.test.script-access-module";
+    moduleDescriptor.displayName = "Script Access Test Module";
+    moduleDescriptor.description = "Owns script access test component types";
+    moduleDescriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    moduleDescriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    moduleDescriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    moduleDescriptor.instanceFactory = () => cast(EngineModule) new ScriptTestModule();
+    ModuleRegistrationStatus moduleRegistered = context.modules().registerDescriptor(moduleDescriptor);
+    assert(moduleRegistered == ModuleRegistrationStatus.success);
+    ModuleActivationStatus moduleActivated = context.modules().activateModule(moduleDescriptor.identifier);
+    assert(moduleActivated == ModuleActivationStatus.success);
+    TypeRegistrationStatus healthRegistered = context.types().register!ScriptHealth(moduleDescriptor.identifier);
+    assert(healthRegistered == TypeRegistrationStatus.success);
+    TypeRegistrationStatus armorRegistered = context.types().register!ScriptArmor(moduleDescriptor.identifier);
+    assert(armorRegistered == TypeRegistrationStatus.success);
+
+    DomainConfig domainConfig;
+    domainConfig.identifier = "bluelava.test.script.access";
+    domainConfig.name = "Script Access Domain";
+    domainConfig.description = "Declared component access test domain";
+    domainConfig.stepMode = DomainStepMode.manual;
+    Domain domain;
+    DomainStatus domainCreated = context.domains().create(domainConfig, domain);
+    assert(domainCreated == DomainStatus.success);
+    string healthType = "bluelava.test.script.health";
+    string armorType = "bluelava.test.script.armor";
+    Entity entity;
+    EntityStatus entityCreated = domain.entities().create(EntityConfig.init, entity);
+    assert(entityCreated == EntityStatus.success);
+    ComponentStatus healthAttached = domain.components().attachRaw(entity.id(), healthType);
+    assert(healthAttached == ComponentStatus.success);
+    ComponentStatus armorAttached = domain.components().attachRaw(entity.id(), armorType);
+    assert(armorAttached == ComponentStatus.success);
+
+    ScriptFunction[] functions = new ScriptApi(context, [armorType], [healthType]).functions();
+    sulfur_embed_value domainId = integerValue(cast(long) domain.id());
+    sulfur_embed_value entityId = integerValue(cast(long) entity.id());
+
+    assert(invoke(functions, "component_set", domainId, entityId, textValue(healthType),
+        textValue("level"), integerValue(4)).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(functions, "component_get", domainId, entityId, textValue(healthType),
+        textValue("level")).value.as.i64 == 4);
+    assert(invoke(functions, "component_get", domainId, entityId, textValue(armorType),
+        textValue("rating")).value.as.i64 == 3);
+    assert(invoke(functions, "component_has", domainId, entityId, textValue(armorType)).value.as.i64 == 1);
+
+    ScriptCallResult readOnly = invoke(functions, "component_set", domainId, entityId,
+        textValue(armorType), textValue("rating"), integerValue(9));
+    assert(readOnly.status == SULFUR_STATUS_INVALID_ARGUMENT);
+    assert(readOnly.diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
+    assert(readOnly.message() == "component_set: bluelava.test.script.armor is not declared for writing by this system");
+    assert(invoke(functions, "component_remove", domainId, entityId, textValue(armorType)).message() ==
+        "component_remove: bluelava.test.script.armor is not declared for writing by this system");
+    assert(invoke(functions, "component_has", domainId, entityId, textValue("bluelava.test.script.other")).message() ==
+        "component_has: bluelava.test.script.other is not declared for reading by this system");
+    assert(invoke(functions, "domain_pause", domainId).message() ==
+        "domain_pause: not available to parallel systems");
+    assert(invoke(functions, "domain_set_time_scale", domainId, floatingValue(2.0)).message() ==
+        "domain_set_time_scale: not available to parallel systems");
+    assert(domain.timeScale() == 1.0);
+
+    ScriptCallResult name = invoke(functions, "domain_identifier", domainId);
+    assert(name.status == SULFUR_STATUS_SUCCESS);
+    assert(name.value.as.string.data[0 .. name.value.as.string.size] == domainConfig.identifier);
+    assert(invoke(functions, "entity_count", domainId).value.as.i64 == 1);
+
+    ScriptFunction[] undeclared = new ScriptApi(context, null, null).functions();
+    assert(invoke(undeclared, "component_get", domainId, entityId, textValue(healthType),
+        textValue("level")).message() ==
+        "component_get: bluelava.test.script.health is not declared for reading by this system");
 }

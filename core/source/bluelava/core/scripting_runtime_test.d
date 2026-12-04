@@ -3,13 +3,14 @@
 
 module bluelava.core.scripting_runtime_test;
 
+import bluelava.core.component : ComponentStatus;
 import bluelava.core.context;
 import bluelava.core.domain;
 import bluelava.core.entity;
 import bluelava.core.modules;
 import bluelava.core.scripting;
 import bluelava.core.scripting_runtime;
-import bluelava.core.system : SystemPhase, SystemStatus;
+import bluelava.core.system : SystemDescriptor, SystemExecutionMode, SystemPhase, SystemStatus;
 import bluelava.core.type_registry;
 import bluelava.core.types;
 import bluelava.sulfur.native;
@@ -17,6 +18,13 @@ import core.stdc.string : strlen;
 
 @Component("bluelava.test.scriptrt.marker")
 private struct ScriptMarker
+{
+    @Editable
+    long value = 0;
+}
+
+@Component("bluelava.test.scriptrt.other")
+private struct ScriptOther
 {
     @Editable
     long value = 0;
@@ -264,4 +272,178 @@ unittest
     assert(domain.systems().count() == 0);
     Entity spawned;
     assert(domain.entities().create(EntityConfig.init, spawned) == EntityStatus.success);
+}
+
+private sulfur_status evaluateScript(sulfur_embed_context* scriptContext, string source)
+{
+    sulfur_embed_request evaluate;
+    evaluate.operation = SULFUR_EMBED_EVALUATE;
+    evaluate.as.evaluate.source = source.ptr;
+    evaluate.as.evaluate.size = source.length;
+    evaluate.as.evaluate.filename = "parallel_systems.js";
+    return sulfur_embed_execute(scriptContext, &evaluate, null);
+}
+
+private string callForText(sulfur_embed_context* scriptContext, string name, sulfur_embed_value[] arguments...)
+{
+    sulfur_embed_request call;
+    call.operation = SULFUR_EMBED_CALL;
+    call.as.call.name = name.ptr;
+    call.as.call.arguments = arguments.ptr;
+    call.as.call.count = arguments.length;
+    sulfur_embed_value result;
+    sulfur_status status = sulfur_embed_execute(scriptContext, &call, &result);
+    assert(status == SULFUR_STATUS_SUCCESS, diagnosticMessage(*sulfur_embed_last_diagnostic(scriptContext)));
+    assert(result.kind == SULFUR_EMBED_STRING);
+    string text = result.as.string.data[0 .. result.as.string.size].idup;
+    sulfur_embed_value_release(&result);
+    return text;
+}
+
+// Parallel script systems declare their components, run in their own loader-filled context
+// with only that access, and are refused until Sulfur can hand a context to a worker.
+unittest
+{
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+
+    ModuleDescriptor moduleDescriptor;
+    moduleDescriptor.identifier = "bluelava.test.scriptrt-parallel";
+    moduleDescriptor.displayName = "Parallel Script Test Module";
+    moduleDescriptor.description = "Owns parallel script test component types";
+    moduleDescriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    moduleDescriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    moduleDescriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    moduleDescriptor.instanceFactory = () => cast(EngineModule) new ScriptRuntimeTestModule();
+    ModuleRegistrationStatus moduleRegistered = context.modules().registerDescriptor(moduleDescriptor);
+    assert(moduleRegistered == ModuleRegistrationStatus.success);
+    ModuleActivationStatus moduleActivated = context.modules().activateModule(moduleDescriptor.identifier);
+    assert(moduleActivated == ModuleActivationStatus.success);
+    TypeRegistrationStatus markerRegistered = context.types().register!ScriptMarker(moduleDescriptor.identifier);
+    assert(markerRegistered == TypeRegistrationStatus.success);
+    TypeRegistrationStatus otherRegistered = context.types().register!ScriptOther(moduleDescriptor.identifier);
+    assert(otherRegistered == TypeRegistrationStatus.success);
+    Domain domain = createScriptDomain(context);
+
+    sulfur_embed_registry* registry = createRegistry();
+    scope (exit) sulfur_embed_registry_destroy(registry);
+    ScriptingConfig config;
+    config.languages[ScriptLanguage.javascript] = true;
+    foreach (ref enabled; config.surfaces)
+    {
+        enabled = true;
+    }
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    sulfur_status runtimeCreated = ScriptRuntime.create(context, registry, config, ScriptLanguage.javascript,
+        sulfur_embed_config.init, null, runtime, diagnostic);
+    assert(runtimeCreated == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+
+    string script = `
+        var marker = "bluelava.test.scriptrt.marker";
+        var other = "bluelava.test.scriptrt.other";
+        var target = 0;
+        function attempt(action) {
+            try { action(); return "accepted"; }
+            catch (error) { return String(error.message || error); }
+        }
+        function prepare(domain) {
+            target = bluelava.entity_create(domain);
+            bluelava.component_attach(domain, target, marker);
+            bluelava.component_attach(domain, target, other);
+            return target;
+        }
+        function parallelTick(domain, delta) {
+            if (typeof bluelava.system_register !== "undefined" || typeof bluelava.event_on !== "undefined") {
+                return false;
+            }
+            bluelava.component_set(domain, target, marker, "value", Number(delta));
+            return attempt(function () { bluelava.component_get(domain, target, other, "value"); }) ===
+                    "component_get: bluelava.test.scriptrt.other is not declared for reading by this system" &&
+                attempt(function () { bluelava.domain_pause(domain); }) ===
+                    "domain_pause: not available to parallel systems";
+        }
+        function register(domain, options) {
+            return attempt(function () {
+                bluelava.system_register(domain, "script.parallel", "update", "parallelTick", options);
+            });
+        }
+        function registerParallel(domain) {
+            return register(domain, { parallel: true, write: [marker] });
+        }
+        function refusals(domain) {
+            return [
+                register(domain, { parallel: true, write: [marker] }),
+                register(domain, { parallel: true, sideways: true }),
+                register(domain, { parallel: true, read: marker }),
+                attempt(function () {
+                    bluelava.system_register(domain, "script.inline", "update", parallelTick, { parallel: true });
+                }),
+            ].join("|");
+        }
+    `;
+    sulfur_status evaluated = evaluateScript(runtime.context(), script);
+    assert(evaluated == SULFUR_STATUS_SUCCESS, diagnosticMessage(*sulfur_embed_last_diagnostic(runtime.context())));
+    sulfur_embed_value domainId;
+    domainId.kind = SULFUR_EMBED_I64;
+    domainId.as.i64 = cast(long) domain.id();
+
+    string refused = callForText(runtime.context(), "refusals", domainId);
+    assert(refused ==
+        "system_register: parallel script systems need Sulfur Embed context hand-off (Sulfur request 004)|" ~
+        "system_register: unknown system option sideways|" ~
+        "system_register: option read must be a list of component types|" ~
+        "system_register: a parallel system's callback must be a function name");
+    assert(domain.systems().count() == 0);
+
+    contextHandoffAvailable = true;
+    scope (exit) contextHandoffAvailable = false;
+    string withoutLoader = callForText(runtime.context(), "registerParallel", domainId);
+    assert(withoutLoader == "system_register: no parallel context loader was supplied");
+
+    sulfur_embed_request prepare;
+    prepare.operation = SULFUR_EMBED_CALL;
+    prepare.as.call.name = "prepare";
+    prepare.as.call.arguments = &domainId;
+    prepare.as.call.count = 1;
+    sulfur_embed_value prepared;
+    sulfur_status preparedStatus = sulfur_embed_execute(runtime.context(), &prepare, &prepared);
+    assert(preparedStatus == SULFUR_STATUS_SUCCESS);
+    long targetEntity;
+    sulfur_status targetRead = sulfur_embed_value_to_i64(&prepared, &targetEntity);
+    assert(targetRead == SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&prepared);
+
+    string[] loadedSystems;
+    runtime.setParallelContextLoader((sulfur_embed_context* systemContext, ScriptLanguage language,
+        string systemIdentifier, ref sulfur_embed_diagnostic loadDiagnostic) {
+        loadedSystems ~= systemIdentifier;
+        assert(language == ScriptLanguage.javascript);
+        import std.conv : to;
+        return evaluateScript(systemContext, script ~ "target = " ~ to!string(targetEntity) ~ ";");
+    });
+
+    string markerType = "bluelava.test.scriptrt.marker";
+    string accepted = callForText(runtime.context(), "registerParallel", domainId);
+    assert(accepted == "accepted", accepted);
+    assert(loadedSystems == ["script.parallel"]);
+
+    SystemDescriptor registered;
+    assert(domain.systems().lookup("script.parallel", registered));
+    assert(registered.executionMode == SystemExecutionMode.parallel);
+    assert(registered.writeComponents == [markerType]);
+    assert(registered.readComponents.length == 0);
+
+    SystemStatus executed = domain.systems().executePhase(SystemPhase.update, 11);
+    assert(executed == SystemStatus.success, domain.systems().lastFailedSystem());
+    Entity entity;
+    assert(domain.entities().lookup(cast(ulong) targetEntity, entity));
+    PropertyValue value;
+    ComponentStatus readBack = domain.components().getProperty(cast(ulong) targetEntity, markerType, "value", value);
+    assert(readBack == ComponentStatus.success);
+    assert(value.signedValue == 11);
+
+    sulfur_status destroyed = runtime.destroy();
+    assert(destroyed == SULFUR_STATUS_SUCCESS);
+    assert(domain.systems().count() == 0);
 }

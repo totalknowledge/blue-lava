@@ -447,17 +447,34 @@ extern(C) sulfur_status scriptCallTrampoline(Owner, string method, string functi
     }
 }
 
+/// Text result of the last string-returning call on this thread. Module variables are
+/// thread-local, so script contexts running on different workers never share it.
+private string textResult;
+
 /// Language-neutral domain, entity and component API exposed to scripts of one engine
 /// context. Register its functions through Sulfur's Embed bindings; the object must outlive
 /// every script context it is bound to.
 final class ScriptApi
 {
     private EngineContext engine;
-    private string textResult;
+    private bool accessDeclared;
+    private string[] readableComponents;
+    private string[] writableComponents;
 
     this(EngineContext engineContext)
     {
         engine = engineContext;
+    }
+
+    /// API for the context of one parallel script system. Component functions accept only the
+    /// declared types: reads need a read or write declaration, attach, remove and set need a
+    /// write declaration. Domain pause, resume and time scale are refused.
+    this(EngineContext engineContext, const string[] readComponents, const string[] writeComponents)
+    {
+        engine = engineContext;
+        accessDeclared = true;
+        readableComponents = readComponents.dup;
+        writableComponents = writeComponents.dup;
     }
 
     /// Domain, entity and component functions with this object as their binding user.
@@ -532,6 +549,44 @@ final class ScriptApi
             }
         }
         call.failRuntime("unknown domain " ~ to!string(domainId));
+        return false;
+    }
+
+    private bool componentAccess(ref ScriptCall call, string typeIdentifier, bool write)
+    {
+        if (!accessDeclared)
+        {
+            return true;
+        }
+        foreach (declared; writableComponents)
+        {
+            if (declared == typeIdentifier)
+            {
+                return true;
+            }
+        }
+        if (!write)
+        {
+            foreach (declared; readableComponents)
+            {
+                if (declared == typeIdentifier)
+                {
+                    return true;
+                }
+            }
+        }
+        call.fail(SULFUR_EMBED_ERROR_POLICY, typeIdentifier ~ " is not declared for " ~
+            (write ? "writing" : "reading") ~ " by this system");
+        return false;
+    }
+
+    private bool domainControlAllowed(ref ScriptCall call)
+    {
+        if (!accessDeclared)
+        {
+            return true;
+        }
+        call.fail(SULFUR_EMBED_ERROR_POLICY, "not available to parallel systems");
         return false;
     }
 
@@ -652,7 +707,8 @@ final class ScriptApi
     {
         Domain domain;
         double scale;
-        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.floating(1, scale))
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.floating(1, scale) ||
+            !domainControlAllowed(call))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -662,7 +718,7 @@ final class ScriptApi
     sulfur_status domainPause(ref ScriptCall call)
     {
         Domain domain;
-        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain) || !domainControlAllowed(call))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -672,7 +728,7 @@ final class ScriptApi
     sulfur_status domainResume(ref ScriptCall call)
     {
         Domain domain;
-        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain) || !domainControlAllowed(call))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -768,10 +824,11 @@ final class ScriptApi
     }
 
     private bool componentArguments(ref ScriptCall call, size_t count, out Domain domain,
-        out ulong entityId, out string typeIdentifier)
+        out ulong entityId, out string typeIdentifier, bool write)
     {
         return call.expectArguments(count) && domainArgument(call, 0, domain) &&
-            call.identifier(1, entityId) && call.text(2, typeIdentifier);
+            call.identifier(1, entityId) && call.text(2, typeIdentifier) &&
+            componentAccess(call, typeIdentifier, write);
     }
 
     sulfur_status componentAttach(ref ScriptCall call)
@@ -779,7 +836,7 @@ final class ScriptApi
         Domain domain;
         ulong entityId;
         string typeIdentifier;
-        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier, true))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -791,7 +848,7 @@ final class ScriptApi
         Domain domain;
         ulong entityId;
         string typeIdentifier;
-        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier, true))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -803,7 +860,7 @@ final class ScriptApi
         Domain domain;
         ulong entityId;
         string typeIdentifier;
-        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier, false))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -816,7 +873,7 @@ final class ScriptApi
         ulong entityId;
         string typeIdentifier;
         string propertyIdentifier;
-        if (!componentArguments(call, 4, domain, entityId, typeIdentifier) ||
+        if (!componentArguments(call, 4, domain, entityId, typeIdentifier, false) ||
             !call.text(3, propertyIdentifier))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -870,7 +927,7 @@ final class ScriptApi
         ulong entityId;
         string typeIdentifier;
         string propertyIdentifier;
-        if (!componentArguments(call, 5, domain, entityId, typeIdentifier) ||
+        if (!componentArguments(call, 5, domain, entityId, typeIdentifier, true) ||
             !call.text(3, propertyIdentifier))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;

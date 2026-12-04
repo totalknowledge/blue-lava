@@ -135,9 +135,11 @@ Every `bluelava` script API surface starts disabled. A game grants each surface 
 
 Script API calls that answer yes or no return the integer 1 or 0, so every language adapter sees the same value type.
 
-### PD-3. Script systems run on one thread
+### PD-3. Parallel script systems get one context each
 
-Script-backed systems run on a single thread and are never placed in parallel system waves.
+A script system registers as serial by default and then runs in the `ScriptRuntime` context on the Runtime owner thread. A system registered with `parallel` declares the components it reads, writes and excludes, and the scheduler plans it into parallel waves like a native system. Each parallel system gets its own Sulfur Embed context, which Core creates with the runtime's adapter and policy and the Player or Server fills through a `ScriptContextLoader`. That context exposes only the domain, entity and component functions, limited to the declared components, so every parallel system costs one interpreter. Core hands the context to the worker thread before the system runs.
+
+Core refuses `parallel` until Sulfur can move an idle context to another thread (`sulfur-requests/004-embed-context-thread-handoff.md`). WebAssembly also needs several contexts per process (`sulfur-requests/005-webassembly-multiple-contexts.md`). Java stays serial, because Sulfur allows one Java VM per process.
 
 ## Open questions
 

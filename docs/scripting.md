@@ -57,7 +57,7 @@ errors (a trap in WebAssembly).
 | component | `component_has` | domain, entity, type → 1/0 | — |
 | component | `component_get` | domain, entity, type, property → value | — |
 | component | `component_set` | domain, entity, type, property, value | — |
-| system | `system_register` | domain, identifier, phase, callback | — |
+| system | `system_register` | domain, identifier, phase, callback[, options] | — |
 | system | `system_unregister` | domain, identifier | — |
 | system | `system_set_enabled` | domain, identifier, enabled | — |
 | event | `event_on` | kind, callback → registration | — |
@@ -71,9 +71,38 @@ same properties, validation and limits as the designer and serialization.
 `system_register` phases are the `SystemPhase` member names (`preUpdate`, `fixedUpdate`,
 `update`, `postUpdate`, `prepareRender`). The callback is a script function or the name of a
 global/exported function; it receives `(domain, deltaNanoseconds)` and returning `false` reports a
-failed system. Script systems are serial and run on the Runtime owner thread, because Sulfur
-Embed contexts are thread-affine. Scripts can only unregister or toggle systems they
-registered.
+failed system. Scripts can only unregister or toggle systems they registered.
+
+The optional options map takes `parallel` (boolean, default `false`) and the component type
+lists `read`, `write` and `exclude`, which become the system descriptor's declarations.
+
+- A serial system runs in the `ScriptRuntime` context on the Runtime owner thread and is never
+  placed in a parallel wave.
+- A `parallel` system is planned into parallel waves like a native system, using its declared
+  lists. It runs in a context of its own. Core creates that context with the runtime's adapter
+  and execution policy, binds the domain, entity and component functions, and calls the
+  `ScriptContextLoader` set with `ScriptRuntime.setParallelContextLoader` to load the game's
+  scripts into it. The callback must therefore be a function name that those scripts define,
+  not a function value. Script state is not shared between contexts.
+- In a parallel system's context, the component functions accept only declared types.
+  `component_has` and `component_get` need a `read` or `write` declaration. `component_attach`,
+  `component_remove` and `component_set` need a `write` declaration. `domain_pause`,
+  `domain_resume` and `domain_set_time_scale` are refused, and the system and event functions
+  are not bound. Entity creation and destruction are deferred to the end of the wave, as they
+  are for native systems. A failed check is a script error with the
+  `SULFUR_EMBED_ERROR_POLICY` diagnostic kind.
+
+`parallel` is refused today. A context can only run on the thread that created it, and Sulfur
+has no way to hand one to a scheduler worker yet (`sulfur-requests/004-embed-context-thread-handoff.md`).
+When that ships, JavaScript and Python systems become eligible: their adapters already advertise
+`SULFUR_EMBED_MULTIPLE_CONTEXTS` and `SULFUR_EMBED_CONCURRENT_CONTEXTS`. WebAssembly also needs
+several contexts per process (`sulfur-requests/005-webassembly-multiple-contexts.md`). Java
+stays serial because Sulfur runs one Java VM per process. Each parallel system costs one
+interpreter: a few hundred KB for a JavaScript context, megabytes for a Python sub-interpreter.
+Until then, a script can set component data and leave the heavy work to native parallel systems.
+
+String results of the script API are kept in thread-local storage until the adapter converts
+them, so contexts running on different threads never share a result slot.
 
 `event_on` kinds are `entity_lifecycle` (map: `kind`, `domain`, `entity`, `generation`) and
 `component_lifecycle` (map: `kind`, `domain`, `entity`, `generation`, `type`). Subscriptions use
@@ -152,5 +181,6 @@ sulfur_embed_registry_destroy(registry);
 
 Create, use and destroy a `ScriptRuntime` on the engine Runtime's owner thread, and destroy it
 explicitly before the engine context: `destroy` removes script event registrations and
-systems, releases retained callbacks and destroys the Sulfur context. Sulfur allows one
+systems, releases retained callbacks and destroys the Sulfur context and the contexts of
+parallel systems. Sulfur allows one
 initialized WebAssembly context per process at a time.
