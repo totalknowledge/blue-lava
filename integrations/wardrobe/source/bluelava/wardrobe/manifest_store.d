@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.wardrobe.manifest_store;
+
+import bluelava.core.domain : DomainConfig, DomainStepMode;
+import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
+    ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
+    GameManifest;
+import bluelava.core.module_descriptors : ModuleDependency,
+    ModuleExecutionEnvironment, ModuleVersion;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
+import bluelava.wardrobe.native.bson;
+
+private string bsonStr(const BsonValue doc, string key, string fallback = "")
+{
+    BsonValue f;
+    return (doc.tryGet(key, f) && f.kind == BsonKind.stringValue) ? f.textValue : fallback;
+}
+
+private long bsonInt(const BsonValue doc, string key, long fallback = 0)
+{
+    BsonValue f;
+    return doc.tryGet(key, f) ? f.intValue : fallback;
+}
+
+private double bsonFloat(const BsonValue doc, string key, double fallback = 0.0)
+{
+    BsonValue f;
+    return doc.tryGet(key, f) ? f.floatValue : fallback;
+}
+
+private bool bsonBool(const BsonValue doc, string key, bool fallback = false)
+{
+    BsonValue f;
+    return doc.tryGet(key, f) ? f.boolValue : fallback;
+}
+
+package BsonValue encodeStringList(const string[] items)
+{
+    BsonValue[] values;
+    values.reserve(items.length);
+    foreach (item; items)
+    {
+        values ~= BsonValue.fromString(item);
+    }
+    return BsonValue.fromArray(values);
+}
+
+package string[] decodeStringList(const BsonValue value)
+{
+    string[] result;
+    if (value.kind != BsonKind.array)
+    {
+        return result;
+    }
+    foreach (item; value.arrayValues)
+    {
+        if (item.kind == BsonKind.stringValue)
+        {
+            result ~= item.textValue;
+        }
+    }
+    return result;
+}
+
+private BsonValue encodeVersion(const ModuleVersion ver)
+{
+    return BsonValue.makeDocument([
+        BsonEntry("major", BsonValue.fromInt64(ver.major)),
+        BsonEntry("minor", BsonValue.fromInt64(ver.minor)),
+        BsonEntry("patch", BsonValue.fromInt64(ver.patch)),
+    ]);
+}
+
+private ModuleVersion decodeVersion(const BsonValue doc)
+{
+    return ModuleVersion(
+        cast(uint) bsonInt(doc, "major"),
+        cast(uint) bsonInt(doc, "minor"),
+        cast(uint) bsonInt(doc, "patch"));
+}
+
+private BsonValue encodePropertyValue(const PropertyValue prop)
+{
+    BsonValue doc = BsonValue.makeDocument([
+        BsonEntry("kind", BsonValue.fromInt32(cast(int) prop.kind)),
+    ]);
+    final switch (prop.kind)
+    {
+        case PropertyValueKind.boolean:
+            doc.set("value", BsonValue.fromBool(prop.booleanValue));
+            break;
+        case PropertyValueKind.signedInteger:
+        case PropertyValueKind.enumeration:
+            doc.set("value", BsonValue.fromInt64(prop.signedValue));
+            break;
+        case PropertyValueKind.unsignedInteger:
+            doc.set("value", BsonValue.fromInt64(cast(long) prop.unsignedValue));
+            break;
+        case PropertyValueKind.floatingPoint:
+            doc.set("value", BsonValue.fromDouble(prop.floatingValue));
+            break;
+        case PropertyValueKind.string:
+            doc.set("value", BsonValue.fromString(prop.stringValue));
+            break;
+        case PropertyValueKind.unsupported:
+            doc.set("value", BsonValue.makeNull());
+            break;
+    }
+    return doc;
+}
+
+private PropertyValue decodePropertyValue(const BsonValue doc)
+{
+    PropertyValue prop;
+    BsonValue kindField;
+    if (!doc.tryGet("kind", kindField))
+    {
+        prop.kind = PropertyValueKind.unsupported;
+        return prop;
+    }
+    prop.kind = cast(PropertyValueKind) kindField.intValue;
+    BsonValue valField;
+    if (!doc.tryGet("value", valField))
+    {
+        return prop;
+    }
+    switch (prop.kind)
+    {
+        case PropertyValueKind.boolean:
+            prop.booleanValue = valField.boolValue;
+            break;
+        case PropertyValueKind.signedInteger:
+        case PropertyValueKind.enumeration:
+            prop.signedValue = valField.intValue;
+            break;
+        case PropertyValueKind.unsignedInteger:
+            prop.unsignedValue = cast(ulong) valField.intValue;
+            break;
+        case PropertyValueKind.floatingPoint:
+            prop.floatingValue = valField.floatValue;
+            break;
+        case PropertyValueKind.string:
+            prop.stringValue = valField.textValue;
+            break;
+        default:
+            break;
+    }
+    return prop;
+}
+
+private BsonValue encodeEnvironments(const ModuleExecutionEnvironment[] envs)
+{
+    BsonValue[] items;
+    foreach (env; envs)
+    {
+        items ~= BsonValue.fromInt32(cast(int) env);
+    }
+    return BsonValue.fromArray(items);
+}
+
+private ModuleExecutionEnvironment[] decodeEnvironments(const BsonValue arr)
+{
+    ModuleExecutionEnvironment[] envs;
+    if (arr.kind == BsonKind.array)
+    {
+        foreach (item; arr.arrayValues)
+        {
+            envs ~= cast(ModuleExecutionEnvironment) item.intValue;
+        }
+    }
+    return envs;
+}
+
+private BsonValue encodeScopes(const ConfigurationScope[] scopes)
+{
+    BsonValue[] items;
+    foreach (sc; scopes)
+    {
+        items ~= BsonValue.fromInt32(cast(int) sc);
+    }
+    return BsonValue.fromArray(items);
+}
+
+private ConfigurationScope[] decodeScopes(const BsonValue arr)
+{
+    ConfigurationScope[] scopes;
+    if (arr.kind == BsonKind.array)
+    {
+        foreach (item; arr.arrayValues)
+        {
+            scopes ~= cast(ConfigurationScope) item.intValue;
+        }
+    }
+    return scopes;
+}
+
+package BsonValue encodeGameManifestRecord(string pointer, const GameManifest manifest)
+{
+    BsonValue[] depsArray;
+    foreach (dep; manifest.dependencyRequirements)
+    {
+        depsArray ~= BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(dep.identifier)),
+            BsonEntry("capability", BsonValue.fromString(dep.capability)),
+            BsonEntry("minimum", encodeVersion(dep.minimum)),
+            BsonEntry("maximum", encodeVersion(dep.maximum)),
+            BsonEntry("required", BsonValue.fromBool(dep.required)),
+        ]);
+    }
+
+    BsonValue[] domainsArray;
+    foreach (dom; manifest.startupDomains)
+    {
+        domainsArray ~= BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(dom.identifier)),
+            BsonEntry("name", BsonValue.fromString(dom.name)),
+            BsonEntry("description", BsonValue.fromString(dom.description)),
+            BsonEntry("timeScale", BsonValue.fromDouble(dom.timeScale)),
+            BsonEntry("fixedDeltaNanoseconds", BsonValue.fromInt64(cast(long) dom.fixedDeltaNanoseconds)),
+            BsonEntry("updateIntervalNanoseconds", BsonValue.fromInt64(cast(long) dom.updateIntervalNanoseconds)),
+            BsonEntry("stepMode", BsonValue.fromInt32(cast(int) dom.stepMode)),
+        ]);
+    }
+
+    BsonValue[] settingsArray;
+    foreach (setting; manifest.settings)
+    {
+        BsonValue settingDoc = BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(setting.identifier)),
+            BsonEntry("displayName", BsonValue.fromString(setting.displayName)),
+            BsonEntry("description", BsonValue.fromString(setting.description)),
+            BsonEntry("valueKind", BsonValue.fromInt32(cast(int) setting.valueKind)),
+            BsonEntry("hasDefault", BsonValue.fromBool(setting.hasDefault)),
+            BsonEntry("hasMinimum", BsonValue.fromBool(setting.hasMinimum)),
+            BsonEntry("minimum", BsonValue.fromDouble(setting.minimum)),
+            BsonEntry("hasMaximum", BsonValue.fromBool(setting.hasMaximum)),
+            BsonEntry("maximum", BsonValue.fromDouble(setting.maximum)),
+            BsonEntry("confidential", BsonValue.fromBool(setting.confidential)),
+            BsonEntry("overridableScopes", encodeScopes(setting.overridableScopes)),
+            BsonEntry("allowedEnvironments", encodeEnvironments(setting.allowedEnvironments)),
+            BsonEntry("circumstance", BsonValue.fromInt32(cast(int) setting.circumstance)),
+        ]);
+        if (setting.hasDefault && !setting.confidential)
+        {
+            settingDoc.set("defaultValue", encodePropertyValue(setting.defaultValue));
+        }
+        settingsArray ~= settingDoc;
+    }
+
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("identifier", BsonValue.fromString(manifest.identifier)),
+        BsonEntry("title", BsonValue.fromString(manifest.title)),
+        BsonEntry("description", BsonValue.fromString(manifest.description)),
+        BsonEntry("author", BsonValue.fromString(manifest.author)),
+        BsonEntry("license", BsonValue.fromString(manifest.license)),
+        BsonEntry("gameVersion", encodeVersion(manifest.gameVersion)),
+        BsonEntry("engineMinimum", encodeVersion(manifest.engineCompatibility.minimum)),
+        BsonEntry("engineMaximum", encodeVersion(manifest.engineCompatibility.maximum)),
+        BsonEntry("supportedEnvironments", encodeEnvironments(manifest.supportedEnvironments)),
+        BsonEntry("requiredModules", encodeStringList(manifest.requiredModules)),
+        BsonEntry("optionalModules", encodeStringList(manifest.optionalModules)),
+        BsonEntry("dependencyRequirements", BsonValue.fromArray(depsArray)),
+        BsonEntry("requiredCapabilities", encodeStringList(manifest.requiredCapabilities)),
+        BsonEntry("optionalCapabilities", encodeStringList(manifest.optionalCapabilities)),
+        BsonEntry("startupDomains", BsonValue.fromArray(domainsArray)),
+        BsonEntry("settings", BsonValue.fromArray(settingsArray)),
+    ]);
+}
+
+package void decodeGameManifestRecord(const BsonValue record, out GameManifest manifest)
+{
+    manifest = GameManifest.init;
+    manifest.identifier = bsonStr(record, "identifier");
+    manifest.title = bsonStr(record, "title");
+    manifest.description = bsonStr(record, "description");
+    manifest.author = bsonStr(record, "author");
+    manifest.license = bsonStr(record, "license");
+
+    BsonValue field;
+    if (record.tryGet("gameVersion", field))
+    {
+        manifest.gameVersion = decodeVersion(field);
+    }
+    if (record.tryGet("engineMinimum", field))
+    {
+        manifest.engineCompatibility.minimum = decodeVersion(field);
+    }
+    if (record.tryGet("engineMaximum", field))
+    {
+        manifest.engineCompatibility.maximum = decodeVersion(field);
+    }
+    if (record.tryGet("supportedEnvironments", field))
+    {
+        manifest.supportedEnvironments = decodeEnvironments(field);
+    }
+    if (record.tryGet("requiredModules", field))
+    {
+        manifest.requiredModules = decodeStringList(field);
+    }
+    if (record.tryGet("optionalModules", field))
+    {
+        manifest.optionalModules = decodeStringList(field);
+    }
+    if (record.tryGet("requiredCapabilities", field))
+    {
+        manifest.requiredCapabilities = decodeStringList(field);
+    }
+    if (record.tryGet("optionalCapabilities", field))
+    {
+        manifest.optionalCapabilities = decodeStringList(field);
+    }
+
+    if (record.tryGet("dependencyRequirements", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            ModuleDependency dep;
+            dep.identifier = bsonStr(item, "identifier");
+            dep.capability = bsonStr(item, "capability");
+            dep.required = bsonBool(item, "required", true);
+            BsonValue sub;
+            if (item.tryGet("minimum", sub))
+            {
+                dep.minimum = decodeVersion(sub);
+            }
+            if (item.tryGet("maximum", sub))
+            {
+                dep.maximum = decodeVersion(sub);
+            }
+            manifest.dependencyRequirements ~= dep;
+        }
+    }
+
+    if (record.tryGet("startupDomains", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            DomainConfig dom;
+            dom.identifier = bsonStr(item, "identifier");
+            dom.name = bsonStr(item, "name");
+            dom.description = bsonStr(item, "description");
+            dom.timeScale = bsonFloat(item, "timeScale", 1.0);
+            dom.fixedDeltaNanoseconds = cast(ulong) bsonInt(item, "fixedDeltaNanoseconds", 16_666_667);
+            dom.updateIntervalNanoseconds = cast(ulong) bsonInt(item, "updateIntervalNanoseconds", 16_666_667);
+            dom.stepMode = cast(DomainStepMode) bsonInt(item, "stepMode");
+            manifest.startupDomains ~= dom;
+        }
+    }
+
+    if (record.tryGet("settings", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            ConfigurationSettingPolicy setting;
+            setting.identifier = bsonStr(item, "identifier");
+            setting.displayName = bsonStr(item, "displayName");
+            setting.description = bsonStr(item, "description");
+            setting.valueKind = cast(PropertyValueKind) bsonInt(item, "valueKind");
+            setting.hasDefault = bsonBool(item, "hasDefault", true);
+            setting.hasMinimum = bsonBool(item, "hasMinimum");
+            setting.minimum = bsonFloat(item, "minimum");
+            setting.hasMaximum = bsonBool(item, "hasMaximum");
+            setting.maximum = bsonFloat(item, "maximum");
+            setting.confidential = bsonBool(item, "confidential");
+            setting.circumstance = cast(ConfigurationCircumstance) bsonInt(item, "circumstance");
+            BsonValue sub;
+            if (item.tryGet("defaultValue", sub))
+            {
+                setting.defaultValue = decodePropertyValue(sub);
+            }
+            if (item.tryGet("overridableScopes", sub))
+            {
+                setting.overridableScopes = decodeScopes(sub);
+            }
+            if (item.tryGet("allowedEnvironments", sub))
+            {
+                setting.allowedEnvironments = decodeEnvironments(sub);
+            }
+            manifest.settings ~= setting;
+        }
+    }
+}
+
+package BsonValue encodeConfigurationRecord(string pointer, const ConfigurationLayer layer)
+{
+    BsonValue[] encodedEntries;
+    foreach (entry; layer.entries)
+    {
+        encodedEntries ~= BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(entry.identifier)),
+            BsonEntry("value", encodePropertyValue(entry.value)),
+        ]);
+    }
+
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("scopeLevel", BsonValue.fromInt32(cast(int) layer.scopeLevel)),
+        BsonEntry("sourceIdentifier", BsonValue.fromString(layer.sourceIdentifier)),
+        BsonEntry("entries", BsonValue.fromArray(encodedEntries)),
+    ]);
+}
+
+package bool decodeConfigurationRecord(const BsonValue record,
+    out ConfigurationLayer layer, out string error)
+{
+    layer = ConfigurationLayer.init;
+    if (record.kind != BsonKind.document)
+    {
+        error = "Invalid configuration BSON document";
+        return false;
+    }
+    layer.scopeLevel = cast(ConfigurationScope) bsonInt(record, "scopeLevel");
+    if (layer.scopeLevel == ConfigurationScope.runtimeState)
+    {
+        error = "Invalid persisted runtimeState configuration scope";
+        return false;
+    }
+    layer.sourceIdentifier = bsonStr(record, "sourceIdentifier");
+
+    BsonValue field;
+    if (record.tryGet("entries", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            ConfigurationEntry entry;
+            entry.identifier = bsonStr(item, "identifier");
+            BsonValue valSub;
+            if (item.tryGet("value", valSub))
+            {
+                entry.value = decodePropertyValue(valSub);
+            }
+            layer.entries ~= entry;
+        }
+    }
+    return true;
+}

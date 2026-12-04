@@ -5,21 +5,39 @@ module bluelava.core.domain_manager;
 
 import bluelava.core.domain;
 import bluelava.core.modules;
-import bluelava.core.types;
 import bluelava.sulfur.native;
 
 extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
     const(sulfur_runtime_context)* context, void* user)
 {
-    DomainManager manager = cast(DomainManager) user;
-    if (manager !is null && context !is null)
+    (cast(void) runtime);
+    try
     {
+        DomainManager manager = cast(DomainManager) user;
+        if (manager is null || manager.isDestroyed() || context is null)
+        {
+            return SULFUR_STATUS_SUCCESS;
+        }
+
+        sulfur_status hookResult = SULFUR_STATUS_SUCCESS;
         foreach (domain; manager.enumerate())
         {
-            domain.advanceRealTime(context.delta_ns);
+            if (domain.state() == DomainLifecycleState.running &&
+                domain.config().stepMode != DomainStepMode.manual)
+            {
+                domain.advanceRealTime(context.delta_ns);
+                if (domain.lastStatus() != DomainStatus.success)
+                {
+                    hookResult = SULFUR_STATUS_COMPUTE_FAILED;
+                }
+            }
         }
+        return hookResult;
     }
-    return SULFUR_STATUS_SUCCESS;
+    catch (Exception)
+    {
+        return SULFUR_STATUS_COMPUTE_FAILED;
+    }
 }
 
 final class DomainManager
@@ -28,20 +46,37 @@ final class DomainManager
     private Domain[string] domains;
     private string[] identifiers;
     private ulong nextStableIdentifier = 1;
+    private ulong contextIdentifier;
     private sulfur_runtime* nativeRuntime;
     private sulfur_runtime_hook runtimeHook;
+    private bool managerDestroyed;
+    private bool inBatchTeardown;
 
-    this(ModuleRegistry modules, sulfur_runtime* runtime)
+    this(ModuleRegistry modules, sulfur_runtime* runtime, ulong owningContextId = 1)
     {
         moduleRegistry = modules;
         nativeRuntime = runtime;
+        contextIdentifier = owningContextId;
+    }
+
+    bool isDestroyed() const
+    {
+        return managerDestroyed;
+    }
+
+    bool hasRuntimeHook() const
+    {
+        return runtimeHook != 0;
     }
 
     DomainStatus create(DomainConfig config, out Domain domain)
     {
         domain = null;
-        if (!validIdentifier(config.identifier) || config.name.length == 0 ||
-            config.description.length == 0)
+        if (managerDestroyed)
+        {
+            return DomainStatus.contextDestroyed;
+        }
+        if (!validateDomainConfig(config))
         {
             return DomainStatus.invalidConfiguration;
         }
@@ -49,20 +84,8 @@ final class DomainManager
         {
             return DomainStatus.duplicateIdentifier;
         }
-        if (config.stepMode == DomainStepMode.fixed && config.fixedDeltaNanoseconds == 0)
-        {
-            return DomainStatus.invalidConfiguration;
-        }
-        if (config.stepMode == DomainStepMode.variable && config.updateIntervalNanoseconds == 0)
-        {
-            return DomainStatus.invalidConfiguration;
-        }
 
-        ulong stableId = nextStableIdentifier++;
-        domain = new Domain(moduleRegistry, config, stableId, nativeRuntime);
-        domains[config.identifier] = domain;
-        identifiers ~= config.identifier;
-
+        bool registeredHookNow = false;
         if (nativeRuntime !is null && runtimeHook == 0)
         {
             sulfur_status status = sulfur_runtime_hook_add(nativeRuntime,
@@ -71,18 +94,42 @@ final class DomainManager
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 runtimeHook = 0;
-                domains.remove(config.identifier);
-                identifiers = identifiers[0 .. identifiers.length - 1];
                 return DomainStatus.initializationFailed;
             }
+            registeredHookNow = true;
         }
+
+        if (nextStableIdentifier == 0)
+        {
+            nextStableIdentifier = 1;
+        }
+        ulong stableId = nextStableIdentifier;
+        if (nextStableIdentifier < ulong.max)
+        {
+            ++nextStableIdentifier;
+        }
+        else
+        {
+            nextStableIdentifier = 1;
+        }
+
+        domain = new Domain(moduleRegistry, config, stableId,
+            contextIdentifier, nativeRuntime, &removeDestroyedEntry);
+        domains[config.identifier] = domain;
+        identifiers ~= config.identifier;
+        (cast(void) registeredHookNow);
         return DomainStatus.success;
     }
 
     bool lookup(string identifier, out Domain domain)
     {
+        if (managerDestroyed)
+        {
+            domain = null;
+            return false;
+        }
         Domain* found = identifier in domains;
-        if (found is null)
+        if (found is null || (*found).state() == DomainLifecycleState.destroyed)
         {
             domain = null;
             return false;
@@ -94,23 +141,28 @@ final class DomainManager
     Domain[] enumerate()
     {
         Domain[] result;
+        if (managerDestroyed)
+        {
+            return result;
+        }
         foreach (identifier; identifiers)
         {
             Domain* domain = identifier in domains;
-            if (domain !is null) result ~= *domain;
+            if (domain !is null && (*domain).state() != DomainLifecycleState.destroyed)
+            {
+                result ~= *domain;
+            }
         }
         return result;
     }
 
-    size_t count() { return identifiers.length; }
-
-    DomainStatus destroy(string identifier)
+    size_t count() const
     {
-        Domain* found = identifier in domains;
-        if (found is null) return DomainStatus.domainNotFound;
-        Domain domain = *found;
-        DomainStatus destroyed = domain.destroy();
-        if (destroyed != DomainStatus.success) return destroyed;
+        return managerDestroyed ? 0 : identifiers.length;
+    }
+
+    private void removeDestroyedEntry(string identifier)
+    {
         domains.remove(identifier);
         foreach (index, registered; identifiers)
         {
@@ -120,20 +172,74 @@ final class DomainManager
                 break;
             }
         }
-        if (identifiers.length == 0 && nativeRuntime !is null && runtimeHook != 0)
+        if (!inBatchTeardown && identifiers.length == 0)
         {
-            sulfur_runtime_hook_remove(nativeRuntime, runtimeHook);
-            runtimeHook = 0;
+            detachRuntimeHook();
         }
-        return DomainStatus.success;
+    }
+
+    private void detachRuntimeHook()
+    {
+        if (nativeRuntime !is null && runtimeHook != 0)
+        {
+            (cast(void) sulfur_runtime_hook_remove(nativeRuntime, runtimeHook));
+        }
+        runtimeHook = 0;
+    }
+
+    DomainStatus destroy(string identifier)
+    {
+        if (managerDestroyed)
+        {
+            return DomainStatus.domainNotFound;
+        }
+        Domain* found = identifier in domains;
+        if (found is null)
+        {
+            return DomainStatus.domainNotFound;
+        }
+        Domain target = *found;
+        DomainStatus status = target.destroy();
+        if (target.state() == DomainLifecycleState.destroyed)
+        {
+            removeDestroyedEntry(identifier);
+        }
+        return status;
     }
 
     void destroyAll()
     {
-        while (identifiers.length != 0)
+        if (inBatchTeardown)
         {
-            string identifier = identifiers[$ - 1];
-            destroy(identifier);
+            return;
         }
+        inBatchTeardown = true;
+        scope (exit) inBatchTeardown = false;
+
+        string[] snapshot = identifiers.dup;
+        identifiers = null;
+        foreach_reverse (identifier; snapshot)
+        {
+            if (auto found = identifier in domains)
+            {
+                Domain target = *found;
+                domains.remove(identifier);
+                target.forceTerminalDestroy();
+            }
+        }
+        domains.clear();
+        detachRuntimeHook();
+    }
+
+    package void shutdownAndDestroy()
+    {
+        if (managerDestroyed)
+        {
+            return;
+        }
+        detachRuntimeHook();
+        destroyAll();
+        managerDestroyed = true;
+        nativeRuntime = null;
     }
 }

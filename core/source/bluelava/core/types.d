@@ -3,6 +3,7 @@
 
 module bluelava.core.types;
 
+import bluelava_bindings;
 import std.meta : AliasSeq;
 import std.traits : FieldNameTuple, Fields, isArray, isIntegral, isFloatingPoint,
     isUnsigned, isSomeString;
@@ -99,46 +100,12 @@ struct CustomValidation
     PropertyValidate operation;
 }
 
-struct NativePropertyDescriptor
-{
-    const(char)* identifier;
-    const(char)* name;
-    uint valueKind;
-    size_t size;
-    size_t alignment;
-    bool readable;
-    bool writable;
-    bool editable;
-    bool hasMinimum;
-    double minimum;
-    bool hasMaximum;
-    double maximum;
-}
-
-extern(C) alias NativePropertyRead = int function(void* instance,
-    const(char)* identifier, PropertyValue* value);
-extern(C) alias NativePropertyWrite = int function(void* instance,
-    const(char)* identifier, const(PropertyValue)* value);
-extern(C) alias NativePropertyValidate = int function(const(void)* instance,
-    const(PropertyValue)* value);
-extern(C) alias NativeTypeConstruct = void* function();
-extern(C) alias NativeTypeDestroy = void function(void* instance);
-
-struct NativeTypeDescriptor
-{
-    const(char)* identifier;
-    const(char)* displayName;
-    const(char)* owningModule;
-    uint category;
-    uint typeVersion;
-    size_t size;
-    size_t alignment;
-    const(NativePropertyDescriptor)* properties;
-    size_t propertyCount;
-    NativePropertyRead read;
-    NativePropertyWrite write;
-    NativePropertyValidate validate;
-}
+alias NativePropertyValue = bluelava_property_value;
+alias NativePropertyDescriptor = bluelava_property_descriptor;
+alias NativePropertyRead = bluelava_property_read_fn;
+alias NativePropertyWrite = bluelava_property_write_fn;
+alias NativePropertyValidate = bluelava_property_validate_fn;
+alias NativeTypeDescriptor = bluelava_type_descriptor;
 
 public string fromCString(const(char)* value)
 {
@@ -193,11 +160,11 @@ public bool validateTypeDescriptor(const TypeDescriptor descriptor)
     foreach (property; descriptor.properties)
     {
         if (!validIdentifier(property.identifier) || property.name.length == 0 ||
-            property.read is null)
+            (property.read is null && property.nativeRead is null))
         {
             return false;
         }
-        if (property.writable && property.write is null)
+        if (property.writable && property.write is null && property.nativeWrite is null)
         {
             return false;
         }

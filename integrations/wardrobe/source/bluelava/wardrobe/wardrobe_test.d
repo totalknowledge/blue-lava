@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.wardrobe.wardrobe_test;
+
+import bluelava.core.context;
+import bluelava.core.domain : Domain, DomainConfig, DomainStepMode;
+import bluelava.core.manifest;
+import bluelava.core.module_descriptors : ModuleEngineCompatibility,
+    ModuleExecutionEnvironment, ModuleRegistrationStatus, ModuleVersion;
+import bluelava.core.module_registry : discoverModules;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
+    nativeAssetResolveUser, nativeAssetResolver, nativeRelativeAssetResolver;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
+import bluelava.sulfur.native;
+import bluelava.wardrobe;
+import core.stdc.stdlib : getenv;
+import std.algorithm.searching : startsWith;
+import std.file : exists, mkdirRecurse, read, rmdirRecurse;
+import std.format : format;
+import std.path : buildPath;
+import std.string : indexOf;
+
+unittest
+{
+    assert(wardrobeVersion().length != 0);
+    assert(wardrobeVersion().startsWith("wardrobe-cabi-"));
+
+    immutable(ubyte)[] embeddedZeroes = [0x00, 0xFF, 0x00, 0x80, 0x42];
+    BsonValue original = BsonValue.makeDocument();
+    original.set("title", BsonValue.fromString("Blue Lava"));
+    original.set("enabled", BsonValue.fromBool(true));
+    original.set("count", BsonValue.fromInt64(99));
+    original.set("scale", BsonValue.fromDouble(1.5));
+    original.set("blob", BsonValue.fromBinary(embeddedZeroes, 0x80));
+    original.set("emptyBlob", BsonValue.fromBinary([], 0x00));
+    original.set("tags", BsonValue.fromArray([
+        BsonValue.fromString("alpha"),
+        BsonValue.fromInt32(7),
+    ]));
+
+    immutable(ubyte)[] wire;
+    assert(encodeBsonDocument(original, wire));
+    assert(wire.length > 5);
+
+    BsonValue decoded;
+    assert(decodeBsonDocument(wire, decoded));
+    BsonValue blobVal;
+    assert(decoded.tryGet("blob", blobVal));
+    assert(blobVal.kind == BsonKind.binary);
+    assert(blobVal.binarySubtype == 0x80);
+    assert(blobVal.binaryValue == embeddedZeroes);
+
+    BsonValue corrupted;
+    assert(!decodeBsonDocument(wire[0 .. $ - 2], corrupted));
+}
+
+unittest
+{
+    static ulong testSequence;
+    string target = buildPath("/tmp",
+        format("bluelava-wardrobe-%s", ++testSequence));
+    mkdirRecurse(target);
+    scope (exit) rmdirRecurse(target);
+
+    WardrobeNativeClient writer = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
+    assert(writer !is null);
+    assert(writer.execute(`{"status":"Databases"}`) != null);
+
+    immutable(ubyte)[] pngWithZeroes = [0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0x00, 0x0A];
+    BsonValue payload = BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString("@image:sprite-1")),
+        BsonEntry("type", BsonValue.fromString("image")),
+        BsonEntry("mediaType", BsonValue.fromString("image/png")),
+        BsonEntry("data", BsonValue.fromBinary(pngWithZeroes, 0x00)),
+    ]);
+    BsonValue upsertCommand = BsonValue.makeDocument([
+        BsonEntry("upsert", BsonValue.makeDocument([
+            BsonEntry("payload", payload),
+            BsonEntry("filter", BsonValue.makeDocument([
+                BsonEntry("Pointer", BsonValue.fromString("@image:sprite-1")),
+            ])),
+            BsonEntry("options", BsonValue.makeDocument()),
+        ])),
+    ]);
+
+    BsonValue upsertResult;
+    string bsonError;
+    assert(writer.executeBsonDocument(upsertCommand, upsertResult, bsonError), bsonError);
+    assert(upsertResult.hasKey("upsert"));
+
+    BsonValue readCommand = BsonValue.makeDocument([
+        BsonEntry("read", BsonValue.makeDocument([
+            BsonEntry("filter", BsonValue.makeDocument([
+                BsonEntry("Pointer", BsonValue.fromString("@image:sprite-1")),
+            ])),
+            BsonEntry("options", BsonValue.makeDocument()),
+        ])),
+    ]);
+
+    BsonValue readResult;
+    assert(writer.executeBsonDocument(readCommand, readResult, bsonError), bsonError);
+    BsonValue readEnvelope;
+    BsonValue record;
+    BsonValue dataField;
+    assert(readResult.tryGet("read", readEnvelope));
+    assert(readEnvelope.tryGet("Record", record));
+    assert(record.tryGet("data", dataField));
+    assert(dataField.kind == BsonKind.binary);
+    assert(dataField.binaryValue == pngWithZeroes);
+    writer.close();
+
+    WardrobeNativeClient recovery = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
+    assert(recovery !is null);
+    recovery.close();
+
+    string openError;
+    WardrobeNativeClient reader = WardrobeNativeClient.open(target,
+        WARDROBE_READ_ONLY, openError);
+    assert(reader !is null, openError);
+    assert(reader.executeBsonDocument(readCommand, readResult, bsonError), bsonError);
+
+    BsonValue rejectedResult;
+    assert(!reader.executeBsonDocument(upsertCommand, rejectedResult, bsonError));
+    assert(bsonError !is null && bsonError.indexOf(`"error"`) >= 0);
+    reader.close();
+}
+
+unittest
+{
+    static ulong resourceTestSequence;
+    string baseDir = buildPath("/tmp",
+        format("bluelava-wardrobe-dynamic-%s", ++resourceTestSequence));
+    string contentDb = buildPath(baseDir, "content");
+    string userPrefsDb = buildPath(baseDir, "user-prefs");
+    mkdirRecurse(contentDb);
+    mkdirRecurse(userPrefsDb);
+    scope (exit) rmdirRecurse(baseDir);
+
+    string soPath = "native_module_test.so";
+    const(char)* testSrcdir = getenv("TEST_SRCDIR");
+    const(char)* testWorkspace = getenv("TEST_WORKSPACE");
+    if (testSrcdir !is null && testWorkspace !is null)
+    {
+        import core.stdc.string : strlen;
+        string srcdir = testSrcdir[0 .. strlen(testSrcdir)].idup;
+        string workspace = testWorkspace[0 .. strlen(testWorkspace)].idup;
+        soPath = srcdir ~ "/" ~ workspace ~ "/native_module_test.so";
+    }
+    if (!exists(soPath))
+    {
+        soPath = "bazel-bin/native_module_test.so";
+    }
+    immutable(ubyte)[] soBytes = cast(immutable(ubyte)[]) read(soPath);
+    assert(soBytes.length != 0);
+
+    immutable float[3] point = [4.0f, 0.0f, 6.0f];
+    const(ubyte)[] pointBytes = (cast(const(ubyte)*) point.ptr)[0 .. point.sizeof];
+
+    enum string gltfJson = `{
+        "asset": { "version": "2.0" },
+        "buffers": [{ "uri": "point.bin", "byteLength": 12 }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 12 }],
+        "accessors": [{
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 1,
+            "type": "VEC3"
+        }]
+    }`;
+
+    GameManifest authoredManifest;
+    authoredManifest.identifier = "bluelava.game.demo";
+    authoredManifest.title = "Blue Lava Wardrobe Dynamic Demo";
+    authoredManifest.description = "Loads manifest, modules, config, and binary assets from Wardrobe BSON";
+    authoredManifest.author = "Bryan Patrick Coleman";
+    authoredManifest.license = "MIT";
+    authoredManifest.gameVersion = ModuleVersion(0, 1, 0);
+    authoredManifest.engineCompatibility = ModuleEngineCompatibility(
+        ModuleVersion(0, 1, 0), ModuleVersion.init);
+    authoredManifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+    authoredManifest.requiredModules = ["bluelava.test.native-c"];
+
+    DomainConfig startupDom;
+    startupDom.identifier = "bluelava.domain.primary";
+    startupDom.name = "Primary Simulation Domain";
+    startupDom.description = "Created from Wardrobe manifest";
+    startupDom.stepMode = DomainStepMode.manual;
+    authoredManifest.startupDomains = [startupDom];
+
+    ConfigurationSettingPolicy qualityPolicy;
+    qualityPolicy.identifier = "graphics.shadowQuality";
+    qualityPolicy.displayName = "Shadow Quality";
+    qualityPolicy.description = "User-adjustable shadow level";
+    qualityPolicy.valueKind = PropertyValueKind.unsignedInteger;
+    qualityPolicy.defaultValue = PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 2, 0, null);
+    qualityPolicy.hasMinimum = true;
+    qualityPolicy.minimum = 0;
+    qualityPolicy.hasMaximum = true;
+    qualityPolicy.maximum = 4;
+    qualityPolicy.overridableScopes = [
+        ConfigurationScope.userPreferences,
+        ConfigurationScope.runtimeState,
+    ];
+    authoredManifest.settings = [qualityPolicy];
+
+    string err;
+    WardrobeResourceProvider builderStore = WardrobeResourceProvider.open(
+        contentDb, WARDROBE_READ_WRITE, err);
+    assert(builderStore !is null, err);
+
+    ResourceMetadata binMeta;
+    binMeta.typeName = "buffer";
+    binMeta.mediaType = "application/octet-stream";
+    binMeta.binarySubtype = 0x80;
+    assert(builderStore.upsertResource(ResourceId("@asset:models/point.bin"),
+        pointBytes, binMeta, err), err);
+
+    ResourceMetadata gltfMeta;
+    gltfMeta.typeName = "gltf";
+    gltfMeta.mediaType = "model/gltf+json";
+    gltfMeta.dependencies = ["@asset:models/point.bin"];
+    assert(builderStore.upsertResource(ResourceId("@asset:models/point.gltf"),
+        cast(const(ubyte)[]) gltfJson, gltfMeta, err), err);
+
+    assert(builderStore.upsertNativeModule("bluelava.test.native-c", soBytes, err), err);
+    assert(builderStore.upsertManifest(authoredManifest, err), err);
+    builderStore.destroy();
+
+    WardrobeResourceProvider userStoreWriter = WardrobeResourceProvider.open(
+        userPrefsDb, WARDROBE_READ_WRITE, err);
+    assert(userStoreWriter !is null, err);
+    ConfigurationLayer userPrefsLayer;
+    userPrefsLayer.scopeLevel = ConfigurationScope.userPreferences;
+    userPrefsLayer.sourceIdentifier = "user.profile";
+    userPrefsLayer.entries = [
+        ConfigurationEntry("graphics.shadowQuality",
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 4, 0, null)),
+    ];
+    assert(userStoreWriter.upsertConfiguration(userPrefsLayer, err), err);
+
+    ConfigurationLayer illegalRuntimeLayer;
+    illegalRuntimeLayer.scopeLevel = ConfigurationScope.runtimeState;
+    illegalRuntimeLayer.sourceIdentifier = "live.tick";
+    assert(!userStoreWriter.upsertConfiguration(illegalRuntimeLayer, err));
+    userStoreWriter.destroy();
+
+    WardrobeNativeClient contentCheckpoint = WardrobeNativeClient.open(contentDb, WARDROBE_READ_WRITE);
+    assert(contentCheckpoint !is null);
+    contentCheckpoint.close();
+    WardrobeNativeClient prefsCheckpoint = WardrobeNativeClient.open(userPrefsDb, WARDROBE_READ_WRITE);
+    assert(prefsCheckpoint !is null);
+    prefsCheckpoint.close();
+
+    WardrobeResourceProvider runtimeContent = WardrobeResourceProvider.open(
+        contentDb, WARDROBE_READ_ONLY, err);
+    assert(runtimeContent !is null, err);
+    assert(runtimeContent.exists(ResourceId("@asset:models/point.gltf")));
+    assert(!runtimeContent.exists(ResourceId("@asset:models/missing.gltf")));
+
+    size_t assetCount;
+    assert(runtimeContent.countDrawer("asset", assetCount, err), err);
+    assert(assetCount == 2);
+
+    ResourceMetadata projectedMeta = runtimeContent.metadata(ResourceId("@asset:models/point.gltf"));
+    assert(projectedMeta.typeName == "gltf");
+    assert(projectedMeta.mediaType == "model/gltf+json");
+    assert(projectedMeta.dependencies.length == 1);
+    assert(projectedMeta.dependencies[0] == "@asset:models/point.bin");
+    assert(!runtimeContent.upsertManifest(authoredManifest, err));
+
+    EngineContext context = EngineContext.create();
+    assert(context !is null);
+    assert(context.resources().add("asset", runtimeContent));
+
+    WardrobeModuleDiscovery moduleDiscovery = new WardrobeModuleDiscovery(
+        runtimeContent, context.modules(), context.types());
+    assert(discoverModules(context.modules(), moduleDiscovery) ==
+        ModuleRegistrationStatus.success);
+    assert(context.modules().count() == 1);
+
+    GameManifest loadedManifest;
+    assert(runtimeContent.readManifest("bluelava.game.demo", loadedManifest, err), err);
+    assert(context.applyManifest(loadedManifest) == ManifestStatus.success);
+    assert(context.modules().moduleIsActive("bluelava.test.native-c"));
+
+    Domain primaryDomain;
+    assert(context.domains().lookup("bluelava.domain.primary", primaryDomain));
+
+    WardrobeResourceProvider runtimeUserPrefs = WardrobeResourceProvider.open(
+        userPrefsDb, WARDROBE_READ_ONLY, err);
+    assert(runtimeUserPrefs !is null, err);
+    scope (exit) runtimeUserPrefs.destroy();
+
+    ConfigurationLayer[] userLayers;
+    assert(runtimeUserPrefs.readAllConfigurations(userLayers, err), err);
+    assert(userLayers.length == 1);
+    assert(context.configuration().applyLayer(userLayers[0],
+        context.modules().actualExecutionEnvironment()) == ManifestStatus.success);
+
+    PropertyValue effectiveQuality;
+    ConfigurationScope winningScope;
+    assert(context.configuration().resolve("graphics.shadowQuality",
+        effectiveQuality, winningScope));
+    assert(effectiveQuality.unsignedValue == 4);
+    assert(winningScope == ConfigurationScope.userPreferences);
+
+    OwnedResource gltfOwned = runtimeContent.retrieve(ResourceId("@asset:models/point.gltf"));
+    assert(gltfOwned.bytes.length == gltfJson.length);
+
+    sulfur_gltf_config config;
+    sulfur_gltf_config_default(&config);
+    config.resolve = nativeAssetResolver();
+    config.resolve_relative = nativeRelativeAssetResolver();
+    config.resolve_user = nativeAssetResolveUser(context.resources());
+
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document* document;
+    assert(sulfur_gltf_document_load_memory(gltfOwned.bytes.ptr, gltfOwned.bytes.length,
+        "@asset:models/point.gltf\0".ptr, &config, &diagnostic, &document) == SULFUR_STATUS_SUCCESS);
+    assert(document !is null);
+
+    float[3] values;
+    assert(sulfur_gltf_accessor_read_f32(document, 0, 0, 1, values.ptr, values.length) == SULFUR_STATUS_SUCCESS);
+    assert(values[0] == 4.0f && values[1] == 0.0f && values[2] == 6.0f);
+
+    sulfur_gltf_document_destroy(document);
+    context.destroy();
+}

@@ -4,6 +4,7 @@
 module bluelava.core.type_registry;
 
 import bluelava.core.types;
+import std.string : toStringz;
 
 /// Engine-context-owned, in-memory registry for runtime type metadata.
 final class TypeRegistry
@@ -153,16 +154,29 @@ final class TypeRegistry
         {
             if (property.identifier == propertyIdentifier)
             {
-                if (!property.readable || property.read is null)
+                if (!property.readable)
+                {
+                    return TypeRegistrationStatus.propertyNotFound;
+                }
+                if (property.read is null)
                 {
                     if (property.nativeRead is null)
                     {
                         return TypeRegistrationStatus.propertyNotFound;
                     }
-                    return property.nativeRead(instance,
-                        cast(const(char)*) property.identifier.ptr, &value) != 0
-                        ? TypeRegistrationStatus.success
-                        : TypeRegistrationStatus.invalidInstance;
+                    NativePropertyValue nativeVal;
+                    if (property.nativeRead(instance,
+                        toStringz(property.identifier), &nativeVal) == 0)
+                    {
+                        return TypeRegistrationStatus.invalidInstance;
+                    }
+                    value.kind = cast(PropertyValueKind) nativeVal.kind;
+                    value.booleanValue = nativeVal.boolean_value;
+                    value.signedValue = nativeVal.signed_value;
+                    value.unsignedValue = nativeVal.unsigned_value;
+                    value.floatingValue = nativeVal.floating_value;
+                    value.stringValue = fromCString(nativeVal.string_value);
+                    return TypeRegistrationStatus.success;
                 }
                 return property.read(instance, value)
                     ? TypeRegistrationStatus.success
@@ -182,7 +196,7 @@ final class TypeRegistry
         {
             if (property.identifier == propertyIdentifier)
             {
-                if (!property.writable || property.write is null)
+                if (!property.writable || (property.write is null && property.nativeWrite is null))
                 {
                     return TypeRegistrationStatus.readOnlyProperty;
                 }
@@ -190,11 +204,20 @@ final class TypeRegistry
                 {
                     return TypeRegistrationStatus.invalidValue;
                 }
-                if (property.hasMinimum && value.floatingValue < property.minimum)
+                double numericCompare = value.floatingValue;
+                if (value.kind == PropertyValueKind.signedInteger)
+                {
+                    numericCompare = cast(double) value.signedValue;
+                }
+                else if (value.kind == PropertyValueKind.unsignedInteger)
+                {
+                    numericCompare = cast(double) value.unsignedValue;
+                }
+                if (property.hasMinimum && numericCompare < property.minimum)
                 {
                     return TypeRegistrationStatus.validationFailed;
                 }
-                if (property.hasMaximum && value.floatingValue > property.maximum)
+                if (property.hasMaximum && numericCompare > property.maximum)
                 {
                     return TypeRegistrationStatus.validationFailed;
                 }
@@ -205,8 +228,21 @@ final class TypeRegistry
                 }
                 if (property.nativeWrite !is null)
                 {
+                    NativePropertyValue nativeVal;
+                    nativeVal.kind = cast(uint) value.kind;
+                    nativeVal.boolean_value = value.booleanValue;
+                    nativeVal.signed_value = value.signedValue;
+                    nativeVal.unsigned_value = value.unsignedValue;
+                    nativeVal.floating_value = value.floatingValue;
+                    nativeVal.string_value = value.stringValue is null
+                        ? null : toStringz(value.stringValue);
+                    if (property.nativeValidate !is null &&
+                        property.nativeValidate(instance, &nativeVal) == 0)
+                    {
+                        return TypeRegistrationStatus.validationFailed;
+                    }
                     return property.nativeWrite(instance,
-                        cast(const(char)*) property.identifier.ptr, &value) != 0
+                        toStringz(property.identifier), &nativeVal) != 0
                         ? TypeRegistrationStatus.success
                         : TypeRegistrationStatus.invalidValue;
                 }
@@ -218,10 +254,15 @@ final class TypeRegistry
         return TypeRegistrationStatus.propertyNotFound;
     }
 
-    TypeRegistrationStatus registerNative(NativeTypeDescriptor nativeDescriptor)
+    TypeRegistrationStatus registerNative(const NativeTypeDescriptor nativeDescriptor)
     {
+        if (nativeDescriptor.structure_size != 0 &&
+            nativeDescriptor.structure_size != NativeTypeDescriptor.sizeof)
+        {
+            return TypeRegistrationStatus.invalidDescriptor;
+        }
         string identifier = fromCString(nativeDescriptor.identifier);
-        string moduleIdentifier = fromCString(nativeDescriptor.owningModule);
+        string moduleIdentifier = fromCString(nativeDescriptor.owning_module);
         if (!validIdentifier(identifier) || !validIdentifier(moduleIdentifier))
         {
             return TypeRegistrationStatus.invalidDescriptor;
@@ -229,29 +270,34 @@ final class TypeRegistry
 
         TypeDescriptor descriptor;
         descriptor.identifier = identifier;
-        descriptor.displayName = fromCString(nativeDescriptor.displayName);
+        descriptor.displayName = fromCString(nativeDescriptor.display_name);
         descriptor.owningModule = moduleIdentifier;
         descriptor.category = cast(TypeCategory) nativeDescriptor.category;
-        descriptor.typeVersion = nativeDescriptor.typeVersion;
+        descriptor.typeVersion = nativeDescriptor.type_version;
         descriptor.size = nativeDescriptor.size;
         descriptor.alignment = nativeDescriptor.alignment;
 
-        foreach (index; 0 .. nativeDescriptor.propertyCount)
+        if (nativeDescriptor.property_count > 0 && nativeDescriptor.properties is null)
+        {
+            return TypeRegistrationStatus.invalidDescriptor;
+        }
+
+        foreach (index; 0 .. nativeDescriptor.property_count)
         {
             const(NativePropertyDescriptor)* nativeProperty =
                 nativeDescriptor.properties + index;
             PropertyDescriptor property;
             property.identifier = fromCString(nativeProperty.identifier);
             property.name = fromCString(nativeProperty.name);
-            property.valueKind = cast(PropertyValueKind) nativeProperty.valueKind;
+            property.valueKind = cast(PropertyValueKind) nativeProperty.value_kind;
             property.size = nativeProperty.size;
             property.alignment = nativeProperty.alignment;
             property.readable = nativeProperty.readable;
             property.writable = nativeProperty.writable;
             property.editable = nativeProperty.editable;
-            property.hasMinimum = nativeProperty.hasMinimum;
+            property.hasMinimum = nativeProperty.has_minimum;
             property.minimum = nativeProperty.minimum;
-            property.hasMaximum = nativeProperty.hasMaximum;
+            property.hasMaximum = nativeProperty.has_maximum;
             property.maximum = nativeProperty.maximum;
             property.nativeRead = nativeDescriptor.read;
             property.nativeWrite = nativeDescriptor.write;

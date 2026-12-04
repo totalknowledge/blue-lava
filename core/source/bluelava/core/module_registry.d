@@ -4,6 +4,8 @@
 module bluelava.core.module_registry;
 
 import bluelava.core.module_descriptors;
+import bluelava.core.type_registry : TypeRegistry;
+import bluelava.core.types : TypeRegistrationStatus;
 
 enum ModuleActivationStatus
 {
@@ -37,11 +39,18 @@ final class ModuleRegistry
     private size_t[string] domainResourceCounts;
     private ModuleVersion engineVersion;
     private ModuleExecutionEnvironment executionEnvironment = ModuleExecutionEnvironment.headless;
+    private TypeRegistry typeRegistry;
 
-    this()
+    this(TypeRegistry types = null)
     {
+        typeRegistry = types;
         engineVersion = ModuleVersion(BlueLavaEngineVersion.major,
             BlueLavaEngineVersion.minor, BlueLavaEngineVersion.patch);
+    }
+
+    ModuleExecutionEnvironment actualExecutionEnvironment()
+    {
+        return executionEnvironment;
     }
 
     ModuleRegistrationStatus registerDescriptor(ModuleDescriptor descriptor)
@@ -239,7 +248,9 @@ final class ModuleRegistry
             if ((moduleIdentifier in activeInstances) !is null)
                 continue;
             ModuleDescriptor* descriptor = moduleIdentifier in descriptors;
-            EngineModule instance = descriptor.factory();
+            EngineModule instance = descriptor.instanceFactory !is null
+                ? descriptor.instanceFactory()
+                : descriptor.factory();
             if (instance is null)
             {
                 rollback(created);
@@ -305,6 +316,17 @@ final class ModuleRegistry
         if (resources !is null && *resources != 0)
             return ModuleActivationStatus.domainDependenciesActive;
 
+        if (typeRegistry !is null)
+        {
+            foreach (typeDesc; typeRegistry.findByModule(identifier))
+            {
+                if (!typeRegistry.canUnregister(typeDesc.identifier))
+                {
+                    return ModuleActivationStatus.domainDependenciesActive;
+                }
+            }
+        }
+
         EngineModule* instance = identifier in activeInstances;
         ModuleLifecycle lifecycle = cast(ModuleLifecycle) *instance;
         if (lifecycle !is null)
@@ -312,8 +334,38 @@ final class ModuleRegistry
             lifecycle.shutdownModule();
             lifecycle.destroyModule();
         }
+        if (typeRegistry !is null)
+        {
+            typeRegistry.unregisterModule(identifier);
+        }
         activeInstances.remove(identifier);
         return ModuleActivationStatus.success;
+    }
+
+    bool executeActiveModules(ulong deltaNanoseconds)
+    {
+        foreach (identifier; activeModuleIdentifiers())
+        {
+            EngineModule* instance = identifier in activeInstances;
+            if (instance !is null)
+            {
+                ModuleLifecycle lifecycle = cast(ModuleLifecycle) *instance;
+                if (lifecycle !is null && !lifecycle.executeModule(deltaNanoseconds))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void deactivateAll()
+    {
+        string[] ordered = activeModuleIdentifiers();
+        foreach_reverse (identifier; ordered)
+        {
+            deactivateModule(identifier);
+        }
     }
 
     void retainDomainResource(string moduleIdentifier)

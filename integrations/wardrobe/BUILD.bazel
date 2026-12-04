@@ -6,8 +6,11 @@ d_library(
     name = "bluelava_wardrobe",
     srcs = [
         "source/bluelava/wardrobe/package.d",
+        "source/bluelava/wardrobe/native/bson.d",
         "source/bluelava/wardrobe/native/package.d",
         "source/bluelava/wardrobe/native/wardrobe_bindings.c",
+        "source/bluelava/wardrobe/manifest_store.d",
+        "source/bluelava/wardrobe/module_discovery.d",
         "source/bluelava/wardrobe/resource.d",
     ],
     imports = ["source", "source/bluelava/wardrobe/native"],
@@ -21,9 +24,13 @@ d_test(
     name = "bluelava_wardrobe_test",
     srcs = [
         "source/bluelava/wardrobe/package.d",
+        "source/bluelava/wardrobe/native/bson.d",
         "source/bluelava/wardrobe/native/package.d",
         "source/bluelava/wardrobe/native/wardrobe_bindings.c",
+        "source/bluelava/wardrobe/manifest_store.d",
+        "source/bluelava/wardrobe/module_discovery.d",
         "source/bluelava/wardrobe/resource.d",
+        "source/bluelava/wardrobe/wardrobe_test.d",
     ],
     imports = ["source", "source/bluelava/wardrobe/native"],
     deps = [
@@ -33,6 +40,7 @@ d_test(
     data = [
         "@sulfur_sdk//:sulfur_core_shared_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
+        "//:native_module_test.so",
     ],
     linkopts = [
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",

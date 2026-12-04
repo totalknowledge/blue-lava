@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.core.manifest;
+
+import bluelava.core.domain : DomainConfig, DomainStepMode;
+import bluelava.core.module_descriptors : BlueLavaEngineVersion,
+    ModuleDependency, ModuleEngineCompatibility, ModuleExecutionEnvironment,
+    ModuleVersion;
+import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
+import std.math : isInfinity, isNaN;
+
+/// Configuration ownership layers ordered from lowest to highest precedence.
+enum ConfigurationScope : uint
+{
+    engineDefaults = 0,
+    gameDeveloper = 1,
+    officialContent = 2,
+    modification = 3,
+    userPreferences = 4,
+    deployment = 5,
+    runtimeState = 6,
+}
+
+/// Conditional override constraint declared by a game setting policy.
+enum ConfigurationCircumstance : uint
+{
+    any = 0,
+    offlineOnly = 1,
+    onlineOnly = 2,
+    developmentOnly = 3,
+}
+
+/// Status codes for manifest validation and configuration resolution.
+enum ManifestStatus
+{
+    success,
+    invalidIdentifier,
+    invalidMetadata,
+    incompatibleEngineVersion,
+    unsupportedExecutionEnvironment,
+    invalidModuleRequirement,
+    invalidDomainDeclaration,
+    duplicateSettingPolicy,
+    invalidSettingPolicy,
+    unknownSetting,
+    unauthorizedOverride,
+    confidentialSettingViolation,
+    circumstanceViolation,
+    invalidSettingValue,
+}
+
+/// Authoritative schema and override policy for one configuration setting.
+struct ConfigurationSettingPolicy
+{
+    string identifier;
+    string displayName;
+    string description;
+    PropertyValueKind valueKind = PropertyValueKind.string;
+    bool hasDefault = true;
+    PropertyValue defaultValue;
+    bool hasMinimum;
+    double minimum;
+    bool hasMaximum;
+    double maximum;
+    bool confidential;
+    ConfigurationScope[] overridableScopes;
+    ModuleExecutionEnvironment[] allowedEnvironments;
+    ConfigurationCircumstance circumstance = ConfigurationCircumstance.any;
+}
+
+/// One typed key-value assignment inside a configuration layer.
+struct ConfigurationEntry
+{
+    string identifier;
+    PropertyValue value;
+}
+
+/// Independently owned configuration layer for a single ConfigurationScope.
+struct ConfigurationLayer
+{
+    ConfigurationScope scopeLevel = ConfigurationScope.gameDeveloper;
+    string sourceIdentifier;
+    ConfigurationEntry[] entries;
+}
+
+/// Declarative game or simulation manifest independent of storage transport.
+struct GameManifest
+{
+    string identifier;
+    string title;
+    string description;
+    string author;
+    string license;
+    ModuleVersion gameVersion;
+    ModuleEngineCompatibility engineCompatibility;
+    ModuleExecutionEnvironment[] supportedEnvironments;
+    string[] requiredModules;
+    string[] optionalModules;
+    ModuleDependency[] dependencyRequirements;
+    string[] requiredCapabilities;
+    string[] optionalCapabilities;
+    DomainConfig[] startupDomains;
+    ConfigurationSettingPolicy[] settings;
+}
+
+public bool isDistributableScope(ConfigurationScope scopeLevel)
+{
+    return scopeLevel == ConfigurationScope.gameDeveloper ||
+        scopeLevel == ConfigurationScope.officialContent ||
+        scopeLevel == ConfigurationScope.modification;
+}
+
+public bool environmentMatchesList(const ModuleExecutionEnvironment[] allowed,
+    ModuleExecutionEnvironment actual)
+{
+    if (allowed.length == 0)
+    {
+        return true;
+    }
+    foreach (candidate; allowed)
+    {
+        if (candidate == actual ||
+            candidate == ModuleExecutionEnvironment.sharedEnvironment)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+private bool containsStringItem(const string[] list, string target)
+{
+    foreach (item; list)
+    {
+        if (item == target)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+public bool validateSettingValue(const ConfigurationSettingPolicy policy,
+    const PropertyValue value)
+{
+    if (policy.valueKind == PropertyValueKind.unsupported ||
+        value.kind != policy.valueKind)
+    {
+        return false;
+    }
+    if (value.kind == PropertyValueKind.floatingPoint &&
+        (isNaN(value.floatingValue) || isInfinity(value.floatingValue)))
+    {
+        return false;
+    }
+
+    if (policy.hasMinimum || policy.hasMaximum)
+    {
+        double numeric = 0.0;
+        if (value.kind == PropertyValueKind.floatingPoint)
+        {
+            numeric = value.floatingValue;
+        }
+        else if (value.kind == PropertyValueKind.signedInteger)
+        {
+            numeric = cast(double) value.signedValue;
+        }
+        else if (value.kind == PropertyValueKind.unsignedInteger)
+        {
+            numeric = cast(double) value.unsignedValue;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (policy.hasMinimum && numeric < policy.minimum)
+        {
+            return false;
+        }
+        if (policy.hasMaximum && numeric > policy.maximum)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+public ManifestStatus validateGameManifest(const GameManifest manifest,
+    ModuleVersion engineVersion = ModuleVersion(BlueLavaEngineVersion.major,
+        BlueLavaEngineVersion.minor, BlueLavaEngineVersion.patch))
+{
+    if (!validIdentifier(manifest.identifier))
+    {
+        return ManifestStatus.invalidIdentifier;
+    }
+    if (manifest.title.length == 0 || !manifest.gameVersion.isValid() ||
+        manifest.supportedEnvironments.length == 0)
+    {
+        return ManifestStatus.invalidMetadata;
+    }
+    if (!manifest.engineCompatibility.accepts(engineVersion))
+    {
+        return ManifestStatus.incompatibleEngineVersion;
+    }
+
+    foreach (env; manifest.supportedEnvironments)
+    {
+        if (env < ModuleExecutionEnvironment.client ||
+            env > ModuleExecutionEnvironment.sharedEnvironment)
+        {
+            return ManifestStatus.unsupportedExecutionEnvironment;
+        }
+    }
+
+    foreach (modId; manifest.requiredModules)
+    {
+        if (!validIdentifier(modId) ||
+            containsStringItem(manifest.optionalModules, modId))
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+    }
+    foreach (modId; manifest.optionalModules)
+    {
+        if (!validIdentifier(modId))
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+    }
+    foreach (dep; manifest.dependencyRequirements)
+    {
+        if (!validIdentifier(dep.identifier) && dep.capability.length == 0)
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+        if (dep.minimum.isValid() && dep.maximum.isValid() &&
+            dep.maximum.isLessThan(dep.minimum))
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+    }
+    foreach (cap; manifest.requiredCapabilities)
+    {
+        if (cap.length == 0 ||
+            containsStringItem(manifest.optionalCapabilities, cap))
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+    }
+    foreach (cap; manifest.optionalCapabilities)
+    {
+        if (cap.length == 0)
+        {
+            return ManifestStatus.invalidModuleRequirement;
+        }
+    }
+
+    bool[string] seenDomains;
+    foreach (dom; manifest.startupDomains)
+    {
+        if (!validIdentifier(dom.identifier) || dom.name.length == 0 ||
+            dom.description.length == 0 || (dom.identifier in seenDomains) !is null)
+        {
+            return ManifestStatus.invalidDomainDeclaration;
+        }
+        if (dom.stepMode == DomainStepMode.fixed && dom.fixedDeltaNanoseconds == 0)
+        {
+            return ManifestStatus.invalidDomainDeclaration;
+        }
+        if (dom.stepMode == DomainStepMode.variable && dom.updateIntervalNanoseconds == 0)
+        {
+            return ManifestStatus.invalidDomainDeclaration;
+        }
+        seenDomains[dom.identifier] = true;
+    }
+
+    bool[string] seenSettings;
+    foreach (setting; manifest.settings)
+    {
+        if (!validIdentifier(setting.identifier) ||
+            setting.valueKind == PropertyValueKind.unsupported)
+        {
+            return ManifestStatus.invalidSettingPolicy;
+        }
+        if ((setting.identifier in seenSettings) !is null)
+        {
+            return ManifestStatus.duplicateSettingPolicy;
+        }
+        if (setting.hasMinimum && setting.hasMaximum &&
+            setting.maximum < setting.minimum)
+        {
+            return ManifestStatus.invalidSettingPolicy;
+        }
+        if (setting.confidential)
+        {
+            if (setting.hasDefault &&
+                setting.valueKind == PropertyValueKind.string &&
+                setting.defaultValue.stringValue.length != 0)
+            {
+                return ManifestStatus.confidentialSettingViolation;
+            }
+            foreach (allowedScope; setting.overridableScopes)
+            {
+                if (isDistributableScope(allowedScope) ||
+                    allowedScope == ConfigurationScope.userPreferences)
+                {
+                    return ManifestStatus.confidentialSettingViolation;
+                }
+            }
+            foreach (env; setting.allowedEnvironments)
+            {
+                if (env == ModuleExecutionEnvironment.client)
+                {
+                    return ManifestStatus.confidentialSettingViolation;
+                }
+            }
+        }
+        else if (setting.hasDefault && !validateSettingValue(setting, setting.defaultValue))
+        {
+            return ManifestStatus.invalidSettingValue;
+        }
+        seenSettings[setting.identifier] = true;
+    }
+
+    return ManifestStatus.success;
+}

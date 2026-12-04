@@ -11,6 +11,8 @@ public import bluelava.core.domain;
 public import bluelava.core.entity;
 public import bluelava.core.domain_manager;
 public import bluelava.core.resource;
+public import bluelava.core.manifest;
+public import bluelava.core.configuration;
 
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion

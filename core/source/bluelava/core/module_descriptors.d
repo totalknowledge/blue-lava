@@ -75,6 +75,7 @@ interface EngineModule
 }
 
 alias ModuleFactory = EngineModule function();
+alias ModuleInstanceFactory = EngineModule delegate();
 
 interface ModuleLifecycle
 {
@@ -112,6 +113,7 @@ struct ModuleDescriptor
     string[] providedCapabilities;
     ModuleExecutionEnvironment[] executionEnvironments;
     ModuleFactory factory;
+    ModuleInstanceFactory instanceFactory;
 }
 
 enum ModuleRegistrationStatus
@@ -146,8 +148,11 @@ bool validateModuleDescriptor(const ModuleDescriptor descriptor)
         descriptor.description.length == 0 || !descriptor.semanticVersion.isValid())
         return false;
 
-    if (descriptor.executionEnvironments.length == 0 || descriptor.factory is null)
+    if (descriptor.executionEnvironments.length == 0 ||
+        (descriptor.factory is null && descriptor.instanceFactory is null))
+    {
         return false;
+    }
 
     foreach (dependency; descriptor.requiredDependencies)
     {

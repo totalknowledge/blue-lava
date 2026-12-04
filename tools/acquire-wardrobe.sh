@@ -77,10 +77,12 @@ if ! file "$source_payload/lib/libwardrobe-client.a" | grep -q 'current ar archi
     echo "Error: Wardrobe static archive is invalid." >&2
     exit 1
 fi
-if ! nm -D "$source_payload/lib/libwardrobe-client.so" | grep -q 'wardrobe_cabi_open'; then
-    echo "Error: Wardrobe shared library does not export wardrobe_cabi_open." >&2
-    exit 1
-fi
+for required_symbol in wardrobe_cabi_open wardrobe_cabi_execute_bson wardrobe_cabi_free_bytes; do
+    if ! nm -D "$source_payload/lib/libwardrobe-client.so" | grep -q "$required_symbol"; then
+        echo "Error: Wardrobe shared library does not export $required_symbol." >&2
+        exit 1
+    fi
+done
 
 mkdir -p "$(dirname "$destination_root")"
 destination_parent=$(cd "$(dirname "$destination_root")" && pwd)

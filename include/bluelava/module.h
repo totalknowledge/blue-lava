@@ -5,6 +5,7 @@
 #ifndef BLUELAVA_MODULE_H
 #define BLUELAVA_MODULE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,6 +15,14 @@ extern "C" {
 
 #define BLUELAVA_MODULE_ABI_VERSION 1u
 #define BLUELAVA_MODULE_ENTRY "bluelava_module_entry"
+
+typedef enum bluelava_module_environment_flag {
+    BLUELAVA_MODULE_ENV_CLIENT = 1u << 0,
+    BLUELAVA_MODULE_ENV_SERVER = 1u << 1,
+    BLUELAVA_MODULE_ENV_HEADLESS = 1u << 2,
+    BLUELAVA_MODULE_ENV_DESIGNER = 1u << 3,
+    BLUELAVA_MODULE_ENV_SHARED = 1u << 4
+} bluelava_module_environment_flag;
 
 typedef struct bluelava_module_host bluelava_module_host;
 typedef struct bluelava_module_instance bluelava_module_instance;
@@ -32,6 +41,79 @@ typedef struct bluelava_module_version {
     uint32_t minor;
     uint32_t patch;
 } bluelava_module_version;
+
+typedef enum bluelava_property_kind {
+    BLUELAVA_PROPERTY_BOOLEAN = 0,
+    BLUELAVA_PROPERTY_SIGNED_INTEGER = 1,
+    BLUELAVA_PROPERTY_UNSIGNED_INTEGER = 2,
+    BLUELAVA_PROPERTY_FLOATING_POINT = 3,
+    BLUELAVA_PROPERTY_STRING = 4,
+    BLUELAVA_PROPERTY_ENUMERATION = 5
+} bluelava_property_kind;
+
+typedef struct bluelava_property_value {
+    uint32_t kind;
+    bool boolean_value;
+    int64_t signed_value;
+    uint64_t unsigned_value;
+    double floating_value;
+    const char* string_value;
+} bluelava_property_value;
+
+typedef struct bluelava_property_descriptor {
+    const char* identifier;
+    const char* name;
+    uint32_t value_kind;
+    size_t size;
+    size_t alignment;
+    bool readable;
+    bool writable;
+    bool editable;
+    bool has_minimum;
+    double minimum;
+    bool has_maximum;
+    double maximum;
+} bluelava_property_descriptor;
+
+typedef int (*bluelava_property_read_fn)(void* instance,
+    const char* identifier, bluelava_property_value* out_value);
+typedef int (*bluelava_property_write_fn)(void* instance,
+    const char* identifier, const bluelava_property_value* value);
+typedef int (*bluelava_property_validate_fn)(const void* instance,
+    const bluelava_property_value* value);
+
+typedef struct bluelava_type_descriptor {
+    uint32_t structure_size;
+    const char* identifier;
+    const char* display_name;
+    const char* owning_module;
+    uint32_t category;
+    uint32_t type_version;
+    size_t size;
+    size_t alignment;
+    const bluelava_property_descriptor* properties;
+    size_t property_count;
+    bluelava_property_read_fn read;
+    bluelava_property_write_fn write;
+    bluelava_property_validate_fn validate;
+} bluelava_type_descriptor;
+
+struct bluelava_module_host {
+    uint32_t structure_size;
+    void* host_context;
+    bluelava_module_version (*get_engine_version)(void* host_context);
+    uint32_t (*get_execution_environment)(void* host_context);
+    bluelava_module_status (*set_domain_state)(void* host_context,
+        void* domain, const char* module_identifier, void* state);
+    void* (*get_domain_state)(void* host_context,
+        void* domain, const char* module_identifier);
+    void (*release_domain_state)(void* host_context,
+        void* domain, const char* module_identifier);
+    bluelava_module_status (*register_type)(void* host_context,
+        const bluelava_type_descriptor* descriptor);
+    bluelava_module_status (*unregister_type)(void* host_context,
+        const char* type_identifier);
+};
 
 typedef struct bluelava_module_descriptor {
     uint32_t structure_size;

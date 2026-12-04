@@ -29,7 +29,7 @@ Native callback-owned resource bytes are allocated outside the D GC and released
 
 ## Wardrobe
 
-Wardrobe remains optional. Its public `wardrobe-client.h` is consumed through `wardrobe_bindings.c` and the precompiled Wardrobe client library. The Wardrobe resource provider performs one pointer read and uses the returned record for both metadata and bytes.
+Wardrobe remains optional. Its public `wardrobe-client.h` is consumed through `wardrobe_bindings.c` and the precompiled Wardrobe client library. `WardrobeResourceProvider` executes canonical BSON commands (`wardrobe_cabi_execute_bson`) using native BSON binary (`0x05`) payloads for resources and dynamic native modules, existence queries (`ReturnShape::Exists`), metadata projections, and structured `GameManifest` and `ConfigurationLayer` records.
 
 ## Build and test
 

@@ -3,73 +3,17 @@
 
 module bluelava.core.domain;
 
-import bluelava.core.modules;
-import bluelava.core.types;
+public import bluelava.core.domain_types;
 import bluelava.core.entity;
+import bluelava.core.modules;
 import bluelava.sulfur.native;
-import std.math : isNaN, isInfinity;
-
-/// Independent execution policy for one domain.
-enum DomainStepMode
-{
-    fixed,
-    variable,
-    manual,
-}
-
-/// Domain lifecycle state.
-enum DomainLifecycleState
-{
-    created,
-    initializing,
-    running,
-    paused,
-    stopping,
-    stopped,
-    destroyed,
-}
-
-/// Domain configuration. Spatial and environmental properties are intentionally absent.
-@Configuration("bluelava.core.domain-config")
-struct DomainConfig
-{
-    @Property("identifier")
-    string identifier;
-
-    @Property("name")
-    string name;
-
-    @Property("description")
-    string description;
-
-    @Editable
-    double timeScale = 1.0;
-
-    @Editable
-    ulong fixedDeltaNanoseconds = 16_666_667;
-
-    @Editable
-    ulong updateIntervalNanoseconds = 16_666_667;
-
-    DomainStepMode stepMode = DomainStepMode.variable;
-}
-
-/// Result of domain registry operations.
-enum DomainStatus
-{
-    success,
-    invalidConfiguration,
-    duplicateIdentifier,
-    domainNotFound,
-    invalidLifecycleTransition,
-    initializationFailed,
-}
 
 /// Independent simulation and ownership context.
 final class Domain
 {
     private DomainConfig configuration;
     private ulong stableIdentifier;
+    private ulong contextIdentifier;
     private DomainLifecycleState lifecycleState = DomainLifecycleState.created;
     private ulong elapsedRealNanoseconds;
     private ulong simulationNanoseconds;
@@ -80,67 +24,46 @@ final class Domain
     private string[] initializedModules;
     private EntityManager entityManager;
     private sulfur_runtime* nativeRuntime;
+    private void delegate(string) onDestroyedCallback;
+    private bool inLifecycleTransition;
+    private DomainStatus lastOperationStatus = DomainStatus.success;
+    private string failedModuleName;
 
-    /// Construct a domain instance.
     this(ModuleRegistry modules, DomainConfig config,
-        ulong stableId, sulfur_runtime* runtime)
+        ulong stableId, ulong owningContextId, sulfur_runtime* runtime,
+        void delegate(string) onDestroyed = null)
     {
         moduleRegistry = modules;
         configuration = config;
         stableIdentifier = stableId;
+        contextIdentifier = owningContextId;
         nativeRuntime = runtime;
-        entityManager = new EntityManager(config.identifier, stableId, runtime);
+        onDestroyedCallback = onDestroyed;
+        entityManager = new EntityManager(config.identifier, stableId,
+            owningContextId, runtime);
     }
 
-    EntityManager entities()
+    this(ModuleRegistry modules, DomainConfig config,
+        ulong stableId, sulfur_runtime* runtime)
     {
-        return entityManager;
+        this(modules, config, stableId, 1UL, runtime, null);
     }
 
-    string identifier()
-    {
-        return configuration.identifier;
-    }
-
-    string name()
-    {
-        return configuration.name;
-    }
-
-    string description()
-    {
-        return configuration.description;
-    }
-
-    DomainConfig config()
-    {
-        return configuration;
-    }
-
-    ulong id()
-    {
-        return stableIdentifier;
-    }
-
-    DomainLifecycleState state()
-    {
-        return lifecycleState;
-    }
-
-    ulong elapsedSimulationNanoseconds()
-    {
-        return simulationNanoseconds;
-    }
-
-    ulong elapsedRealNanosecondsValue()
-    {
-        return elapsedRealNanoseconds;
-    }
-
-    double timeScale()
-    {
-        return configuration.timeScale;
-    }
+    EntityManager entities() { return entityManager; }
+    string identifier() const { return configuration.identifier; }
+    string name() const { return configuration.name; }
+    string description() const { return configuration.description; }
+    DomainConfig config() const { return configuration; }
+    ulong id() const { return stableIdentifier; }
+    ulong contextId() const { return contextIdentifier; }
+    DomainLifecycleState state() const { return lifecycleState; }
+    ulong elapsedSimulationNanoseconds() const { return simulationNanoseconds; }
+    ulong elapsedRealNanosecondsValue() const { return elapsedRealNanoseconds; }
+    ulong fixedRemainderNanoseconds() const { return fixedAccumulatorNanoseconds; }
+    ulong variableRemainderNanoseconds() const { return variableAccumulatorNanoseconds; }
+    double timeScale() const { return configuration.timeScale; }
+    DomainStatus lastStatus() const { return lastOperationStatus; }
+    string lastFailedModule() const { return failedModuleName; }
 
     DomainStatus setTimeScale(double value)
     {
@@ -148,7 +71,7 @@ final class Domain
         {
             return DomainStatus.invalidLifecycleTransition;
         }
-        if (value < 0.0 || isNaN(value) || isInfinity(value))
+        if (!isValidTimeScale(value))
         {
             return DomainStatus.invalidConfiguration;
         }
@@ -158,6 +81,10 @@ final class Domain
 
     DomainStatus setFixedDeltaNanoseconds(ulong value)
     {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
         if (configuration.stepMode == DomainStepMode.fixed && value == 0)
         {
             return DomainStatus.invalidConfiguration;
@@ -168,11 +95,31 @@ final class Domain
 
     DomainStatus setUpdateIntervalNanoseconds(ulong value)
     {
-        if (value == 0)
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        if (configuration.stepMode == DomainStepMode.variable && value == 0)
         {
             return DomainStatus.invalidConfiguration;
         }
         configuration.updateIntervalNanoseconds = value;
+        return DomainStatus.success;
+    }
+
+    DomainStatus setStepMode(DomainStepMode mode)
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        DomainConfig candidate = configuration;
+        candidate.stepMode = mode;
+        if (!validateDomainConfig(candidate))
+        {
+            return DomainStatus.invalidConfiguration;
+        }
+        configuration.stepMode = mode;
         return DomainStatus.success;
     }
 
@@ -182,9 +129,12 @@ final class Domain
         return found is null ? null : *found;
     }
 
-    void setModuleStateValue(string moduleIdentifier, void* state)
+    void setModuleStateValue(string moduleIdentifier, void* stateVal)
     {
-        moduleState[moduleIdentifier] = state;
+        if (lifecycleState != DomainLifecycleState.destroyed)
+        {
+            moduleState[moduleIdentifier] = stateVal;
+        }
     }
 
     void releaseModuleStateValue(string moduleIdentifier)
@@ -192,93 +142,121 @@ final class Domain
         moduleState.remove(moduleIdentifier);
     }
 
-    private bool invokeInitialized(DomainModule domainModule,
-        bool function(DomainModule, void*) operation)
-    {
-        return operation(domainModule, cast(void*) this);
-    }
-
     DomainStatus start()
     {
-        if (lifecycleState != DomainLifecycleState.created)
+        if (inLifecycleTransition ||
+            (lifecycleState != DomainLifecycleState.created &&
+             lifecycleState != DomainLifecycleState.stopped))
         {
             return DomainStatus.invalidLifecycleTransition;
         }
+        inLifecycleTransition = true;
+        scope (exit) inLifecycleTransition = false;
 
+        lastOperationStatus = DomainStatus.success;
+        failedModuleName = null;
         lifecycleState = DomainLifecycleState.initializing;
-        foreach (moduleIdentifier; moduleRegistry.activeModuleIdentifiers())
-        {
-            EngineModule instance = moduleRegistry.activeModule(moduleIdentifier);
-            DomainModule domainModule = cast(DomainModule) instance;
-            initializedModules ~= moduleIdentifier;
-            moduleRegistry.retainDomainResource(moduleIdentifier);
-            if (domainModule !is null)
-            {
-                if (!domainModule.initializeDomain(cast(void*) this))
-                {
-                    cleanupModules(initializedModules);
-                    initializedModules = null;
-                    lifecycleState = DomainLifecycleState.stopped;
-                    return DomainStatus.initializationFailed;
-                }
-            }
+        entityManager.beginMutationBoundary();
+        scope (exit) entityManager.endMutationBoundary();
 
-            if (domainModule !is null)
+        string[] initSucceeded;
+        string[] activeIds = moduleRegistry is null
+            ? null : moduleRegistry.activeModuleIdentifiers();
+        foreach (modId; activeIds)
+        {
+            moduleRegistry.retainDomainResource(modId);
+            DomainModule domMod = lookupActiveDomainModule(moduleRegistry, modId);
+            if (domMod !is null && !domMod.initializeDomain(cast(void*) this))
             {
-                if (!domainModule.startDomain(cast(void*) this))
-                {
-                    cleanupModules(initializedModules);
-                    initializedModules = null;
-                    lifecycleState = DomainLifecycleState.stopped;
-                    return DomainStatus.initializationFailed;
-                }
+                failedModuleName = modId;
+                lastOperationStatus = DomainStatus.initializationFailed;
+                moduleState.remove(modId);
+                moduleRegistry.releaseDomainResource(modId);
+                rollbackInitializedDomainModules(moduleRegistry, cast(void*) this,
+                    initSucceeded, moduleState);
+                lifecycleState = DomainLifecycleState.stopped;
+                return DomainStatus.initializationFailed;
             }
+            initSucceeded ~= modId;
         }
 
+        string[] startSucceeded;
+        foreach (modId; initSucceeded)
+        {
+            DomainModule domMod = lookupActiveDomainModule(moduleRegistry, modId);
+            if (domMod !is null && !domMod.startDomain(cast(void*) this))
+            {
+                failedModuleName = modId;
+                lastOperationStatus = DomainStatus.initializationFailed;
+                foreach_reverse (startedId; startSucceeded)
+                {
+                    DomainModule startedMod = lookupActiveDomainModule(moduleRegistry, startedId);
+                    if (startedMod !is null)
+                    {
+                        (cast(void) startedMod.stopDomain(cast(void*) this));
+                    }
+                }
+                rollbackInitializedDomainModules(moduleRegistry, cast(void*) this,
+                    initSucceeded, moduleState);
+                lifecycleState = DomainLifecycleState.stopped;
+                return DomainStatus.initializationFailed;
+            }
+            startSucceeded ~= modId;
+        }
+
+        initializedModules = initSucceeded;
         lifecycleState = DomainLifecycleState.running;
         return DomainStatus.success;
     }
 
     DomainStatus pause()
     {
-        if (lifecycleState != DomainLifecycleState.running)
+        if (inLifecycleTransition || lifecycleState != DomainLifecycleState.running)
         {
             return DomainStatus.invalidLifecycleTransition;
         }
-        foreach_reverse (moduleIdentifier; initializedModules)
+        inLifecycleTransition = true;
+        scope (exit) inLifecycleTransition = false;
+        entityManager.beginMutationBoundary();
+        scope (exit) entityManager.endMutationBoundary();
+
+        DomainStatus status = pauseDomainModules(moduleRegistry, cast(void*) this,
+            initializedModules, failedModuleName);
+        lastOperationStatus = status;
+        if (status == DomainStatus.success)
         {
-            DomainModule domainModule = cast(DomainModule)
-                moduleRegistry.activeModule(moduleIdentifier);
-            if (domainModule !is null && !domainModule.pauseDomain(cast(void*) this))
-            {
-                return DomainStatus.initializationFailed;
-            }
+            lifecycleState = DomainLifecycleState.paused;
         }
-        lifecycleState = DomainLifecycleState.paused;
-        return DomainStatus.success;
+        return status;
     }
 
     DomainStatus resume()
     {
-        if (lifecycleState != DomainLifecycleState.paused)
+        if (inLifecycleTransition || lifecycleState != DomainLifecycleState.paused)
         {
             return DomainStatus.invalidLifecycleTransition;
         }
-        foreach (moduleIdentifier; initializedModules)
+        inLifecycleTransition = true;
+        scope (exit) inLifecycleTransition = false;
+        entityManager.beginMutationBoundary();
+        scope (exit) entityManager.endMutationBoundary();
+
+        DomainStatus status = resumeDomainModules(moduleRegistry, cast(void*) this,
+            initializedModules, failedModuleName);
+        lastOperationStatus = status;
+        if (status == DomainStatus.success)
         {
-            DomainModule domainModule = cast(DomainModule)
-                moduleRegistry.activeModule(moduleIdentifier);
-            if (domainModule !is null && !domainModule.resumeDomain(cast(void*) this))
-            {
-                return DomainStatus.initializationFailed;
-            }
+            lifecycleState = DomainLifecycleState.running;
         }
-        lifecycleState = DomainLifecycleState.running;
-        return DomainStatus.success;
+        return status;
     }
 
     DomainStatus stop()
     {
+        if (inLifecycleTransition)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
         if (lifecycleState == DomainLifecycleState.stopped)
         {
             return DomainStatus.success;
@@ -288,82 +266,117 @@ final class Domain
         {
             return DomainStatus.invalidLifecycleTransition;
         }
+        inLifecycleTransition = true;
+        scope (exit) inLifecycleTransition = false;
+        entityManager.beginMutationBoundary();
+        scope (exit) entityManager.endMutationBoundary();
+
         lifecycleState = DomainLifecycleState.stopping;
-        cleanupModules(initializedModules);
+        DomainStatus status = stopAndDestroyDomainModules(moduleRegistry,
+            cast(void*) this, initializedModules, moduleState, failedModuleName);
         initializedModules = null;
+        fixedAccumulatorNanoseconds = 0;
+        variableAccumulatorNanoseconds = 0;
         lifecycleState = DomainLifecycleState.stopped;
-        return DomainStatus.success;
+        lastOperationStatus = status;
+        return status;
     }
 
     DomainStatus destroy()
     {
+        if (inLifecycleTransition)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
         if (lifecycleState == DomainLifecycleState.destroyed)
         {
             return DomainStatus.success;
         }
+        DomainStatus stopResult = DomainStatus.success;
         if (lifecycleState == DomainLifecycleState.running ||
             lifecycleState == DomainLifecycleState.paused)
         {
-            DomainStatus stopped = stop();
-            if (stopped != DomainStatus.success) return stopped;
+            stopResult = stop();
         }
-        if (lifecycleState == DomainLifecycleState.created ||
-            lifecycleState == DomainLifecycleState.stopped)
+        inLifecycleTransition = true;
+        scope (exit) inLifecycleTransition = false;
+
+        entityManager.destroyAll();
+        moduleState.clear();
+        lifecycleState = DomainLifecycleState.destroyed;
+        if (onDestroyedCallback !is null)
         {
-            entityManager.destroyAll();
-            lifecycleState = DomainLifecycleState.destroyed;
-            return DomainStatus.success;
+            auto cb = onDestroyedCallback;
+            onDestroyedCallback = null;
+            cb(configuration.identifier);
         }
-        return DomainStatus.invalidLifecycleTransition;
+        lastOperationStatus = stopResult;
+        return stopResult;
     }
 
-    private void cleanupModules(string[] moduleIdentifiers)
+    package void forceTerminalDestroy()
     {
-        foreach_reverse (moduleIdentifier; moduleIdentifiers)
+        onDestroyedCallback = null;
+        if (lifecycleState == DomainLifecycleState.destroyed)
         {
-            EngineModule instance = moduleRegistry.activeModule(moduleIdentifier);
-            DomainModule domainModule = cast(DomainModule) instance;
-            if (domainModule !is null)
+            return;
+        }
+        if (initializedModules.length != 0)
+        {
+            string ignoredFailure;
+            (cast(void) stopAndDestroyDomainModules(moduleRegistry, cast(void*) this,
+                initializedModules, moduleState, ignoredFailure));
+            initializedModules = null;
+        }
+        entityManager.destroyAll();
+        moduleState.clear();
+        lifecycleState = DomainLifecycleState.destroyed;
+    }
+
+    private bool dispatchUpdateStep(bool fixedStep, ulong stepDelta)
+    {
+        entityManager.beginMutationBoundary();
+        scope (exit) entityManager.endMutationBoundary();
+        foreach (modId; initializedModules)
+        {
+            DomainModule domMod = lookupActiveDomainModule(moduleRegistry, modId);
+            if (domMod is null)
             {
-                domainModule.stopDomain(cast(void*) this);
-                domainModule.destroyDomain(cast(void*) this);
+                continue;
             }
-            moduleRegistry.releaseDomainResource(moduleIdentifier);
+            bool ok = fixedStep
+                ? domMod.fixedUpdateDomain(cast(void*) this, stepDelta)
+                : domMod.variableUpdateDomain(cast(void*) this, stepDelta);
+            if (!ok)
+            {
+                failedModuleName = modId;
+                lastOperationStatus = DomainStatus.updateFailed;
+                return false;
+            }
         }
-        foreach (moduleIdentifier; moduleIdentifiers)
-        {
-            moduleState.remove(moduleIdentifier);
-        }
+        return true;
     }
 
-    private ulong scaledDelta(ulong realDelta)
-    {
-        if (configuration.timeScale == 0.0)
-        {
-            return 0;
-        }
-        double scaled = cast(double) realDelta * configuration.timeScale;
-        if (scaled >= ulong.max)
-        {
-            return ulong.max;
-        }
-        return cast(ulong) scaled;
-    }
-
-    /// Advances simulation time and invokes active module fixed or variable updates.
     ulong advanceRealTime(ulong realDeltaNanoseconds)
     {
-        if (lifecycleState != DomainLifecycleState.running)
+        if (inLifecycleTransition || lifecycleState != DomainLifecycleState.running)
         {
             return 0;
         }
-        elapsedRealNanoseconds += realDeltaNanoseconds;
-        ulong delta = scaledDelta(realDeltaNanoseconds);
+        lastOperationStatus = DomainStatus.success;
+        failedModuleName = null;
+        elapsedRealNanoseconds = saturatingAddNanoseconds(
+            elapsedRealNanoseconds, realDeltaNanoseconds);
+        if (configuration.stepMode == DomainStepMode.manual)
+        {
+            return 0;
+        }
+
+        ulong delta = computeScaledDomainDelta(configuration, realDeltaNanoseconds, true);
         if (delta == 0)
         {
             return 0;
         }
-
         if (configuration.stepMode == DomainStepMode.fixed)
         {
             ulong fixedDelta = configuration.fixedDeltaNanoseconds;
@@ -371,80 +384,70 @@ final class Domain
             {
                 return 0;
             }
-            fixedAccumulatorNanoseconds += delta;
-            ulong updates;
-            while (fixedAccumulatorNanoseconds >= fixedDelta)
+            fixedAccumulatorNanoseconds = saturatingAddNanoseconds(
+                fixedAccumulatorNanoseconds, delta);
+            uint stepCap = configuration.maxFixedSteps > 0 ? configuration.maxFixedSteps : 64u;
+            ulong updates = 0;
+            while (fixedAccumulatorNanoseconds >= fixedDelta && updates < stepCap)
             {
                 fixedAccumulatorNanoseconds -= fixedDelta;
-                simulationNanoseconds += fixedDelta;
-                entityManager.beginMutationBoundary();
-                foreach (moduleIdentifier; initializedModules)
-                {
-                    DomainModule domainModule = cast(DomainModule)
-                        moduleRegistry.activeModule(moduleIdentifier);
-                    if (domainModule !is null)
-                    {
-                        (cast(void) domainModule.fixedUpdateDomain(cast(void*) this, fixedDelta));
-                    }
-                }
-                entityManager.endMutationBoundary();
+                simulationNanoseconds = saturatingAddNanoseconds(
+                    simulationNanoseconds, fixedDelta);
+                bool stepOk = dispatchUpdateStep(true, fixedDelta);
                 ++updates;
-                if (updates == uint.max)
+                if (!stepOk || lifecycleState != DomainLifecycleState.running)
                 {
-                    break;
+                    return updates;
                 }
+            }
+            if (fixedAccumulatorNanoseconds >= fixedDelta)
+            {
+                fixedAccumulatorNanoseconds %= fixedDelta;
             }
             return updates;
         }
 
         if (configuration.stepMode == DomainStepMode.variable)
         {
-            variableAccumulatorNanoseconds += delta;
             ulong interval = configuration.updateIntervalNanoseconds;
-            if (interval != 0 && variableAccumulatorNanoseconds >= interval)
+            if (interval == 0)
             {
-                ulong accumulatedElapsed = variableAccumulatorNanoseconds;
-                variableAccumulatorNanoseconds -= interval;
-                simulationNanoseconds += interval;
-                entityManager.beginMutationBoundary();
-                foreach (moduleIdentifier; initializedModules)
-                {
-                    DomainModule domainModule = cast(DomainModule)
-                        moduleRegistry.activeModule(moduleIdentifier);
-                    if (domainModule !is null)
-                    {
-                        (cast(void) domainModule.variableUpdateDomain(cast(void*) this,
-                            accumulatedElapsed));
-                    }
-                }
-                entityManager.endMutationBoundary();
-                return interval;
+                return 0;
+            }
+            variableAccumulatorNanoseconds = saturatingAddNanoseconds(
+                variableAccumulatorNanoseconds, delta);
+            if (variableAccumulatorNanoseconds >= interval)
+            {
+                ulong stepDelta = variableAccumulatorNanoseconds;
+                variableAccumulatorNanoseconds = 0;
+                simulationNanoseconds = saturatingAddNanoseconds(
+                    simulationNanoseconds, stepDelta);
+                dispatchUpdateStep(false, stepDelta);
+                return stepDelta;
             }
         }
-
         return 0;
     }
 
-    /// Manually advances simulation while the domain is running.
     ulong advanceManual(ulong deltaNanoseconds)
     {
-        if (lifecycleState != DomainLifecycleState.running ||
+        if (inLifecycleTransition ||
+            lifecycleState != DomainLifecycleState.running ||
             configuration.stepMode != DomainStepMode.manual)
         {
             return 0;
         }
-        ulong delta = scaledDelta(deltaNanoseconds);
-        simulationNanoseconds += delta;
-        foreach (moduleIdentifier; initializedModules)
+        lastOperationStatus = DomainStatus.success;
+        failedModuleName = null;
+        elapsedRealNanoseconds = saturatingAddNanoseconds(
+            elapsedRealNanoseconds, deltaNanoseconds);
+        ulong delta = computeScaledDomainDelta(configuration, deltaNanoseconds, false);
+        if (delta == 0)
         {
-            DomainModule domainModule = cast(DomainModule)
-                moduleRegistry.activeModule(moduleIdentifier);
-            if (domainModule !is null)
-            {
-                domainModule.variableUpdateDomain(cast(void*) this, delta);
-            }
+            return 0;
         }
+        simulationNanoseconds = saturatingAddNanoseconds(simulationNanoseconds, delta);
+        dispatchUpdateStep(false, delta);
         return delta;
     }
 }
-

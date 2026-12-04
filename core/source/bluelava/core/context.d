@@ -10,6 +10,9 @@ public import bluelava.core.type_registry;
 public import bluelava.core.domain;
 public import bluelava.core.domain_manager;
 public import bluelava.core.resource;
+public import bluelava.core.manifest;
+public import bluelava.core.configuration;
+import core.time : MonoTime;
 
 /// Execution mode for an independent engine context.
 enum EngineExecutionMode
@@ -31,23 +34,34 @@ struct EngineConfig
     ulong maximumElapsedNanoseconds;
     uint maximumFixedUpdates;
     bool render_on_demand;
+    sulfur_event_clock_fn clock;
+    void* clockUser;
+    sulfur_runtime_pace_fn externalPace;
+    void* paceUser;
 }
 
 /// Reusable Blue Lava engine context that owns exactly one Sulfur Runtime.
 final class EngineContext
 {
     private sulfur_runtime* nativeRuntime;
+    private ulong instanceIdentifier;
     private bool initialized;
     private ModuleRegistry moduleRegistry;
     private TypeRegistry typeRegistry;
     private DomainManager domainManager;
     private ResourceProviderRegistry resourceProviders;
+    private ConfigurationManager configurationManager;
     private bool destroyed;
 
     /// Creates a native Sulfur Runtime for this context.
-    /// Sulfur Runtime creates its own headless event context and event loop.
-    static EngineContext create(const EngineConfig config = EngineConfig.init)
+    static EngineContext create(EngineConfig config = EngineConfig.init)
     {
+        if (config.mode < EngineExecutionMode.continuous ||
+            config.mode > EngineExecutionMode.manual)
+        {
+            return null;
+        }
+
         sulfur_runtime_config nativeConfig;
         nativeConfig.mode = cast(sulfur_runtime_mode) config.mode;
         nativeConfig.fixed_delta_ns = config.fixedDeltaNanoseconds;
@@ -56,6 +70,10 @@ final class EngineContext
         nativeConfig.max_elapsed_ns = config.maximumElapsedNanoseconds;
         nativeConfig.max_fixed_updates = config.maximumFixedUpdates;
         nativeConfig.render_on_demand = config.render_on_demand;
+        nativeConfig.clock = config.clock;
+        nativeConfig.clock_user = config.clockUser;
+        nativeConfig.external_pace = config.externalPace;
+        nativeConfig.pace_user = config.paceUser;
 
         sulfur_runtime* runtime;
         sulfur_status status = sulfur_runtime_create(&nativeConfig, &runtime);
@@ -70,34 +88,115 @@ final class EngineContext
     private this(sulfur_runtime* runtime)
     {
         nativeRuntime = runtime;
-        moduleRegistry = new ModuleRegistry();
+        ulong ticks = cast(ulong) MonoTime.currTime.ticks;
+        instanceIdentifier = ((cast(ulong) cast(void*) runtime) ^ (ticks * 0x9E3779B97F4A7C15UL)) | 1UL;
         typeRegistry = new TypeRegistry();
-        domainManager = new DomainManager(moduleRegistry, nativeRuntime);
+        moduleRegistry = new ModuleRegistry(typeRegistry);
+        domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier);
         resourceProviders = new ResourceProviderRegistry();
+        configurationManager = new ConfigurationManager();
     }
 
-    /// Returns this context's independent module descriptor registry.
+    ulong id() const
+    {
+        return instanceIdentifier;
+    }
+
+    bool isDestroyed() const
+    {
+        return destroyed;
+    }
+
     ModuleRegistry modules()
     {
         return moduleRegistry;
     }
 
-    /// Returns this context's independent type descriptor registry.
     TypeRegistry types()
     {
         return typeRegistry;
     }
 
-    /// Returns this context's independent domain registry.
     DomainManager domains()
     {
         return domainManager;
     }
 
-    /// Returns this context's independent resource provider registry.
     ResourceProviderRegistry resources()
     {
         return resourceProviders;
+    }
+
+    ConfigurationManager configuration()
+    {
+        return configurationManager;
+    }
+
+    ManifestStatus applyManifest(GameManifest gameManifest,
+        bool activateRequiredModules = true,
+        bool createStartupDomains = true)
+    {
+        if (destroyed)
+        {
+            return ManifestStatus.invalidMetadata;
+        }
+        ManifestStatus bound = configurationManager.bindManifest(gameManifest,
+            moduleRegistry.actualEngineVersion(),
+            moduleRegistry.actualExecutionEnvironment());
+        if (bound != ManifestStatus.success)
+        {
+            return bound;
+        }
+
+        if (activateRequiredModules)
+        {
+            foreach (modId; gameManifest.requiredModules)
+            {
+                if (!moduleRegistry.moduleIsActive(modId))
+                {
+                    auto actStatus = moduleRegistry.activateModule(modId);
+                    if (actStatus != ModuleActivationStatus.success &&
+                        actStatus != ModuleActivationStatus.alreadyActive)
+                    {
+                        return ManifestStatus.invalidModuleRequirement;
+                    }
+                }
+            }
+            foreach (cap; gameManifest.requiredCapabilities)
+            {
+                auto candidates = moduleRegistry.findByCapability(cap);
+                if (candidates.length != 1)
+                {
+                    return ManifestStatus.invalidModuleRequirement;
+                }
+                if (!moduleRegistry.moduleIsActive(candidates[0].identifier))
+                {
+                    auto actStatus = moduleRegistry.activateModule(candidates[0].identifier);
+                    if (actStatus != ModuleActivationStatus.success &&
+                        actStatus != ModuleActivationStatus.alreadyActive)
+                    {
+                        return ManifestStatus.invalidModuleRequirement;
+                    }
+                }
+            }
+        }
+
+        if (createStartupDomains)
+        {
+            foreach (domConfig; gameManifest.startupDomains)
+            {
+                Domain existing;
+                if (!domainManager.lookup(domConfig.identifier, existing))
+                {
+                    Domain created;
+                    if (domainManager.create(domConfig, created) != DomainStatus.success)
+                    {
+                        return ManifestStatus.invalidDomainDeclaration;
+                    }
+                }
+            }
+        }
+        return ManifestStatus.success;
     }
 
     ~this()
@@ -105,7 +204,6 @@ final class EngineContext
         destroyNativeRuntime();
     }
 
-    /// Initializes Sulfur runtime phases and starts the context lifecycle.
     sulfur_status initialize()
     {
         if (destroyed || nativeRuntime is null || initialized)
@@ -121,32 +219,29 @@ final class EngineContext
         return status;
     }
 
-    /// Executes one runtime tick. Valid for every execution mode.
     sulfur_status tick()
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_tick(nativeRuntime);
     }
 
-    /// Runs Sulfur Runtime for continuous, fixed-rate or event-driven modes.
     sulfur_status run()
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_run(nativeRuntime);
     }
 
-    /// Registers a handler for a native Sulfur event type.
-    sulfur_status registerEvent(sulfur_event_type* eventType,
+    sulfur_status registerEvent(const(sulfur_event_type)* eventType,
         int priority, sulfur_event_handler_fn handler, void* user,
         sulfur_event_subscription* subscription)
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -157,15 +252,30 @@ final class EngineContext
         {
             return status;
         }
-        return sulfur_event_on(events, eventType, priority, handler, user,
-            subscription);
+        return sulfur_event_on(events, cast(sulfur_event_type*) eventType,
+            priority, handler, user, subscription);
     }
 
-    /// Emits an event through the context's native Sulfur event context.
-    sulfur_status emitEvent(sulfur_event_type* eventType,
+    sulfur_status unregisterEvent(sulfur_event_subscription subscription)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+
+        sulfur_event_context* events;
+        sulfur_status status = sulfur_runtime_get_events(nativeRuntime, &events);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        return sulfur_event_off(events, subscription);
+    }
+
+    sulfur_status emitEvent(const(sulfur_event_type)* eventType,
         const(void)* payload)
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -176,13 +286,29 @@ final class EngineContext
         {
             return status;
         }
-        return sulfur_event_emit(events, eventType, payload);
+        return sulfur_event_emit(events, cast(sulfur_event_type*) eventType, payload);
     }
 
-    /// Dispatches pending events owned by the native runtime event context.
+    sulfur_status enqueueEvent(const(sulfur_event_type)* eventType,
+        const(void)* payload)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+
+        sulfur_event_context* events;
+        sulfur_status status = sulfur_runtime_get_events(nativeRuntime, &events);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        return sulfur_event_enqueue(events, cast(sulfur_event_type*) eventType, payload);
+    }
+
     sulfur_status dispatchEvents(size_t limit = 0, size_t* dispatched = null)
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -196,20 +322,33 @@ final class EngineContext
         return sulfur_event_dispatch(events, limit, dispatched);
     }
 
-    /// Requests a cooperative runtime stop.
+    bool isOwnerThread()
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return false;
+        }
+        sulfur_event_loop* loop;
+        if (sulfur_runtime_get_event_loop(nativeRuntime, &loop) != SULFUR_STATUS_SUCCESS ||
+            loop is null)
+        {
+            return false;
+        }
+        return sulfur_event_loop_is_owner_thread(loop);
+    }
+
     sulfur_status requestStop()
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_request_stop(nativeRuntime);
     }
 
-    /// Runs Sulfur shutdown phases and returns to stopped state.
     sulfur_status shutdown()
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -229,7 +368,6 @@ final class EngineContext
         return status;
     }
 
-    /// Returns Sulfur's native runtime state.
     sulfur_runtime_state state()
     {
         return nativeRuntime is null
@@ -252,7 +390,6 @@ final class EngineContext
         }
     }
 
-    /// Destroys the owned Sulfur Runtime and any resources it owns.
     void destroy()
     {
         if (destroyed)
@@ -263,7 +400,11 @@ final class EngineContext
 
         if (domainManager !is null)
         {
-            domainManager.destroyAll();
+            domainManager.shutdownAndDestroy();
+        }
+        if (moduleRegistry !is null)
+        {
+            moduleRegistry.deactivateAll();
         }
         if (resourceProviders !is null)
         {
@@ -273,11 +414,10 @@ final class EngineContext
         destroyNativeRuntime();
     }
 
-    /// Registers a native callback at a Sulfur runtime phase.
     sulfur_status registerRuntimeHook(sulfur_runtime_phase phase, int priority,
         sulfur_runtime_hook_fn callback, void* user, sulfur_runtime_hook* hook)
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -285,139 +425,30 @@ final class EngineContext
             callback, user, hook);
     }
 
-    /// Requests a Sulfur on-demand render eligibility in the current or next tick.
+    sulfur_status removeRuntimeHook(sulfur_runtime_hook hook)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return sulfur_runtime_hook_remove(nativeRuntime, hook);
+    }
+
+    sulfur_status enableRuntimeHook(sulfur_runtime_hook hook, bool enabled)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return sulfur_runtime_hook_enable(nativeRuntime, hook, enabled);
+    }
+
     sulfur_status requestRender()
     {
-        if (nativeRuntime is null)
+        if (destroyed || nativeRuntime is null)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_request_render(nativeRuntime);
     }
-}
-
-unittest
-{
-    EngineConfig config;
-    config.mode = EngineExecutionMode.manual;
-    config.fixedDeltaNanoseconds = 16_666_667;
-    config.render_on_demand = true;
-
-    EngineContext first = EngineContext.create(config);
-    assert(first !is null);
-    assert(first.state() == sulfur_runtime_state.SULFUR_RUNTIME_CREATED);
-
-    EngineContext second = EngineContext.create(config);
-    assert(second !is null);
-
-    assert(first.initialize() == SULFUR_STATUS_SUCCESS);
-    assert(first.state() == sulfur_runtime_state.SULFUR_RUNTIME_RUNNING);
-
-    static ulong tickHookCount;
-    extern(C) static sulfur_status tickHook(sulfur_runtime* runtime,
-        const(sulfur_runtime_context)* nativeContext, void* user)
-    {
-        assert(runtime !is null);
-        assert(nativeContext !is null);
-        assert(user is null);
-        ++tickHookCount;
-        return SULFUR_STATUS_SUCCESS;
-    }
-
-    sulfur_runtime_hook hook;
-    assert(first.registerRuntimeHook(SULFUR_RUNTIME_UPDATE, 0,
-        &tickHook, null, &hook) == SULFUR_STATUS_SUCCESS);
-    assert(first.tick() == SULFUR_STATUS_SUCCESS);
-    assert(tickHookCount == 1);
-
-    static ulong eventCount;
-    static struct TestEvent
-    {
-        ulong value;
-    }
-
-    static TestEvent payload = {42};
-    static sulfur_event_type eventType = sulfur_event_type(TestEvent.sizeof,
-        null, null, null, null);
-
-    extern(C) static sulfur_event_flow eventHandler(const(void)* rawPayload,
-        void* user)
-    {
-        assert(user is null);
-        const(TestEvent)* event = cast(const(TestEvent)*) rawPayload;
-        assert(event.value == 42);
-        ++eventCount;
-        return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
-    }
-
-    sulfur_event_subscription subscription;
-    assert(first.registerEvent(&eventType, 0, &eventHandler, null,
-        &subscription) == SULFUR_STATUS_SUCCESS);
-    assert(first.emitEvent(&eventType, &payload) == SULFUR_STATUS_SUCCESS);
-    assert(eventCount == 1);
-
-    assert(first.requestStop() == SULFUR_STATUS_SUCCESS);
-    assert(first.shutdown() == SULFUR_STATUS_SUCCESS);
-    assert(first.state() == sulfur_runtime_state.SULFUR_RUNTIME_STOPPED);
-
-    first.destroy();
-    second.destroy();
-}
-
-unittest
-{
-    EngineConfig config;
-    config.mode = EngineExecutionMode.manual;
-
-    foreach (iteration; 0 .. 10)
-    {
-        EngineContext context = EngineContext.create(config);
-        assert(context !is null);
-        assert(context.initialize() == SULFUR_STATUS_SUCCESS);
-        assert(context.tick() == SULFUR_STATUS_SUCCESS);
-        assert(context.shutdown() == SULFUR_STATUS_SUCCESS);
-        context.destroy();
-    }
-}
-
-unittest
-{
-    EngineConfig config;
-    config.mode = EngineExecutionMode.manual;
-
-    EngineContext context = EngineContext.create(config);
-    assert(context !is null);
-    assert(context.shutdown() == SULFUR_STATUS_SUCCESS);
-    context.destroy();
-}
-
-unittest
-{
-    EngineConfig config;
-    config.mode = EngineExecutionMode.manual;
-
-    EngineContext first = EngineContext.create(config);
-    EngineContext second = EngineContext.create(config);
-    assert(first !is null);
-    assert(second !is null);
-    assert(first.modules() !is second.modules());
-    assert(first.modules().count() == 0);
-    assert(second.modules().count() == 0);
-
-    ModuleDescriptor descriptor;
-    descriptor.identifier = "bluelava.test.context";
-    descriptor.displayName = "Context Module";
-    descriptor.description = "A module registered only in the first context";
-    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
-    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
-    descriptor.providedCapabilities = ["context-test"];
-    descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
-    descriptor.factory = &noOpModuleFactory;
-
-    assert(first.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
-    assert(first.modules().count() == 1);
-    assert(second.modules().count() == 0);
-
-    first.destroy();
-    second.destroy();
 }

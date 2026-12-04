@@ -3,53 +3,119 @@
 
 module bluelava.wardrobe.resource;
 
-import bluelava.core.resource;
+public import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
+import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
+    GameManifest, ManifestStatus, validateGameManifest;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
+    ResourceProvider;
+import bluelava.core.types : validIdentifier;
+import bluelava.wardrobe.manifest_store : decodeConfigurationRecord,
+    decodeGameManifestRecord, decodeStringList, encodeConfigurationRecord,
+    encodeGameManifestRecord, encodeStringList;
 import bluelava.wardrobe.native;
-import std.json : JSONValue, parseJSON;
+import std.string : indexOf;
 
+private string normalizePointer(string identifier, string defaultDrawer = "resource")
+{
+    if (identifier.length == 0)
+    {
+        return null;
+    }
+    if (identifier[0] == '@')
+    {
+        return identifier.indexOf(':') > 1 ? identifier : null;
+    }
+    return "@" ~ defaultDrawer ~ ":" ~ identifier;
+}
+
+private BsonValue makeFilterCommand(string op, string filterKind,
+    string filterTarget, BsonValue options)
+{
+    return BsonValue.makeDocument([
+        BsonEntry(op, BsonValue.makeDocument([
+            BsonEntry("filter", BsonValue.makeDocument([
+                BsonEntry(filterKind, BsonValue.fromString(filterTarget)),
+            ])),
+            BsonEntry("options", options),
+        ])),
+    ]);
+}
+
+/// Wardrobe-backed BSON resource, dynamic module, manifest, and configuration store.
 final class WardrobeResourceProvider : ResourceProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
 
-    static WardrobeResourceProvider open(string target, int accessMode)
+    static WardrobeResourceProvider open(string target, int accessMode = WARDROBE_READ_ONLY)
     {
-        WardrobeNativeClient client = WardrobeNativeClient.open(target, accessMode);
-        return client is null ? null : new WardrobeResourceProvider(client);
+        WardrobeNativeClient nativeClient = WardrobeNativeClient.open(target, accessMode);
+        return nativeClient is null ? null : new WardrobeResourceProvider(nativeClient);
     }
 
-    private this(WardrobeNativeClient client)
+    static WardrobeResourceProvider open(string target, int accessMode, out string error)
     {
-        this.client = client;
+        WardrobeNativeClient nativeClient = WardrobeNativeClient.open(target, accessMode, error);
+        return nativeClient is null ? null : new WardrobeResourceProvider(nativeClient);
+    }
+
+    private this(WardrobeNativeClient nativeClient)
+    {
+        client = nativeClient;
+    }
+
+    WardrobeNativeClient nativeClient()
+    {
+        return client;
     }
 
     bool exists(ResourceId identifier)
     {
-        JSONValue readResult = readPointer(identifier.value);
-        return readResult.isNull ? false : true;
+        string pointer = normalizePointer(identifier.value);
+        if (destroyed || client is null || pointer is null)
+        {
+            return false;
+        }
+        BsonValue command = makeFilterCommand("read", "Pointer", pointer,
+            BsonValue.makeDocument([
+                BsonEntry("return_shape", BsonValue.fromString("Exists")),
+            ]));
+        BsonValue response;
+        string error;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue readEnv;
+        BsonValue existsField;
+        if (response.tryGet("read", readEnv) &&
+            readEnv.tryGet("Exists", existsField) &&
+            existsField.kind == BsonKind.boolean)
+        {
+            return existsField.boolValue;
+        }
+        return false;
     }
 
     ResourceMetadata metadata(ResourceId identifier)
     {
-        JSONValue record = readPointer(identifier.value);
         ResourceMetadata result;
         result.identifier = identifier;
-        if (!record.isNull)
+        string pointer = normalizePointer(identifier.value);
+        if (destroyed || client is null || pointer is null)
         {
-            if (auto typeField = "type" in record)
-            {
-                if (!typeField.isNull)
-                {
-                    result.typeName = typeField.str;
-                }
-            }
-            if (auto mediaField = "mediaType" in record)
-            {
-                if (!mediaField.isNull)
-                {
-                    result.mediaType = mediaField.str;
-                }
-            }
+            return result;
+        }
+        BsonValue options = BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+            BsonEntry("projection", encodeStringList([
+                "type", "mediaType", "byteSize", "binarySubtype", "dependencies",
+            ])),
+        ]);
+        BsonValue record = readPointerRecord(pointer, options);
+        if (record.kind == BsonKind.document)
+        {
+            populateMetadataFromRecord(record, identifier, result);
         }
         return result;
     }
@@ -58,44 +124,255 @@ final class WardrobeResourceProvider : ResourceProvider
     {
         OwnedResource result;
         result.identifier = identifier;
-        JSONValue record = readPointer(identifier.value);
-        if (record.isNull)
+        string pointer = normalizePointer(identifier.value);
+        if (destroyed || client is null || pointer is null)
         {
             return result;
         }
-        if (auto typeField = "type" in record)
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
         {
-            if (!typeField.isNull)
-            {
-                result.metadata.typeName = typeField.str;
-            }
+            return result;
         }
-        if (auto mediaField = "mediaType" in record)
+        populateMetadataFromRecord(record, identifier, result.metadata);
+        BsonValue dataField;
+        if (record.tryGet("data", dataField) && dataField.kind == BsonKind.binary)
         {
-            if (!mediaField.isNull)
-            {
-                result.metadata.mediaType = mediaField.str;
-            }
-        }
-        result.metadata.identifier = identifier;
-        if (auto dataField = "data" in record)
-        {
-            if (!dataField.isNull)
-            {
-                immutable(ubyte)[] bytes;
-                foreach (item; dataField.array)
-                {
-                    bytes ~= cast(ubyte) item.integer;
-                }
-                result.bytes = bytes;
-            }
+            result.bytes = dataField.binaryValue;
+            result.metadata.byteSize = dataField.binaryValue.length;
+            result.metadata.binarySubtype = dataField.binarySubtype;
         }
         return result;
     }
 
+    bool upsertResource(ResourceId identifier, const(ubyte)[] bytes,
+        ResourceMetadata meta, out string error)
+    {
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        string pointer = normalizePointer(identifier.value);
+        if (pointer is null)
+        {
+            error = "Invalid resource identifier";
+            return false;
+        }
+        BsonValue payload = BsonValue.makeDocument([
+            BsonEntry("_id", BsonValue.fromString(pointer)),
+            BsonEntry("type", BsonValue.fromString(meta.typeName)),
+            BsonEntry("mediaType", BsonValue.fromString(meta.mediaType)),
+            BsonEntry("byteSize", BsonValue.fromInt64(cast(long) bytes.length)),
+            BsonEntry("binarySubtype", BsonValue.fromInt32(meta.binarySubtype)),
+            BsonEntry("dependencies", encodeStringList(meta.dependencies)),
+            BsonEntry("data", BsonValue.fromBinary(bytes, meta.binarySubtype)),
+        ]);
+        return upsertPointerRecord(pointer, payload, error);
+    }
+
+    bool deleteResource(ResourceId identifier, out size_t deletedCount, out string error)
+    {
+        deletedCount = 0;
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        string pointer = normalizePointer(identifier.value);
+        if (pointer is null)
+        {
+            error = "Invalid resource identifier";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("delete", "Pointer", pointer,
+            BsonValue.makeDocument());
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue delObj;
+        BsonValue countVal;
+        if (response.tryGet("delete", delObj) && delObj.tryGet("deleted", countVal))
+        {
+            deletedCount = cast(size_t) countVal.intValue;
+        }
+        return true;
+    }
+
+    bool countDrawer(string drawerName, out size_t recordCount, out string error)
+    {
+        recordCount = 0;
+        if (destroyed || client is null || drawerName.length == 0)
+        {
+            error = "Invalid Wardrobe drawer or closed provider";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("count", "Drawer", drawerName,
+            BsonValue.makeDocument());
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue countField;
+        if (response.tryGet("count", countField))
+        {
+            recordCount = cast(size_t) countField.intValue;
+        }
+        return true;
+    }
+
+    bool listPointers(string drawerName, out string[] pointers, out string error)
+    {
+        pointers = null;
+        if (destroyed || client is null || drawerName.length == 0)
+        {
+            error = "Invalid Wardrobe drawer or closed provider";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("read", "Drawer", drawerName,
+            BsonValue.makeDocument([
+                BsonEntry("return_shape", BsonValue.fromString("Pointers")),
+            ]));
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue readEnv;
+        BsonValue ptrsField;
+        if (response.tryGet("read", readEnv) && readEnv.tryGet("Pointers", ptrsField))
+        {
+            pointers = decodeStringList(ptrsField);
+        }
+        return true;
+    }
+
+    bool upsertNativeModule(string moduleIdentifier,
+        const(ubyte)[] sharedLibraryBytes, out string error)
+    {
+        if (!validIdentifier(moduleIdentifier) || sharedLibraryBytes.length == 0)
+        {
+            error = "Invalid module identifier or empty shared library payload";
+            return false;
+        }
+        ResourceId id = ResourceId("@module:" ~ moduleIdentifier);
+        ResourceMetadata meta;
+        meta.identifier = id;
+        meta.typeName = "native-module";
+        meta.mediaType = "application/x-sharedlib";
+        meta.byteSize = sharedLibraryBytes.length;
+        return upsertResource(id, sharedLibraryBytes, meta, error);
+    }
+
+    bool upsertManifest(const GameManifest manifest, out string error)
+    {
+        if (validateGameManifest(manifest) != ManifestStatus.success)
+        {
+            error = "GameManifest failed validation prior to Wardrobe upsert";
+            return false;
+        }
+        string pointer = "@manifest:" ~ manifest.identifier;
+        return upsertPointerRecord(pointer, encodeGameManifestRecord(pointer, manifest), error);
+    }
+
+    bool readManifest(string manifestIdentifier, out GameManifest manifest, out string error)
+    {
+        manifest = GameManifest.init;
+        if (!validIdentifier(manifestIdentifier))
+        {
+            error = "Invalid manifest identifier";
+            return false;
+        }
+        string pointer = manifestIdentifier[0] == '@'
+            ? manifestIdentifier : "@manifest:" ~ manifestIdentifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument());
+        if (record.kind != BsonKind.document)
+        {
+            error = "Manifest record not found";
+            return false;
+        }
+        decodeGameManifestRecord(record, manifest);
+        return true;
+    }
+
+    bool upsertConfiguration(const ConfigurationLayer layer, out string error)
+    {
+        if (layer.scopeLevel == ConfigurationScope.runtimeState)
+        {
+            error = "Runtime configuration state must remain in memory, not Wardrobe";
+            return false;
+        }
+        if (!validIdentifier(layer.sourceIdentifier))
+        {
+            error = "Configuration layer requires a valid sourceIdentifier";
+            return false;
+        }
+        string pointer = "@configuration:" ~ layer.sourceIdentifier;
+        return upsertPointerRecord(pointer, encodeConfigurationRecord(pointer, layer), error);
+    }
+
+    bool readConfiguration(string sourceIdentifier, out ConfigurationLayer layer,
+        out string error)
+    {
+        layer = ConfigurationLayer.init;
+        if (!validIdentifier(sourceIdentifier))
+        {
+            error = "Invalid configuration sourceIdentifier";
+            return false;
+        }
+        string pointer = sourceIdentifier[0] == '@'
+            ? sourceIdentifier : "@configuration:" ~ sourceIdentifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument());
+        if (record.kind != BsonKind.document)
+        {
+            error = "Configuration record not found";
+            return false;
+        }
+        return decodeConfigurationRecord(record, layer, error);
+    }
+
+    bool readAllConfigurations(out ConfigurationLayer[] layers, out string error)
+    {
+        layers = null;
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("read", "Drawer", "configuration",
+            BsonValue.makeDocument());
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue readEnv;
+        BsonValue records;
+        if (response.tryGet("read", readEnv) &&
+            readEnv.tryGet("Records", records) &&
+            records.kind == BsonKind.array)
+        {
+            foreach (rec; records.arrayValues)
+            {
+                ConfigurationLayer decoded;
+                if (!decodeConfigurationRecord(rec, decoded, error))
+                {
+                    return false;
+                }
+                layers ~= decoded;
+            }
+        }
+        return true;
+    }
+
     void release(ResourceId identifier)
     {
-        // Wardrobe-backed resource payloads are copied values owned by this provider.
+        (cast(void) identifier);
     }
 
     void destroy()
@@ -112,161 +389,81 @@ final class WardrobeResourceProvider : ResourceProvider
         }
     }
 
-    private JSONValue readPointer(string pointer)
+    private bool upsertPointerRecord(string pointer, BsonValue payload, out string error)
     {
         if (destroyed || client is null)
         {
-            return JSONValue(null);
+            error = "Wardrobe resource provider is closed";
+            return false;
         }
-        JSONValue filter = JSONValue(["Pointer": pointer]);
-        string[string] emptyOptions;
-        JSONValue command = JSONValue(["read": JSONValue(["filter": filter,
-            "options": JSONValue(emptyOptions)])]);
-        string response = client.execute(command.toString);
-        if (response is null || response.length == 0)
-        {
-            return JSONValue(null);
-        }
-        try
-        {
-            JSONValue result = parseJSON(response);
-            if ("error" in result)
-            {
-                return JSONValue(null);
-            }
-            if ("read" in result)
-            {
-                JSONValue readValue = result["read"];
-                if ("Record" in readValue)
-                {
-                    return readValue["Record"];
-                }
-                if ("Records" in readValue && readValue["Records"].array.length != 0)
-                {
-                    return readValue["Records"][0];
-                }
-            }
-            return JSONValue(null);
-        }
-        catch (Exception)
-        {
-            return JSONValue(null);
-        }
+        BsonValue command = BsonValue.makeDocument([
+            BsonEntry("upsert", BsonValue.makeDocument([
+                BsonEntry("payload", payload),
+                BsonEntry("filter", BsonValue.makeDocument([
+                    BsonEntry("Pointer", BsonValue.fromString(pointer)),
+                ])),
+                BsonEntry("options", BsonValue.makeDocument()),
+            ])),
+        ]);
+        BsonValue response;
+        return client.executeBsonDocument(command, response, error);
     }
-}
 
-unittest
-{
-    import bluelava.core.context;
-    import std.file : mkdirRecurse, rmdirRecurse;
-    import std.format : format;
-    import std.path : buildPath;
-    import std.string : indexOf;
-
-    static ulong resourceTestSequence;
-    string target = buildPath("/tmp",
-        format("bluelava-wardrobe-resource-%s", ++resourceTestSequence));
-    mkdirRecurse(target);
-    scope (exit) rmdirRecurse(target);
-
-    immutable float[3] point = [4.0f, 5.0f, 6.0f];
-    const(ubyte)* rawBytes = cast(const(ubyte)*) point.ptr;
-    JSONValue[] byteItems;
-    foreach (i; 0 .. point.sizeof)
+    private BsonValue readPointerRecord(string pointer, BsonValue options)
     {
-        byteItems ~= JSONValue(cast(long) rawBytes[i]);
+        BsonValue command = makeFilterCommand("read", "Pointer", pointer, options);
+        BsonValue response;
+        string error;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return BsonValue.makeNull();
+        }
+        BsonValue readValue;
+        if (!response.tryGet("read", readValue) || readValue.kind != BsonKind.document)
+        {
+            return BsonValue.makeNull();
+        }
+        BsonValue record;
+        if (readValue.tryGet("Record", record) && record.kind == BsonKind.document)
+        {
+            return record;
+        }
+        BsonValue records;
+        if (readValue.tryGet("Records", records) &&
+            records.kind == BsonKind.array &&
+            records.arrayValues.length != 0)
+        {
+            return records.arrayValues[0];
+        }
+        return BsonValue.makeNull();
     }
 
-    enum string gltfJson = `{
-        "asset": { "version": "2.0" },
-        "buffers": [{ "uri": "point.bin", "byteLength": 12 }],
-        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 12 }],
-        "accessors": [{
-            "bufferView": 0,
-            "componentType": 5126,
-            "count": 1,
-            "type": "VEC3"
-        }]
-    }`;
-    JSONValue[] gltfItems;
-    foreach (ch; cast(const(ubyte)[]) gltfJson)
+    private static void populateMetadataFromRecord(const BsonValue record,
+        ResourceId identifier, ref ResourceMetadata meta)
     {
-        gltfItems ~= JSONValue(cast(long) ch);
+        meta.identifier = identifier;
+        BsonValue field;
+        if (record.tryGet("type", field) && field.kind == BsonKind.stringValue)
+        {
+            meta.typeName = field.textValue;
+        }
+        if (record.tryGet("mediaType", field) && field.kind == BsonKind.stringValue)
+        {
+            meta.mediaType = field.textValue;
+        }
+        if (record.tryGet("byteSize", field) &&
+            (field.kind == BsonKind.int64 || field.kind == BsonKind.int32))
+        {
+            meta.byteSize = cast(size_t) field.intValue;
+        }
+        if (record.tryGet("binarySubtype", field) &&
+            (field.kind == BsonKind.int32 || field.kind == BsonKind.int64))
+        {
+            meta.binarySubtype = cast(ubyte) field.intValue;
+        }
+        if (record.tryGet("dependencies", field))
+        {
+            meta.dependencies = decodeStringList(field);
+        }
     }
-
-    WardrobeNativeClient setup = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
-    assert(setup !is null);
-
-    JSONValue binPayload = JSONValue([
-        "_id": JSONValue("models/point.bin"),
-        "type": JSONValue("buffer"),
-        "mediaType": JSONValue("application/octet-stream"),
-        "data": JSONValue(byteItems),
-    ]);
-    string[string] emptyOptions;
-    JSONValue upsertBin = JSONValue([
-        "upsert": JSONValue([
-            "payload": binPayload,
-            "filter": JSONValue(["Pointer": "@asset:models/point.bin"]),
-            "options": JSONValue(emptyOptions),
-        ]),
-    ]);
-    string upsertBinResult = setup.execute(upsertBin.toString);
-    assert(upsertBinResult !is null && upsertBinResult.indexOf(`"error"`) < 0);
-
-    JSONValue gltfPayload = JSONValue([
-        "_id": JSONValue("models/point.gltf"),
-        "type": JSONValue("gltf"),
-        "mediaType": JSONValue("model/gltf+json"),
-        "data": JSONValue(gltfItems),
-    ]);
-    JSONValue upsertGltf = JSONValue([
-        "upsert": JSONValue([
-            "payload": gltfPayload,
-            "filter": JSONValue(["Pointer": "@asset:models/point.gltf"]),
-            "options": JSONValue(emptyOptions),
-        ]),
-    ]);
-    string upsertGltfResult = setup.execute(upsertGltf.toString);
-    assert(upsertGltfResult !is null && upsertGltfResult.indexOf(`"error"`) < 0);
-    setup.close();
-
-    WardrobeNativeClient checkpoint = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
-    assert(checkpoint !is null);
-    checkpoint.close();
-
-    WardrobeResourceProvider provider = WardrobeResourceProvider.open(target, WARDROBE_READ_ONLY);
-    assert(provider !is null);
-    assert(provider.exists(ResourceId("@asset:models/point.gltf")));
-    assert(!provider.exists(ResourceId("@asset:models/missing.gltf")));
-
-    ResourceMetadata meta = provider.metadata(ResourceId("@asset:models/point.gltf"));
-    assert(meta.typeName == "gltf");
-    assert(meta.mediaType == "model/gltf+json");
-
-    OwnedResource gltfOwned = provider.retrieve(ResourceId("@asset:models/point.gltf"));
-    assert(gltfOwned.bytes.length == gltfJson.length);
-
-    EngineContext context = EngineContext.create();
-    assert(context !is null);
-    assert(context.resources().add("asset", provider));
-
-    sulfur_gltf_config config;
-    sulfur_gltf_config_default(&config);
-    config.resolve = nativeAssetResolver();
-    config.resolve_relative = nativeRelativeAssetResolver();
-    config.resolve_user = nativeAssetResolveUser(context.resources());
-
-    sulfur_gltf_diagnostic diagnostic;
-    sulfur_gltf_document* document;
-    assert(sulfur_gltf_document_load_memory(gltfOwned.bytes.ptr, gltfOwned.bytes.length,
-        "@asset:models/point.gltf\0".ptr, &config, &diagnostic, &document) == SULFUR_STATUS_SUCCESS);
-    assert(document !is null);
-
-    float[3] values;
-    assert(sulfur_gltf_accessor_read_f32(document, 0, 0, 1, values.ptr, values.length) == SULFUR_STATUS_SUCCESS);
-    assert(values[0] == 4.0f && values[1] == 5.0f && values[2] == 6.0f);
-
-    sulfur_gltf_document_destroy(document);
-    context.destroy();
 }
