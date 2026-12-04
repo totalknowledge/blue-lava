@@ -7,6 +7,14 @@
 #include <sulfur/scheduler_native.h>
 #include <sulfur/format/asset.h>
 #include <sulfur/format/gltf.h>
+#include <sulfur/execution_policy.h>
+#include <sulfur/embed.h>
+#include <sulfur/embed/binding.h>
+#include <sulfur/embed/runtime.h>
+#include <sulfur/embed/webassembly.h>
+#include <sulfur/embed/javascript.h>
+#include <sulfur/embed/python.h>
+#include <sulfur/embed/java.h>
 #if __has_include(<sulfur/cache.h>)
 #include <sulfur/cache.h>
 #endif

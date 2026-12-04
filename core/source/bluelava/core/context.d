@@ -330,6 +330,18 @@ final class EngineContext
         return sulfur_event_dispatch(events, limit, dispatched);
     }
 
+    /// Borrowed Event Context owned by this context's Sulfur Runtime, or null once destroyed.
+    sulfur_event_context* eventContext()
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return null;
+        }
+        sulfur_event_context* events;
+        return sulfur_runtime_get_events(nativeRuntime, &events) == SULFUR_STATUS_SUCCESS
+            ? events : null;
+    }
+
     bool isOwnerThread()
     {
         if (destroyed || nativeRuntime is null)

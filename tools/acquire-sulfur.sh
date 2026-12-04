@@ -177,6 +177,77 @@ filegroup(
         "lib/libsulfur-format.so*",
     ]),
 )
+
+cc_import(
+    name = "sulfur_embed_soname_shared",
+    shared_library = "lib/libsulfur-embed.so.0",
+)
+
+cc_library(
+    name = "sulfur_embed_shared",
+    deps = [
+        ":sulfur_headers",
+        ":sulfur_core_soname_shared",
+        ":sulfur_embed_soname_shared",
+    ],
+)
+
+cc_import(
+    name = "sulfur_embed_webassembly_soname_shared",
+    shared_library = "lib/libsulfur-embed-webassembly.so.0",
+)
+
+cc_library(
+    name = "sulfur_embed_webassembly_shared",
+    deps = [
+        ":sulfur_embed_shared",
+        ":sulfur_embed_webassembly_soname_shared",
+    ],
+)
+
+cc_import(
+    name = "sulfur_embed_javascript_soname_shared",
+    shared_library = "lib/libsulfur-embed-javascript.so.0",
+)
+
+cc_library(
+    name = "sulfur_embed_javascript_shared",
+    deps = [
+        ":sulfur_embed_shared",
+        ":sulfur_embed_javascript_soname_shared",
+    ],
+)
+
+cc_import(
+    name = "sulfur_embed_python_soname_shared",
+    shared_library = "lib/libsulfur-embed-python.so.0",
+)
+
+cc_library(
+    name = "sulfur_embed_python_shared",
+    deps = [
+        ":sulfur_embed_shared",
+        ":sulfur_embed_python_soname_shared",
+    ],
+)
+
+cc_import(
+    name = "sulfur_embed_java_soname_shared",
+    shared_library = "lib/libsulfur-embed-java.so.0",
+)
+
+cc_library(
+    name = "sulfur_embed_java_shared",
+    deps = [
+        ":sulfur_embed_shared",
+        ":sulfur_embed_java_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_embed_shared_runfiles",
+    srcs = glob(["lib/libsulfur-embed*.so*"]),
+)
 EOF
 
 PKG_CONFIG_PATH="$staging_root/lib/pkgconfig" pkg-config --exists sulfur-core 2>/dev/null || true

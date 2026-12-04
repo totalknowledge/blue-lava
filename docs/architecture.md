@@ -42,6 +42,8 @@ Domains own independent EntityManagers, ComponentManagers, and SystemManagers. E
 
 `SystemManager` (`bluelava.core.system`) registers D object, delegate, and C-callable gameplay/simulation systems across `preUpdate`, `fixedUpdate`, `update`, `postUpdate`, and `prepareRender` phases. It validates `requiredSystems` and `runBefore`/`runAfter` DAG constraints with cycle rejection, partitions conflict-free `parallel` systems into concurrent execution waves dispatched on Sulfur's native scheduler (`sulfur_scheduler_run_native`), and flushes structural entity/component mutation boundaries deterministically between waves.
 
+Scripting (`bluelava.core.scripting`) exposes domains, entities, components, systems, gameplay events and resources to scripts as one language-neutral table of native functions registered through Sulfur Embed bindings. Sulfur owns the language runtimes, adapter registration, execution contexts and binding infrastructure; Core maps the `scripting.*` configuration settings onto Sulfur's execution policy, so designers grant API surfaces with Sulfur `SULFUR_EXECUTION_BINDING` grants. WebAssembly is enabled by default. Player and Server select the language and load scripts. See `docs/scripting.md`.
+
 ## Modularity
 
 Capabilities must remain explicitly selectable. Multiple contexts, statically linked modules, dynamically loaded native modules and third-party modules must be possible without introducing mandatory global initialization.

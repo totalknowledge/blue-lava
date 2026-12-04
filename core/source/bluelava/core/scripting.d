@@ -1,0 +1,967 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.core.scripting;
+
+import bluelava.core.component : ComponentStatus;
+import bluelava.core.configuration : ConfigurationManager;
+import bluelava.core.context : EngineContext;
+import bluelava.core.domain : Domain;
+import bluelava.core.domain_types : DomainStatus;
+import bluelava.core.entity : Entity, EntityConfig, EntityStatus;
+import bluelava.core.entity_model : EntityOperationOutcome;
+import bluelava.core.manifest : ConfigurationSettingPolicy, ManifestStatus;
+import bluelava.core.types : PropertyValue, PropertyValueKind, TypeDescriptor;
+import bluelava.sulfur.native;
+import std.conv : to;
+import std.string : toStringz;
+
+/// Script languages Blue Lava can enable. Member names are the Sulfur Embed adapter names
+/// looked up in a `sulfur_embed_registry`; the languages themselves are implemented by Sulfur.
+enum ScriptLanguage
+{
+    webassembly,
+    javascript,
+    python,
+    java,
+}
+
+/// Engine API surfaces a game designer can expose to scripts.
+enum ScriptApiSurface
+{
+    domain,
+    entity,
+    component,
+    system,
+    event,
+    resource,
+}
+
+/// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
+/// `space.name`; that qualified name is what execution policy grants refer to.
+enum scriptBindingSpace = "bluelava";
+
+enum scriptingLanguageSettingPrefix = "scripting.language.";
+enum scriptingApiSettingPrefix = "scripting.api.";
+enum scriptingProfileSetting = "scripting.permissions.profile";
+enum scriptingModeSetting = "scripting.permissions.mode";
+
+/// Sulfur execution mode selection; `profile` keeps the mode of the selected Sulfur profile.
+enum ScriptExecutionModeSelection
+{
+    profile,
+    trusted,
+    restricted,
+    sandboxed,
+}
+
+/// Language enable flags and Sulfur execution-policy inputs for one engine context.
+struct ScriptingConfig
+{
+    bool[ScriptLanguage.max + 1] languages = [true, false, false, false];
+    bool[ScriptApiSurface.max + 1] surfaces;
+    sulfur_execution_profile profile = SULFUR_EXECUTION_ENGINE;
+    ScriptExecutionModeSelection mode = ScriptExecutionModeSelection.profile;
+
+    bool languageEnabled(ScriptLanguage language) const
+    {
+        return languages[language];
+    }
+
+    bool surfaceEnabled(ScriptApiSurface surface) const
+    {
+        return surfaces[surface];
+    }
+}
+
+/// One language-neutral engine function registered through Sulfur's native binding
+/// infrastructure. `webassemblySignature` is the Sulfur WebAssembly import signature, or
+/// null when the arguments cannot be represented by WebAssembly numeric imports.
+struct ScriptFunction
+{
+    ScriptApiSurface surface;
+    string name;
+    string webassemblySignature;
+    sulfur_embed_native_fn call;
+    void* user;
+}
+
+/// Sulfur execution policy with the grant storage it borrows.
+struct ScriptExecutionPolicy
+{
+    sulfur_execution_policy policy;
+    private sulfur_execution_grant[] grants;
+}
+
+/// Returns the Sulfur-qualified binding name used for policy grants.
+string qualifiedScriptBindingName(string functionName)
+{
+    return scriptBindingSpace ~ "." ~ functionName;
+}
+
+private immutable string[] executionProfileNames = ["x3d", "game_mod", "engine", "scientific"];
+
+/// Registers the scripting settings as engine defaults. Game manifests may set them;
+/// no other scope may override them unless the manifest's own policy allows it.
+ManifestStatus registerScriptingSettings(ConfigurationManager configuration)
+{
+    if (configuration is null)
+    {
+        return ManifestStatus.invalidSettingPolicy;
+    }
+    ScriptingConfig defaults;
+    foreach (language; __traits(allMembers, ScriptLanguage))
+    {
+        ManifestStatus status = configuration.registerEngineDefault(booleanSetting(
+            scriptingLanguageSettingPrefix ~ language,
+            defaults.languageEnabled(__traits(getMember, ScriptLanguage, language))));
+        if (status != ManifestStatus.success)
+        {
+            return status;
+        }
+    }
+    foreach (surface; __traits(allMembers, ScriptApiSurface))
+    {
+        ManifestStatus status = configuration.registerEngineDefault(booleanSetting(
+            scriptingApiSettingPrefix ~ surface,
+            defaults.surfaceEnabled(__traits(getMember, ScriptApiSurface, surface))));
+        if (status != ManifestStatus.success)
+        {
+            return status;
+        }
+    }
+    ManifestStatus status = configuration.registerEngineDefault(stringSetting(
+        scriptingProfileSetting, executionProfileNames[defaults.profile]));
+    if (status != ManifestStatus.success)
+    {
+        return status;
+    }
+    return configuration.registerEngineDefault(stringSetting(
+        scriptingModeSetting, to!string(defaults.mode)));
+}
+
+/// Resolves the scripting settings through the configuration precedence rules.
+ManifestStatus resolveScriptingConfig(const ConfigurationManager configuration,
+    out ScriptingConfig config)
+{
+    config = ScriptingConfig.init;
+    if (configuration is null)
+    {
+        return ManifestStatus.unknownSetting;
+    }
+    foreach (language; __traits(allMembers, ScriptLanguage))
+    {
+        PropertyValue value;
+        if (!configuration.get(scriptingLanguageSettingPrefix ~ language, value))
+        {
+            return ManifestStatus.unknownSetting;
+        }
+        if (value.kind != PropertyValueKind.boolean)
+        {
+            return ManifestStatus.invalidSettingValue;
+        }
+        config.languages[__traits(getMember, ScriptLanguage, language)] = value.booleanValue;
+    }
+    foreach (surface; __traits(allMembers, ScriptApiSurface))
+    {
+        PropertyValue value;
+        if (!configuration.get(scriptingApiSettingPrefix ~ surface, value))
+        {
+            return ManifestStatus.unknownSetting;
+        }
+        if (value.kind != PropertyValueKind.boolean)
+        {
+            return ManifestStatus.invalidSettingValue;
+        }
+        config.surfaces[__traits(getMember, ScriptApiSurface, surface)] = value.booleanValue;
+    }
+
+    PropertyValue profileValue;
+    if (!configuration.get(scriptingProfileSetting, profileValue))
+    {
+        return ManifestStatus.unknownSetting;
+    }
+    bool profileFound;
+    foreach (index, name; executionProfileNames)
+    {
+        if (profileValue.kind == PropertyValueKind.string && profileValue.stringValue == name)
+        {
+            config.profile = cast(sulfur_execution_profile) index;
+            profileFound = true;
+        }
+    }
+    if (!profileFound)
+    {
+        return ManifestStatus.invalidSettingValue;
+    }
+
+    PropertyValue modeValue;
+    if (!configuration.get(scriptingModeSetting, modeValue))
+    {
+        return ManifestStatus.unknownSetting;
+    }
+    bool modeFound;
+    foreach (mode; __traits(allMembers, ScriptExecutionModeSelection))
+    {
+        if (modeValue.kind == PropertyValueKind.string && modeValue.stringValue == mode)
+        {
+            config.mode = __traits(getMember, ScriptExecutionModeSelection, mode);
+            modeFound = true;
+        }
+    }
+    return modeFound ? ManifestStatus.success : ManifestStatus.invalidSettingValue;
+}
+
+/// Builds the Sulfur execution policy for script contexts: Sulfur's default policy for the
+/// configured profile, the configured mode, and one `SULFUR_EXECUTION_BINDING` grant per
+/// function of every enabled API surface. Sulfur enforces the grants when bindings register.
+sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
+    const ScriptFunction[] functions, out ScriptExecutionPolicy result)
+{
+    sulfur_status status = sulfur_execution_policy_default(config.profile, &result.policy);
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+    final switch (config.mode)
+    {
+    case ScriptExecutionModeSelection.profile:
+        break;
+    case ScriptExecutionModeSelection.trusted:
+        result.policy.mode = SULFUR_EXECUTION_TRUSTED;
+        break;
+    case ScriptExecutionModeSelection.restricted:
+        result.policy.mode = SULFUR_EXECUTION_RESTRICTED;
+        result.policy.unrestricted_module_imports = false;
+        break;
+    case ScriptExecutionModeSelection.sandboxed:
+        result.policy.mode = SULFUR_EXECUTION_SANDBOXED;
+        result.policy.unrestricted_module_imports = false;
+        break;
+    }
+
+    if (result.policy.grant_count != 0)
+    {
+        result.grants = result.policy.grants[0 .. result.policy.grant_count].dup;
+    }
+    foreach (ref const function_; functions)
+    {
+        if (config.surfaceEnabled(function_.surface))
+        {
+            sulfur_execution_grant grant;
+            grant.access = SULFUR_EXECUTION_BINDING;
+            grant.name = qualifiedScriptBindingName(function_.name).toStringz;
+            result.grants ~= grant;
+        }
+    }
+    result.policy.grants = result.grants.ptr;
+    result.policy.grant_count = result.grants.length;
+    return sulfur_execution_policy_validate(&result.policy);
+}
+
+/// Returns the functions Sulfur's execution policy allows to be bound.
+ScriptFunction[] permittedScriptFunctions(ref ScriptExecutionPolicy policy,
+    ScriptFunction[] functions)
+{
+    ScriptFunction[] permitted;
+    foreach (function_; functions)
+    {
+        if (sulfur_execution_policy_allows(&policy.policy, SULFUR_EXECUTION_BINDING,
+            qualifiedScriptBindingName(function_.name).toStringz, 0))
+        {
+            permitted ~= function_;
+        }
+    }
+    return permitted;
+}
+
+/// Arguments, result and diagnostic of one script call into the engine.
+struct ScriptCall
+{
+    const(sulfur_embed_value)[] arguments;
+    sulfur_embed_value* result;
+    sulfur_embed_diagnostic* diagnostic;
+    string functionName;
+
+    bool expectArguments(size_t count)
+    {
+        if (arguments.length == count)
+        {
+            return true;
+        }
+        fail(SULFUR_EMBED_ERROR_CONVERSION, "expects " ~ to!string(count) ~ " arguments");
+        return false;
+    }
+
+    bool integer(size_t index, out long value)
+    {
+        const(sulfur_embed_value)* argument = &arguments[index];
+        switch (argument.kind)
+        {
+        case SULFUR_EMBED_I64:
+            value = argument.as.i64;
+            return true;
+        case SULFUR_EMBED_U64:
+            if (argument.as.u64 <= long.max)
+            {
+                value = cast(long) argument.as.u64;
+                return true;
+            }
+            break;
+        case SULFUR_EMBED_F64:
+            double real_ = argument.as.f64;
+            if (real_ >= -0x1p63 && real_ < 0x1p63 && cast(double) cast(long) real_ == real_)
+            {
+                value = cast(long) real_;
+                return true;
+            }
+            break;
+        default:
+            break;
+        }
+        fail(SULFUR_EMBED_ERROR_CONVERSION, "argument " ~ to!string(index) ~ " must be an integer");
+        return false;
+    }
+
+    bool identifier(size_t index, out ulong value)
+    {
+        long signed;
+        if (!integer(index, signed))
+        {
+            return false;
+        }
+        if (signed <= 0)
+        {
+            fail(SULFUR_EMBED_ERROR_CONVERSION, "argument " ~ to!string(index) ~ " must be a positive identifier");
+            return false;
+        }
+        value = cast(ulong) signed;
+        return true;
+    }
+
+    bool floating(size_t index, out double value)
+    {
+        const(sulfur_embed_value)* argument = &arguments[index];
+        switch (argument.kind)
+        {
+        case SULFUR_EMBED_F64:
+            value = argument.as.f64;
+            return true;
+        case SULFUR_EMBED_I64:
+            value = cast(double) argument.as.i64;
+            return true;
+        case SULFUR_EMBED_U64:
+            value = cast(double) argument.as.u64;
+            return true;
+        default:
+            fail(SULFUR_EMBED_ERROR_CONVERSION, "argument " ~ to!string(index) ~ " must be a number");
+            return false;
+        }
+    }
+
+    bool text(size_t index, out string value)
+    {
+        const(sulfur_embed_value)* argument = &arguments[index];
+        if (argument.kind != SULFUR_EMBED_STRING ||
+            (argument.as.string.data is null && argument.as.string.size != 0))
+        {
+            fail(SULFUR_EMBED_ERROR_CONVERSION, "argument " ~ to!string(index) ~ " must be a string");
+            return false;
+        }
+        value = argument.as.string.size == 0
+            ? "" : argument.as.string.data[0 .. argument.as.string.size].idup;
+        return true;
+    }
+
+    sulfur_status returnInteger(long value)
+    {
+        if (result !is null)
+        {
+            *result = sulfur_embed_value.init;
+            result.kind = SULFUR_EMBED_I64;
+            result.as.i64 = value;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_status returnNothing()
+    {
+        if (result !is null)
+        {
+            *result = sulfur_embed_value.init;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_status fail(sulfur_embed_error_kind kind, string message,
+        sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT)
+    {
+        if (diagnostic !is null)
+        {
+            diagnostic.kind = kind;
+            string full = functionName ~ ": " ~ message;
+            size_t length = full.length < diagnostic.message.length - 1
+                ? full.length : diagnostic.message.length - 1;
+            diagnostic.message[0 .. length] = full[0 .. length];
+            diagnostic.message[length] = '\0';
+        }
+        return status;
+    }
+
+    sulfur_status failRuntime(string message)
+    {
+        return fail(SULFUR_EMBED_ERROR_RUNTIME, message, SULFUR_STATUS_INVALID_ARGUMENT);
+    }
+}
+
+/// Adapts a `ScriptCall` handler on `Owner` to Sulfur's native function ABI. D exceptions
+/// never cross into the script runtime.
+extern(C) sulfur_status scriptCallTrampoline(Owner, string method, string functionName)(
+    sulfur_embed_context* context, void* object, const(sulfur_embed_value)* arguments,
+    size_t count, sulfur_embed_value* result, sulfur_embed_diagnostic* diagnostic, void* user) nothrow
+{
+    ScriptCall call;
+    call.functionName = functionName;
+    call.result = result;
+    call.diagnostic = diagnostic;
+    if (user is null || (arguments is null && count != 0))
+    {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    try
+    {
+        call.arguments = arguments is null ? null : arguments[0 .. count];
+        Owner owner = cast(Owner) user;
+        return __traits(getMember, owner, method)(call);
+    }
+    catch (Exception exception)
+    {
+        try
+        {
+            return call.failRuntime(exception.msg);
+        }
+        catch (Exception)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+}
+
+/// Language-neutral domain, entity and component API exposed to scripts of one engine
+/// context. Register its functions through Sulfur's Embed bindings; the object must outlive
+/// every script context it is bound to.
+final class ScriptApi
+{
+    private EngineContext engine;
+    private string textResult;
+
+    this(EngineContext engineContext)
+    {
+        engine = engineContext;
+    }
+
+    /// Domain, entity and component functions with this object as their binding user.
+    ScriptFunction[] functions()
+    {
+        void* self = cast(void*) this;
+        return [
+            ScriptFunction(ScriptApiSurface.domain, "domain_count", "()I",
+                &scriptCallTrampoline!(ScriptApi, "domainCount", "domain_count"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_at", "(I)I",
+                &scriptCallTrampoline!(ScriptApi, "domainAt", "domain_at"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_find", null,
+                &scriptCallTrampoline!(ScriptApi, "domainFind", "domain_find"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_identifier", null,
+                &scriptCallTrampoline!(ScriptApi, "domainIdentifier", "domain_identifier"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_state", "(I)I",
+                &scriptCallTrampoline!(ScriptApi, "domainState", "domain_state"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_simulation_time", "(I)I",
+                &scriptCallTrampoline!(ScriptApi, "domainSimulationTime", "domain_simulation_time"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_set_time_scale", "(IF)",
+                &scriptCallTrampoline!(ScriptApi, "domainSetTimeScale", "domain_set_time_scale"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_pause", "(I)",
+                &scriptCallTrampoline!(ScriptApi, "domainPause", "domain_pause"), self),
+            ScriptFunction(ScriptApiSurface.domain, "domain_resume", "(I)",
+                &scriptCallTrampoline!(ScriptApi, "domainResume", "domain_resume"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_create", "(I)I",
+                &scriptCallTrampoline!(ScriptApi, "entityCreate", "entity_create"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_destroy", "(II)",
+                &scriptCallTrampoline!(ScriptApi, "entityDestroy", "entity_destroy"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_exists", "(II)I",
+                &scriptCallTrampoline!(ScriptApi, "entityExists", "entity_exists"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_activate", "(II)",
+                &scriptCallTrampoline!(ScriptApi, "entityActivate", "entity_activate"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_deactivate", "(II)",
+                &scriptCallTrampoline!(ScriptApi, "entityDeactivate", "entity_deactivate"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_count", "(I)I",
+                &scriptCallTrampoline!(ScriptApi, "entityCount", "entity_count"), self),
+            ScriptFunction(ScriptApiSurface.entity, "entity_name", null,
+                &scriptCallTrampoline!(ScriptApi, "entityName", "entity_name"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_attach", null,
+                &scriptCallTrampoline!(ScriptApi, "componentAttach", "component_attach"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_remove", null,
+                &scriptCallTrampoline!(ScriptApi, "componentRemove", "component_remove"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_has", null,
+                &scriptCallTrampoline!(ScriptApi, "componentHas", "component_has"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_get", null,
+                &scriptCallTrampoline!(ScriptApi, "componentGet", "component_get"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_set", null,
+                &scriptCallTrampoline!(ScriptApi, "componentSet", "component_set"), self),
+        ];
+    }
+
+    /// Resolves a script domain argument, a positive `Domain.id()`.
+    bool domainArgument(ref ScriptCall call, size_t index, out Domain domain)
+    {
+        ulong domainId;
+        if (!call.identifier(index, domainId))
+        {
+            return false;
+        }
+        if (engine is null || engine.isDestroyed())
+        {
+            call.failRuntime("engine context destroyed");
+            return false;
+        }
+        foreach (candidate; engine.domains().enumerate())
+        {
+            if (candidate.id() == domainId)
+            {
+                domain = candidate;
+                return true;
+            }
+        }
+        call.failRuntime("unknown domain " ~ to!string(domainId));
+        return false;
+    }
+
+    private sulfur_status returnText(ref ScriptCall call, string value)
+    {
+        textResult = value;
+        if (call.result !is null)
+        {
+            *call.result = sulfur_embed_value.init;
+            call.result.kind = SULFUR_EMBED_STRING;
+            call.result.as.string.data = textResult.ptr;
+            call.result.as.string.size = textResult.length;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private sulfur_status domainStatusResult(ref ScriptCall call, DomainStatus status)
+    {
+        return status == DomainStatus.success
+            ? call.returnNothing() : call.failRuntime(to!string(status));
+    }
+
+    private sulfur_status entityStatusResult(ref ScriptCall call, EntityStatus status)
+    {
+        return status == EntityStatus.success
+            ? call.returnNothing() : call.failRuntime(to!string(status));
+    }
+
+    private sulfur_status componentStatusResult(ref ScriptCall call, ComponentStatus status)
+    {
+        return status == ComponentStatus.success
+            ? call.returnNothing() : call.failRuntime(to!string(status));
+    }
+
+    sulfur_status domainCount(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (engine is null || engine.isDestroyed())
+        {
+            return call.failRuntime("engine context destroyed");
+        }
+        return call.returnInteger(cast(long) engine.domains().count());
+    }
+
+    sulfur_status domainAt(ref ScriptCall call)
+    {
+        long index;
+        if (!call.expectArguments(1) || !call.integer(0, index))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (engine is null || engine.isDestroyed())
+        {
+            return call.failRuntime("engine context destroyed");
+        }
+        Domain[] domains = engine.domains().enumerate();
+        if (index < 0 || index >= domains.length)
+        {
+            return call.fail(SULFUR_EMBED_ERROR_CONVERSION, "domain index out of range",
+                SULFUR_STATUS_INVALID_RANGE);
+        }
+        return call.returnInteger(cast(long) domains[cast(size_t) index].id());
+    }
+
+    sulfur_status domainFind(ref ScriptCall call)
+    {
+        string identifier;
+        if (!call.expectArguments(1) || !call.text(0, identifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (engine is null || engine.isDestroyed())
+        {
+            return call.failRuntime("engine context destroyed");
+        }
+        Domain domain;
+        if (!engine.domains().lookup(identifier, domain))
+        {
+            return call.failRuntime("unknown domain " ~ identifier);
+        }
+        return call.returnInteger(cast(long) domain.id());
+    }
+
+    sulfur_status domainIdentifier(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return returnText(call, domain.identifier());
+    }
+
+    sulfur_status domainState(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return call.returnInteger(cast(long) domain.state());
+    }
+
+    sulfur_status domainSimulationTime(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return call.returnInteger(cast(long) domain.elapsedSimulationNanoseconds());
+    }
+
+    sulfur_status domainSetTimeScale(ref ScriptCall call)
+    {
+        Domain domain;
+        double scale;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.floating(1, scale))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return domainStatusResult(call, domain.setTimeScale(scale));
+    }
+
+    sulfur_status domainPause(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return domainStatusResult(call, domain.pause());
+    }
+
+    sulfur_status domainResume(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return domainStatusResult(call, domain.resume());
+    }
+
+    sulfur_status entityCreate(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        Entity entity;
+        EntityOperationOutcome outcome;
+        EntityStatus status = domain.entities().create(EntityConfig.init, entity, outcome);
+        if (status != EntityStatus.success)
+        {
+            return call.failRuntime(to!string(status));
+        }
+        return call.returnInteger(cast(long) outcome.reference.entityIdentifier);
+    }
+
+    sulfur_status entityDestroy(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return entityStatusResult(call, domain.entities().destroy(entityId));
+    }
+
+    sulfur_status entityExists(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        Entity entity;
+        return call.returnInteger(domain.entities().lookup(entityId, entity) ? 1 : 0);
+    }
+
+    sulfur_status entityActivate(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return entityStatusResult(call, domain.entities().activate(entityId));
+    }
+
+    sulfur_status entityDeactivate(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return entityStatusResult(call, domain.entities().deactivate(entityId));
+    }
+
+    sulfur_status entityCount(ref ScriptCall call)
+    {
+        Domain domain;
+        if (!call.expectArguments(1) || !domainArgument(call, 0, domain))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return call.returnInteger(cast(long) domain.entities().count());
+    }
+
+    sulfur_status entityName(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        Entity entity;
+        if (!domain.entities().lookup(entityId, entity))
+        {
+            return call.failRuntime(to!string(EntityStatus.entityNotFound));
+        }
+        return returnText(call, entity.name());
+    }
+
+    private bool componentArguments(ref ScriptCall call, size_t count, out Domain domain,
+        out ulong entityId, out string typeIdentifier)
+    {
+        return call.expectArguments(count) && domainArgument(call, 0, domain) &&
+            call.identifier(1, entityId) && call.text(2, typeIdentifier);
+    }
+
+    sulfur_status componentAttach(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        string typeIdentifier;
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return componentStatusResult(call, domain.components().attachRaw(entityId, typeIdentifier));
+    }
+
+    sulfur_status componentRemove(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        string typeIdentifier;
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return componentStatusResult(call, domain.components().remove(entityId, typeIdentifier));
+    }
+
+    sulfur_status componentHas(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        string typeIdentifier;
+        if (!componentArguments(call, 3, domain, entityId, typeIdentifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return call.returnInteger(domain.components().has(entityId, typeIdentifier) ? 1 : 0);
+    }
+
+    sulfur_status componentGet(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        string typeIdentifier;
+        string propertyIdentifier;
+        if (!componentArguments(call, 4, domain, entityId, typeIdentifier) ||
+            !call.text(3, propertyIdentifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        PropertyValue value;
+        ComponentStatus status = domain.components().getProperty(entityId,
+            typeIdentifier, propertyIdentifier, value);
+        if (status != ComponentStatus.success)
+        {
+            return call.failRuntime(to!string(status));
+        }
+        final switch (value.kind)
+        {
+        case PropertyValueKind.boolean:
+            if (call.result !is null)
+            {
+                *call.result = sulfur_embed_value.init;
+                call.result.kind = SULFUR_EMBED_BOOL;
+                call.result.as.boolean = value.booleanValue;
+            }
+            return SULFUR_STATUS_SUCCESS;
+        case PropertyValueKind.signedInteger:
+            return call.returnInteger(value.signedValue);
+        case PropertyValueKind.unsignedInteger:
+            if (call.result !is null)
+            {
+                *call.result = sulfur_embed_value.init;
+                call.result.kind = SULFUR_EMBED_U64;
+                call.result.as.u64 = value.unsignedValue;
+            }
+            return SULFUR_STATUS_SUCCESS;
+        case PropertyValueKind.floatingPoint:
+            if (call.result !is null)
+            {
+                *call.result = sulfur_embed_value.init;
+                call.result.kind = SULFUR_EMBED_F64;
+                call.result.as.f64 = value.floatingValue;
+            }
+            return SULFUR_STATUS_SUCCESS;
+        case PropertyValueKind.string:
+        case PropertyValueKind.enumeration:
+            return returnText(call, value.stringValue);
+        case PropertyValueKind.unsupported:
+            return call.failRuntime("unsupported property kind");
+        }
+    }
+
+    sulfur_status componentSet(ref ScriptCall call)
+    {
+        Domain domain;
+        ulong entityId;
+        string typeIdentifier;
+        string propertyIdentifier;
+        if (!componentArguments(call, 5, domain, entityId, typeIdentifier) ||
+            !call.text(3, propertyIdentifier))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        TypeDescriptor descriptor;
+        if (!engine.types().lookup(typeIdentifier, descriptor))
+        {
+            return call.failRuntime(to!string(ComponentStatus.typeNotRegistered));
+        }
+        PropertyValue value;
+        bool propertyFound;
+        foreach (property; descriptor.properties)
+        {
+            if (property.identifier == propertyIdentifier)
+            {
+                value.kind = property.valueKind;
+                propertyFound = true;
+            }
+        }
+        if (!propertyFound)
+        {
+            return call.failRuntime("unknown property " ~ propertyIdentifier);
+        }
+        if (!propertyArgument(call, 4, value))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return componentStatusResult(call, domain.components().setProperty(entityId,
+            typeIdentifier, propertyIdentifier, value));
+    }
+
+    private bool propertyArgument(ref ScriptCall call, size_t index, ref PropertyValue value)
+    {
+        final switch (value.kind)
+        {
+        case PropertyValueKind.boolean:
+            if (call.arguments[index].kind == SULFUR_EMBED_BOOL)
+            {
+                value.booleanValue = call.arguments[index].as.boolean;
+                return true;
+            }
+            long flag;
+            if (!call.integer(index, flag))
+            {
+                return false;
+            }
+            value.booleanValue = flag != 0;
+            return true;
+        case PropertyValueKind.signedInteger:
+            return call.integer(index, value.signedValue);
+        case PropertyValueKind.unsignedInteger:
+            long unsigned;
+            if (!call.integer(index, unsigned) || unsigned < 0)
+            {
+                call.fail(SULFUR_EMBED_ERROR_CONVERSION, "property value must be a non-negative integer");
+                return false;
+            }
+            value.unsignedValue = cast(ulong) unsigned;
+            return true;
+        case PropertyValueKind.floatingPoint:
+            return call.floating(index, value.floatingValue);
+        case PropertyValueKind.string:
+        case PropertyValueKind.enumeration:
+            return call.text(index, value.stringValue);
+        case PropertyValueKind.unsupported:
+            call.failRuntime("unsupported property kind");
+            return false;
+        }
+    }
+}
+
+private ConfigurationSettingPolicy booleanSetting(string identifier, bool enabled)
+{
+    ConfigurationSettingPolicy policy;
+    policy.identifier = identifier;
+    policy.displayName = identifier;
+    policy.valueKind = PropertyValueKind.boolean;
+    policy.hasDefault = true;
+    policy.defaultValue.kind = PropertyValueKind.boolean;
+    policy.defaultValue.booleanValue = enabled;
+    return policy;
+}
+
+private ConfigurationSettingPolicy stringSetting(string identifier, string value)
+{
+    ConfigurationSettingPolicy policy;
+    policy.identifier = identifier;
+    policy.displayName = identifier;
+    policy.valueKind = PropertyValueKind.string;
+    policy.hasDefault = true;
+    policy.defaultValue.kind = PropertyValueKind.string;
+    policy.defaultValue.stringValue = value;
+    return policy;
+}
