@@ -4,6 +4,7 @@
 module bluelava.core.native_host;
 
 public import bluelava_bindings;
+import bluelava.core.component : ComponentStatus;
 import bluelava.core.domain : Domain;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, DomainModule,
     EngineModule, ModuleLifecycle, ModuleVersion;
@@ -36,6 +37,9 @@ package void populateNativeModuleHost(ref bluelava_module_host host,
     host.release_domain_state = &hostReleaseDomainState;
     host.register_type = &hostRegisterType;
     host.unregister_type = &hostUnregisterType;
+    host.attach_component = &hostAttachComponent;
+    host.get_component = &hostGetComponent;
+    host.remove_component = &hostRemoveComponent;
 }
 
 extern(C) private bluelava_module_version hostGetEngineVersion(void* rawContext)
@@ -190,6 +194,73 @@ extern(C) private bluelava_module_status hostUnregisterType(void* rawContext,
             return BLUELAVA_MODULE_STATUS_INVALID_ARGUMENT;
         }
         return bridge.types.unregister(id) == TypeRegistrationStatus.success
+            ? BLUELAVA_MODULE_STATUS_SUCCESS
+            : BLUELAVA_MODULE_STATUS_RUNTIME_FAILURE;
+    }
+    catch (Exception)
+    {
+        return BLUELAVA_MODULE_STATUS_RUNTIME_FAILURE;
+    }
+}
+
+extern(C) private bluelava_module_status hostAttachComponent(void* rawContext,
+    void* rawDomain, ulong entityId, const(char)* typeIdentifier,
+    const(void)* initialData, size_t dataSize)
+{
+    (cast(void) rawContext);
+    if (rawDomain is null || entityId == 0 || typeIdentifier is null)
+    {
+        return BLUELAVA_MODULE_STATUS_INVALID_ARGUMENT;
+    }
+    try
+    {
+        Domain domain = cast(Domain) rawDomain;
+        string id = fromCString(typeIdentifier);
+        const(ubyte)[] bytes = (initialData !is null && dataSize > 0)
+            ? (cast(const(ubyte)*) initialData)[0 .. dataSize] : null;
+        return domain.components().attachRaw(entityId, id, bytes) == ComponentStatus.success
+            ? BLUELAVA_MODULE_STATUS_SUCCESS
+            : BLUELAVA_MODULE_STATUS_RUNTIME_FAILURE;
+    }
+    catch (Exception)
+    {
+        return BLUELAVA_MODULE_STATUS_RUNTIME_FAILURE;
+    }
+}
+
+extern(C) private void* hostGetComponent(void* rawContext,
+    void* rawDomain, ulong entityId, const(char)* typeIdentifier)
+{
+    (cast(void) rawContext);
+    if (rawDomain is null || entityId == 0 || typeIdentifier is null)
+    {
+        return null;
+    }
+    try
+    {
+        Domain domain = cast(Domain) rawDomain;
+        string id = fromCString(typeIdentifier);
+        return id.length == 0 ? null : domain.components().getRaw(entityId, id);
+    }
+    catch (Exception)
+    {
+        return null;
+    }
+}
+
+extern(C) private bluelava_module_status hostRemoveComponent(void* rawContext,
+    void* rawDomain, ulong entityId, const(char)* typeIdentifier)
+{
+    (cast(void) rawContext);
+    if (rawDomain is null || entityId == 0 || typeIdentifier is null)
+    {
+        return BLUELAVA_MODULE_STATUS_INVALID_ARGUMENT;
+    }
+    try
+    {
+        Domain domain = cast(Domain) rawDomain;
+        string id = fromCString(typeIdentifier);
+        return domain.components().remove(entityId, id) == ComponentStatus.success
             ? BLUELAVA_MODULE_STATUS_SUCCESS
             : BLUELAVA_MODULE_STATUS_RUNTIME_FAILURE;
     }

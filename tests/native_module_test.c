@@ -249,13 +249,20 @@ static void c_domain_destroy(bluelava_module_instance* raw, void* domain)
 static bluelava_module_status c_domain_fixed_update(bluelava_module_instance* raw,
     void* domain, uint64_t delta_nanoseconds, bluelava_module_error* error)
 {
-    (void)domain;
     (void)error;
     struct c_module_instance* inst = (struct c_module_instance*)raw;
     if (inst == NULL) {
         return BLUELAVA_MODULE_STATUS_INVALID_ARGUMENT;
     }
     inst->domain_ticks += delta_nanoseconds;
+    if (domain != NULL && inst->host != NULL && inst->host->get_component != NULL) {
+        struct c_counter_component* comp = (struct c_counter_component*)
+            inst->host->get_component(inst->host->host_context, domain, 1u,
+                "bluelava.test.native-c.counter");
+        if (comp != NULL) {
+            comp->counter += (int64_t)delta_nanoseconds;
+        }
+    }
     return BLUELAVA_MODULE_STATUS_SUCCESS;
 }
 

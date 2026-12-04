@@ -53,6 +53,11 @@ final class ModuleRegistry
         return executionEnvironment;
     }
 
+    TypeRegistry types()
+    {
+        return typeRegistry;
+    }
+
     ModuleRegistrationStatus registerDescriptor(ModuleDescriptor descriptor)
     {
         if (!validateModuleDescriptor(descriptor) ||

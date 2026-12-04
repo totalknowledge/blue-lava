@@ -40,6 +40,34 @@ extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
     }
 }
 
+extern(C) private sulfur_status domainRuntimePrepare(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* context, void* user)
+{
+    (cast(void) runtime);
+    try
+    {
+        DomainManager manager = cast(DomainManager) user;
+        if (manager is null || manager.isDestroyed() || context is null)
+        {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        sulfur_status hookResult = SULFUR_STATUS_SUCCESS;
+        foreach (domain; manager.enumerate())
+        {
+            if (domain.state() == DomainLifecycleState.running &&
+                !domain.executePrepareRender(context.delta_ns))
+            {
+                hookResult = SULFUR_STATUS_COMPUTE_FAILED;
+            }
+        }
+        return hookResult;
+    }
+    catch (Exception)
+    {
+        return SULFUR_STATUS_COMPUTE_FAILED;
+    }
+}
+
 final class DomainManager
 {
     private ModuleRegistry moduleRegistry;
@@ -49,6 +77,7 @@ final class DomainManager
     private ulong contextIdentifier;
     private sulfur_runtime* nativeRuntime;
     private sulfur_runtime_hook runtimeHook;
+    private sulfur_runtime_hook prepareHook;
     private bool managerDestroyed;
     private bool inBatchTeardown;
 
@@ -94,6 +123,16 @@ final class DomainManager
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 runtimeHook = 0;
+                return DomainStatus.initializationFailed;
+            }
+            sulfur_status prepStatus = sulfur_runtime_hook_add(nativeRuntime,
+                SULFUR_RUNTIME_PREPARE, 0, &domainRuntimePrepare,
+                cast(void*) this, &prepareHook);
+            if (prepStatus != SULFUR_STATUS_SUCCESS)
+            {
+                (cast(void) sulfur_runtime_hook_remove(nativeRuntime, runtimeHook));
+                runtimeHook = 0;
+                prepareHook = 0;
                 return DomainStatus.initializationFailed;
             }
             registeredHookNow = true;
@@ -184,7 +223,12 @@ final class DomainManager
         {
             (cast(void) sulfur_runtime_hook_remove(nativeRuntime, runtimeHook));
         }
+        if (nativeRuntime !is null && prepareHook != 0)
+        {
+            (cast(void) sulfur_runtime_hook_remove(nativeRuntime, prepareHook));
+        }
         runtimeHook = 0;
+        prepareHook = 0;
     }
 
     DomainStatus destroy(string identifier)

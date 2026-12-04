@@ -365,6 +365,23 @@ extern(C) private sulfur_status resolveAssetRelativeResource(const(char)* source
     }
 }
 
+/// Returns the canonical identifiers a resource depends on, as its provider's metadata records them.
+package bool resourceDependencies(ResourceProviderRegistry registry, string identifier,
+    out string[] dependencies)
+{
+    if (registry is null || !validResourceReference(identifier))
+    {
+        return false;
+    }
+    ResourceProvider provider = resolveProvider(registry, identifier);
+    if (provider is null)
+    {
+        return false;
+    }
+    dependencies = provider.metadata(resourceIdFromIdentifier(identifier)).dependencies.dup;
+    return true;
+}
+
 void* nativeAssetResolveUser(ResourceProviderRegistry registry)
 {
     return cast(void*) registry;

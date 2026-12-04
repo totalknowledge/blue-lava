@@ -5,6 +5,7 @@ module bluelava.core.entity;
 
 public import bluelava.core.entity_model;
 import bluelava.sulfur.native;
+import core.sync.mutex : Mutex;
 
 /// Domain-owned entity storage and lifecycle manager.
 final class EntityManager
@@ -13,6 +14,9 @@ final class EntityManager
     private ulong[] identifiers;
     private uint[ulong] generations;
     private EntityOperationQueue queue;
+    private EntityCompanionHooks companion;
+    private Mutex parallelQueueMutex;
+    private bool parallelMutationActive;
     private ulong nextIdentifier = 1;
     private ulong contextIdentifier;
     private ulong domainIdentifier;
@@ -30,6 +34,7 @@ final class EntityManager
         domainIdentifier = domainId;
         contextIdentifier = owningContextId != 0 ? owningContextId : 1UL;
         nativeRuntime = runtime;
+        parallelQueueMutex = new Mutex();
     }
 
     this(string owningDomainName, ulong domainId, sulfur_runtime* runtime)
@@ -39,8 +44,19 @@ final class EntityManager
 
     ulong domainId() const { return domainIdentifier; }
     ulong contextId() const { return contextIdentifier; }
+    string owningDomainName() const { return domainName; }
     size_t count() const { return identifiers.length; }
     sulfur_status lastEventStatus() const { return lastEventDeliveryStatus; }
+    package bool isMutationDeferred() const { return mutationDepth != 0; }
+    package bool isDomainDestroyed() const { return domainDestroyed; }
+    package void setCompanionHooks(EntityCompanionHooks hooks) { companion = hooks; }
+    package bool isParallelActive() const { return parallelMutationActive; }
+    package Mutex parallelMutex() { return parallelQueueMutex; }
+
+    package void setParallelActive(bool active)
+    {
+        parallelMutationActive = active;
+    }
 
     bool operationOutcome(ulong operationId, out EntityOperationOutcome outcome) const
     {
@@ -56,6 +72,7 @@ final class EntityManager
     EntityStatus create(EntityConfig config, out Entity entity,
         out EntityOperationOutcome outcome)
     {
+        auto lockGuard = ParallelLockGuard(parallelMutationActive ? parallelQueueMutex : null);
         entity = null;
         ulong opId = queue.allocateId();
         if (domainDestroyed)
@@ -159,7 +176,7 @@ final class EntityManager
         return result;
     }
 
-    EntityStatus activate(ulong identifier)
+    private EntityStatus setActivationState(ulong identifier, bool makeActive)
     {
         if (domainDestroyed)
         {
@@ -170,34 +187,21 @@ final class EntityManager
         {
             return EntityStatus.entityNotFound;
         }
-        if (entity.state() == EntityLifecycleState.active)
+        EntityLifecycleState desired = makeActive
+            ? EntityLifecycleState.active : EntityLifecycleState.inactive;
+        if (entity.state() == desired)
         {
             return EntityStatus.success;
         }
-        entity.lifecycleState = EntityLifecycleState.active;
-        emitLifecycle(EntityLifecycleEventKind.activated, identifier, entity.generation());
+        entity.lifecycleState = desired;
+        emitLifecycle(makeActive
+            ? EntityLifecycleEventKind.activated : EntityLifecycleEventKind.deactivated,
+            identifier, entity.generation());
         return EntityStatus.success;
     }
 
-    EntityStatus deactivate(ulong identifier)
-    {
-        if (domainDestroyed)
-        {
-            return EntityStatus.domainDestroyed;
-        }
-        Entity entity;
-        if (!lookup(identifier, entity))
-        {
-            return EntityStatus.entityNotFound;
-        }
-        if (entity.state() == EntityLifecycleState.inactive)
-        {
-            return EntityStatus.success;
-        }
-        entity.lifecycleState = EntityLifecycleState.inactive;
-        emitLifecycle(EntityLifecycleEventKind.deactivated, identifier, entity.generation());
-        return EntityStatus.success;
-    }
+    EntityStatus activate(ulong identifier) { return setActivationState(identifier, true); }
+    EntityStatus deactivate(ulong identifier) { return setActivationState(identifier, false); }
 
     EntityStatus destroy(ulong identifier)
     {
@@ -207,6 +211,7 @@ final class EntityManager
 
     EntityStatus destroy(ulong identifier, out EntityOperationOutcome outcome)
     {
+        auto lockGuard = ParallelLockGuard(parallelMutationActive ? parallelQueueMutex : null);
         ulong opId = queue.allocateId();
         if (domainDestroyed)
         {
@@ -237,40 +242,14 @@ final class EntityManager
 
     EntityStatus destroy(EntityReference reference, out EntityOperationOutcome outcome)
     {
+        auto lockGuard = ParallelLockGuard(parallelMutationActive ? parallelQueueMutex : null);
         ulong opId = queue.allocateId();
-        if (domainDestroyed)
+        EntityStatus valid = validateLiveOrReserved(reference);
+        if (valid != EntityStatus.success)
         {
-            return queue.record(opId, EntityOperationState.cancelled,
-                EntityStatus.domainDestroyed, reference, outcome);
-        }
-        if (!ownsReferenceDomain(reference))
-        {
-            return queue.record(opId, EntityOperationState.failed,
-                EntityStatus.entityNotFound, reference, outcome);
-        }
-
-        Entity live;
-        if (lookup(reference.entityIdentifier, live))
-        {
-            if (live.generation() != reference.generation)
-            {
-                return queue.record(opId, EntityOperationState.failed,
-                    EntityStatus.staleReference, reference, outcome);
-            }
-        }
-        else if (auto resGen = reference.entityIdentifier in queue.reservedGenerations)
-        {
-            if (*resGen != reference.generation)
-            {
-                return queue.record(opId, EntityOperationState.failed,
-                    EntityStatus.staleReference, reference, outcome);
-            }
-        }
-        else
-        {
-            EntityStatus st = (reference.entityIdentifier in generations) !is null
-                ? EntityStatus.staleReference : EntityStatus.entityNotFound;
-            return queue.record(opId, EntityOperationState.failed, st, reference, outcome);
+            EntityOperationState state = valid == EntityStatus.domainDestroyed
+                ? EntityOperationState.cancelled : EntityOperationState.failed;
+            return queue.record(opId, state, valid, reference, outcome);
         }
         return destroyByGeneration(opId, reference.entityIdentifier,
             reference.generation, reference, outcome);
@@ -310,20 +289,17 @@ final class EntityManager
         EntityReference target = entity.reference();
         entity.markDestroyed();
         entities.remove(identifier);
-        foreach (index, existing; identifiers)
-        {
-            if (existing == identifier)
-            {
-                identifiers = identifiers[0 .. index] ~ identifiers[index + 1 .. $];
-                break;
-            }
-        }
+        removeEntityIdFromList(identifiers, identifier);
         foreach (otherId; identifiers)
         {
             if (auto other = otherId in entities)
             {
                 (*other).removeDestroyedRelationship(target);
             }
+        }
+        if (companion.onEntityDestroying !is null)
+        {
+            companion.onEntityDestroying(target);
         }
         emitLifecycle(EntityLifecycleEventKind.destroyed, identifier, committedGen);
         return EntityStatus.success;
@@ -335,6 +311,19 @@ final class EntityManager
             reference.contextIdentifier == contextIdentifier &&
             reference.domainName == domainName &&
             reference.domainIdentifier == domainIdentifier;
+    }
+
+    package EntityStatus validateLiveOrReserved(EntityReference reference) const
+    {
+        return queue.validateTarget(domainDestroyed, ownsReferenceDomain(reference),
+            reference.entityIdentifier, reference.generation, entities, generations);
+    }
+
+    package bool lookupReservedGeneration(ulong entityId, out uint gen) const
+    {
+        const(uint)* found = entityId in queue.reservedGenerations;
+        gen = found is null ? 0u : *found;
+        return found !is null;
     }
 
     EntityStatus resolve(EntityReference reference, out Entity entity)
@@ -357,18 +346,11 @@ final class EntityManager
         return EntityStatus.success;
     }
 
-    EntityStatus addRelationship(ulong sourceIdentifier, string relName,
-        EntityReference target)
+    EntityStatus addRelationship(ulong sourceIdentifier, string relName, EntityReference target)
     {
-        if (domainDestroyed)
-        {
-            return EntityStatus.domainDestroyed;
-        }
+        if (domainDestroyed) { return EntityStatus.domainDestroyed; }
         Entity source;
-        if (!lookup(sourceIdentifier, source))
-        {
-            return EntityStatus.entityNotFound;
-        }
+        if (!lookup(sourceIdentifier, source)) { return EntityStatus.entityNotFound; }
         Entity targetEntity;
         if (resolve(target, targetEntity) != EntityStatus.success)
         {
@@ -377,25 +359,15 @@ final class EntityManager
         return source.addRelationship(relName, targetEntity.reference());
     }
 
-    EntityStatus removeRelationship(ulong sourceIdentifier, string relName,
-        EntityReference target)
+    EntityStatus removeRelationship(ulong sourceIdentifier, string relName, EntityReference target)
     {
-        if (domainDestroyed)
-        {
-            return EntityStatus.domainDestroyed;
-        }
+        if (domainDestroyed) { return EntityStatus.domainDestroyed; }
         Entity source;
-        if (!lookup(sourceIdentifier, source))
-        {
-            return EntityStatus.entityNotFound;
-        }
+        if (!lookup(sourceIdentifier, source)) { return EntityStatus.entityNotFound; }
         return source.removeRelationship(relName, target);
     }
 
-    void beginMutationBoundary()
-    {
-        ++mutationDepth;
-    }
+    void beginMutationBoundary() { ++mutationDepth; }
 
     void endMutationBoundary()
     {
@@ -410,6 +382,12 @@ final class EntityManager
         }
     }
 
+    private bool hasAnyPendingWork()
+    {
+        return queue.pending.length != 0 ||
+            (companion.hasPendingCompanion !is null && companion.hasPendingCompanion());
+    }
+
     private void processPendingOperations()
     {
         processingPending = true;
@@ -417,7 +395,7 @@ final class EntityManager
 
         enum uint maxPasses = 64u;
         uint pass = 0;
-        while (queue.pending.length != 0 && !domainDestroyed && pass < maxPasses)
+        while (hasAnyPendingWork() && !domainDestroyed && pass < maxPasses)
         {
             ++pass;
             PendingEntityOperation[] batch = queue.pending;
@@ -447,14 +425,26 @@ final class EntityManager
                         ? EntityOperationState.completed : EntityOperationState.failed,
                     st);
             }
+            if (!domainDestroyed && companion.flushCompanionPass !is null)
+            {
+                companion.flushCompanionPass();
+            }
         }
         queue.failRemaining(domainDestroyed);
+        if (companion.failRemainingCompanion !is null)
+        {
+            companion.failRemainingCompanion(domainDestroyed);
+        }
     }
 
     void destroyAll()
     {
         domainDestroyed = true;
         queue.cancelAll();
+        if (companion.failRemainingCompanion !is null)
+        {
+            companion.failRemainingCompanion(true);
+        }
 
         ulong[] snapshot = identifiers.dup;
         identifiers = null;
@@ -467,12 +457,21 @@ final class EntityManager
                 if (ent.state() != EntityLifecycleState.destroyed)
                 {
                     uint gen = ent.generation();
+                    EntityReference refSnap = ent.reference();
                     ent.markDestroyed();
+                    if (companion.onEntityDestroying !is null)
+                    {
+                        companion.onEntityDestroying(refSnap);
+                    }
                     emitLifecycle(EntityLifecycleEventKind.destroyed, id, gen);
                 }
             }
         }
         entities.clear();
+        if (companion.onDomainDestroyed !is null)
+        {
+            companion.onDomainDestroyed();
+        }
     }
 
     private void emitLifecycle(EntityLifecycleEventKind kind, ulong entityId, uint gen)

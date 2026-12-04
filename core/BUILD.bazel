@@ -14,6 +14,13 @@ d_library(
         "source/bluelava/core/domain.d",
         "source/bluelava/core/entity_model.d",
         "source/bluelava/core/entity.d",
+        "source/bluelava/core/component_pool.d",
+        "source/bluelava/core/component_query.d",
+        "source/bluelava/core/component.d",
+        "source/bluelava/core/system_scheduler.d",
+        "source/bluelava/core/system.d",
+        "source/bluelava/core/prefab_model.d",
+        "source/bluelava/core/prefab.d",
         "source/bluelava/core/domain_manager.d",
         "source/bluelava/core/resource.d",
         "source/bluelava/core/manifest.d",
@@ -41,6 +48,16 @@ d_test(
         "source/bluelava/core/domain.d",
         "source/bluelava/core/entity_model.d",
         "source/bluelava/core/entity.d",
+        "source/bluelava/core/component_pool.d",
+        "source/bluelava/core/component_query.d",
+        "source/bluelava/core/component.d",
+        "source/bluelava/core/component_test.d",
+        "source/bluelava/core/system_scheduler.d",
+        "source/bluelava/core/system.d",
+        "source/bluelava/core/prefab_model.d",
+        "source/bluelava/core/prefab.d",
+        "source/bluelava/core/prefab_test.d",
+        "source/bluelava/core/system_test.d",
         "source/bluelava/core/domain_manager.d",
         "source/bluelava/core/resource.d",
         "source/bluelava/core/resource_test.d",
@@ -66,4 +83,27 @@ d_test(
         "//:native_module_test.so",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
+# Requires <sulfur/cache.h> in the Sulfur SDK. Tagged manual until that API ships, so
+# `bazel build //...` stays green; then fold it into bluelava_core and drop the tags.
+d_library(
+    name = "bluelava_resource_cache",
+    srcs = ["source/bluelava/core/resource_cache.d"],
+    imports = ["source"],
+    deps = [":bluelava_core"],
+    tags = ["manual"],
+)
+
+d_test(
+    name = "bluelava_resource_cache_test",
+    srcs = [
+        "source/bluelava/core/resource_cache.d",
+        "source/bluelava/core/resource_cache_test.d",
+    ],
+    imports = ["source"],
+    deps = [":bluelava_core"],
+    data = ["@sulfur_sdk//:sulfur_core_shared_runfiles"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    tags = ["manual"],
 )

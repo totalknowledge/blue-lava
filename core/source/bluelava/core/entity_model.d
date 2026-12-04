@@ -4,6 +4,15 @@
 module bluelava.core.entity_model;
 
 import bluelava.sulfur.native;
+import core.sync.mutex : Mutex;
+
+package struct ParallelLockGuard
+{
+    Mutex mutex;
+    @disable this(this);
+    this(Mutex m) { mutex = m; if (mutex !is null) { mutex.lock(); } }
+    ~this() { if (mutex !is null) { mutex.unlock(); } }
+}
 
 /// Serializable persistent identity independent of transient runtime context handles.
 struct PersistentEntityId
@@ -120,6 +129,27 @@ package struct PendingEntityOperation
     uint expectedGeneration;
 }
 
+package struct EntityCompanionHooks
+{
+    void delegate(EntityReference) onEntityDestroying;
+    bool delegate() hasPendingCompanion;
+    void delegate() flushCompanionPass;
+    void delegate(bool) failRemainingCompanion;
+    void delegate() onDomainDestroyed;
+}
+
+package void removeEntityIdFromList(ref ulong[] identifiers, ulong target)
+{
+    foreach (index, existing; identifiers)
+    {
+        if (existing == target)
+        {
+            identifiers = identifiers[0 .. index] ~ identifiers[index + 1 .. $];
+            return;
+        }
+    }
+}
+
 package struct EntityOperationQueue
 {
     EntityOperationOutcome[ulong] outcomes;
@@ -233,6 +263,33 @@ package struct EntityOperationQueue
             return 1u;
         }
         return *pastGen == uint.max ? 0u : (*pastGen + 1u);
+    }
+
+    EntityStatus validateTarget(bool destroyed, bool ownsDomain, ulong entityId,
+        uint targetGen, const Entity[ulong] entities, const uint[ulong] generations) const
+    {
+        if (destroyed)
+        {
+            return EntityStatus.domainDestroyed;
+        }
+        if (!ownsDomain)
+        {
+            return EntityStatus.entityNotFound;
+        }
+        if (auto live = entityId in entities)
+        {
+            if ((*live).state() != EntityLifecycleState.destroyed)
+            {
+                return (*live).generation() == targetGen
+                    ? EntityStatus.success : EntityStatus.staleReference;
+            }
+        }
+        if (auto resGen = entityId in reservedGenerations)
+        {
+            return *resGen == targetGen ? EntityStatus.success : EntityStatus.staleReference;
+        }
+        return (entityId in generations) !is null
+            ? EntityStatus.staleReference : EntityStatus.entityNotFound;
     }
 }
 

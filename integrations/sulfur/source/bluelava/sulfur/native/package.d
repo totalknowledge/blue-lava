@@ -74,4 +74,22 @@ unittest
     sulfur_gltf_config gltfConfig;
     sulfur_gltf_config_default(&gltfConfig);
     assert(gltfConfig.format == sulfur_gltf_format.SULFUR_GLTF_AUTO);
+
+    static ulong[16] scheduledValues;
+    extern(C) static void fillRange(void* user, ulong first, ulong end, uint worker)
+    {
+        assert(user is null);
+        assert(worker < SULFUR_SCHEDULER_NATIVE_MAX_WORKERS);
+        foreach (index; first .. end)
+        {
+            scheduledValues[cast(size_t) index] = index + 1;
+        }
+    }
+
+    uint workers = sulfur_scheduler_run_native(scheduledValues.length, 4.0, &fillRange, null);
+    assert(workers >= 1);
+    foreach (index, item; scheduledValues)
+    {
+        assert(item == index + 1);
+    }
 }

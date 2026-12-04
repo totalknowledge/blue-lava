@@ -12,6 +12,7 @@ public import bluelava.core.domain_manager;
 public import bluelava.core.resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
+public import bluelava.core.prefab;
 import core.time : MonoTime;
 
 /// Execution mode for an independent engine context.
@@ -51,6 +52,7 @@ final class EngineContext
     private DomainManager domainManager;
     private ResourceProviderRegistry resourceProviders;
     private ConfigurationManager configurationManager;
+    private PrefabRegistry prefabRegistry;
     private bool destroyed;
 
     /// Creates a native Sulfur Runtime for this context.
@@ -95,6 +97,7 @@ final class EngineContext
         domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier);
         resourceProviders = new ResourceProviderRegistry();
         configurationManager = new ConfigurationManager();
+        prefabRegistry = new PrefabRegistry(typeRegistry);
     }
 
     ulong id() const
@@ -130,6 +133,11 @@ final class EngineContext
     ConfigurationManager configuration()
     {
         return configurationManager;
+    }
+
+    PrefabRegistry prefabs()
+    {
+        return prefabRegistry;
     }
 
     ManifestStatus applyManifest(GameManifest gameManifest,
@@ -441,6 +449,16 @@ final class EngineContext
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_hook_enable(nativeRuntime, hook, enabled);
+    }
+
+    sulfur_status addRuntimePhase(sulfur_runtime_phase after,
+        sulfur_runtime_phase before, sulfur_runtime_phase* customPhase)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return sulfur_runtime_add_phase(nativeRuntime, after, before, customPhase);
     }
 
     sulfur_status requestRender()

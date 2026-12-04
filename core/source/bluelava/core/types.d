@@ -5,8 +5,8 @@ module bluelava.core.types;
 
 import bluelava_bindings;
 import std.meta : AliasSeq;
-import std.traits : FieldNameTuple, Fields, isArray, isIntegral, isFloatingPoint,
-    isUnsigned, isSomeString;
+import std.traits : FieldNameTuple, Fields, hasElaborateDestructor, isArray,
+    isIntegral, isFloatingPoint, isUnsigned, isSomeString;
 
 /// Stable, explicitly assigned category metadata.
 enum TypeCategory
@@ -48,6 +48,8 @@ alias PropertyValidate = bool function(const(void)* instance,
     const PropertyValue value);
 alias TypeConstruct = void* function();
 alias TypeDestroy = void function(void* instance);
+alias TypeInitPlacement = void function(void* instance);
+alias TypeDestructPlacement = void function(void* instance);
 
 struct PropertyDescriptor
 {
@@ -85,6 +87,8 @@ struct TypeDescriptor
     PropertyDescriptor[] properties;
     TypeConstruct construct;
     TypeDestroy destroy;
+    TypeInitPlacement initPlacement;
+    TypeDestructPlacement destructPlacement;
 }
 
 /// D user-defined attributes.
@@ -320,16 +324,49 @@ private void destroyType(T)(void* instance)
     (cast(void) instance);
 }
 
-private bool attributeType(T, A)()
+private void initPlacementType(T)(void* instance)
 {
-    foreach (attribute; __traits(getAttributes, __traits(getMember, T, FieldNameTuple!T[0])))
+    if (instance !is null)
     {
-        static if (is(typeof(attribute) == A))
+        import core.stdc.string : memcpy;
+        T initial = T.init;
+        memcpy(instance, &initial, T.sizeof);
+    }
+}
+
+private void destructPlacementType(T)(void* instance)
+{
+    static if (hasElaborateDestructor!T)
+    {
+        if (instance !is null)
         {
-            return true;
+            destroy!false(*cast(T*) instance);
         }
     }
-    return false;
+    else
+    {
+        (cast(void) instance);
+    }
+}
+
+/// Resolves the compile-time @Component identifier declared on struct T.
+template componentIdentifierOf(T)
+{
+    private static string extractComponentId()
+    {
+        foreach (attribute; __traits(getAttributes, T))
+        {
+            static if (is(typeof(attribute) == Component))
+            {
+                return attribute.identifier;
+            }
+        }
+        return null;
+    }
+
+    enum string componentIdentifierOf = extractComponentId();
+    static assert(componentIdentifierOf.length != 0,
+        T.stringof ~ " must declare @Component(\"identifier\")");
 }
 
 private PropertyDescriptor makeProperty(T, string fieldName)()
@@ -444,6 +481,8 @@ TypeDescriptor generateTypeDescriptor(T)(string owningModule)
 
     descriptor.construct = &constructType!T;
     descriptor.destroy = &destroyType!T;
+    descriptor.initPlacement = &initPlacementType!T;
+    descriptor.destructPlacement = &destructPlacementType!T;
     return descriptor;
 }
 

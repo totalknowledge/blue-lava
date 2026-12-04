@@ -9,10 +9,13 @@ public import bluelava.core.types;
 public import bluelava.core.type_registry;
 public import bluelava.core.domain;
 public import bluelava.core.entity;
+public import bluelava.core.component;
+public import bluelava.core.system;
 public import bluelava.core.domain_manager;
 public import bluelava.core.resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
+public import bluelava.core.prefab;
 
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion

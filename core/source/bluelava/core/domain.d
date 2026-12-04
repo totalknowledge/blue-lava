@@ -4,8 +4,10 @@
 module bluelava.core.domain;
 
 public import bluelava.core.domain_types;
+import bluelava.core.component : ComponentManager;
 import bluelava.core.entity;
 import bluelava.core.modules;
+import bluelava.core.system : SystemManager, SystemPhase, SystemStatus;
 import bluelava.sulfur.native;
 
 /// Independent simulation and ownership context.
@@ -23,6 +25,8 @@ final class Domain
     private void*[string] moduleState;
     private string[] initializedModules;
     private EntityManager entityManager;
+    private ComponentManager componentManager;
+    private SystemManager systemManager;
     private sulfur_runtime* nativeRuntime;
     private void delegate(string) onDestroyedCallback;
     private bool inLifecycleTransition;
@@ -41,6 +45,9 @@ final class Domain
         onDestroyedCallback = onDestroyed;
         entityManager = new EntityManager(config.identifier, stableId,
             owningContextId, runtime);
+        componentManager = new ComponentManager(
+            modules is null ? null : modules.types(), entityManager, runtime);
+        systemManager = new SystemManager(this, modules);
     }
 
     this(ModuleRegistry modules, DomainConfig config,
@@ -50,6 +57,8 @@ final class Domain
     }
 
     EntityManager entities() { return entityManager; }
+    ComponentManager components() { return componentManager; }
+    SystemManager systems() { return systemManager; }
     string identifier() const { return configuration.identifier; }
     string name() const { return configuration.name; }
     string description() const { return configuration.description; }
@@ -301,6 +310,7 @@ final class Domain
         inLifecycleTransition = true;
         scope (exit) inLifecycleTransition = false;
 
+        systemManager.destroyAll();
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
@@ -328,22 +338,54 @@ final class Domain
                 initializedModules, moduleState, ignoredFailure));
             initializedModules = null;
         }
+        systemManager.destroyAll();
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
     }
 
-    private bool dispatchUpdateStep(bool fixedStep, ulong stepDelta)
+    private bool runSystemPhases(const SystemPhase[] phases, ulong stepDelta)
     {
+        foreach (phase; phases)
+        {
+            if (systemManager.executePhase(phase, stepDelta) != SystemStatus.success)
+            {
+                failedModuleName = systemManager.lastFailedSystem();
+                lastOperationStatus = DomainStatus.updateFailed;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    package bool executePrepareRender(ulong deltaNanoseconds)
+    {
+        if (inLifecycleTransition || lifecycleState != DomainLifecycleState.running)
+        {
+            return true;
+        }
+        static immutable SystemPhase[1] renderPhase = [SystemPhase.prepareRender];
+        return runSystemPhases(renderPhase, deltaNanoseconds);
+    }
+
+    private bool dispatchUpdateStep(bool fixedStep, ulong stepDelta, bool isManual = false)
+    {
+        static immutable SystemPhase[1] fixedPhases = [SystemPhase.fixedUpdate];
+        static immutable SystemPhase[3] varPhases = [
+            SystemPhase.preUpdate, SystemPhase.update, SystemPhase.postUpdate];
+        static immutable SystemPhase[4] manualPhases = [
+            SystemPhase.preUpdate, SystemPhase.fixedUpdate,
+            SystemPhase.update, SystemPhase.postUpdate];
+        const(SystemPhase)[] phases = isManual ? manualPhases[]
+            : (fixedStep ? fixedPhases[] : varPhases[]);
+        if (!runSystemPhases(phases, stepDelta)) { return false; }
+
         entityManager.beginMutationBoundary();
         scope (exit) entityManager.endMutationBoundary();
         foreach (modId; initializedModules)
         {
             DomainModule domMod = lookupActiveDomainModule(moduleRegistry, modId);
-            if (domMod is null)
-            {
-                continue;
-            }
+            if (domMod is null) { continue; }
             bool ok = fixedStep
                 ? domMod.fixedUpdateDomain(cast(void*) this, stepDelta)
                 : domMod.variableUpdateDomain(cast(void*) this, stepDelta);
@@ -447,7 +489,7 @@ final class Domain
             return 0;
         }
         simulationNanoseconds = saturatingAddNanoseconds(simulationNanoseconds, delta);
-        dispatchUpdateStep(false, delta);
+        dispatchUpdateStep(false, delta, true);
         return delta;
     }
 }

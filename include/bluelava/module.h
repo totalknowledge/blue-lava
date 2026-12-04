@@ -113,6 +113,13 @@ struct bluelava_module_host {
         const bluelava_type_descriptor* descriptor);
     bluelava_module_status (*unregister_type)(void* host_context,
         const char* type_identifier);
+    bluelava_module_status (*attach_component)(void* host_context,
+        void* domain, uint64_t entity_id, const char* type_identifier,
+        const void* initial_data, size_t data_size);
+    void* (*get_component)(void* host_context,
+        void* domain, uint64_t entity_id, const char* type_identifier);
+    bluelava_module_status (*remove_component)(void* host_context,
+        void* domain, uint64_t entity_id, const char* type_identifier);
 };
 
 typedef struct bluelava_module_descriptor {
