@@ -2,7 +2,7 @@
 
 ## Interoperability decision
 
-Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/format/asset.h>`, `<sulfur/format/gltf.h>`, `<sulfur/execution_policy.h>`, and the Embed headers `<sulfur/embed.h>` and `<sulfur/embed/{binding,runtime,webassembly,javascript,python,java}.h>` used by scripting (see `docs/scripting.md`). Including a header only declares its functions; a target links only the Sulfur libraries it depends on. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
+Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/input.h>`, `<sulfur/window.h>`, `<sulfur/ui.h>`, `<sulfur/format/asset.h>`, `<sulfur/format/gltf.h>`, `<sulfur/execution_policy.h>`, and the Embed headers `<sulfur/embed.h>` and `<sulfur/embed/{binding,runtime,webassembly,javascript,python,java}.h>` used by scripting (see `docs/scripting.md`). Including a header only declares its functions; a target links only the Sulfur libraries it depends on. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
 
 The public package namespace remains `bluelava.sulfur`. Sulfur declarations are namespaced by the imported C headers and retain their native C names.
 
@@ -17,7 +17,7 @@ The patch is intentionally limited to ImportC support. It does not replace rules
 
 ## SDK acquisition and linking
 
-Acquisition remains from `../sulfur/dist/` to `external/sulfur/`. The SDK supplies public headers and precompiled modular shared or static libraries. `@sulfur_sdk//:sulfur_modular_shared` is the development default. `tools/acquire-sulfur.sh` also generates `@sulfur_sdk//:sulfur_embed_shared` and one `sulfur_embed_<language>_shared` target per Sulfur Embed adapter, so applications link only the language runtimes they use. Static targets can be selected explicitly later. Blue Lava never builds Sulfur implementation sources.
+Acquisition remains from `../sulfur/dist/` to `external/sulfur/`. The SDK supplies public headers and precompiled modular shared or static libraries. `@sulfur_sdk//:sulfur_modular_shared` is the development default. `tools/acquire-sulfur.sh` also generates `@sulfur_sdk//:sulfur_embed_shared` and one `sulfur_embed_<language>_shared` target per Sulfur Embed adapter, so applications link only the language runtimes they use. It also generates `@sulfur_sdk//:sulfur_window_shared` and `@sulfur_sdk//:sulfur_ui_shared` for the window, input and UI modules, and reads the shared-library version from the acquired `libsulfur-core.so.N` instead of assuming one. Static targets can be selected explicitly later. Blue Lava never builds Sulfur implementation sources.
 
 Headers and libraries come from the same acquired SDK distribution. Header changes participate in Bazel action dependencies and invalidate affected D targets.
 

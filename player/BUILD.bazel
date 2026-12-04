@@ -1,0 +1,51 @@
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+PLAYER_SRCS = [
+    "source/bluelava/player/options.d",
+    "source/bluelava/player/providers.d",
+    "source/bluelava/player/player.d",
+]
+
+PLAYER_DEPS = [
+    "//core:bluelava_core",
+    "//modules/input:input_api",
+    "//modules/input:input_sulfur",
+    "//modules/ui:ui_api",
+    "//modules/ui:ui_sulfur",
+    "//modules/window:window_api",
+    "//modules/window:window_sulfur",
+]
+
+PLAYER_RUNFILES = [
+    "@sulfur_sdk//:sulfur_core_shared_runfiles",
+    "@sulfur_sdk//:sulfur_client_shared_runfiles",
+]
+
+PLAYER_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]
+
+d_library(
+    name = "player",
+    srcs = PLAYER_SRCS,
+    imports = ["source"],
+    deps = PLAYER_DEPS,
+)
+
+d_binary(
+    name = "bluelava-player",
+    srcs = ["source/bluelava/player/main.d"],
+    imports = ["source"],
+    deps = [":player"],
+    data = PLAYER_RUNFILES,
+    linkopts = PLAYER_LINKOPTS,
+)
+
+d_test(
+    name = "player_test",
+    srcs = PLAYER_SRCS + ["source/bluelava/player/player_test.d"],
+    imports = ["source"],
+    deps = PLAYER_DEPS,
+    data = PLAYER_RUNFILES,
+    linkopts = PLAYER_LINKOPTS,
+)

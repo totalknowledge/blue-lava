@@ -172,14 +172,15 @@ final class EngineContext
             }
             foreach (cap; gameManifest.requiredCapabilities)
             {
-                auto candidates = moduleRegistry.findByCapability(cap);
-                if (candidates.length != 1)
+                ModuleDescriptor provider;
+                if (moduleRegistry.resolveCapabilityProvider(cap, provider) !=
+                    ModuleActivationStatus.success)
                 {
                     return ManifestStatus.invalidModuleRequirement;
                 }
-                if (!moduleRegistry.moduleIsActive(candidates[0].identifier))
+                if (!moduleRegistry.moduleIsActive(provider.identifier))
                 {
-                    auto actStatus = moduleRegistry.activateModule(candidates[0].identifier);
+                    auto actStatus = moduleRegistry.activateModule(provider.identifier);
                     if (actStatus != ModuleActivationStatus.success &&
                         actStatus != ModuleActivationStatus.alreadyActive)
                     {
@@ -340,6 +341,18 @@ final class EngineContext
         sulfur_event_context* events;
         return sulfur_runtime_get_events(nativeRuntime, &events) == SULFUR_STATUS_SUCCESS
             ? events : null;
+    }
+
+    /// Borrowed Event Loop owned by this context's Sulfur Runtime, or null once destroyed.
+    sulfur_event_loop* eventLoop()
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return null;
+        }
+        sulfur_event_loop* loop;
+        return sulfur_runtime_get_event_loop(nativeRuntime, &loop) == SULFUR_STATUS_SUCCESS
+            ? loop : null;
     }
 
     bool isOwnerThread()

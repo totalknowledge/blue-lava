@@ -5,6 +5,9 @@
 #include <sulfur/event.h>
 #include <sulfur/runtime.h>
 #include <sulfur/scheduler_native.h>
+#include <sulfur/input.h>
+#include <sulfur/window.h>
+#include <sulfur/ui.h>
 #include <sulfur/format/asset.h>
 #include <sulfur/format/gltf.h>
 #include <sulfur/execution_policy.h>

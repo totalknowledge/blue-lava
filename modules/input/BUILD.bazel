@@ -1,0 +1,21 @@
+load("@rules_d//d:defs.bzl", "d_library")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "input_api",
+    srcs = ["source/bluelava/modules/input/api.d"],
+    imports = ["source"],
+)
+
+d_library(
+    name = "input_sulfur",
+    srcs = ["source/bluelava/modules/input/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        "//core:bluelava_core",
+        "//modules/window:window_sulfur",
+        "@sulfur_sdk//:sulfur_window_shared",
+    ],
+)

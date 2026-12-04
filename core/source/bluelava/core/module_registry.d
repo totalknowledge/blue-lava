@@ -40,6 +40,7 @@ final class ModuleRegistry
     private ModuleVersion engineVersion;
     private ModuleExecutionEnvironment executionEnvironment = ModuleExecutionEnvironment.headless;
     private TypeRegistry typeRegistry;
+    private string[string] selectedProviders;
 
     this(TypeRegistry types = null)
     {
@@ -207,7 +208,7 @@ final class ModuleRegistry
             }
             else
             {
-                ModuleDescriptor[] providers = findByCapability(requirement.capability);
+                ModuleDescriptor[] providers = capabilityCandidates(requirement.capability);
                 if (providers.length == 0)
                 {
                     if (requirement.required)
@@ -229,6 +230,83 @@ final class ModuleRegistry
         visited[identifier] = true;
         order ~= identifier;
         return ModuleActivationStatus.success;
+    }
+
+    bool selectCapabilityProvider(string capability, string identifier)
+    {
+        ModuleDescriptor* descriptor = identifier in descriptors;
+        if (capability.length == 0 || descriptor is null ||
+            !providesCapability(*descriptor, capability))
+            return false;
+        selectedProviders[capability] = identifier;
+        return true;
+    }
+
+    string selectedCapabilityProvider(string capability)
+    {
+        string* selected = capability in selectedProviders;
+        return selected is null ? null : *selected;
+    }
+
+    ModuleActivationStatus resolveCapabilityProvider(string capability, out ModuleDescriptor provider)
+    {
+        ModuleDescriptor[] providers = capabilityCandidates(capability);
+        if (providers.length == 0)
+            return ModuleActivationStatus.missingRequiredDependency;
+        if (providers.length > 1)
+            return ModuleActivationStatus.ambiguousCapabilityProvider;
+        provider = providers[0];
+        return ModuleActivationStatus.success;
+    }
+
+    ModuleActivationStatus activateCapabilities(const string[] capabilities)
+    {
+        bool[string] activeBefore;
+        foreach (identifier; activeModuleIdentifiers())
+            activeBefore[identifier] = true;
+
+        foreach (capability; capabilities)
+        {
+            ModuleDescriptor provider;
+            ModuleActivationStatus status = resolveCapabilityProvider(capability, provider);
+            if (status == ModuleActivationStatus.success && !moduleIsActive(provider.identifier))
+                status = activateModule(provider.identifier);
+            if (status != ModuleActivationStatus.success)
+            {
+                foreach_reverse (identifier; activeModuleIdentifiers())
+                    if ((identifier in activeBefore) is null)
+                        deactivateModule(identifier);
+                return status;
+            }
+        }
+        return ModuleActivationStatus.success;
+    }
+
+    EngineModule capabilityProvider(string capability)
+    {
+        string* selected = capability in selectedProviders;
+        if (selected !is null)
+            return activeModule(*selected);
+        foreach (identifier; activeModuleIdentifiers())
+            if (providesCapability(descriptors[identifier], capability))
+                return activeInstances[identifier];
+        return null;
+    }
+
+    private ModuleDescriptor[] capabilityCandidates(string capability)
+    {
+        string* selected = capability in selectedProviders;
+        if (selected !is null)
+            return [descriptors[*selected]];
+        return findByCapability(capability);
+    }
+
+    private static bool providesCapability(const ModuleDescriptor descriptor, string capability)
+    {
+        foreach (provided; descriptor.providedCapabilities)
+            if (provided == capability)
+                return true;
+        return false;
     }
 
     private bool versionAccepted(ModuleVersion actual, ModuleVersion minimum, ModuleVersion maximum)

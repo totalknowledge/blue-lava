@@ -72,6 +72,7 @@ d_test(
         "source/bluelava/core/entity_regression_test.d",
         "source/bluelava/core/module_descriptors.d",
         "source/bluelava/core/module_registry.d",
+        "source/bluelava/core/module_capability_test.d",
         "source/bluelava/core/native_host.d",
         "source/bluelava/core/native_modules.d",
         "source/bluelava/core/native_modules_test.d",

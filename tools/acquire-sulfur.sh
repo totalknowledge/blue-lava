@@ -131,22 +131,27 @@ cc_import(
 
 cc_import(
     name = "sulfur_core_soname_shared",
-    shared_library = "lib/libsulfur-core.so.0",
+    shared_library = "lib/libsulfur-core.so.@SOVERSION@",
 )
 
 cc_import(
     name = "sulfur_math_soname_shared",
-    shared_library = "lib/libsulfur-math.so.0",
+    shared_library = "lib/libsulfur-math.so.@SOVERSION@",
 )
 
 cc_import(
     name = "sulfur_scene_soname_shared",
-    shared_library = "lib/libsulfur-scene.so.0",
+    shared_library = "lib/libsulfur-scene.so.@SOVERSION@",
 )
 
 cc_import(
     name = "sulfur_format_soname_shared",
-    shared_library = "lib/libsulfur-format.so.0",
+    shared_library = "lib/libsulfur-format.so.@SOVERSION@",
+)
+
+cc_import(
+    name = "sulfur_audio_soname_shared",
+    shared_library = "lib/libsulfur-audio.so.@SOVERSION@",
 )
 
 cc_library(
@@ -165,6 +170,7 @@ cc_library(
         ":sulfur_math_soname_shared",
         ":sulfur_scene_soname_shared",
         ":sulfur_format_soname_shared",
+        ":sulfur_audio_soname_shared",
     ],
 )
 
@@ -175,12 +181,13 @@ filegroup(
         "lib/libsulfur-math.so*",
         "lib/libsulfur-scene.so*",
         "lib/libsulfur-format.so*",
+        "lib/libsulfur-audio.so*",
     ]),
 )
 
 cc_import(
     name = "sulfur_embed_soname_shared",
-    shared_library = "lib/libsulfur-embed.so.0",
+    shared_library = "lib/libsulfur-embed.so.@SOVERSION@",
 )
 
 cc_library(
@@ -194,7 +201,7 @@ cc_library(
 
 cc_import(
     name = "sulfur_embed_webassembly_soname_shared",
-    shared_library = "lib/libsulfur-embed-webassembly.so.0",
+    shared_library = "lib/libsulfur-embed-webassembly.so.@SOVERSION@",
 )
 
 cc_library(
@@ -207,7 +214,7 @@ cc_library(
 
 cc_import(
     name = "sulfur_embed_javascript_soname_shared",
-    shared_library = "lib/libsulfur-embed-javascript.so.0",
+    shared_library = "lib/libsulfur-embed-javascript.so.@SOVERSION@",
 )
 
 cc_library(
@@ -220,7 +227,7 @@ cc_library(
 
 cc_import(
     name = "sulfur_embed_python_soname_shared",
-    shared_library = "lib/libsulfur-embed-python.so.0",
+    shared_library = "lib/libsulfur-embed-python.so.@SOVERSION@",
 )
 
 cc_library(
@@ -233,7 +240,7 @@ cc_library(
 
 cc_import(
     name = "sulfur_embed_java_soname_shared",
-    shared_library = "lib/libsulfur-embed-java.so.0",
+    shared_library = "lib/libsulfur-embed-java.so.@SOVERSION@",
 )
 
 cc_library(
@@ -248,7 +255,63 @@ filegroup(
     name = "sulfur_embed_shared_runfiles",
     srcs = glob(["lib/libsulfur-embed*.so*"]),
 )
+
+cc_import(
+    name = "sulfur_compute_soname_shared",
+    shared_library = "lib/libsulfur-compute.so.@SOVERSION@",
+)
+
+cc_import(
+    name = "sulfur_graphics_soname_shared",
+    shared_library = "lib/libsulfur-graphics.so.@SOVERSION@",
+)
+
+cc_import(
+    name = "sulfur_window_soname_shared",
+    shared_library = "lib/libsulfur-window.so.@SOVERSION@",
+)
+
+cc_import(
+    name = "sulfur_ui_soname_shared",
+    shared_library = "lib/libsulfur-ui.so.@SOVERSION@",
+)
+
+cc_library(
+    name = "sulfur_window_shared",
+    deps = [
+        ":sulfur_modular_shared",
+        ":sulfur_compute_soname_shared",
+        ":sulfur_graphics_soname_shared",
+        ":sulfur_window_soname_shared",
+    ],
+)
+
+cc_library(
+    name = "sulfur_ui_shared",
+    deps = [
+        ":sulfur_window_shared",
+        ":sulfur_ui_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_client_shared_runfiles",
+    srcs = glob([
+        "lib/libsulfur-compute.so*",
+        "lib/libsulfur-graphics.so*",
+        "lib/libsulfur-window.so*",
+        "lib/libsulfur-ui.so*",
+    ]),
+)
 EOF
+
+sulfur_soversion=$(find "$staging_root/lib" -maxdepth 1 -name 'libsulfur-core.so.*' -printf '%f\n' |
+  sed -n 's/^libsulfur-core\.so\.\([0-9][0-9]*\)$/\1/p' | head -n 1)
+if [[ -z "$sulfur_soversion" ]]; then
+  echo "Error: Sulfur SDK does not contain a versioned libsulfur-core.so.N library." >&2
+  exit 1
+fi
+sed -i "s/@SOVERSION@/$sulfur_soversion/g" "$staging_root/BUILD.bazel"
 
 PKG_CONFIG_PATH="$staging_root/lib/pkgconfig" pkg-config --exists sulfur-core 2>/dev/null || true
 
