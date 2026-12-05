@@ -19,11 +19,25 @@ d_library(
     name = "graphics_sulfur",
     srcs = ["source/bluelava/modules/graphics/sulfur_provider.d"],
     imports = ["source"],
+    versions = ["BlueLavaGraphicsWindowPanes"],
     deps = [
         ":graphics_api",
         "//core:bluelava_core",
         "//modules/window:window_sulfur",
         "@sulfur_sdk//:sulfur_window_shared",
+    ],
+)
+
+# The same provider without window panes: links Sulfur Graphics and Compute but no Sulfur Window,
+# for headless applications that render offscreen targets without a display server.
+d_library(
+    name = "graphics_sulfur_offscreen",
+    srcs = ["source/bluelava/modules/graphics/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":graphics_api",
+        "//core:bluelava_core",
+        "@sulfur_sdk//:sulfur_graphics_shared",
     ],
 )
 
@@ -34,6 +48,19 @@ d_test(
     imports = ["source"],
     deps = [":graphics_sulfur"],
     data = GRAPHICS_TEST_RUNFILES,
+    linkopts = GRAPHICS_TEST_LINKOPTS,
+)
+
+# The offscreen tests against the offscreen-only provider. Needs a Vulkan device, not a display.
+d_test(
+    name = "graphics_sulfur_offscreen_test",
+    srcs = ["source/bluelava/modules/graphics/sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":graphics_sulfur_offscreen"],
+    data = [
+        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+    ],
     linkopts = GRAPHICS_TEST_LINKOPTS,
 )
 

@@ -1,0 +1,33 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "scene_api",
+    srcs = ["source/bluelava/modules/scene/api.d"],
+    imports = ["source"],
+)
+
+d_library(
+    name = "scene_sulfur",
+    srcs = ["source/bluelava/modules/scene/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":scene_api",
+        "//core:bluelava_core",
+        "@sulfur_sdk//:sulfur_format_x3d_shared",
+    ],
+)
+
+# Headless: loads and evaluates scenes without a window or Vulkan device.
+d_test(
+    name = "scene_sulfur_test",
+    srcs = ["source/bluelava/modules/scene/sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":scene_sulfur"],
+    data = [
+        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)

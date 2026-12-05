@@ -257,6 +257,35 @@ filegroup(
 )
 
 cc_import(
+    name = "sulfur_scene_audio_soname_shared",
+    shared_library = "lib/libsulfur-scene-audio.so.@SOVERSION@",
+)
+
+cc_import(
+    name = "sulfur_format_x3d_soname_shared",
+    shared_library = "lib/libsulfur-format-x3d.so.@SOVERSION@",
+)
+
+cc_library(
+    name = "sulfur_format_x3d_shared",
+    deps = [
+        ":sulfur_modular_shared",
+        ":sulfur_embed_soname_shared",
+        ":sulfur_scene_audio_soname_shared",
+        ":sulfur_format_x3d_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_format_x3d_shared_runfiles",
+    srcs = glob([
+        "lib/libsulfur-format-x3d.so*",
+        "lib/libsulfur-scene-audio.so*",
+        "lib/libsulfur-embed.so*",
+    ]),
+)
+
+cc_import(
     name = "sulfur_compute_soname_shared",
     shared_library = "lib/libsulfur-compute.so.@SOVERSION@",
 )
@@ -274,6 +303,23 @@ cc_import(
 cc_import(
     name = "sulfur_ui_soname_shared",
     shared_library = "lib/libsulfur-ui.so.@SOVERSION@",
+)
+
+cc_library(
+    name = "sulfur_graphics_shared",
+    deps = [
+        ":sulfur_modular_shared",
+        ":sulfur_compute_soname_shared",
+        ":sulfur_graphics_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_graphics_shared_runfiles",
+    srcs = glob([
+        "lib/libsulfur-compute.so*",
+        "lib/libsulfur-graphics.so*",
+    ]),
 )
 
 cc_library(

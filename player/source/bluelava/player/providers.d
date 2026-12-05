@@ -7,6 +7,7 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
+import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
 import bluelava.modules.ui.sulfur_provider : sulfurUiModuleDescriptor;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
@@ -18,6 +19,7 @@ ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const Pl
     ModuleDescriptor[] linked = [
         sulfurWindowModuleDescriptor(context, window),
         sulfurGraphicsModuleDescriptor(context),
+        sulfurSceneModuleDescriptor(context),
         sulfurInputModuleDescriptor(context),
         sulfurUiModuleDescriptor(context),
     ];

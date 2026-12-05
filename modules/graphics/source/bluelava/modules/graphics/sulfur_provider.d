@@ -6,7 +6,8 @@ module bluelava.modules.graphics.sulfur_provider;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
 import bluelava.modules.graphics.api;
-import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
+version (BlueLavaGraphicsWindowPanes)
+    import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
 import std.conv : to;
 import std.stdio : stderr;
@@ -35,6 +36,11 @@ interface SulfurGraphicsFrame
 /// graphics context and renders its panes inside the window module's frames, where Sulfur
 /// composites them by stacking order. Without a window it owns a graphics context, which is
 /// enough for offscreen targets. Offscreen targets render from their own runtime render hooks.
+///
+/// Window panes are compiled only with the `BlueLavaGraphicsWindowPanes` version, which the
+/// `graphics_sulfur` target sets. The `graphics_sulfur_offscreen` target builds the same module
+/// without it: it links no Sulfur Window library, never borrows a window context, and creates no
+/// panes, so headless applications render offscreen targets without a display server.
 final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapability,
     SulfurGraphicsAccess
 {
@@ -66,7 +72,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     }
 
     private EngineContext context;
-    private SulfurWindowAccess window;
+    version (BlueLavaGraphicsWindowPanes)
+        private SulfurWindowAccess window;
     private sulfur_graphics_context* graphics;
     private bool ownsGraphics;
     private size_t frameRenderer;
@@ -88,8 +95,9 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         if (context is null || graphics !is null || anotherGraphicsProviderActive())
             return false;
-        window = cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
-        if (window is null)
+        version (BlueLavaGraphicsWindowPanes)
+            window = cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
+        if (!windowed())
         {
             if (sulfur_graphics_context_create(&graphics) != SULFUR_STATUS_SUCCESS)
             {
@@ -99,21 +107,31 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             ownsGraphics = true;
             return true;
         }
+        return initializeWindowPanes();
+    }
 
-        if (sulfur_window_context_get_graphics(window.nativeWindowContext(), &graphics) !=
-            SULFUR_STATUS_SUCCESS)
+    private bool initializeWindowPanes()
+    {
+        version (BlueLavaGraphicsWindowPanes)
         {
-            graphics = null;
-            return false;
+
+            if (sulfur_window_context_get_graphics(window.nativeWindowContext(), &graphics) !=
+                SULFUR_STATUS_SUCCESS)
+            {
+                graphics = null;
+                return false;
+            }
+            frameRenderer = window.addFrameRenderer(&renderPanes);
+            if (frameRenderer == 0)
+                return false;
+            if (context.registerRuntimeHook(SULFUR_RUNTIME_PRESENT, 0, &reportPaneFailure,
+                cast(void*) this, &presentHook) != SULFUR_STATUS_SUCCESS)
+                return false;
+            presentHookAdded = true;
+            return true;
         }
-        frameRenderer = window.addFrameRenderer(&renderPanes);
-        if (frameRenderer == 0)
+        else
             return false;
-        if (context.registerRuntimeHook(SULFUR_RUNTIME_PRESENT, 0, &reportPaneFailure,
-            cast(void*) this, &presentHook) != SULFUR_STATUS_SUCCESS)
-            return false;
-        presentHookAdded = true;
-        return true;
     }
 
     bool startModule()
@@ -135,10 +153,13 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             cast(void) context.removeRuntimeHook(presentHook);
             presentHookAdded = false;
         }
-        if (frameRenderer != 0)
+        version (BlueLavaGraphicsWindowPanes)
         {
-            window.removeFrameRenderer(frameRenderer);
-            frameRenderer = 0;
+            if (frameRenderer != 0)
+            {
+                window.removeFrameRenderer(frameRenderer);
+                frameRenderer = 0;
+            }
         }
         foreach_reverse (surface; surfaces)
             release(surface);
@@ -153,7 +174,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             ownsGraphics = false;
         }
         graphics = null;
-        window = null;
+        version (BlueLavaGraphicsWindowPanes)
+            window = null;
     }
 
     void destroyModule()
@@ -162,45 +184,68 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
 
     bool windowed()
     {
-        return window !is null;
+        version (BlueLavaGraphicsWindowPanes)
+            return window !is null;
+        else
+            return false;
     }
 
     GraphicsHandle createPane(PaneDescription description, GraphicsRenderer renderer)
     {
-        if (window is null || renderer is null)
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            if (window is null || renderer is null)
+                return GraphicsHandle.init;
+            sulfur_pane_config config;
+            config.bounds = sulfur_window_rect(description.bounds.x, description.bounds.y,
+                description.bounds.width, description.bounds.height);
+            config.stacking_order = description.stackingOrder;
+            config.visible = description.visible;
+            config.buffered = description.buffered;
+            Surface surface = newSurface(renderer, description.redrawEveryFrame);
+            if (sulfur_pane_create(window.nativeWindow(), &config, &surface.pane) != SULFUR_STATUS_SUCCESS)
+                return GraphicsHandle.init;
+            surfaces ~= surface;
+            return surface.handle;
+        }
+        else
             return GraphicsHandle.init;
-        sulfur_pane_config config;
-        config.bounds = sulfur_window_rect(description.bounds.x, description.bounds.y,
-            description.bounds.width, description.bounds.height);
-        config.stacking_order = description.stackingOrder;
-        config.visible = description.visible;
-        config.buffered = description.buffered;
-        Surface surface = newSurface(renderer, description.redrawEveryFrame);
-        if (sulfur_pane_create(window.nativeWindow(), &config, &surface.pane) != SULFUR_STATUS_SUCCESS)
-            return GraphicsHandle.init;
-        surfaces ~= surface;
-        return surface.handle;
     }
 
     bool setPaneBounds(GraphicsHandle pane, PaneBounds bounds)
     {
-        sulfur_pane* native = nativePane(pane);
-        sulfur_window_rect rectangle = sulfur_window_rect(bounds.x, bounds.y, bounds.width,
-            bounds.height);
-        return native !is null && sulfur_pane_set_bounds(native, &rectangle) == SULFUR_STATUS_SUCCESS;
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            sulfur_pane* native = nativePane(pane);
+            sulfur_window_rect rectangle = sulfur_window_rect(bounds.x, bounds.y, bounds.width,
+                bounds.height);
+            return native !is null && sulfur_pane_set_bounds(native, &rectangle) == SULFUR_STATUS_SUCCESS;
+        }
+        else
+            return false;
     }
 
     bool setPaneStackingOrder(GraphicsHandle pane, int stackingOrder)
     {
-        sulfur_pane* native = nativePane(pane);
-        return native !is null &&
-            sulfur_pane_set_stacking_order(native, stackingOrder) == SULFUR_STATUS_SUCCESS;
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            sulfur_pane* native = nativePane(pane);
+            return native !is null &&
+                sulfur_pane_set_stacking_order(native, stackingOrder) == SULFUR_STATUS_SUCCESS;
+        }
+        else
+            return false;
     }
 
     bool setPaneVisible(GraphicsHandle pane, bool visible)
     {
-        sulfur_pane* native = nativePane(pane);
-        return native !is null && sulfur_pane_set_visible(native, visible) == SULFUR_STATUS_SUCCESS;
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            sulfur_pane* native = nativePane(pane);
+            return native !is null && sulfur_pane_set_visible(native, visible) == SULFUR_STATUS_SUCCESS;
+        }
+        else
+            return false;
     }
 
     GraphicsHandle createOffscreenTarget(OffscreenTargetDescription description,
@@ -244,8 +289,11 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         if (surface is null)
             return false;
         surface.invalidated = true;
-        if (surface.pane !is null)
-            cast(void) sulfur_pane_invalidate(surface.pane);
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            if (surface.pane !is null)
+                cast(void) sulfur_pane_invalidate(surface.pane);
+        }
         return true;
     }
 
@@ -319,10 +367,13 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             cast(void) context.removeRuntimeHook(surface.hook);
             surface.hookAdded = false;
         }
-        if (surface.pane !is null)
+        version (BlueLavaGraphicsWindowPanes)
         {
-            sulfur_pane_destroy(surface.pane);
-            surface.pane = null;
+            if (surface.pane !is null)
+            {
+                sulfur_pane_destroy(surface.pane);
+                surface.pane = null;
+            }
         }
         if (surface.target !is null)
         {
@@ -342,47 +393,6 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         frame.frameExtent = extent;
         frame.frameScale = scale;
         surface.renderer(frame);
-    }
-
-    /// Renders the panes inside the window module's frame. Sulfur composites them by stacking
-    /// order when the window frame ends, so the order of these calls does not matter.
-    private void renderPanes(sulfur_graphics_target* windowTarget, double scale)
-    {
-        foreach (surface; surfaces)
-        {
-            if (surface.pane is null)
-                continue;
-            sulfur_status status;
-            if (!surface.redrawEveryFrame && !surface.invalidated)
-            {
-                status = sulfur_pane_frame_reuse(surface.pane);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    continue;
-                if (status != SULFUR_STATUS_RESOURCE_BUSY)
-                {
-                    paneFailure = status;
-                    continue;
-                }
-            }
-            sulfur_graphics_target* paneTarget;
-            status = sulfur_pane_frame_begin(surface.pane, &paneTarget);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY)
-                continue;
-            if (status != SULFUR_STATUS_SUCCESS)
-            {
-                paneFailure = status;
-                continue;
-            }
-            sulfur_pane_info info;
-            GraphicsExtent extent = sulfur_pane_get_info(surface.pane, &info) == SULFUR_STATUS_SUCCESS
-                ? GraphicsExtent(info.bounds.width, info.bounds.height) : GraphicsExtent.init;
-            draw(surface, paneTarget, extent, scale);
-            status = sulfur_pane_frame_end(surface.pane);
-            if (status == SULFUR_STATUS_SUCCESS)
-                surface.invalidated = false;
-            else
-                paneFailure = status;
-        }
     }
 
     private static extern(C) sulfur_status renderOffscreenTarget(sulfur_runtime* runtime,
@@ -409,15 +419,59 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         }
     }
 
-    /// Returns a pane failure recorded during the window frame, which the window's frame
-    /// renderer interface cannot return itself, so Sulfur's run stops with that status.
-    private static extern(C) sulfur_status reportPaneFailure(sulfur_runtime* runtime,
-        const(sulfur_runtime_context)* tick, void* user)
+    version (BlueLavaGraphicsWindowPanes)
     {
-        SulfurGraphicsModule self = cast(SulfurGraphicsModule) user;
-        sulfur_status status = self.paneFailure;
-        self.paneFailure = SULFUR_STATUS_SUCCESS;
-        return status;
+        /// Renders the panes inside the window module's frame. Sulfur composites them by stacking
+        /// order when the window frame ends, so the order of these calls does not matter.
+        private void renderPanes(sulfur_graphics_target* windowTarget, double scale)
+        {
+            foreach (surface; surfaces)
+            {
+                if (surface.pane is null)
+                    continue;
+                sulfur_status status;
+                if (!surface.redrawEveryFrame && !surface.invalidated)
+                {
+                    status = sulfur_pane_frame_reuse(surface.pane);
+                    if (status == SULFUR_STATUS_SUCCESS)
+                        continue;
+                    if (status != SULFUR_STATUS_RESOURCE_BUSY)
+                    {
+                        paneFailure = status;
+                        continue;
+                    }
+                }
+                sulfur_graphics_target* paneTarget;
+                status = sulfur_pane_frame_begin(surface.pane, &paneTarget);
+                if (status == SULFUR_STATUS_RESOURCE_BUSY)
+                    continue;
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    paneFailure = status;
+                    continue;
+                }
+                sulfur_pane_info info;
+                GraphicsExtent extent = sulfur_pane_get_info(surface.pane, &info) == SULFUR_STATUS_SUCCESS
+                    ? GraphicsExtent(info.bounds.width, info.bounds.height) : GraphicsExtent.init;
+                draw(surface, paneTarget, extent, scale);
+                status = sulfur_pane_frame_end(surface.pane);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    surface.invalidated = false;
+                else
+                    paneFailure = status;
+            }
+        }
+
+        /// Returns a pane failure recorded during the window frame, which the window's frame
+        /// renderer interface cannot return itself, so Sulfur's run stops with that status.
+        private static extern(C) sulfur_status reportPaneFailure(sulfur_runtime* runtime,
+            const(sulfur_runtime_context)* tick, void* user)
+        {
+            SulfurGraphicsModule self = cast(SulfurGraphicsModule) user;
+            sulfur_status status = self.paneFailure;
+            self.paneFailure = SULFUR_STATUS_SUCCESS;
+            return status;
+        }
     }
 }
 
@@ -426,9 +480,14 @@ ModuleDescriptor sulfurGraphicsModuleDescriptor(EngineContext context)
     ModuleDescriptor descriptor;
     descriptor.identifier = sulfurGraphicsModuleIdentifier;
     descriptor.displayName = "Sulfur Graphics";
-    descriptor.description = "Vulkan rendering through Sulfur Graphics: window panes and offscreen targets.";
+    version (BlueLavaGraphicsWindowPanes)
+    {
+        descriptor.description = "Vulkan rendering through Sulfur Graphics: window panes and offscreen targets.";
+        descriptor.optionalDependencies = [sulfurWindowModuleIdentifier];
+    }
+    else
+        descriptor.description = "Vulkan rendering through Sulfur Graphics: offscreen targets, without a window.";
     descriptor.semanticVersion = ModuleVersion(0, 1, 0);
-    descriptor.optionalDependencies = [sulfurWindowModuleIdentifier];
     descriptor.providedCapabilities = [graphicsCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client,
         ModuleExecutionEnvironment.designer, ModuleExecutionEnvironment.headless];

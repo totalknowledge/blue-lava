@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.player.headless_providers;
+
+import bluelava.core.context : EngineContext;
+import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
+import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
+import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+import bluelava.modules.window.api : WindowRequest;
+import bluelava.player.options : PlayerOptions;
+
+/// Registers the providers the headless Player links: Sulfur scenes, and Sulfur graphics for
+/// offscreen targets. No window, input or UI provider is linked, so no display server is needed.
+ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const PlayerOptions options,
+    WindowRequest window)
+{
+    ModuleDescriptor[] linked = [
+        sulfurGraphicsModuleDescriptor(context),
+        sulfurSceneModuleDescriptor(context),
+    ];
+    foreach (descriptor; linked)
+    {
+        ModuleRegistrationStatus status = context.modules().registerDescriptor(descriptor);
+        if (status != ModuleRegistrationStatus.success)
+            return status;
+    }
+    return ModuleRegistrationStatus.success;
+}

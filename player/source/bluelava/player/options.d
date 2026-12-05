@@ -5,6 +5,7 @@ module bluelava.player.options;
 
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.input.api : inputCapability;
+import bluelava.modules.scene.api : sceneCapability;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.modules.window.api : windowCapability;
 import std.algorithm.searching : findSplit;
@@ -21,7 +22,7 @@ enum playerUsage = `Usage: bluelava-player [options]
   --deny-mod ID              Refuse the native modules and scripts of public mod ID.
                              Overrides the user preferences database and --allow-mod.
   --no-scripts               Disable scripts embedded in documents, such as X3D scenes.
-  --headless                 Run without client capabilities.
+  --headless                 Run without window, input and UI capabilities.
   --frames N                 Stop after N runtime ticks.
   --title TEXT               Window title. Defaults to the game's title.
   --icon RESOURCE            Window icon resource, such as builtin://branding/icon.png.
@@ -35,7 +36,11 @@ enum playerUsage = `Usage: bluelava-player [options]
   --help                     Show this help.`;
 
 immutable string[] defaultClientCapabilities = [windowCapability, inputCapability, graphicsCapability,
-    uiCapability];
+    uiCapability, sceneCapability];
+
+/// Capabilities requested by default without a client. Graphics is left out because it needs a
+/// Vulkan device; request it with --capability to render offscreen targets.
+immutable string[] defaultHeadlessCapabilities = [sceneCapability];
 
 struct PlayerOptions
 {
@@ -62,7 +67,7 @@ const(string)[] requestedCapabilities(const PlayerOptions options)
 {
     if (options.capabilities.length != 0)
         return options.capabilities;
-    return options.headless ? [] : defaultClientCapabilities;
+    return options.headless ? defaultHeadlessCapabilities : defaultClientCapabilities;
 }
 
 bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out string error)

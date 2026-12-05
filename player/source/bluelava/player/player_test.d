@@ -5,6 +5,9 @@ module bluelava.player.player_test;
 
 import bluelava.core.context;
 import bluelava.modules.graphics.api : graphicsCapability;
+import bluelava.modules.scene.api : sceneCapability;
+import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleIdentifier;
+import bluelava.modules.graphics.api : GraphicsCapability;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleIdentifier;
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api : uiCapability;
@@ -12,6 +15,7 @@ import bluelava.modules.ui.sulfur_provider : sulfurUiModuleIdentifier;
 import bluelava.modules.window.api : windowCapability;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleIdentifier;
 import bluelava.player.options;
+import bluelava.player.headless_providers : registerHeadlessProviders;
 import bluelava.player.providers : registerLinkedProviders;
 import bluelava.player.player : adoptGameDatabase, applyGame, createPlayerContext,
     defaultWindowIcon, defaultWindowTitle, gameResourceProvider, locateBuiltinResources,
@@ -78,7 +82,8 @@ unittest
     assert(options.providers[uiCapability] == sulfurUiModuleIdentifier);
 
     assert(parsePlayerOptions(["--headless"], options, error));
-    assert(requestedCapabilities(options).length == 0);
+    assert(requestedCapabilities(options) == defaultHeadlessCapabilities);
+    assert(requestedCapabilities(options) == [sceneCapability]);
 
     assert(parsePlayerOptions(["--headless", "--capability", windowCapability], options, error));
     assert(requestedCapabilities(options) == [windowCapability]);
@@ -111,6 +116,10 @@ unittest
     assert(context.modules().resolveCapabilityProvider(graphicsCapability, graphicsProvider) ==
         ModuleActivationStatus.success);
     assert(graphicsProvider.identifier == sulfurGraphicsModuleIdentifier);
+    ModuleDescriptor sceneProvider;
+    assert(context.modules().resolveCapabilityProvider(sceneCapability, sceneProvider) ==
+        ModuleActivationStatus.success);
+    assert(sceneProvider.identifier == sulfurSceneModuleIdentifier);
 
     ModuleDescriptor provider;
     assert(context.modules().resolveCapabilityProvider(windowCapability, provider) ==
@@ -129,10 +138,34 @@ unittest
 
     assert(context.modules().activateCapabilities(requestedCapabilities(options)) ==
         ModuleActivationStatus.success);
-    assert(context.modules().activeModuleIdentifiers().length == 0);
+    assert(context.modules().activeModuleIdentifiers() == [sulfurSceneModuleIdentifier]);
     assert(context.modules().activateCapabilities([windowCapability]) ==
         ModuleActivationStatus.unsupportedExecutionEnvironment);
     assert(!context.modules().moduleIsActive(sulfurWindowModuleIdentifier));
+}
+
+// The headless Player's providers: scenes by default, and graphics for offscreen targets on
+// request, with no window, input or UI provider registered.
+unittest
+{
+    PlayerOptions options;
+    options.headless = true;
+    EngineContext context = createPlayerContext(options, null, &registerHeadlessProviders);
+    assert(context !is null);
+    scope (exit) context.destroy();
+
+    assert(context.modules().findByCapability(windowCapability).length == 0);
+    assert(context.modules().findByCapability(uiCapability).length == 0);
+    assert(context.modules().activateCapabilities(requestedCapabilities(options)) ==
+        ModuleActivationStatus.success);
+    assert(context.modules().activeModuleIdentifiers() == [sulfurSceneModuleIdentifier]);
+
+    assert(context.modules().activateCapabilities([graphicsCapability]) ==
+        ModuleActivationStatus.success);
+    GraphicsCapability graphics =
+        cast(GraphicsCapability) context.modules().capabilityProvider(graphicsCapability);
+    assert(graphics !is null && !graphics.windowed());
+    assert(context.modules().moduleIsActive(sulfurGraphicsModuleIdentifier));
 }
 
 // P04: the Player opens a game database read-only, registers it, and fails clearly without one.
@@ -641,7 +674,7 @@ unittest
     headless.frames = 1;
     headless.resourceRoot = empty;
     headless.iconResource = "builtin://branding/missing.png";
-    assert(runPlayer(headless) == 0);
+    assert(runPlayer(headless, &registerHeadlessProviders) == 0);
 }
 
 // Trust tiers: stored per-mod and per-document authorizations come from the user preferences

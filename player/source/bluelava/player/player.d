@@ -20,7 +20,7 @@ import std.conv : to;
 import std.stdio : stderr;
 
 /// Registers the providers an executable links statically, such as the Sulfur client modules.
-/// The headless Player passes none.
+/// The headless Player passes the scene and offscreen graphics providers.
 alias LinkedProviderRegistration = ModuleRegistrationStatus function(EngineContext context,
     const PlayerOptions options, WindowRequest window);
 

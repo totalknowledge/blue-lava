@@ -8,13 +8,18 @@ import bluelava.core.module_descriptors;
 import bluelava.core.module_registry;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider;
-import bluelava.modules.window.api : WindowRequest;
-import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor,
-    sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
 
-/// A headless context with the Sulfur window module registered, as in the windowed Player
-/// started with --headless. The window module cannot run there, so graphics runs without it.
+version (BlueLavaGraphicsWindowPanes)
+{
+    import bluelava.modules.window.api : WindowRequest;
+    import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor,
+        sulfurWindowModuleIdentifier;
+}
+
+/// A headless context. With window panes compiled in, the Sulfur window module is registered too,
+/// as in the windowed Player started with --headless; it cannot run there, so graphics runs
+/// without it. The offscreen-only build has no window module, as in the headless Player.
 private EngineContext headlessContext()
 {
     EngineConfig config;
@@ -22,8 +27,9 @@ private EngineContext headlessContext()
     EngineContext context = EngineContext.create(config);
     assert(context !is null);
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
-    assert(context.modules().registerDescriptor(
-        sulfurWindowModuleDescriptor(context, WindowRequest.init)) == ModuleRegistrationStatus.success);
+    version (BlueLavaGraphicsWindowPanes)
+        assert(context.modules().registerDescriptor(
+            sulfurWindowModuleDescriptor(context, WindowRequest.init)) == ModuleRegistrationStatus.success);
     assert(context.modules().registerDescriptor(sulfurGraphicsModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
     assert(context.initialize() == SULFUR_STATUS_SUCCESS);
@@ -64,7 +70,8 @@ unittest
     GraphicsCapability graphics = activeGraphics(context);
 
     assert(context.modules().activeModuleIdentifiers() == [sulfurGraphicsModuleIdentifier]);
-    assert(!context.modules().moduleIsActive(sulfurWindowModuleIdentifier));
+    version (BlueLavaGraphicsWindowPanes)
+        assert(!context.modules().moduleIsActive(sulfurWindowModuleIdentifier));
     assert(!graphics.windowed());
     assert((cast(SulfurGraphicsAccess) graphics).nativeGraphics() !is null);
     assert(!graphics.createPane(PaneDescription.init, (GraphicsFrame frame) {}).isValid());

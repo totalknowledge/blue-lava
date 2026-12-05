@@ -10,6 +10,9 @@
 #include <sulfur/ui.h>
 #include <sulfur/format/asset.h>
 #include <sulfur/format/gltf.h>
+#include <sulfur/scene.h>
+#include <sulfur/format/model.h>
+#include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/execution_policy.h>
 #include <sulfur/embed.h>
 #include <sulfur/embed/binding.h>

@@ -325,6 +325,7 @@ final class Domain
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
+        emitDestroyed();
         if (onDestroyedCallback !is null)
         {
             auto cb = onDestroyedCallback;
@@ -353,6 +354,22 @@ final class Domain
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
+        emitDestroyed();
+    }
+
+    private void emitDestroyed()
+    {
+        if (nativeRuntime is null)
+        {
+            return;
+        }
+        sulfur_event_context* events;
+        if (sulfur_runtime_get_events(nativeRuntime, &events) != SULFUR_STATUS_SUCCESS || events is null)
+        {
+            return;
+        }
+        DomainDestroyedEvent payload = DomainDestroyedEvent(contextIdentifier, stableIdentifier);
+        cast(void) sulfur_event_emit(events, cast(sulfur_event_type*) &domainDestroyedEventType, &payload);
     }
 
     private bool runSystemPhases(const SystemPhase[] phases, ulong stepDelta)

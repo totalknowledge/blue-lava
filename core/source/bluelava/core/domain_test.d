@@ -265,3 +265,42 @@ unittest
 
     context.destroy();
 }
+
+// Destroying a domain, explicitly or through EngineContext.destroy(), emits one
+// DomainDestroyedEvent carrying the context and the domain's stable identifier.
+unittest
+{
+    import bluelava.sulfur.native;
+
+    static DomainDestroyedEvent[] received;
+    extern(C) static sulfur_event_flow recordDestroyed(const(void)* payload, void* user)
+    {
+        received ~= *cast(const(DomainDestroyedEvent)*) payload;
+        return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+    }
+
+    received = null;
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    sulfur_event_subscription subscription;
+    assert(context.registerEvent(&domainDestroyedEventType, 0, &recordDestroyed, null,
+        &subscription) == SULFUR_STATUS_SUCCESS);
+
+    Domain stopped;
+    Domain running;
+    assert(context.domains().create(manualConfig("bluelava.test.destroyed.stopped"), stopped) ==
+        DomainStatus.success);
+    assert(context.domains().create(manualConfig("bluelava.test.destroyed.running"), running) ==
+        DomainStatus.success);
+    assert(running.start() == DomainStatus.success);
+
+    assert(context.domains().destroy("bluelava.test.destroyed.stopped") == DomainStatus.success);
+    assert(received.length == 1);
+    assert(received[0].contextIdentifier == context.id());
+    assert(received[0].domainIdentifier == stopped.id());
+    assert(stopped.destroy() == DomainStatus.success);
+    assert(received.length == 1);
+
+    context.destroy();
+    assert(received.length == 2);
+    assert(received[1].domainIdentifier == running.id());
+}

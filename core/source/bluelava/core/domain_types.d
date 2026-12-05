@@ -5,6 +5,7 @@ module bluelava.core.domain_types;
 
 import bluelava.core.modules : DomainModule, ModuleRegistry;
 import bluelava.core.types;
+import bluelava.sulfur.native : sulfur_event_type;
 import std.math : isInfinity, isNaN;
 
 /// Independent execution policy for one domain.
@@ -26,6 +27,19 @@ enum DomainLifecycleState
     stopped,
     destroyed,
 }
+
+/// Payload of `domainDestroyedEventType`. `domainIdentifier` is the domain's stable `id()`.
+struct DomainDestroyedEvent
+{
+    ulong contextIdentifier;
+    ulong domainIdentifier;
+}
+
+/// Sulfur event emitted synchronously, on the runtime owner thread, when a domain becomes
+/// `DomainLifecycleState.destroyed`, including during `EngineContext.destroy()` while the
+/// runtime still exists. Modules that keep native state per domain release it from this event.
+static immutable sulfur_event_type domainDestroyedEventType = sulfur_event_type(
+    DomainDestroyedEvent.sizeof, null, null, null, null);
 
 /// Domain configuration. Spatial and environmental properties are intentionally absent.
 @Configuration("bluelava.core.domain-config")

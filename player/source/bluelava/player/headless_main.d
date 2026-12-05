@@ -3,12 +3,14 @@
 
 module bluelava.player.headless_main;
 
+import bluelava.player.headless_providers : registerHeadlessProviders;
 import bluelava.player.options;
 import bluelava.player.player : runPlayer;
 import std.stdio : stderr, writeln;
 
-/// Standalone headless Player. It links no client modules and always runs in the headless
-/// execution environment, so it suits dedicated simulation hosts without a display.
+/// Standalone headless Player. It links the Sulfur scene provider and the offscreen-only Sulfur
+/// graphics provider but no window, input or UI module, and always runs in the headless execution
+/// environment, so it suits dedicated simulation hosts and offscreen rendering without a display.
 int main(string[] arguments)
 {
     PlayerOptions options;
@@ -25,5 +27,5 @@ int main(string[] arguments)
         return 0;
     }
     options.headless = true;
-    return runPlayer(options);
+    return runPlayer(options, &registerHeadlessProviders);
 }

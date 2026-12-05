@@ -13,6 +13,7 @@ PLAYER_DEPS = [
     "//integrations/wardrobe:bluelava_wardrobe",
     "//modules/graphics:graphics_api",
     "//modules/input:input_api",
+    "//modules/scene:scene_api",
     "//modules/ui:ui_api",
     "//modules/window:window_api",
 ]
@@ -23,16 +24,29 @@ CLIENT_PROVIDER_SRCS = ["source/bluelava/player/providers.d"]
 CLIENT_PROVIDER_DEPS = [
     "//modules/graphics:graphics_sulfur",
     "//modules/input:input_sulfur",
+    "//modules/scene:scene_sulfur",
     "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",
 ]
 
-HEADLESS_RUNFILES = [
+# Statically linked Sulfur providers used by the headless Player: scenes, and graphics for
+# offscreen targets only, so it links no Sulfur Window library.
+HEADLESS_PROVIDER_SRCS = ["source/bluelava/player/headless_providers.d"]
+
+HEADLESS_PROVIDER_DEPS = [
+    "//modules/graphics:graphics_sulfur_offscreen",
+    "//modules/scene:scene_sulfur",
+]
+
+CORE_RUNFILES = [
     "@sulfur_sdk//:sulfur_core_shared_runfiles",
+    "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
 ]
 
-PLAYER_RUNFILES = HEADLESS_RUNFILES + [
+HEADLESS_RUNFILES = CORE_RUNFILES + ["@sulfur_sdk//:sulfur_graphics_shared_runfiles"]
+
+PLAYER_RUNFILES = CORE_RUNFILES + [
     "@sulfur_sdk//:sulfur_client_shared_runfiles",
     "//resources:builtin",
 ]
@@ -60,16 +74,19 @@ d_binary(
 
 d_binary(
     name = "bluelava-player-headless",
-    srcs = ["source/bluelava/player/headless_main.d"],
+    srcs = ["source/bluelava/player/headless_main.d"] + HEADLESS_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player"],
+    deps = [":player"] + HEADLESS_PROVIDER_DEPS,
     data = HEADLESS_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
 d_test(
     name = "player_test",
-    srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + ["source/bluelava/player/player_test.d"],
+    # The headless registration is compiled against the windowed graphics provider here, since one
+    # binary links only one build of it; both builds share the same module descriptor.
+    srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS +
+           ["source/bluelava/player/player_test.d"],
     imports = ["source"],
     deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS,
     data = PLAYER_RUNFILES + ["//:native_module_test.so"],

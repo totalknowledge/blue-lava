@@ -84,7 +84,8 @@ bluelava/
 │   ├── graphics/
 │   ├── window/
 │   ├── input/
-│   └── ui/           (scene, physics, animation, audio, network to follow)
+│   ├── scene/
+│   └── ui/           (physics, animation, audio, network to follow)
 ├── integrations/
 │   ├── sulfur/       Sulfur native bindings
 │   └── wardrobe/     Wardrobe storage integration
@@ -96,7 +97,7 @@ The Player and runtime modules are developed in parallel. Each Player feature th
 ### AD-7. Integrations supply bindings, modules link libraries
 
 - `integrations/sulfur` holds one D ImportC translation unit, `sulfur_bindings.c`, that declares the Sulfur public headers Blue Lava uses. One translation unit keeps one D type per Sulfur handle, so Core and the modules can pass handles such as `sulfur_event_loop*` to each other without casts.
-- Declaring a header does not link its library. Each module depends on the `@sulfur_sdk` target for the Sulfur libraries it calls, so a headless build never links windowing, graphics or UI.
+- Declaring a header does not link its library. Each module depends on the `@sulfur_sdk` target for the Sulfur libraries it calls, so a headless build never links windowing or UI. It links Sulfur Graphics only through the offscreen-only graphics target (AD-23, AD-28).
 - `integrations/wardrobe` holds the Wardrobe bindings and the Wardrobe resource provider. Wardrobe stays optional.
 
 ### AD-8. Module sets by application
@@ -104,8 +105,8 @@ The Player and runtime modules are developed in parallel. Each Player feature th
 | Module | Single-player game | Dedicated server | Headless scientific simulation |
 | --- | --- | --- | --- |
 | Core | ✓ | ✓ | ✓ |
-| Graphics | ✓ | | |
-| Scene | ✓ | Optional | Optional |
+| Graphics | ✓ | | Optional (offscreen) |
+| Scene | ✓ | Optional | ✓ |
 | Window | ✓ | | |
 | Input | ✓ | | |
 | Physics | ✓ | ✓ | ✓ |
@@ -176,9 +177,12 @@ Sulfur owns the language runtimes, adapter registration, execution contexts and 
 
 ### AD-18. Executables supply their own linked providers
 
+Revised by the project owner on 2026-12-05: the headless Player now links the scene and offscreen graphics providers (AD-28).
+
 - `//player:player` (options and runtime) depends on Core, the Wardrobe integration and the library-neutral module `api` targets only. Linked providers are passed in as a `LinkedProviderRegistration` function.
-- `//player:bluelava-player` links `providers.d` and the Sulfur window, input and UI providers. `//player:bluelava-player-headless` links none, always runs in the `headless` environment, and does not load the Sulfur window, UI, graphics or compute libraries. It still loads Sulfur core, math, scene, format and audio, which come in transitively through Sulfur's shared libraries.
-- Capabilities that a headless build lacks fail at activation as missing providers. They are not silently ignored.
+- `//player:bluelava-player` links `providers.d` and the Sulfur window, input, graphics, scene and UI providers.
+- `//player:bluelava-player-headless` links `headless_providers.d`, which registers the Sulfur scene provider (`scene_sulfur`) and the offscreen-only Sulfur graphics provider (`graphics_sulfur_offscreen`). It always runs in the `headless` environment and never links or loads the Sulfur window or UI libraries, Wayland or xkbcommon, so it runs without a display server. It loads Sulfur Graphics and Compute, the X3D library with the scene audio and embed libraries it needs, and Sulfur core, math, scene, format and audio.
+- Capabilities that a build lacks fail at activation as missing providers. They are not silently ignored. Graphics activates only where a Vulkan device exists.
 
 ### AD-19. Built-in resources and branding
 
@@ -234,7 +238,7 @@ Decided by the project owner on 2026-12-05. `bluelava.core.trust` holds the type
 - **Expansion verification** (decided by the project owner on 2026-12-05): Ed25519 signatures over a SHA-256 manifest, with the public key embedded in the Player and installer. Expansions stay untrusted whenever signature verification is not implemented or fails.
   - `bluelava.core.content_verification` defines the format. A `SignedContentManifest` lists the SHA-256 digest of each resource pointer. `canonicalManifestBytes` gives the signed bytes: a version line, the content identifier, then `<lowercase hex digest>  <pointer>` lines sorted by pointer, each ending in a line feed.
   - `verifySignedContent` takes the manifest, the embedded public key and a resource reader. Only `ContentVerificationStatus.verified` may set `NativeModuleCandidate.integrityVerified`.
-  - Sulfur exports no Ed25519 verification. Its SHA-256 (`sulfur_sha256_single`) is exported only by `libsulfur-compute`, which the headless Player and the server must not load. `verifySignedContent` therefore fails closed. It reports `missingSignature` or `malformedSignature` where it can, and otherwise `verificationUnavailable`, so every expansion stays untrusted. The primitives are requested in `sulfur-requests/009-ed25519-and-sha256-without-compute.md`.
+  - Sulfur exports no Ed25519 verification. Its SHA-256 (`sulfur_sha256_single`) is exported only by `libsulfur-compute`, which the server must not load. (The headless Player loads it since AD-28, through Sulfur Graphics, but Ed25519 is still missing.) `verifySignedContent` therefore fails closed. It reports `missingSignature` or `malformedSignature` where it can, and otherwise `verificationUnavailable`, so every expansion stays untrusted. The primitives are requested in `sulfur-requests/009-ed25519-and-sha256-without-compute.md`.
   - When they arrive, verification checks the signature first, then the digest of every listed resource. Tests then cover valid, tampered-resource, bad-signature and missing-signature packages with a test-only key pair. No private key is ever embedded.
   - No official public key exists yet. The project owner generates the key pair and keeps the private key outside distributed software. The public key is embedded once the expansion loader exists.
 
@@ -251,6 +255,7 @@ Confirmed by the project owner on 2026-12-05. It replaces a first version with t
 - Blue Lava adds no ordering layer, viewport emulation or rendering loop. Renderers draw in their pane's or target's own space. Teardown goes through Sulfur: `sulfur_pane_destroy` (Sulfur defers panes still in flight), and `sulfur_graphics_target_wait` before `sulfur_graphics_target_destroy`. The provider keeps only what the glue needs: each pane's or target's native handle, renderer and redraw flag.
 - A pane failure inside the window frame cannot be returned by the window's frame renderer interface. The provider returns it from a `SULFUR_RUNTIME_PRESENT` hook, so Sulfur's run stops with that status.
 - One graphics provider per context. The Sulfur provider refuses to initialize when another provider of `bluelava.graphics` is active.
+- The same source builds two targets with the same identifier, `bluelava.graphics.sulfur`. `graphics_sulfur` sets the D version `BlueLavaGraphicsWindowPanes` and supports panes as above. `graphics_sulfur_offscreen` compiles the pane and window code out and depends only on `@sulfur_sdk//:sulfur_graphics_shared` (Sulfur Graphics and Compute), so it never borrows a window context: `windowed()` is false and pane calls fail. One binary links one of them. `//modules/graphics:graphics_sulfur_offscreen_test` runs the offscreen tests against it.
 - `//modules/graphics:graphics_sulfur_window_test` opens a real Wayland window and stays tagged `manual` (confirmed 2026-12-05), so `bazel test //...` passes without a display server. Run it with `bazel test --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR //modules/graphics:graphics_sulfur_window_test`.
 - Optional dependencies in Core (`ModuleRegistry`): an optional dependency that cannot run in the current execution environment is skipped. An active optional dependency is ordered before its dependent for teardown and cannot be deactivated while the dependent is active.
 
@@ -266,7 +271,37 @@ The Sulfur UI module keeps drawing with the window's Sulfur graphics as one of t
 Confirmed by the project owner on 2026-12-05.
 
 
-`//player:bluelava-player` links `graphics_sulfur` and registers `sulfurGraphicsModuleDescriptor`. The Player selects nothing for graphics beyond the usual `--provider` option, and `bluelava.graphics` is part of the built-in client capability set (window, input, graphics, UI).
+`//player:bluelava-player` links `graphics_sulfur` and registers `sulfurGraphicsModuleDescriptor`. The Player selects nothing for graphics beyond the usual `--provider` option, and `bluelava.graphics` is part of the built-in client capability set (window, input, graphics, UI and, since AD-28, scene).
+
+### AD-26. Scene is a capability whose Sulfur provider is glue over Sulfur's assets and instances
+
+Proposed by Claude for milestone 01 "Scene capability and provider" and confirmed by the project owner on 2026-12-05, on the condition that scenes and domains can select their coordinate convention rather than having one hardcoded (below).
+
+- `bluelava.scene` is an overridable capability. `//modules/scene:scene_api` holds `SceneCapability`, `SceneInstanceHandle`, `SceneNode`, `SceneAxis`, `SceneAxes`, `SceneConvention`, `SceneStatus` and `SceneFailure`, and depends on neither Core nor Sulfur. `//modules/scene:scene_sulfur` is the Sulfur provider `bluelava.scene.sulfur`. It runs in the `client`, `server`, `headless` and `designer` environments and links no Vulkan, window or UI library (`@sulfur_sdk//:sulfur_format_x3d_shared`). `SulfurSceneAccess.nativeInstance` gives Sulfur-based consumers the `sulfur_scene_instance`, so they edit, query and later render it with Sulfur's own APIs; Blue Lava does not wrap them.
+- Scene assets follow Sulfur's model: one shared asset, many instances. Each scene resource is loaded once per context into the context's `ResourceCache` (AD-14) as class `bluelava.scene.sulfur`, keyed by its resource identifier. Each instance holds a cache handle on its scene, because an imported Sulfur asset must outlive its instances, and releases it after `sulfur_scene_instance_destroy`. Invalidating the resource identifier reloads it for later instances. The loader is created with the module descriptor and registered with the cache once, so the module can be deactivated and activated again in one context.
+- Loading uses Sulfur's format libraries only, with every referenced resource resolved through Core's provider-backed `sulfur_asset_resolver` functions. X3D goes through `sulfur_x3d_document_load_memory` and `sulfur_x3d_document_convert`, which compose Inline X3D, glTF and GLB documents. Every other scene goes through `sulfur_model_load_memory` with automatic identification. Until Sulfur offers one entry point, the loader sends a document whose first character is `<` to the X3D library (`sulfur-requests/010-scene-document-loading.md`). Partial X3D composition (failed Inlines, unsupported nodes) is reported as a warning naming the first diagnostic; a document that does not load is a `SceneFailure` with Sulfur's diagnostic (AD-21). The cache budget counts each scene by its source size, because Sulfur reports no retained size for a loaded document.
+- Instances belong to domains (AD-20). An instance can be created in any domain that is not destroyed, including before it starts, and survives stop and start like the domain's entities. It is destroyed by `destroyInstance`, by its domain's destruction or by the provider's deactivation. Instances are therefore released while the runtime still exists, before the cache, during `EngineContext.destroy()`.
+- Evaluation is Sulfur's: one `SULFUR_RUNTIME_PREPARE` hook at `sceneEvaluationPriority` (-100) calls `sulfur_scene_instance_update_at` for every instance at its domain's simulation time in seconds. It runs after the domains' `prepareRender` systems (priority 0) and before the render phase. A failed evaluation returns its status, so Sulfur's run stops (as in AD-17).
+- Composition across formats uses `sulfur_scene_instance_replace_subscene`. `attachScene` mounts another scene resource beneath an authored node (a Sulfur definition) of an instance, replacing any scene mounted there, scaled by the ratio of the two scenes' `unit_meters`. Sulfur's release callback drops the mounted scene's cache handle when it is replaced or the instance is destroyed.
+- Coordinate conventions are selectable, never hardcoded. A `SceneConvention` names the axes that point right, up and to the front (each `±X`, `±Y` or `±Z`, so right-handed and left-handed, Y-up and Z-up conventions are all expressible) and the meters per unit. A domain gets one with `setDomainConvention`; an instance can choose its own with the `createInstance` overload that takes one. An instance is presented in its own convention, otherwise its domain's, otherwise in the scene's authored coordinates. `authoredConvention` reports what the scene's format records, from Sulfur's `sulfur_scene_asset.axes` and `unit_meters` (glTF records right `-X`, up `+Y`, front `+Z`, 1 m; X3D records none). Unspecified axes or a zero unit match any authored value. A convention with repeated coordinate axes, or a negative or non-finite unit, is refused as `invalidConvention`.
+- Sulfur has no API yet to present an asset or instance in another convention, so the provider refuses an instance whose chosen convention differs from its authored one with `unsupportedConvention` rather than presenting it in the wrong one or computing the basis change in Blue Lava. `sulfur-requests/011-scene-axis-conversion.md` asks for the conversion; with it the provider applies the chosen convention instead of refusing.
+- Embedded document scripts: X3D documents are converted with `enable_scripts` false and no X3D runtime is created, so no document script can run. The X3D runtime work (routes, sensors, deferred Inlines, scripts) must check `permitsDocumentScripts` (AD-22) before enabling scripts, and the cache key may then need the decision.
+- Not covered yet: rendering scene instances through `sulfur_graphics_scene_renderer` with the graphics module, binding instances to entities and prefabs, and the X3D runtime. OBJ scene resources and OBJ or FBX Inline content wait on request 010. Invalidating a resource that a scene composes (an Inline document or an external buffer) does not yet invalidate the scene, because those resources are read through the resolver rather than the cache.
+
+### AD-27. Core announces domain destruction through a Sulfur event
+
+Proposed by Claude with AD-26 and confirmed by the project owner on 2026-12-05 as written.
+
+Domain modules (`DomainModule`) are told about a domain only while it runs: `stop()` destroys their per-domain state. State that lives as long as the domain, such as scene instances, needs to know when the domain is destroyed. `Domain` therefore emits `domainDestroyedEventType` (`DomainDestroyedEvent`: context identifier and the domain's stable `id()`) through the runtime's Sulfur event context when it becomes `destroyed`, from `Domain.destroy()` and from `EngineContext.destroy()`, synchronously and while the runtime still exists. This follows the entity lifecycle events, and adds no Blue Lava event mechanism.
+
+### AD-28. Both Players register the Sulfur scene provider; the headless Player renders offscreen
+
+Proposed by Claude with AD-26, then revised and confirmed by the project owner on 2026-12-05. Headless applications need scene loading and Sulfur's offscreen graphics targets, so they can do buffered offscreen renders without a display server.
+
+- `//player:bluelava-player` links `scene_sulfur` and registers `sulfurSceneModuleDescriptor`. `bluelava.scene` is part of the built-in client capability set: window, input, graphics, UI and scene.
+- `//player:bluelava-player-headless` links and registers `scene_sulfur` and `graphics_sulfur_offscreen` (AD-18, AD-23), with no window, input or UI provider. Its built-in capability set without a game is `bluelava.scene` (`defaultHeadlessCapabilities`). Graphics is registered but requested only by a game or `--capability bluelava.graphics`, because activating it needs a Vulkan device, and a game-less headless run should not fail on a host without one.
+- The windowed Player started with `--headless` requests the same headless set.
+- `tools/acquire-sulfur.sh` generates `@sulfur_sdk//:sulfur_format_x3d_shared` and `sulfur_format_x3d_shared_runfiles` (Sulfur's X3D library with the scene audio and embed libraries it needs), and `@sulfur_sdk//:sulfur_graphics_shared` and `sulfur_graphics_shared_runfiles` (Sulfur Graphics and Compute without Sulfur Window). The acquired `external/sulfur/BUILD.bazel` was updated with the same text rather than re-acquired, so the SDK binaries are unchanged.
 
 ## Pending decisions
 
