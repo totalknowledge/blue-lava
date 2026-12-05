@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.modules.scene.presentation_api;
+
+import bluelava.modules.graphics.api : GraphicsHandle, OffscreenTargetDescription, PaneDescription;
+import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
+
+enum scenePresentationCapability = "bluelava.scene.presentation";
+
+/// Runtime prepare-phase priority at which presentations prepare their renderers. Scene instances
+/// are evaluated at `sceneEvaluationPriority` (-100) of the same phase, and higher priorities run
+/// first, so renderers are prepared from the evaluated scene, before the render phase draws it.
+enum int scenePresentationPriority = -150;
+
+/// Selects the viewpoint the scene itself binds, which can change while the scene runs.
+enum SceneNode boundViewpoint = SceneNode(uint.max);
+
+/// How a scene instance is drawn into its pane or offscreen target. The scene supplies its own
+/// cameras, lights, materials, meshes and background; these values only choose among them and are
+/// passed to the scene library's renderer as they are.
+struct ScenePresentationDescription
+{
+    /// The camera occurrence to view through, or `boundViewpoint`.
+    SceneNode camera = boundViewpoint;
+    /// Red, green, blue and alpha the surface is cleared to before the scene is drawn.
+    float[4] clearColor = [0, 0, 0, 1];
+    /// Draw the scene's own background.
+    bool drawBackground = true;
+    /// Side of the shadow atlas in pixels; zero draws no shadows.
+    uint shadowAtlasSize;
+}
+
+/// Identifies a presentation of one presentation provider. Zero is never valid.
+struct ScenePresentationHandle
+{
+    ulong value;
+
+    bool isValid() const
+    {
+        return value != 0;
+    }
+}
+
+enum ScenePresentationStatus
+{
+    success,
+    instanceNotFound,
+    presentationNotFound,
+    invalidCamera,
+    surfaceUnavailable,
+    failed,
+}
+
+/// Why a presentation operation failed: the status and the scene or graphics library's diagnostic.
+struct ScenePresentationFailure
+{
+    ScenePresentationStatus status;
+    string reason;
+
+    string describe() const
+    {
+        string text = "scene presentation: " ~ statusText(status);
+        if (reason.length != 0)
+            text ~= ": " ~ reason;
+        return text;
+    }
+
+    private static string statusText(ScenePresentationStatus status)
+    {
+        final switch (status)
+        {
+            case ScenePresentationStatus.success: return "success";
+            case ScenePresentationStatus.instanceNotFound: return "instance not found";
+            case ScenePresentationStatus.presentationNotFound: return "presentation not found";
+            case ScenePresentationStatus.invalidCamera: return "invalid camera";
+            case ScenePresentationStatus.surfaceUnavailable: return "surface unavailable";
+            case ScenePresentationStatus.failed: return "failed";
+        }
+    }
+}
+
+/// Library-neutral scene presentation capability. A presentation draws one scene instance into a
+/// pane or offscreen target it creates through the graphics capability, viewed through one of the
+/// scene's cameras at the surface's aspect ratio. The surface is moved, resized, restacked and
+/// sampled through the graphics capability, but destroyed only with its presentation.
+///
+/// A presentation ends with `destroyPresentation`, when its instance is destroyed (including with
+/// its domain), or when the provider is deactivated. It is released before its instance and before
+/// the graphics context it draws with. The provider runs no loop of its own.
+interface ScenePresentationCapability
+{
+    /// Presents `instance` in a new pane of the window.
+    ScenePresentationStatus presentInPane(SceneInstanceHandle instance, PaneDescription pane,
+        ScenePresentationDescription description, out ScenePresentationHandle presentation,
+        out GraphicsHandle surface, out ScenePresentationFailure failure);
+
+    /// Presents `instance` in a new offscreen target. An on-demand target is drawn again whenever
+    /// the scene, its bound viewpoint or the selected camera changes.
+    ScenePresentationStatus presentOffscreen(SceneInstanceHandle instance, OffscreenTargetDescription target,
+        ScenePresentationDescription description, out ScenePresentationHandle presentation,
+        out GraphicsHandle surface, out ScenePresentationFailure failure);
+
+    /// Views the presentation through another camera occurrence, or `boundViewpoint`.
+    ScenePresentationStatus selectCamera(ScenePresentationHandle presentation, SceneNode camera,
+        out ScenePresentationFailure failure);
+
+    /// Releases the presentation's renderer and destroys its surface. Refused while a graphics
+    /// renderer is running.
+    bool destroyPresentation(ScenePresentationHandle presentation);
+}

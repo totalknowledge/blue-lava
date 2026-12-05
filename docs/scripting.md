@@ -20,6 +20,7 @@ context implementation or marshals values itself.
 | `bluelava.core.scripting` | `//core:bluelava_core` | `ScriptLanguage`, `ScriptApiSurface`, `ScriptingConfig`, setting registration and resolution, `buildScriptExecutionPolicy`, `permittedScriptFunctions`, `ScriptFunction`, `ScriptCall`, `scriptCallTrampoline`, and `ScriptApi` (domain, entity and component functions). Links only `libsulfur-core` (execution policy); Embed types come from headers. |
 | `bluelava.core.scripting_runtime` | `//core:bluelava_scripting_runtime` (manual) | `ScriptRuntime`: one Sulfur Embed context bound to an `EngineContext`, plus the system and event functions. Links `libsulfur-embed` and `libsulfur-embed-webassembly`. |
 | `bluelava.core.scripting_resource` | `//core:bluelava_scripting_resource` (manual) | `ScriptResourceApi`: resource functions served through `ResourceCache`. |
+| `bluelava.modules.ui.script` | `//modules/ui:ui_binding` | `ScriptUiApi`: UI functions served through the active `bluelava.ui` provider and `UiBindings` (ARCHITECTURE.md PD-7). |
 
 `bluelava_scripting_runtime` and its test are `manual` until `external/sulfur` is re-acquired
 with `tools/acquire-sulfur.sh`, which now generates `@sulfur_sdk//:sulfur_embed_shared` and
@@ -64,6 +65,14 @@ errors (a trap in WebAssembly).
 | event | `event_off` | registration | — |
 | resource | `resource_bytes` | identifier → bytes | — |
 | resource | `resource_version` | identifier → version | — |
+| ui | `ui_create` | parent (0 for a new interface), kind, identifier, text[, minimum, maximum, step] → control | — |
+| ui | `ui_destroy` | control → 1/0 | `(I)I` |
+| ui | `ui_find` | identifier → control or 0 | — |
+| ui | `ui_set_text` | control, text | — |
+| ui | `ui_set_value`, `ui_value` | control, number / control → number | `(IF)`, `(I)F` |
+| ui | `ui_set_enabled`, `ui_set_visible` | control, 1/0 | `(II)` |
+| ui | `ui_bind` | control, domain, entity, type, property, `display`/`edit`/`both`[, activation value] → binding | — |
+| ui | `ui_unbind` | binding → 1/0 | `(I)I` |
 
 Component properties use the `TypeRegistry` metadata of the component type, so scripts see the
 same properties, validation and limits as the designer and serialization.
@@ -126,7 +135,7 @@ API surfaces to themselves.
 | `scripting.language.javascript` | bool | `false` | Allow JavaScript contexts. |
 | `scripting.language.python` | bool | `false` | Allow Python contexts. |
 | `scripting.language.java` | bool | `false` | Allow Java contexts. |
-| `scripting.api.domain` / `entity` / `component` / `system` / `event` / `resource` | bool | `false` | Grant the surface's functions to scripts. |
+| `scripting.api.domain` / `entity` / `component` / `system` / `event` / `resource` / `ui` | bool | `false` | Grant the surface's functions to scripts. |
 | `scripting.permissions.profile` | string | `engine` | Sulfur execution profile: `engine`, `game_mod`, `scientific`, `x3d`. Supplies Sulfur's default mode and limits. |
 | `scripting.permissions.mode` | string | `profile` | `profile` keeps the profile's mode; `trusted`, `restricted` or `sandboxed` replace it. |
 

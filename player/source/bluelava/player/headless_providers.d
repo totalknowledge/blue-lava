@@ -6,18 +6,20 @@ module bluelava.player.headless_providers;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
+import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options : PlayerOptions;
 
-/// Registers the providers the headless Player links: Sulfur scenes, and Sulfur graphics for
-/// offscreen targets. No window, input or UI provider is linked, so no display server is needed.
+/// Registers the providers the headless Player links: Sulfur scenes, Sulfur graphics for
+/// offscreen targets, and scene presentation into those targets. No window, input or UI provider is linked, so no display server is needed.
 ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const PlayerOptions options,
     WindowRequest window)
 {
     ModuleDescriptor[] linked = [
         sulfurGraphicsModuleDescriptor(context),
         sulfurSceneModuleDescriptor(context),
+        sulfurScenePresentationModuleDescriptor(context),
     ];
     foreach (descriptor; linked)
     {

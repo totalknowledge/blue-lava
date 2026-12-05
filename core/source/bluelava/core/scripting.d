@@ -35,6 +35,9 @@ enum ScriptApiSurface
     system,
     event,
     resource,
+    /// Building game-defined interfaces and binding them to gameplay state, served by the
+    /// UI module's script functions (`bluelava.modules.ui.script`) over the `bluelava.ui` capability.
+    ui,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as

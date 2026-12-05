@@ -1,4 +1,4 @@
-load("@rules_d//d:defs.bzl", "d_library")
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -6,6 +6,21 @@ d_library(
     name = "ui_api",
     srcs = ["source/bluelava/modules/ui/api.d"],
     imports = ["source"],
+)
+
+# Library-neutral: binds controls of any bluelava.ui provider to component properties, and serves
+# the ui surface of the script API. Links no Sulfur UI or window library.
+d_library(
+    name = "ui_binding",
+    srcs = [
+        "source/bluelava/modules/ui/binding.d",
+        "source/bluelava/modules/ui/script.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":ui_api",
+        "//core:bluelava_core",
+    ],
 )
 
 d_library(
@@ -19,4 +34,14 @@ d_library(
         "//modules/window:window_sulfur",
         "@sulfur_sdk//:sulfur_ui_shared",
     ],
+)
+
+# Headless: an in-memory provider stands in for the toolkit.
+d_test(
+    name = "ui_test",
+    srcs = ["source/bluelava/modules/ui/ui_test.d"],
+    imports = ["source"],
+    deps = [":ui_binding"],
+    data = ["@sulfur_sdk//:sulfur_core_shared_runfiles"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

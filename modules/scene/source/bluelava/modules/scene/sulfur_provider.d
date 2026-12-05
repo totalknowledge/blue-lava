@@ -30,6 +30,20 @@ interface SulfurSceneAccess
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance);
 }
 
+/// Payload of `sceneInstanceDestroyingEventType`.
+struct SceneInstanceDestroyingEvent
+{
+    ulong contextIdentifier;
+    SceneInstanceHandle instance;
+}
+
+/// Sulfur event emitted synchronously, on the runtime owner thread, just before an instance's
+/// `sulfur_scene_instance` is destroyed: by `destroyInstance`, with its domain (including during
+/// `EngineContext.destroy()`) and when the module is deactivated. Consumers holding Sulfur objects
+/// that borrow the instance, such as scene renderers, destroy them from this event.
+static immutable sulfur_event_type sceneInstanceDestroyingEventType = sulfur_event_type(
+    SceneInstanceDestroyingEvent.sizeof, null, null, null, null);
+
 /// A scene loaded by Sulfur. X3D documents are loaded by Sulfur's X3D library, which composes
 /// their Inline documents (X3D, glTF and GLB) itself. Every other scene is loaded by Sulfur's
 /// model library, which identifies OBJ, FBX, glTF and GLB. Lives in native memory owned by the
@@ -295,6 +309,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     private bool evaluationHookAdded;
     private sulfur_event_subscription domainSubscription;
     private bool domainSubscribed;
+    private sulfur_event_context* events;
 
     private this(EngineContext context, SulfurSceneLoader loader)
     {
@@ -313,6 +328,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                 return false;
             loader.registered = true;
         }
+        events = context.eventContext();
         if (context.registerEvent(&domainDestroyedEventType, 0, &releaseDestroyedDomain,
             cast(void*) this, &domainSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -351,6 +367,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         foreach_reverse (record; domains)
             releaseInstances(record);
         domains = null;
+        events = null;
     }
 
     void destroyModule()
@@ -537,16 +554,23 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         return null;
     }
 
-    /// Destroys the Sulfur instance, which releases the scenes attached to it, and then its own
-    /// reference to its scene, because an imported scene must outlive its instances.
-    private static void release(Instance instance)
+    /// Announces the instance's destruction, so its consumers release what borrows it, then destroys
+    /// the Sulfur instance, which releases the scenes attached to it, and then its own reference to
+    /// its scene, because an imported scene must outlive its instances.
+    private void release(Instance instance)
     {
+        if (events !is null)
+        {
+            SceneInstanceDestroyingEvent payload = SceneInstanceDestroyingEvent(context.id(), instance.handle);
+            cast(void) sulfur_event_emit(events, cast(sulfur_event_type*) &sceneInstanceDestroyingEventType,
+                &payload);
+        }
         sulfur_scene_instance_destroy(instance.native);
         instance.native = null;
         instance.scene.release();
     }
 
-    private static void releaseInstances(DomainInstances record)
+    private void releaseInstances(DomainInstances record)
     {
         foreach_reverse (instance; record.instances)
             release(instance);

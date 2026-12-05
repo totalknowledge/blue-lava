@@ -9,15 +9,55 @@ import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputMo
 import bluelava.modules.ui.api;
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
+import std.algorithm.mutation : remove;
+import std.algorithm.searching : countUntil;
+import std.conv : to;
+import std.string : toStringz;
 
 enum sulfurUiModuleIdentifier = "bluelava.ui.sulfur";
+
+/// Sulfur UI context identifier this module creates; Sulfur stamps it on its UI events.
+private enum ulong sulfurUiContextIdentifier = 1;
+
+/// Sulfur UI has no static text control yet (`sulfur-requests/012-ui-text-label.md`).
+private enum labelUnsupportedReason =
+    "Sulfur UI has no text label control yet (sulfur-requests/012-ui-text-label.md)";
+
+/// A control built from a description: the Sulfur pane of a container, or the Sulfur control,
+/// and its place in the described tree.
+private struct SulfurControl
+{
+    UiControlKind kind;
+    string identifier;
+    UiControlHandle parent;
+    UiControlHandle[] children;
+    sulfur_pane* pane;
+    sulfur_ui_button* button;
+    sulfur_ui_checkbox* checkbox;
+    sulfur_ui_slider* slider;
+    ulong nativeIdentifier;
+
+    sulfur_ui_control* nativeControl()
+    {
+        if (button !is null)
+            return sulfur_ui_button_control(button);
+        if (checkbox !is null)
+            return sulfur_ui_checkbox_control(checkbox);
+        if (slider !is null)
+            return sulfur_ui_slider_control(slider);
+        return null;
+    }
+}
 
 interface SulfurUiAccess
 {
     sulfur_ui_context* nativeUi();
 }
 
-final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
+/// Builds described controls as Sulfur panes and controls inside the window's default pane
+/// (AD-24). Sulfur lays them out, draws them, moves focus and dispatches their input; this module
+/// only keeps the handle mapping and forwards Sulfur's control events to listeners.
+final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCapability
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -29,6 +69,13 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
     private sulfur_pane* defaultPane;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
+    private sulfur_event_subscription[3] controlSubscriptions;
+    private size_t controlSubscriptionCount;
+    private SulfurControl[ulong] controls;
+    private UiControlHandle[ulong] controlsByNativeIdentifier;
+    private UiControlHandle[string] controlsByIdentifier;
+    private ulong nextControl = 1;
+    private UiControlListener[] listeners;
 
     this(EngineContext context)
     {
@@ -59,7 +106,7 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
         config.input = inputAccess.nativeInput();
         config.loop = context.eventLoop();
         config.graphics = windowAccess.nativeGraphics();
-        config.context_id = 1;
+        config.context_id = sulfurUiContextIdentifier;
         config.window_id = windowIdentifier;
         config.input_priority = 100;
         config.width = logicalWidth;
@@ -72,6 +119,16 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         windowSubscribed = true;
+        const(sulfur_event_type)*[3] controlEventTypes = [&sulfur_ui_event_type,
+            &sulfur_ui_checkbox_event_type, &sulfur_ui_slider_event_type];
+        sulfur_event_handler_fn[3] controlHandlers = [&receiveActivation, &receiveCheckbox, &receiveSlider];
+        foreach (index, eventType; controlEventTypes)
+        {
+            if (context.registerEvent(eventType, 0, controlHandlers[index], cast(void*) this,
+                &controlSubscriptions[controlSubscriptionCount]) != SULFUR_STATUS_SUCCESS)
+                return false;
+            ++controlSubscriptionCount;
+        }
         frameRendererHandle = windowAccess.addFrameRenderer(&render);
         return frameRendererHandle != 0;
     }
@@ -98,6 +155,12 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
             cast(void) context.unregisterEvent(windowSubscription);
             windowSubscribed = false;
         }
+        foreach (subscription; controlSubscriptions[0 .. controlSubscriptionCount])
+            cast(void) context.unregisterEvent(subscription);
+        controlSubscriptionCount = 0;
+        foreach (handle; topLevelControls())
+            destroyControl(handle);
+        listeners = null;
         if (ui !is null)
         {
             sulfur_ui_context_destroy(ui);
@@ -114,6 +177,399 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
     sulfur_ui_context* nativeUi()
     {
         return ui;
+    }
+
+    UiStatus createControl(UiControlHandle parent, const UiControlDescription description,
+        out UiControlHandle control, out UiFailure failure)
+    {
+        if (ui is null)
+        {
+            failure = UiFailure(UiStatus.unavailable, description.identifier, "the UI module is not active");
+            return failure.status;
+        }
+        UiStatus status = validateUiDescription(description, failure);
+        if (status != UiStatus.success)
+            return status;
+        sulfur_pane* parentPane = defaultPane;
+        if (parent.isValid())
+        {
+            SulfurControl* container = parent.value in controls;
+            if (container is null || container.pane is null)
+            {
+                failure = UiFailure(UiStatus.controlNotFound, description.identifier,
+                    "the parent is not a live row or column");
+                return failure.status;
+            }
+            parentPane = container.pane;
+        }
+        status = refuseTaken(description, failure);
+        if (status != UiStatus.success)
+            return status;
+        status = build(parent, parentPane, description, control, failure);
+        if (status == UiStatus.success && parent.isValid())
+            controls[parent.value].children ~= control;
+        return status;
+    }
+
+    bool destroyControl(UiControlHandle control)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return false;
+        foreach (child; found.children.dup)
+            destroyControl(child);
+        if (found.parent.isValid())
+        {
+            SulfurControl* parent = found.parent.value in controls;
+            if (parent !is null)
+            {
+                ptrdiff_t index = parent.children.countUntil(control);
+                if (index >= 0)
+                    parent.children = parent.children.remove(index);
+            }
+        }
+        if (found.identifier.length != 0)
+            controlsByIdentifier.remove(found.identifier);
+        if (found.nativeIdentifier != 0)
+            controlsByNativeIdentifier.remove(found.nativeIdentifier);
+        sulfur_ui_button_destroy(found.button);
+        sulfur_ui_checkbox_destroy(found.checkbox);
+        sulfur_ui_slider_destroy(found.slider);
+        sulfur_pane_destroy(found.pane);
+        controls.remove(control.value);
+        return true;
+    }
+
+    UiControlHandle findControl(string identifier)
+    {
+        UiControlHandle* found = identifier in controlsByIdentifier;
+        return found is null ? UiControlHandle.init : *found;
+    }
+
+    UiStatus controlKind(UiControlHandle control, out UiControlKind kind)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        kind = found.kind;
+        return UiStatus.success;
+    }
+
+    UiStatus setText(UiControlHandle control, string text)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.button !is null)
+            return result(sulfur_ui_button_set_text(found.button, text.toStringz));
+        if (found.checkbox !is null)
+            return result(sulfur_ui_checkbox_set_text(found.checkbox, text.toStringz));
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus setValue(UiControlHandle control, double value)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.slider !is null)
+            return result(sulfur_ui_slider_set_value(found.slider, value, false));
+        if (found.checkbox !is null)
+            return result(sulfur_ui_checkbox_set_value(found.checkbox,
+                value != 0 ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED, false));
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus value(UiControlHandle control, out double value)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.slider !is null)
+            return result(sulfur_ui_slider_get_value(found.slider, &value));
+        if (found.checkbox !is null)
+        {
+            sulfur_ui_checkbox_value checked;
+            sulfur_status status = sulfur_ui_checkbox_get_value(found.checkbox, &checked);
+            value = checked == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0;
+            return result(status);
+        }
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus setEnabled(UiControlHandle control, bool enabled)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.pane !is null)
+        {
+            foreach (child; found.children)
+            {
+                UiStatus status = setEnabled(child, enabled);
+                if (status != UiStatus.success)
+                    return status;
+            }
+            return UiStatus.success;
+        }
+        return result(sulfur_ui_control_set_enabled(found.nativeControl(), enabled));
+    }
+
+    UiStatus setVisible(UiControlHandle control, bool visible)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.pane !is null)
+            return result(sulfur_pane_set_visible(found.pane, visible));
+        return result(sulfur_ui_control_set_visible(found.nativeControl(), visible));
+    }
+
+    void addListener(UiControlListener listener)
+    {
+        if (listener !is null && listeners.countUntil(listener) < 0)
+            listeners ~= listener;
+    }
+
+    void removeListener(UiControlListener listener)
+    {
+        ptrdiff_t index = listeners.countUntil(listener);
+        if (index >= 0)
+            listeners = listeners.remove(index);
+    }
+
+    private UiControlHandle[] topLevelControls()
+    {
+        UiControlHandle[] handles;
+        foreach (handle, control; controls)
+        {
+            if (!control.parent.isValid())
+                handles ~= UiControlHandle(handle);
+        }
+        return handles;
+    }
+
+    private UiStatus refuseTaken(const UiControlDescription description, out UiFailure failure)
+    {
+        if (description.identifier.length != 0 && (description.identifier in controlsByIdentifier) !is null)
+        {
+            failure = UiFailure(UiStatus.duplicateIdentifier, description.identifier,
+                "a live control already has this identifier");
+            return failure.status;
+        }
+        foreach (child; description.children)
+        {
+            UiStatus status = refuseTaken(child, failure);
+            if (status != UiStatus.success)
+                return status;
+        }
+        return UiStatus.success;
+    }
+
+    /// Builds one described control in `parentPane`, then its children. A failure destroys
+    /// whatever this call built.
+    private UiStatus build(UiControlHandle parent, sulfur_pane* parentPane,
+        const UiControlDescription description, out UiControlHandle handle, out UiFailure failure)
+    {
+        UiStatus refuse(UiStatus status, string reason)
+        {
+            failure = UiFailure(status, description.identifier, reason);
+            return status;
+        }
+
+        if (description.kind == UiControlKind.label)
+            return refuse(UiStatus.unsupportedControl, labelUnsupportedReason);
+
+        SulfurControl control;
+        control.kind = description.kind;
+        control.identifier = description.identifier;
+        control.parent = parent;
+        sulfur_layout_item item = layoutItem(description.placement);
+        sulfur_status status;
+        final switch (description.kind)
+        {
+            case UiControlKind.column:
+            case UiControlKind.row:
+                status = sulfur_pane_create_detached(&control.pane);
+                if (status == SULFUR_STATUS_SUCCESS)
+                {
+                    sulfur_pane_layout layout;
+                    layout.mode = description.kind == UiControlKind.row ? SULFUR_PANE_LAYOUT_ROW
+                        : SULFUR_PANE_LAYOUT_COLUMN;
+                    layout.gap = description.gap;
+                    layout.padding = sulfur_layout_insets_uniform(description.padding);
+                    status = sulfur_pane_set_layout(control.pane, &layout);
+                }
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_pane_insert_pane(parentPane, control.pane,
+                        sulfur_pane_child_count(parentPane), &item);
+                if (status == SULFUR_STATUS_SUCCESS && !description.visible)
+                    status = sulfur_pane_set_visible(control.pane, false);
+                break;
+            case UiControlKind.label:
+                assert(false);
+            case UiControlKind.button:
+                status = sulfur_ui_button_create(ui, &control.button);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_button_set_text(control.button, description.text.toStringz);
+                break;
+            case UiControlKind.checkbox:
+                status = sulfur_ui_checkbox_create(ui, &control.checkbox);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_checkbox_set_text(control.checkbox, description.text.toStringz);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_checkbox_set_value(control.checkbox, description.value != 0
+                        ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED, false);
+                break;
+            case UiControlKind.slider:
+                status = sulfur_ui_slider_create(ui, &control.slider);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_slider_set_range(control.slider, description.minimum, description.maximum);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_slider_set_step(control.slider, description.step);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_slider_set_value(control.slider, description.value, false);
+                break;
+        }
+        sulfur_ui_control* native = control.nativeControl();
+        if (native !is null)
+        {
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_pane_insert_control(parentPane, native, sulfur_pane_child_count(parentPane), &item);
+            if (status == SULFUR_STATUS_SUCCESS && !description.enabled)
+                status = sulfur_ui_control_set_enabled(native, false);
+            if (status == SULFUR_STATUS_SUCCESS && !description.visible)
+                status = sulfur_ui_control_set_visible(native, false);
+            if (status == SULFUR_STATUS_SUCCESS && description.identifier.length != 0)
+                status = sulfur_ui_control_set_accessibility(native, description.identifier.toStringz, null);
+            control.nativeIdentifier = sulfur_ui_control_id(native);
+        }
+
+        handle = UiControlHandle(nextControl++);
+        controls[handle.value] = control;
+        if (control.identifier.length != 0)
+            controlsByIdentifier[control.identifier] = handle;
+        if (control.nativeIdentifier != 0)
+            controlsByNativeIdentifier[control.nativeIdentifier] = handle;
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            destroyControl(handle);
+            handle = UiControlHandle.init;
+            return refuse(UiStatus.failed, to!string(status));
+        }
+
+        foreach (childDescription; description.children)
+        {
+            UiControlHandle child;
+            UiStatus childStatus = build(handle, control.pane, childDescription, child, failure);
+            if (childStatus != UiStatus.success)
+            {
+                destroyControl(handle);
+                handle = UiControlHandle.init;
+                return childStatus;
+            }
+            controls[handle.value].children ~= child;
+        }
+        if (!description.enabled && control.pane !is null)
+            cast(void) setEnabled(handle, false);
+        return UiStatus.success;
+    }
+
+    private static sulfur_layout_item layoutItem(const UiPlacement placement)
+    {
+        static sulfur_layout_size size(const UiSize size)
+        {
+            sulfur_layout_size native;
+            final switch (size.mode)
+            {
+                case UiSizeMode.content: native.mode = SULFUR_LAYOUT_SIZE_CONTENT; break;
+                case UiSizeMode.fixed: native.mode = SULFUR_LAYOUT_SIZE_FIXED; break;
+                case UiSizeMode.percent: native.mode = SULFUR_LAYOUT_SIZE_PERCENT; break;
+                case UiSizeMode.fill: native.mode = SULFUR_LAYOUT_SIZE_FILL; break;
+            }
+            native.value = size.value;
+            return native;
+        }
+
+        sulfur_layout_item item;
+        item.width = size(placement.width);
+        item.height = size(placement.height);
+        item.absolute = placement.absolute;
+        item.x = placement.x;
+        item.y = placement.y;
+        item.align_horizontal = placement.alignHorizontal;
+        final switch (placement.horizontal)
+        {
+            case UiAlignment.start: item.horizontal = SULFUR_LAYOUT_LEFT; break;
+            case UiAlignment.center: item.horizontal = SULFUR_LAYOUT_CENTER; break;
+            case UiAlignment.end: item.horizontal = SULFUR_LAYOUT_RIGHT; break;
+            case UiAlignment.stretch: item.horizontal = SULFUR_LAYOUT_STRETCH_X; break;
+        }
+        item.align_vertical = placement.alignVertical;
+        final switch (placement.vertical)
+        {
+            case UiAlignment.start: item.vertical = SULFUR_LAYOUT_TOP; break;
+            case UiAlignment.center: item.vertical = SULFUR_LAYOUT_MIDDLE; break;
+            case UiAlignment.end: item.vertical = SULFUR_LAYOUT_BOTTOM; break;
+            case UiAlignment.stretch: item.vertical = SULFUR_LAYOUT_STRETCH_Y; break;
+        }
+        return item;
+    }
+
+    private static UiStatus result(sulfur_status status)
+    {
+        return status == SULFUR_STATUS_SUCCESS ? UiStatus.success : UiStatus.failed;
+    }
+
+    private void notify(ulong nativeIdentifier, UiControlChangeKind kind, double value,
+        UiControlKind expectedKind)
+    {
+        UiControlHandle* handle = nativeIdentifier in controlsByNativeIdentifier;
+        if (handle is null || controls[handle.value].kind != expectedKind)
+            return;
+        UiControlHandle control = *handle;
+        foreach (listener; listeners.dup)
+            listener.controlChanged(control, kind, value);
+    }
+
+    private static extern(C) sulfur_event_flow receiveActivation(const(void)* payload, void* user)
+    {
+        auto event = cast(const(sulfur_ui_event)*) payload;
+        if (event.kind == SULFUR_UI_ACTIVATED)
+            forward(user, event.context_id, event.control_id, UiControlChangeKind.activated, 0,
+                UiControlKind.button);
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveCheckbox(const(void)* payload, void* user)
+    {
+        auto event = cast(const(sulfur_ui_checkbox_event)*) payload;
+        forward(user, event.context_id, event.control_id, UiControlChangeKind.valueChanged,
+            event.value == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0, UiControlKind.checkbox);
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveSlider(const(void)* payload, void* user)
+    {
+        auto event = cast(const(sulfur_ui_slider_event)*) payload;
+        if (event.kind == SULFUR_UI_SLIDER_VALUE_CHANGED)
+            forward(user, event.context_id, event.control_id, UiControlChangeKind.valueChanged,
+                event.value, UiControlKind.slider);
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static void forward(void* user, ulong contextIdentifier, ulong nativeIdentifier,
+        UiControlChangeKind kind, double value, UiControlKind expectedKind) nothrow
+    {
+        try
+        {
+            SulfurUiModule self = cast(SulfurUiModule) user;
+            if (self.ui !is null && contextIdentifier == sulfurUiContextIdentifier)
+                self.notify(nativeIdentifier, kind, value, expectedKind);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private void render(sulfur_graphics_target* windowTarget, double scale)
@@ -155,7 +611,7 @@ ModuleDescriptor sulfurUiModuleDescriptor(EngineContext context)
     ModuleDescriptor descriptor;
     descriptor.identifier = sulfurUiModuleIdentifier;
     descriptor.displayName = "Sulfur UI";
-    descriptor.description = "User interface controls rendered into Sulfur window frames.";
+    descriptor.description = "Game-described interfaces built with Sulfur UI in the window's default pane.";
     descriptor.semanticVersion = ModuleVersion(0, 1, 0);
     descriptor.requiredDependencies = [sulfurWindowModuleIdentifier, sulfurInputModuleIdentifier];
     descriptor.providedCapabilities = [uiCapability];

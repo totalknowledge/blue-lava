@@ -6,6 +6,8 @@ module bluelava.player.player_test;
 import bluelava.core.context;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.scene.api : sceneCapability;
+import bluelava.modules.scene.presentation_api : scenePresentationCapability;
+import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleIdentifier;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleIdentifier;
 import bluelava.modules.graphics.api : GraphicsCapability;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleIdentifier;
@@ -144,8 +146,8 @@ unittest
     assert(!context.modules().moduleIsActive(sulfurWindowModuleIdentifier));
 }
 
-// The headless Player's providers: scenes by default, and graphics for offscreen targets on
-// request, with no window, input or UI provider registered.
+// The headless Player's providers: scenes by default, and graphics for offscreen targets and scene
+// presentation into them on request, with no window, input or UI provider registered.
 unittest
 {
     PlayerOptions options;
@@ -166,6 +168,10 @@ unittest
         cast(GraphicsCapability) context.modules().capabilityProvider(graphicsCapability);
     assert(graphics !is null && !graphics.windowed());
     assert(context.modules().moduleIsActive(sulfurGraphicsModuleIdentifier));
+
+    assert(context.modules().activateCapabilities([scenePresentationCapability]) ==
+        ModuleActivationStatus.success);
+    assert(context.modules().moduleIsActive(sulfurScenePresentationModuleIdentifier));
 }
 
 // P04: the Player opens a game database read-only, registers it, and fails clearly without one.

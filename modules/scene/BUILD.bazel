@@ -31,3 +31,53 @@ d_test(
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )
+
+d_library(
+    name = "scene_presentation_api",
+    srcs = ["source/bluelava/modules/scene/presentation_api.d"],
+    imports = ["source"],
+    deps = [
+        ":scene_api",
+        "//modules/graphics:graphics_api",
+    ],
+)
+
+# Scene presentation over the windowed Sulfur graphics provider: panes and offscreen targets.
+d_library(
+    name = "scene_presentation_sulfur",
+    srcs = ["source/bluelava/modules/scene/presentation_sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":scene_presentation_api",
+        ":scene_sulfur",
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_sulfur",
+    ],
+)
+
+# The same presentation over the offscreen-only Sulfur graphics provider, for headless applications.
+d_library(
+    name = "scene_presentation_sulfur_offscreen",
+    srcs = ["source/bluelava/modules/scene/presentation_sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":scene_presentation_api",
+        ":scene_sulfur",
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_sulfur_offscreen",
+    ],
+)
+
+# Scenes drawn into offscreen targets. Needs a Vulkan device, not a display.
+d_test(
+    name = "scene_presentation_sulfur_test",
+    srcs = ["source/bluelava/modules/scene/presentation_sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":scene_presentation_sulfur_offscreen"],
+    data = [
+        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)

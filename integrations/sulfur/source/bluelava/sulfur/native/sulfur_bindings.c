@@ -7,6 +7,7 @@
 #include <sulfur/scheduler_native.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
+#include <sulfur/graphics_scene.h>
 #include <sulfur/ui.h>
 #include <sulfur/format/asset.h>
 #include <sulfur/format/gltf.h>
