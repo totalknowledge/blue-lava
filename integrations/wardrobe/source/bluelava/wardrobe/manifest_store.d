@@ -12,6 +12,7 @@ import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTem
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
+import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, TrustTier;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.wardrobe.native.bson;
 
@@ -265,6 +266,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("_id", BsonValue.fromString(pointer)),
         BsonEntry("identifier", BsonValue.fromString(manifest.identifier)),
         BsonEntry("title", BsonValue.fromString(manifest.title)),
+        BsonEntry("icon", BsonValue.fromString(manifest.icon)),
         BsonEntry("description", BsonValue.fromString(manifest.description)),
         BsonEntry("author", BsonValue.fromString(manifest.author)),
         BsonEntry("license", BsonValue.fromString(manifest.license)),
@@ -288,6 +290,7 @@ package void decodeGameManifestRecord(const BsonValue record, out GameManifest m
     manifest = GameManifest.init;
     manifest.identifier = bsonStr(record, "identifier");
     manifest.title = bsonStr(record, "title");
+    manifest.icon = bsonStr(record, "icon");
     manifest.description = bsonStr(record, "description");
     manifest.author = bsonStr(record, "author");
     manifest.license = bsonStr(record, "license");
@@ -460,6 +463,76 @@ package bool decodeConfigurationRecord(const BsonValue record,
         }
     }
     return true;
+}
+
+/// Pointer of the stored authorization for one tier, kind and origin. Origins may contain any
+/// character, including the `:` that Wardrobe pointers reserve, so the origin is hex-encoded.
+package string authorizationPointer(const ExecutionAuthorization authorization)
+{
+    import std.conv : to;
+    import std.digest : toHexString;
+
+    return "@authorization:" ~ authorization.tier.to!string ~ "-" ~ authorization.kind.to!string ~
+        "-" ~ toHexString(cast(const(ubyte)[]) authorization.origin);
+}
+
+/// Checks that an authorization configures a tier that takes authorizations: public mods (native
+/// modules or scripts) or embedded document scripts, for a named origin or every origin.
+package bool validAuthorization(const ExecutionAuthorization authorization, out string error)
+{
+    if (authorization.tier == TrustTier.firstParty)
+    {
+        error = "First-party content is trusted through verification, not stored authorizations";
+        return false;
+    }
+    if (authorization.tier == TrustTier.embeddedDocument &&
+        authorization.kind != ExecutableKind.script)
+    {
+        error = "Embedded document authorizations apply only to scripts";
+        return false;
+    }
+    if (authorization.origin.length == 0)
+    {
+        error = "An authorization requires an origin";
+        return false;
+    }
+    return true;
+}
+
+package BsonValue encodeAuthorizationRecord(string pointer, const ExecutionAuthorization authorization)
+{
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("tier", BsonValue.fromInt32(cast(int) authorization.tier)),
+        BsonEntry("kind", BsonValue.fromInt32(cast(int) authorization.kind)),
+        BsonEntry("origin", BsonValue.fromString(authorization.origin)),
+        BsonEntry("allowed", BsonValue.fromBool(authorization.allowed)),
+    ]);
+}
+
+package bool decodeAuthorizationRecord(const BsonValue record,
+    out ExecutionAuthorization authorization, out string error)
+{
+    if (record.kind != BsonKind.document)
+    {
+        error = "Invalid authorization BSON document";
+        return false;
+    }
+    long tier = bsonInt(record, "tier", -1);
+    long kind = bsonInt(record, "kind", -1);
+    BsonValue allowed;
+    if (tier < TrustTier.min || tier > TrustTier.max || kind < ExecutableKind.min ||
+        kind > ExecutableKind.max || !record.tryGet("allowed", allowed) ||
+        allowed.kind != BsonKind.boolean)
+    {
+        error = "Invalid authorization record";
+        return false;
+    }
+    authorization.tier = cast(TrustTier) tier;
+    authorization.kind = cast(ExecutableKind) kind;
+    authorization.origin = bsonStr(record, "origin");
+    authorization.allowed = allowed.boolValue;
+    return validAuthorization(authorization, error);
 }
 
 /// Encodes an authored Prefab. Relationships to entities outside the prefab hold runtime

@@ -26,6 +26,7 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
     private double logicalWidth;
     private double logicalHeight;
     private size_t frameRendererHandle;
+    private sulfur_pane* defaultPane;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
 
@@ -41,7 +42,9 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
         windowAccess = cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
         SulfurInputAccess inputAccess =
             cast(SulfurInputAccess) context.modules().activeModule(sulfurInputModuleIdentifier);
-        if (windowAccess is null || inputAccess is null)
+        if (windowAccess is null || inputAccess is null ||
+            sulfur_window_get_default_pane(windowAccess.nativeWindow(), &defaultPane) !=
+                SULFUR_STATUS_SUCCESS)
             return false;
 
         sulfur_window_info info;
@@ -101,6 +104,7 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
             ui = null;
         }
         windowAccess = null;
+        defaultPane = null;
     }
 
     void destroyModule()
@@ -112,14 +116,16 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess
         return ui;
     }
 
-    private void render(sulfur_graphics_target* target, double scale)
+    private void render(sulfur_graphics_target* windowTarget, double scale)
     {
-        if (ui is null)
+        sulfur_graphics_target* target;
+        if (ui is null || sulfur_pane_frame_begin(defaultPane, &target) != SULFUR_STATUS_SUCCESS)
             return;
         cast(void) sulfur_graphics_set_orthographic(target, 0.0f, cast(float) logicalWidth,
             0.0f, cast(float) logicalHeight);
         if (sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS)
             sulfur_ui_clear_dirty(ui);
+        cast(void) sulfur_pane_frame_end(defaultPane);
     }
 
     private static extern(C) sulfur_event_flow receiveWindowEvent(const(void)* payload, void* user)

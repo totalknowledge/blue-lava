@@ -441,3 +441,111 @@ unittest
         DomainStatus.contextDestroyed);
     assert(afterContextDestroy is null);
 }
+
+// Creates a context with one running domain and keeps only the domain. The context's address is
+// returned with its bits inverted so that the caller's stack holds no reference the garbage
+// collector could find.
+private Domain createDomainAndReleaseContext(DeterministicClock* clock,
+    ScriptedDomainModule mod, out size_t hiddenContextAddress)
+{
+    EngineConfig engineCfg;
+    engineCfg.clock = &readDeterministicClock;
+    engineCfg.clockUser = clock;
+    EngineContext context = EngineContext.create(engineCfg);
+    assert(context !is null);
+    sulfur_status initialized = context.initialize();
+    assert(initialized == SULFUR_STATUS_SUCCESS);
+    registerActiveScriptedModule(context, "bluelava.reg.ownership", mod);
+
+    Domain domain;
+    DomainStatus created = context.domains().create(
+        makeBaseConfig("bluelava.reg.ownership", DomainStepMode.fixed), domain);
+    assert(created == DomainStatus.success);
+    DomainStatus started = domain.start();
+    assert(started == DomainStatus.success);
+    hiddenContextAddress = ~cast(size_t) cast(void*) context;
+    return domain;
+}
+
+// A domain keeps its context and Sulfur Runtime usable after the caller releases the context and
+// garbage collection runs; only an explicit destroy releases them.
+unittest
+{
+    import core.memory : GC;
+
+    DeterministicClock* clock = new DeterministicClock(100);
+    ScriptedDomainModule mod = new ScriptedDomainModule();
+    size_t hiddenContextAddress;
+    Domain domain = createDomainAndReleaseContext(clock, mod, hiddenContextAddress);
+
+    foreach (collection; 0 .. 3)
+    {
+        GC.collect();
+        GC.minimize();
+    }
+
+    void* contextAddress = cast(void*) ~hiddenContextAddress;
+    assert(GC.addrOf(contextAddress) is contextAddress);
+    EngineContext context = domain.owningContext();
+    assert(cast(void*) context is contextAddress);
+    assert(!context.isDestroyed());
+    assert(context.state() == sulfur_runtime_state.SULFUR_RUNTIME_RUNNING);
+    context = null;
+
+    // Entity lifecycle events go through the context's Sulfur event context.
+    Entity entity;
+    EntityStatus createdEntity = domain.entities().create(EntityConfig.init, entity);
+    assert(createdEntity == EntityStatus.success);
+    assert(domain.entities().lastEventStatus() == SULFUR_STATUS_SUCCESS);
+
+    // Ticking the runtime through the retained context still drives the domain.
+    clock.nowNs += 10;
+    sulfur_status firstTick = domain.owningContext().tick();
+    assert(firstTick == SULFUR_STATUS_SUCCESS);
+    clock.nowNs += 20;
+    sulfur_status secondTick = domain.owningContext().tick();
+    assert(secondTick == SULFUR_STATUS_SUCCESS);
+    assert(mod.fixedDeltas.length != 0);
+    assert(domain.elapsedSimulationNanoseconds() != 0);
+
+    domain.owningContext().destroy();
+    assert(domain.owningContext().isDestroyed());
+    assert(domain.state() == DomainLifecycleState.destroyed);
+    assert(mod.stopCalls == 1);
+    assert(mod.destroyCalls == 1);
+}
+
+// Destroying a context while one of its domains is running destroys the domain first, while the
+// runtime still exists; the retained domain then refuses work instead of reaching freed native state.
+unittest
+{
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    sulfur_status initialized = context.initialize();
+    assert(initialized == SULFUR_STATUS_SUCCESS);
+    ScriptedDomainModule mod = new ScriptedDomainModule();
+    registerActiveScriptedModule(context, "bluelava.reg.prematuredispose", mod);
+
+    Domain domain;
+    DomainStatus created = context.domains().create(
+        makeBaseConfig("bluelava.reg.prematuredispose", DomainStepMode.fixed), domain);
+    assert(created == DomainStatus.success);
+    DomainStatus started = domain.start();
+    assert(started == DomainStatus.success);
+    Entity entity;
+    EntityStatus createdEntity = domain.entities().create(EntityConfig.init, entity);
+    assert(createdEntity == EntityStatus.success);
+
+    context.destroy();
+    assert(domain.state() == DomainLifecycleState.destroyed);
+    assert(mod.stopCalls == 1);
+    assert(mod.destroyCalls == 1);
+    assert(domain.entities().lastEventStatus() == SULFUR_STATUS_SUCCESS);
+    assert(domain.owningContext() is context);
+
+    Entity rejected;
+    assert(domain.entities().create(EntityConfig.init, rejected) == EntityStatus.domainDestroyed);
+    assert(domain.start() == DomainStatus.invalidLifecycleTransition);
+    assert(domain.advanceRealTime(50) == 0);
+    assert(domain.owningContext().tick() == SULFUR_STATUS_INVALID_ARGUMENT);
+    assert(domain.destroy() == DomainStatus.success);
+}

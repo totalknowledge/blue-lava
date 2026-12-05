@@ -3,9 +3,15 @@
 
 module bluelava.player.player;
 
+import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceProvider,
+    BuiltinResourceRoot, BuiltinResourceRootStatus, BuiltinResourceSearch, builtinBrandingIcon,
+    builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot;
 import bluelava.core.context;
+import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options;
 import bluelava.core.native_modules : NativeLibrary;
+import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
+    NativeModuleCandidate, NativeModuleSource, TrustTier;
 import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
 import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
 import bluelava.wardrobe.native : WARDROBE_READ_ONLY;
@@ -16,13 +22,16 @@ import std.stdio : stderr;
 /// Registers the providers an executable links statically, such as the Sulfur client modules.
 /// The headless Player passes none.
 alias LinkedProviderRegistration = ModuleRegistrationStatus function(EngineContext context,
-    const PlayerOptions options, string windowTitle);
+    const PlayerOptions options, WindowRequest window);
 
 /// Resource provider identifier under which the loaded game database is registered.
 enum gameResourceProvider = "game";
 
 /// Window title used when neither the options nor a game supply one.
 enum defaultWindowTitle = "Blue Lava Player";
+
+/// Window icon used when neither the options nor a game supply one.
+enum defaultWindowIcon = builtinBrandingIcon;
 
 private final class TickLimit
 {
@@ -54,8 +63,74 @@ string windowTitle(const PlayerOptions options, string gameTitle)
     return gameTitle.length != 0 ? gameTitle : defaultWindowTitle;
 }
 
+/// Window icon resource chosen by `--icon`, then by the game's manifest, then Blue Lava's icon.
+string windowIcon(const PlayerOptions options, string gameIcon)
+{
+    if (options.iconResource.length != 0)
+        return options.iconResource;
+    return gameIcon.length != 0 ? gameIcon : defaultWindowIcon;
+}
+
+/// Finds Blue Lava's built-in resources (see `findBuiltinResourceRoot` for the per-mode lookup
+/// order) and logs the mode and the root once. A `--resources` or `BLUELAVA_RESOURCES` directory
+/// that does not exist is an error. Finding none is an error in development, because it means the
+/// executable's Bazel target lacks `//resources:builtin` in `data`; a bundle without them warns and
+/// continues. Headless runs need no built-in resources in either mode.
+bool locateBuiltinResources(const PlayerOptions options, out BuiltinResourceRoot root, out string error)
+{
+    BuiltinResourceSearch search = BuiltinResourceSearch.fromProcess(options.resourceRoot);
+    BuiltinResourceRootStatus status = findBuiltinResourceRoot(search, root);
+    string mode = root.mode == BuiltinResourceMode.bundled ? "bundled" : "development";
+    if (root.bundleMarkerError.length != 0)
+        stderr.writeln("bluelava-player: warning: ", root.bundleMarkerError, " (", root.bundleMarker,
+            "); using the bundle's default resource directory.");
+    final switch (status)
+    {
+    case BuiltinResourceRootStatus.found:
+        stderr.writeln("bluelava-player: info: ", mode, " mode, built-in resources at ",
+            root.directory.length != 0 ? root.directory : "the Bazel runfiles manifest", ".");
+        return true;
+    case BuiltinResourceRootStatus.notFound:
+        if (options.headless)
+        {
+            stderr.writeln("bluelava-player: info: ", mode, " mode, no built-in resources.");
+            return true;
+        }
+        if (root.mode == BuiltinResourceMode.bundled)
+        {
+            stderr.writeln("bluelava-player: warning: bundled mode, but the bundle has no built-in ",
+                "resources; continuing without them.");
+            return true;
+        }
+        error = "development mode, but no built-in resources were found in the Bazel runfiles. " ~
+            "Add //resources:builtin to the executable's data, or pass --resources.";
+        return false;
+    case BuiltinResourceRootStatus.invalidExplicitRoot:
+        error = "the resource directory '" ~ search.explicitRoot ~ "' does not exist.";
+        return false;
+    case BuiltinResourceRootStatus.invalidEnvironmentRoot:
+        error = builtinResourceRootEnvironment ~ " names '" ~ search.environmentRoot ~
+            "', which is not a directory.";
+        return false;
+    }
+}
+
+/// Registers the located built-in resources under `builtin`. A root that was not found registers nothing.
+bool registerBuiltinResources(EngineContext context, BuiltinResourceRoot root, out string error)
+{
+    if (!root.isFound())
+        return true;
+    if (!context.resources().add(builtinResourceProvider, new BuiltinResourceProvider(root)))
+    {
+        error = "A '" ~ builtinResourceProvider ~ "' resource provider is already registered.";
+        return false;
+    }
+    return true;
+}
+
 EngineContext createPlayerContext(const PlayerOptions options, string gameTitle = null,
-    LinkedProviderRegistration linkedProviders = null)
+    LinkedProviderRegistration linkedProviders = null, string gameIcon = null,
+    BuiltinResourceMode resourceMode = BuiltinResourceMode.development)
 {
     EngineConfig config;
     config.mode = EngineExecutionMode.fixedRate;
@@ -67,9 +142,14 @@ EngineContext createPlayerContext(const PlayerOptions options, string gameTitle 
 
     context.modules().setExecutionEnvironment(options.headless
         ? ModuleExecutionEnvironment.headless : ModuleExecutionEnvironment.client);
+    WindowRequest window;
+    window.title = windowTitle(options, gameTitle);
+    window.iconResource = windowIcon(options, gameIcon);
+    window.width = options.width;
+    window.height = options.height;
+    window.developmentDiagnostics = resourceMode == BuiltinResourceMode.development;
     if (linkedProviders !is null &&
-        linkedProviders(context, options, windowTitle(options, gameTitle)) !=
-        ModuleRegistrationStatus.success)
+        linkedProviders(context, options, window) != ModuleRegistrationStatus.success)
     {
         context.destroy();
         return null;
@@ -98,14 +178,62 @@ bool adoptGameDatabase(EngineContext context, GameDatabase game, out string erro
     return true;
 }
 
-/// Registers the native modules named by `--module`, then every module stored in the game
-/// database's `module` drawer. Registration only describes them; the manifest and the requested
-/// capabilities decide which ones activate.
+/// Builds the Player's execution trust policy. It starts from `ExecutionTrustPolicy.standard()`
+/// (first-party content and `--module` paths trusted, public mods refused, embedded document
+/// scripts enabled and sandboxed), applies the authorizations stored in the `--user-config`
+/// database, then `--allow-mod`, `--deny-mod` and `--no-scripts`, which override them.
+bool playerTrustPolicy(const PlayerOptions options, out ExecutionTrustPolicy policy, out string error)
+{
+    policy = ExecutionTrustPolicy.standard();
+    if (options.userConfigPath.length != 0)
+    {
+        WardrobeResourceProvider preferences = WardrobeResourceProvider.open(options.userConfigPath,
+            WARDROBE_READ_ONLY, error);
+        if (preferences is null)
+        {
+            error = "unable to open the user configuration '" ~ options.userConfigPath ~ "': " ~ error;
+            return false;
+        }
+        scope (exit) preferences.destroy();
+        ExecutionAuthorization[] stored;
+        if (!preferences.readAllAuthorizations(stored, error))
+        {
+            error = "unable to read authorizations from '" ~ options.userConfigPath ~ "': " ~ error;
+            return false;
+        }
+        foreach (authorization; stored)
+            policy.apply(authorization);
+    }
+    foreach (allowed; [true, false])
+    {
+        foreach (mod; allowed ? options.allowedMods : options.deniedMods)
+        {
+            policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.nativeModule, mod, allowed));
+            policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, mod, allowed));
+        }
+    }
+    if (options.noScripts)
+        policy.disableDocumentScripts();
+    return true;
+}
+
+/// Discovers the native modules named by `--module` and those stored in the game database's
+/// `module` drawer, loads the ones `policy` permits and registers them. A candidate the policy
+/// does not permit is reported and left unloaded. Registration only describes modules; the
+/// manifest and the requested capabilities decide which ones activate.
 bool registerNativeModules(EngineContext context, const PlayerOptions options, GameDatabase* game,
-    out string error)
+    ExecutionTrustPolicy policy, out string error)
 {
     foreach (path; options.modulePaths)
     {
+        NativeModuleCandidate candidate = NativeModuleCandidate(NativeModuleSource.explicitArgument,
+            "--module", path);
+        string reason;
+        if (!policy.permitsNativeModule(candidate, reason))
+        {
+            error = "the module '" ~ path ~ "' is not permitted: " ~ reason ~ ".";
+            return false;
+        }
         NativeLibrary library = new NativeLibrary(path);
         if (!library.load(error))
         {
@@ -122,13 +250,17 @@ bool registerNativeModules(EngineContext context, const PlayerOptions options, G
 
     if (game is null)
         return true;
-    auto discovery = new WardrobeModuleDiscovery(game.content, context.modules(), context.types());
+    auto discovery = new WardrobeModuleDiscovery(game.content, context.modules(), context.types(),
+        NativeModuleSource.installedGame, options.gamePath, policy);
     ModuleDescriptor[] descriptors = discovery.discoverDescriptors();
     if (discovery.error().length != 0)
     {
         error = discovery.error() ~ ".";
         return false;
     }
+    foreach (denial; discovery.denials())
+        stderr.writeln("bluelava-player: native module '", denial.candidate.identifier,
+            "' was not loaded: ", denial.reason, ".");
     foreach (descriptor; descriptors)
     {
         ModuleRegistrationStatus status = context.modules().registerDescriptor(descriptor);
@@ -147,11 +279,11 @@ bool registerNativeModules(EngineContext context, const PlayerOptions options, G
 bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
     out string error)
 {
-    ManifestStatus bound = context.applyManifest(game.manifest);
-    if (bound != ManifestStatus.success)
+    ManifestFailure failure;
+    if (context.applyManifest(game.manifest, failure) != ManifestStatus.success)
     {
-        error = "unable to apply the manifest '" ~ game.manifest.identifier ~ "': " ~
-            bound.to!string ~ ".";
+        error = "unable to apply the manifest '" ~ game.manifest.identifier ~ "' from '" ~
+            options.gamePath ~ "': " ~ failure.describe() ~ ".";
         return false;
     }
 
@@ -251,6 +383,13 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
 int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProviders = null)
 {
     string error;
+    BuiltinResourceRoot builtinResources;
+    if (!locateBuiltinResources(options, builtinResources, error))
+    {
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
+    }
+
     GameDatabase game;
     bool hasGame = options.gamePath.length != 0;
     if (hasGame && !openGameDatabase(options.gamePath, options.manifestIdentifier, game, error))
@@ -259,7 +398,8 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    EngineContext context = createPlayerContext(options, game.manifest.title, linkedProviders);
+    EngineContext context = createPlayerContext(options, game.manifest.title, linkedProviders,
+        game.manifest.icon, builtinResources.mode);
     if (context is null)
     {
         if (hasGame)
@@ -268,13 +408,22 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
     scope (exit) context.destroy();
+    if (!registerBuiltinResources(context, builtinResources, error))
+    {
+        if (hasGame)
+            game.content.destroy();
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
+    }
     if (hasGame && !adoptGameDatabase(context, game, error))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
     }
 
-    if (!registerNativeModules(context, options, hasGame ? &game : null, error))
+    ExecutionTrustPolicy trustPolicy;
+    if (!playerTrustPolicy(options, trustPolicy, error) ||
+        !registerNativeModules(context, options, hasGame ? &game : null, trustPolicy, error))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;

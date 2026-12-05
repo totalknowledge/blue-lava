@@ -113,6 +113,50 @@ struct PrefabInstantiationResult
     EntityReference root;
     EntityReference[] entities;
     EntityReference[string] byLocalId;
+    /// On failure: the prefab being resolved or instantiated when it failed. It differs from the
+    /// requested prefab when one of its base prefabs failed.
+    string failedPrefab;
+    /// On a resolution failure: the requested prefab and each base prefab followed, ending with
+    /// `failedPrefab`.
+    string[] inheritanceChain;
+    /// On failure: the local identifier of the entity template involved, if any.
+    string failedEntity;
+    /// On failure: the component type involved, if any.
+    string failedComponent;
+    /// On failure: the underlying error, such as the provider's message or an entity, component
+    /// or relationship status.
+    string reason;
+
+    /// One-line account of a failure for diagnostics.
+    string describe() const
+    {
+        import std.array : join;
+        import std.conv : to;
+
+        string text = "prefab '" ~ failedPrefab ~ "' failed with " ~ status.to!string;
+        if (inheritanceChain.length > 1)
+        {
+            text ~= " while resolving " ~ inheritanceChain.join(" -> ");
+        }
+        if (failedEntity.length != 0)
+        {
+            text ~= ", entity '" ~ failedEntity ~ "'";
+        }
+        if (failedComponent.length != 0)
+        {
+            text ~= ", component '" ~ failedComponent ~ "'";
+        }
+        if (failedSubject.length != 0 && failedSubject != failedPrefab &&
+            failedSubject != failedEntity && failedSubject != failedComponent)
+        {
+            text ~= ", at '" ~ failedSubject ~ "'";
+        }
+        if (reason.length != 0)
+        {
+            text ~= ": " ~ reason;
+        }
+        return text;
+    }
 }
 
 /// Database-independent provider contract for loading Prefab definitions on demand.

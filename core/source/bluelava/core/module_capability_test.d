@@ -150,3 +150,32 @@ unittest
     assert(registry.activateCapabilities([]) == ModuleActivationStatus.success);
     assert(log.entries.length == 0);
 }
+
+// An optional dependency activates first when it can run, is skipped where its execution
+// environment is unsupported, and keeps its dependent's teardown order and deactivation guard.
+unittest
+{
+    LifecycleLog log = new LifecycleLog();
+    ModuleRegistry registry = new ModuleRegistry();
+    registry.setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    ModuleDescriptor graphics = provider("test.graphics.sulfur", ["test.graphics"], log);
+    graphics.optionalDependencies = ["test.window.sulfur"];
+    graphics.executionEnvironments = [ModuleExecutionEnvironment.client,
+        ModuleExecutionEnvironment.headless];
+    assert(registry.registerDescriptor(graphics) == ModuleRegistrationStatus.success);
+    assert(registry.registerDescriptor(provider("test.window.sulfur", ["test.window"], log)) ==
+        ModuleRegistrationStatus.success);
+
+    assert(registry.activateCapabilities(["test.graphics"]) == ModuleActivationStatus.success);
+    assert(registry.activeModuleIdentifiers() == ["test.graphics.sulfur"]);
+    registry.deactivateAll();
+
+    registry.setExecutionEnvironment(ModuleExecutionEnvironment.client);
+    log.entries = null;
+    assert(registry.activateCapabilities(["test.graphics"]) == ModuleActivationStatus.success);
+    assert(log.entries == ["initialize test.window.sulfur", "initialize test.graphics.sulfur"]);
+    assert(registry.activeModuleIdentifiers() == ["test.window.sulfur", "test.graphics.sulfur"]);
+    assert(registry.deactivateModule("test.window.sulfur") == ModuleActivationStatus.dependentsActive);
+    registry.deactivateAll();
+    assert(log.entries[2 .. $] == ["shutdown test.graphics.sulfur", "shutdown test.window.sulfur"]);
+}

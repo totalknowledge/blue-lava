@@ -6,7 +6,10 @@ module bluelava.modules.window.sulfur_provider;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
 import bluelava.modules.window.api;
+import bluelava.core.resource_cache : ResourceCache, ResourceHandle;
 import bluelava.sulfur.native;
+import std.conv : to;
+import std.stdio : stderr;
 import std.string : toStringz;
 
 enum sulfurWindowModuleIdentifier = "bluelava.window.sulfur";
@@ -69,6 +72,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         config.resizable = request.resizable;
         if (sulfur_window_create(windowContext, &config, &window) != SULFUR_STATUS_SUCCESS)
             return false;
+        if (request.iconResource.length != 0)
+            applyTitleIcon();
 
         if (context.registerEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
@@ -176,6 +181,42 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
                 return;
             }
         }
+    }
+
+    /// Loads the requested icon through the context's resource cache and decodes it with Sulfur.
+    /// A compositor that draws its own title bar has no title icon, so UNSUPPORTED from Sulfur
+    /// leaves the window without one. Any other failure is reported as a warning and the window
+    /// opens without an icon.
+    private void applyTitleIcon()
+    {
+        ResourceCache cache = context.resourceCache();
+        ResourceHandle bytes;
+        sulfur_status status = cache is null ? SULFUR_STATUS_INVALID_ARGUMENT
+            : cache.acquireBytes(request.iconResource, bytes);
+        scope (exit) bytes.release();
+        if (status != SULFUR_STATUS_SUCCESS)
+            return warnIconFailure("unable to load", status);
+
+        const(ubyte)[] encoded = bytes.bytes();
+        sulfur_image* image;
+        status = sulfur_image_decode_memory(encoded.ptr, encoded.length, 0, 0, &image);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return warnIconFailure("unable to decode", status);
+        scope (exit) sulfur_image_destroy(image);
+
+        status = sulfur_window_set_title_icon(window, image);
+        if (status == SULFUR_STATUS_UNSUPPORTED && request.developmentDiagnostics)
+            stderr.writeln(sulfurWindowModuleIdentifier, ": info: the compositor draws this window's ",
+                "title bar, so the icon '", request.iconResource, "' is not shown.");
+        else if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_UNSUPPORTED)
+            warnIconFailure("unable to set", status);
+    }
+
+    private void warnIconFailure(string action, sulfur_status status)
+    {
+        stderr.writeln(sulfurWindowModuleIdentifier, ": warning: ", action, " the window icon '",
+            request.iconResource, "': ", sulfur_status_string(status).to!string,
+            ". The window opens without an icon.");
     }
 
     private sulfur_status drawFrame()

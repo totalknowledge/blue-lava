@@ -11,7 +11,8 @@ import bluelava.sulfur.native;
 import core.memory : GC;
 import core.stdc.stdlib : free, malloc;
 import core.stdc.string : strlen;
-import std.string : toStringz;
+import std.conv : to;
+import std.string : fromStringz, toStringz;
 
 /// Counted reference to one cached resource. Copies retain, destruction releases.
 /// Release handles on the cache's owner thread; do not leave them to GC finalization.
@@ -416,8 +417,29 @@ extern(C) private sulfur_status destroyWithLoader(void* user, void* object)
 final class PrefabResourceLoader : ResourceLoader
 {
     private PrefabProvider provider;
+    private string[string] failures;
 
     this(PrefabProvider prefabProvider) { provider = prefabProvider; }
+
+    /// Removes and returns why the last load of `identifier` failed, or null.
+    string takeFailure(string identifier)
+    {
+        synchronized (this)
+        {
+            string* failure = identifier in failures;
+            string result = failure is null ? null : *failure;
+            failures.remove(identifier);
+            return result;
+        }
+    }
+
+    private void recordFailure(string identifier, string failure)
+    {
+        synchronized (this)
+        {
+            failures[identifier] = failure;
+        }
+    }
 
     sulfur_status load(ref ResourceLoadContext context, string identifier,
         out void* object, out size_t residentBytes)
@@ -426,11 +448,15 @@ final class PrefabResourceLoader : ResourceLoader
         string error;
         if (provider is null || !provider.loadPrefab(identifier, loaded, error))
         {
+            recordFailure(identifier, provider is null ? "no prefab provider" : error);
             return SULFUR_STATUS_UNSUPPORTED;
         }
         string failedSubject;
-        if (validatePrefabStructure(loaded, failedSubject) != PrefabStatus.success)
+        PrefabStatus valid = validatePrefabStructure(loaded, failedSubject);
+        if (valid != PrefabStatus.success)
         {
+            recordFailure(identifier, "the stored definition is invalid (" ~ valid.to!string ~
+                " at '" ~ failedSubject ~ "')");
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         auto stored = new Prefab;
@@ -458,6 +484,7 @@ final class CachedPrefabProvider : PrefabProvider
 {
     private ResourceCache cache;
     private PrefabProvider source;
+    private PrefabResourceLoader loader;
     private uint prefabClassId;
 
     private this() {}
@@ -472,8 +499,9 @@ final class CachedPrefabProvider : PrefabProvider
         auto created = new CachedPrefabProvider();
         created.cache = resourceCache;
         created.source = sourceProvider;
-        sulfur_status st = resourceCache.registerClass("prefab",
-            new PrefabResourceLoader(sourceProvider), created.prefabClassId);
+        created.loader = new PrefabResourceLoader(sourceProvider);
+        sulfur_status st = resourceCache.registerClass("prefab", created.loader,
+            created.prefabClassId);
         if (st != SULFUR_STATUS_SUCCESS)
         {
             return st;
@@ -493,7 +521,9 @@ final class CachedPrefabProvider : PrefabProvider
         sulfur_status st = cache.acquire(prefabClassId, identifier, handle);
         if (st != SULFUR_STATUS_SUCCESS)
         {
-            error = identifier;
+            string failure = loader.takeFailure(identifier);
+            error = failure.length != 0 ? failure : "the resource cache could not load the prefab '" ~
+                identifier ~ "': " ~ fromStringz(sulfur_status_string(st)).idup;
             return false;
         }
         prefab = clonePrefab(*cast(const(Prefab)*) handle.object());

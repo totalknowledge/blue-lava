@@ -13,6 +13,7 @@ public import bluelava.core.component;
 public import bluelava.core.system;
 public import bluelava.core.domain_manager;
 public import bluelava.core.resource;
+public import bluelava.core.builtin_resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;

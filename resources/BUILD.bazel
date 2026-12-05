@@ -1,0 +1,13 @@
+package(default_visibility = ["//visibility:public"])
+
+# Blue Lava branding shared by every application: logo and icon.
+filegroup(
+    name = "branding",
+    srcs = glob(["branding/**"]),
+)
+
+# Built-in resources served under builtin://. Applications add them as runtime data.
+filegroup(
+    name = "builtin",
+    srcs = [":branding"],
+)

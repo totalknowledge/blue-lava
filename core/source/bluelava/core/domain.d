@@ -5,12 +5,18 @@ module bluelava.core.domain;
 
 public import bluelava.core.domain_types;
 import bluelava.core.component : ComponentManager;
+import bluelava.core.context : EngineContext;
 import bluelava.core.entity;
 import bluelava.core.modules;
 import bluelava.core.system : SystemManager, SystemPhase, SystemStatus;
 import bluelava.sulfur.native;
 
 /// Independent simulation and ownership context.
+///
+/// A domain created by an `EngineContext` holds a strong reference to that context, so the
+/// context and its Sulfur Runtime stay reachable for as long as the domain is. The context does
+/// not release its native resources on collection; they are released only by
+/// `EngineContext.destroy()`, which destroys every domain first.
 final class Domain
 {
     private DomainConfig configuration;
@@ -28,6 +34,7 @@ final class Domain
     private ComponentManager componentManager;
     private SystemManager systemManager;
     private sulfur_runtime* nativeRuntime;
+    private EngineContext owner;
     private void delegate(string) onDestroyedCallback;
     private bool inLifecycleTransition;
     private DomainStatus lastOperationStatus = DomainStatus.success;
@@ -35,8 +42,9 @@ final class Domain
 
     this(ModuleRegistry modules, DomainConfig config,
         ulong stableId, ulong owningContextId, sulfur_runtime* runtime,
-        void delegate(string) onDestroyed = null)
+        EngineContext owningContext, void delegate(string) onDestroyed = null)
     {
+        owner = owningContext;
         moduleRegistry = modules;
         configuration = config;
         stableIdentifier = stableId;
@@ -53,8 +61,11 @@ final class Domain
     this(ModuleRegistry modules, DomainConfig config,
         ulong stableId, sulfur_runtime* runtime)
     {
-        this(modules, config, stableId, 1UL, runtime, null);
+        this(modules, config, stableId, 1UL, runtime, null, null);
     }
+
+    /// Engine context that created this domain, or null for a domain constructed without one.
+    EngineContext owningContext() { return owner; }
 
     EntityManager entities() { return entityManager; }
     ComponentManager components() { return componentManager; }

@@ -9,8 +9,10 @@ import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
 import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     ResourceProvider;
+import bluelava.core.trust : ExecutionAuthorization;
 import bluelava.core.types : validIdentifier;
-import bluelava.wardrobe.manifest_store : decodeConfigurationRecord,
+import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizationRecord,
+    encodeAuthorizationRecord, validAuthorization, decodeConfigurationRecord,
     decodeGameManifestRecord, decodePrefabRecord, decodeStringList, encodeConfigurationRecord,
     encodeGameManifestRecord, encodePrefabRecord, encodeStringList;
 import bluelava.wardrobe.native;
@@ -335,7 +337,7 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider
         BsonValue record = readPointerRecord("@prefab:" ~ identifier, BsonValue.makeDocument());
         if (record.kind != BsonKind.document)
         {
-            error = "Prefab record not found: " ~ identifier;
+            error = "no prefab record at '@prefab:" ~ identifier ~ "'";
             return false;
         }
         return decodePrefabRecord(record, prefab, error);
@@ -406,6 +408,54 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider
                     return false;
                 }
                 layers ~= decoded;
+            }
+        }
+        return true;
+    }
+
+    /// Stores an execution authorization for a public mod or embedded document origin in the
+    /// `authorization` drawer. Authorizations belong in the user's preferences database, never in
+    /// distributed game content.
+    bool upsertAuthorization(const ExecutionAuthorization authorization, out string error)
+    {
+        if (!validAuthorization(authorization, error))
+        {
+            return false;
+        }
+        string pointer = authorizationPointer(authorization);
+        return upsertPointerRecord(pointer, encodeAuthorizationRecord(pointer, authorization), error);
+    }
+
+    /// Reads every execution authorization stored in this database.
+    bool readAllAuthorizations(out ExecutionAuthorization[] authorizations, out string error)
+    {
+        authorizations = null;
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("read", "Drawer", "authorization",
+            BsonValue.makeDocument());
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue readEnv;
+        BsonValue records;
+        if (response.tryGet("read", readEnv) &&
+            readEnv.tryGet("Records", records) &&
+            records.kind == BsonKind.array)
+        {
+            foreach (rec; records.arrayValues)
+            {
+                ExecutionAuthorization decoded;
+                if (!decodeAuthorizationRecord(rec, decoded, error))
+                {
+                    return false;
+                }
+                authorizations ~= decoded;
             }
         }
         return true;

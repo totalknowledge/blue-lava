@@ -5,6 +5,8 @@ module bluelava.core.native_modules;
 
 public import bluelava_bindings;
 public import bluelava.core.native_host : NativeModuleAdapter;
+public import bluelava.core.trust : ExecutionTrustPolicy, NativeModuleCandidate, NativeModuleDenial,
+    NativeModuleSource;
 import bluelava.core.module_descriptors;
 import bluelava.core.module_registry : ModuleRegistry;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceProvider;
@@ -309,33 +311,49 @@ final class NativeLibrary
     const(bluelava_module_descriptor)* moduleDescriptor() const { return descriptor; }
 }
 
-/// Discovers and loads dynamic native modules stored in any ResourceProvider.
+/// Discovers native modules stored in any ResourceProvider and loads those a trust policy permits.
 final class ResourceModuleDiscovery : ModuleDiscovery
 {
     private ResourceProvider provider;
     private ResourceId[] moduleResources;
     private ModuleRegistry modules;
     private TypeRegistry types;
+    private NativeModuleSource moduleSource;
+    private string moduleOrigin;
+    private ExecutionTrustPolicy trustPolicy;
     private NativeLibrary[] loadedLibraries;
+    private NativeModuleDenial[] deniedCandidates;
 
     this(ResourceProvider resourceProvider, ResourceId[] identifiers,
-        ModuleRegistry moduleRegistry, TypeRegistry typeRegistry = null)
+        ModuleRegistry moduleRegistry, TypeRegistry typeRegistry,
+        NativeModuleSource source, string origin, ExecutionTrustPolicy policy)
     {
         provider = resourceProvider;
         moduleResources = identifiers.dup;
         modules = moduleRegistry;
         types = typeRegistry;
+        moduleSource = source;
+        moduleOrigin = origin;
+        trustPolicy = policy;
     }
 
     ModuleDescriptor[] discoverDescriptors()
     {
         ModuleDescriptor[] result;
+        deniedCandidates = null;
         if (provider is null || modules is null)
         {
             return result;
         }
         foreach (resId; moduleResources)
         {
+            NativeModuleCandidate candidate = NativeModuleCandidate(moduleSource, moduleOrigin, resId.value);
+            string reason;
+            if (!trustPolicy.permitsNativeModule(candidate, reason))
+            {
+                deniedCandidates ~= NativeModuleDenial(candidate, reason);
+                continue;
+            }
             OwnedResource owned = provider.retrieve(resId);
             scope (exit) provider.release(resId);
             if (owned.bytes.length == 0)
@@ -355,4 +373,7 @@ final class ResourceModuleDiscovery : ModuleDiscovery
     }
 
     NativeLibrary[] libraries() { return loadedLibraries; }
+
+    /// Candidates the trust policy did not permit during the last `discoverDescriptors` call.
+    const(NativeModuleDenial)[] denials() const { return deniedCandidates; }
 }

@@ -98,6 +98,8 @@ struct GameManifest
 {
     string identifier;
     string title;
+    /// Resource identifier of the game's window and application icon. Empty uses Blue Lava's icon.
+    string icon;
     string description;
     string author;
     string license;

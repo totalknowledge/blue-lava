@@ -5,7 +5,8 @@ module bluelava.wardrobe.module_discovery;
 
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleDiscovery;
 import bluelava.core.module_registry : ModuleRegistry;
-import bluelava.core.native_modules : NativeLibrary;
+import bluelava.core.native_modules : NativeLibrary, NativeModuleCandidate, NativeModuleDenial,
+    NativeModuleSource, ExecutionTrustPolicy;
 import bluelava.core.resource : OwnedResource, ResourceId;
 import bluelava.core.type_registry : TypeRegistry;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
@@ -24,65 +25,122 @@ private string normalizeModulePointer(string identifier)
     return "@module:" ~ identifier;
 }
 
-/// Discovers and dynamically loads all native modules stored in a Wardrobe `module` drawer.
+/// Native modules stored in a Wardrobe `module` drawer. Discovery, authorization and loading are
+/// separate steps: `discoverCandidates` only lists the stored modules, an `ExecutionTrustPolicy`
+/// decides which may load, and `loadCandidate` loads one. `discoverDescriptors` runs the three
+/// steps with the policy given at construction and records every candidate it did not permit.
 final class WardrobeModuleDiscovery : ModuleDiscovery
 {
     private WardrobeResourceProvider provider;
     private ModuleRegistry modules;
     private TypeRegistry types;
     private string[] explicitPointers;
+    private NativeModuleSource moduleSource;
+    private string moduleOrigin;
+    private ExecutionTrustPolicy trustPolicy;
     private NativeLibrary[] loadedLibraries;
+    private NativeModuleDenial[] deniedCandidates;
     private string failure;
 
+    /// `source` and `origin` describe where `wardrobeProvider`'s content came from, such as the
+    /// installed game database and its location.
     this(WardrobeResourceProvider wardrobeProvider, ModuleRegistry moduleRegistry,
-        TypeRegistry typeRegistry = null, string[] pointers = null)
+        TypeRegistry typeRegistry, NativeModuleSource source, string origin,
+        ExecutionTrustPolicy policy, string[] pointers = null)
     {
         provider = wardrobeProvider;
         modules = moduleRegistry;
         types = typeRegistry;
+        moduleSource = source;
+        moduleOrigin = origin;
+        trustPolicy = policy;
         explicitPointers = pointers is null ? null : pointers.dup;
     }
 
-    ModuleDescriptor[] discoverDescriptors()
+    /// Lists the stored native modules, or the pointers given at construction, without loading any.
+    bool discoverCandidates(out NativeModuleCandidate[] candidates, out string error)
     {
-        ModuleDescriptor[] descriptors;
-        failure = null;
-        if (provider is null || modules is null)
+        if (provider is null)
         {
-            failure = "Wardrobe module discovery has no provider or module registry";
-            return descriptors;
+            error = "Wardrobe module discovery has no provider";
+            return false;
         }
-
         string[] targets = explicitPointers;
         if (targets.length == 0)
         {
             string listError;
             if (!provider.listPointers("module", targets, listError))
             {
-                failure = "Unable to list stored modules: " ~ listError;
-                return null;
+                error = "Unable to list stored modules: " ~ listError;
+                return false;
             }
         }
-
         foreach (ptr; targets)
         {
-            ResourceId resId = ResourceId(normalizeModulePointer(ptr));
-            OwnedResource owned = provider.retrieve(resId);
-            scope (exit) provider.release(resId);
-            if (owned.bytes.length == 0)
+            string pointer = normalizeModulePointer(ptr);
+            if (pointer is null)
             {
-                failure = "Stored module '" ~ resId.value ~ "' has no binary payload";
+                error = "Stored module pointer '" ~ ptr ~ "' is not valid";
+                return false;
+            }
+            candidates ~= NativeModuleCandidate(moduleSource, moduleOrigin, pointer);
+        }
+        return true;
+    }
+
+    /// Loads one candidate that the caller has already authorized and describes it for registration.
+    bool loadCandidate(const NativeModuleCandidate candidate, out ModuleDescriptor descriptor,
+        out string error)
+    {
+        if (provider is null || modules is null)
+        {
+            error = "Wardrobe module discovery has no provider or module registry";
+            return false;
+        }
+        ResourceId resId = ResourceId(candidate.identifier);
+        OwnedResource owned = provider.retrieve(resId);
+        scope (exit) provider.release(resId);
+        if (owned.bytes.length == 0)
+        {
+            error = "Stored module '" ~ resId.value ~ "' has no binary payload";
+            return false;
+        }
+        NativeLibrary lib = new NativeLibrary();
+        string loadError;
+        if (!lib.loadFromBytes(owned.bytes, resId.value, loadError))
+        {
+            error = "Unable to load stored module '" ~ resId.value ~ "': " ~ loadError;
+            return false;
+        }
+        loadedLibraries ~= lib;
+        descriptor = lib.toModuleDescriptor(modules, types, true);
+        return true;
+    }
+
+    ModuleDescriptor[] discoverDescriptors()
+    {
+        failure = null;
+        deniedCandidates = null;
+        NativeModuleCandidate[] candidates;
+        if (!discoverCandidates(candidates, failure))
+        {
+            return null;
+        }
+        ModuleDescriptor[] descriptors;
+        foreach (candidate; candidates)
+        {
+            string reason;
+            if (!trustPolicy.permitsNativeModule(candidate, reason))
+            {
+                deniedCandidates ~= NativeModuleDenial(candidate, reason);
+                continue;
+            }
+            ModuleDescriptor descriptor;
+            if (!loadCandidate(candidate, descriptor, failure))
+            {
                 return null;
             }
-            NativeLibrary lib = new NativeLibrary();
-            string loadError;
-            if (!lib.loadFromBytes(owned.bytes, resId.value, loadError))
-            {
-                failure = "Unable to load stored module '" ~ resId.value ~ "': " ~ loadError;
-                return null;
-            }
-            loadedLibraries ~= lib;
-            descriptors ~= lib.toModuleDescriptor(modules, types, true);
+            descriptors ~= descriptor;
         }
         return descriptors;
     }
@@ -92,7 +150,13 @@ final class WardrobeModuleDiscovery : ModuleDiscovery
         return loadedLibraries;
     }
 
-    /// Why the last `discoverDescriptors` call returned no descriptors, or null when it succeeded.
+    /// Candidates the trust policy did not permit during the last `discoverDescriptors` call.
+    const(NativeModuleDenial)[] denials() const
+    {
+        return deniedCandidates;
+    }
+
+    /// Why the last `discoverDescriptors` call failed, or null when it succeeded.
     string error()
     {
         return failure;

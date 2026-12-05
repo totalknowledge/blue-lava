@@ -3,6 +3,7 @@
 
 module bluelava.player.options;
 
+import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.modules.window.api : windowCapability;
@@ -15,16 +16,26 @@ enum playerUsage = `Usage: bluelava-player [options]
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
   --module PATH              Load a native module from PATH. Repeat for more.
+  --allow-mod ID             Authorize the native modules and scripts of public mod ID.
+                             Overrides the user preferences database. Repeat for more.
+  --deny-mod ID              Refuse the native modules and scripts of public mod ID.
+                             Overrides the user preferences database and --allow-mod.
+  --no-scripts               Disable scripts embedded in documents, such as X3D scenes.
   --headless                 Run without client capabilities.
   --frames N                 Stop after N runtime ticks.
   --title TEXT               Window title. Defaults to the game's title.
+  --icon RESOURCE            Window icon resource, such as builtin://branding/icon.png.
+                             Defaults to the game's icon, then to Blue Lava's icon.
+  --resources PATH           Directory of Blue Lava's built-in resources (builtin://).
+                             Overrides BLUELAVA_RESOURCES and the installed location.
   --size WIDTHxHEIGHT        Window size in logical pixels.
   --capability ID            Request a capability. Repeat for more. Replaces the default set,
                              or adds to the game's capabilities when a game is loaded.
   --provider CAPABILITY=ID   Use module ID to provide CAPABILITY.
   --help                     Show this help.`;
 
-immutable string[] defaultClientCapabilities = [windowCapability, inputCapability, uiCapability];
+immutable string[] defaultClientCapabilities = [windowCapability, inputCapability, graphicsCapability,
+    uiCapability];
 
 struct PlayerOptions
 {
@@ -32,6 +43,8 @@ struct PlayerOptions
     bool headless;
     ulong frames;
     string title;
+    string iconResource;
+    string resourceRoot;
     uint width = 1280;
     uint height = 720;
     string[] capabilities;
@@ -40,6 +53,9 @@ struct PlayerOptions
     string manifestIdentifier;
     string userConfigPath;
     string[] modulePaths;
+    string[] allowedMods;
+    string[] deniedMods;
+    bool noScripts;
 }
 
 const(string)[] requestedCapabilities(const PlayerOptions options)
@@ -64,11 +80,17 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             options.headless = true;
             continue;
         }
+        if (argument == "--no-scripts")
+        {
+            options.noScripts = true;
+            continue;
+        }
 
-        if (argument != "--frames" && argument != "--title" && argument != "--size" &&
+        if (argument != "--frames" && argument != "--title" && argument != "--icon" &&
+            argument != "--resources" && argument != "--size" &&
             argument != "--capability" && argument != "--provider" &&
             argument != "--game" && argument != "--manifest" && argument != "--user-config" &&
-            argument != "--module")
+            argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
         {
             error = "Unknown option '" ~ argument ~ "'.";
             return false;
@@ -94,6 +116,24 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             else if (argument == "--title")
             {
                 options.title = value;
+            }
+            else if (argument == "--icon")
+            {
+                if (value.length == 0)
+                {
+                    error = "--icon requires a resource identifier.";
+                    return false;
+                }
+                options.iconResource = value;
+            }
+            else if (argument == "--resources")
+            {
+                if (value.length == 0)
+                {
+                    error = "--resources requires a directory.";
+                    return false;
+                }
+                options.resourceRoot = value;
             }
             else if (argument == "--size")
             {
@@ -126,6 +166,18 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             else if (argument == "--module")
             {
                 options.modulePaths ~= value;
+            }
+            else if (argument == "--allow-mod" || argument == "--deny-mod")
+            {
+                if (value.length == 0)
+                {
+                    error = argument ~ " requires a mod identifier.";
+                    return false;
+                }
+                if (argument == "--allow-mod")
+                    options.allowedMods ~= value;
+                else
+                    options.deniedMods ~= value;
             }
             else if (argument == "--capability")
             {

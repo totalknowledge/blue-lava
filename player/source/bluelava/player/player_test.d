@@ -4,6 +4,8 @@
 module bluelava.player.player_test;
 
 import bluelava.core.context;
+import bluelava.modules.graphics.api : graphicsCapability;
+import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleIdentifier;
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.modules.ui.sulfur_provider : sulfurUiModuleIdentifier;
@@ -12,11 +14,17 @@ import bluelava.modules.window.sulfur_provider : sulfurWindowModuleIdentifier;
 import bluelava.player.options;
 import bluelava.player.providers : registerLinkedProviders;
 import bluelava.player.player : adoptGameDatabase, applyGame, createPlayerContext,
-    defaultWindowTitle, gameResourceProvider, registerNativeModules, runLocalAuthority, runPlayer,
-    windowTitle;
+    defaultWindowIcon, defaultWindowTitle, gameResourceProvider, locateBuiltinResources,
+    registerBuiltinResources,
+    playerTrustPolicy, registerNativeModules, runLocalAuthority, runPlayer, windowIcon, windowTitle;
+import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceRoot,
+    builtinBrandingIcon, builtinBrandingLogo, builtinResourceProvider;
+import bluelava.core.resource_cache : ResourceHandle;
 import bluelava.core.entity_model : Entity;
+import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
+    NativeModuleCandidate, NativeModuleSource, TrustTier, everyOrigin;
 import bluelava.wardrobe;
-import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+import std.file : chdir, getcwd, mkdirRecurse, rmdirRecurse, tempDir;
 import std.format : format;
 import std.path : buildPath;
 import std.string : indexOf;
@@ -95,6 +103,14 @@ unittest
     assert(resolution.status == ModuleActivationStatus.success);
     assert(resolution.initializationOrder ==
         [sulfurWindowModuleIdentifier, sulfurInputModuleIdentifier, sulfurUiModuleIdentifier]);
+    resolution = context.modules().resolve(sulfurGraphicsModuleIdentifier);
+    assert(resolution.status == ModuleActivationStatus.success);
+    assert(resolution.initializationOrder ==
+        [sulfurWindowModuleIdentifier, sulfurGraphicsModuleIdentifier]);
+    ModuleDescriptor graphicsProvider;
+    assert(context.modules().resolveCapabilityProvider(graphicsCapability, graphicsProvider) ==
+        ModuleActivationStatus.success);
+    assert(graphicsProvider.identifier == sulfurGraphicsModuleIdentifier);
 
     ModuleDescriptor provider;
     assert(context.modules().resolveCapabilityProvider(windowCapability, provider) ==
@@ -341,6 +357,21 @@ unittest
     missingPrefab.frames = 1;
     missingPrefab.gamePath = missing;
     assert(runPlayer(missingPrefab) == 1);
+
+    // The failure names the domain, the prefab, its record in the game database and the cause.
+    {
+        GameDatabase missingGame;
+        assert(openGameDatabase(missing, null, missingGame, error), error);
+        EngineContext missingContext = createPlayerContext(missingPrefab, missingGame.manifest.title);
+        scope (exit) missingContext.destroy();
+        assert(adoptGameDatabase(missingContext, missingGame, error), error);
+        assert(!applyGame(missingContext, missingPrefab, missingGame, error));
+        assert(error.indexOf("'bluelava.test.player.world'") >= 0, error);
+        assert(error.indexOf("'bluelava.test.player.beacon'") >= 0, error);
+        assert(error.indexOf("'@prefab:bluelava.test.player.beacon'") >= 0, error);
+        assert(error.indexOf(missing) >= 0, error);
+        assert(error.indexOf("prefabNotFound") >= 0, error);
+    }
 }
 
 private string nativeTestModulePath()
@@ -369,7 +400,8 @@ unittest
         options.modulePaths = [modulePath];
         EngineContext context = createPlayerContext(options);
         scope (exit) context.destroy();
-        assert(registerNativeModules(context, options, null, error), error);
+        assert(registerNativeModules(context, options, null, ExecutionTrustPolicy.standard(), error),
+            error);
         ModuleDescriptor descriptor;
         assert(context.modules().lookup("bluelava.test.native-c", descriptor));
         assert(descriptor.providedCapabilities == ["native-test"]);
@@ -402,9 +434,32 @@ unittest
         EngineContext context = createPlayerContext(options, game.manifest.title);
         scope (exit) context.destroy();
         assert(adoptGameDatabase(context, game, error), error);
-        assert(registerNativeModules(context, options, &game, error), error);
+        assert(registerNativeModules(context, options, &game, ExecutionTrustPolicy.standard(), error),
+            error);
         assert(applyGame(context, options, game, error), error);
         assert(context.modules().moduleIsActive("bluelava.test.native-c"));
+    }
+    {
+        // A policy that does not trust the game's content leaves its native module unloaded, so the
+        // manifest's required capability has no provider.
+        PlayerOptions options;
+        options.headless = true;
+        GameDatabase game;
+        assert(openGameDatabase(location, null, game, error), error);
+        EngineContext context = createPlayerContext(options, game.manifest.title);
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, error), error);
+        ExecutionTrustPolicy untrusted;
+        assert(registerNativeModules(context, options, &game, untrusted, error), error);
+        ModuleDescriptor ignored;
+        assert(!context.modules().lookup("bluelava.test.native-c", ignored));
+        assert(!applyGame(context, options, game, error));
+
+        PlayerOptions explicitModule;
+        explicitModule.headless = true;
+        explicitModule.modulePaths = [modulePath];
+        assert(!registerNativeModules(context, explicitModule, null, untrusted, error));
+        assert(error.indexOf("not permitted") >= 0, error);
     }
     PlayerOptions fromGame;
     fromGame.headless = true;
@@ -427,7 +482,7 @@ unittest
         EngineContext context = createPlayerContext(options, game.manifest.title);
         scope (exit) context.destroy();
         assert(adoptGameDatabase(context, game, error), error);
-        assert(!registerNativeModules(context, options, &game, error));
+        assert(!registerNativeModules(context, options, &game, ExecutionTrustPolicy.standard(), error));
         assert(error.indexOf("bluelava.test.corrupt") >= 0, error);
     }
 }
@@ -515,4 +570,146 @@ unittest
     game.frames = 3;
     game.gamePath = location;
     assert(runPlayer(game) == 0);
+}
+
+// Built-in resources: Blue Lava's icon is the default, games and options override it, and the
+// resources resolve from the Bazel runfiles whatever the working directory is.
+unittest
+{
+    PlayerOptions options;
+    string error;
+    assert(parsePlayerOptions(["--icon", "game://@image:icon.png", "--resources", "/opt/res"],
+        options, error), error);
+    assert(options.iconResource == "game://@image:icon.png");
+    assert(options.resourceRoot == "/opt/res");
+    assert(!parsePlayerOptions(["--icon", ""], options, error));
+    assert(!parsePlayerOptions(["--resources"], options, error));
+
+    PlayerOptions iconed;
+    assert(defaultWindowIcon == builtinBrandingIcon);
+    assert(windowIcon(iconed, null) == builtinBrandingIcon);
+    assert(windowIcon(iconed, "game://@image:icon.png") == "game://@image:icon.png");
+    iconed.iconResource = "builtin://branding/logo.png";
+    assert(windowIcon(iconed, "game://@image:icon.png") == "builtin://branding/logo.png");
+
+    string original = getcwd();
+    chdir(tempDir());
+    scope (exit) chdir(original);
+
+    PlayerOptions headless;
+    headless.headless = true;
+    EngineContext context = createPlayerContext(headless);
+    assert(context !is null);
+    scope (exit) context.destroy();
+    BuiltinResourceRoot root;
+    assert(locateBuiltinResources(headless, root, error), error);
+    assert(root.mode == BuiltinResourceMode.development);
+    assert(root.isFound());
+    assert(registerBuiltinResources(context, root, error), error);
+    assert(context.resources().get(builtinResourceProvider) !is null);
+    assert(!registerBuiltinResources(context, root, error));
+
+    foreach (identifier; [builtinBrandingIcon, builtinBrandingLogo])
+    {
+        ResourceHandle encoded;
+        assert(context.resourceCache().acquireBytes(identifier, encoded) == SULFUR_STATUS_SUCCESS,
+            identifier);
+        sulfur_image* image;
+        assert(sulfur_image_decode_memory(encoded.bytes().ptr, encoded.bytes().length, 0, 0, &image) ==
+            SULFUR_STATUS_SUCCESS, identifier);
+        sulfur_image_info info;
+        assert(sulfur_image_get_info(image, &info) == SULFUR_STATUS_SUCCESS);
+        assert(info.width > 0 && info.height > 0);
+        sulfur_image_destroy(image);
+    }
+}
+
+// A resources directory given explicitly must exist; headless play never loads graphical resources.
+unittest
+{
+    PlayerOptions missing;
+    missing.headless = true;
+    missing.frames = 1;
+    missing.resourceRoot = buildPath(tempDir(), "bluelava-player-no-such-resources");
+    assert(runPlayer(missing) == 1);
+
+    string empty = testDatabaseLocation("empty-resources");
+    mkdirRecurse(empty);
+    scope (exit) rmdirRecurse(empty);
+    PlayerOptions headless;
+    headless.headless = true;
+    headless.frames = 1;
+    headless.resourceRoot = empty;
+    headless.iconResource = "builtin://branding/missing.png";
+    assert(runPlayer(headless) == 0);
+}
+
+// Trust tiers: stored per-mod and per-document authorizations come from the user preferences
+// database, and --allow-mod, --deny-mod and --no-scripts override them.
+unittest
+{
+    PlayerOptions options;
+    string error;
+    assert(parsePlayerOptions(["--allow-mod", "example.mod", "--deny-mod", "other.mod", "--no-scripts"],
+        options, error), error);
+    assert(options.allowedMods == ["example.mod"] && options.deniedMods == ["other.mod"]);
+    assert(options.noScripts);
+    assert(!parsePlayerOptions(["--allow-mod", ""], options, error));
+
+    string preferences = testDatabaseLocation("authorizations");
+    writeGameDatabase(preferences, (WardrobeResourceProvider builder) {
+        string error;
+        assert(builder.upsertAuthorization(ExecutionAuthorization(TrustTier.publicMod,
+            ExecutableKind.nativeModule, "stored.mod", true), error), error);
+        assert(builder.upsertAuthorization(ExecutionAuthorization(TrustTier.embeddedDocument,
+            ExecutableKind.script, everyOrigin, false), error), error);
+        assert(!builder.upsertAuthorization(ExecutionAuthorization(TrustTier.firstParty,
+            ExecutableKind.nativeModule, "game", true), error));
+        assert(!builder.upsertAuthorization(ExecutionAuthorization(TrustTier.embeddedDocument,
+            ExecutableKind.nativeModule, everyOrigin, true), error));
+    });
+    scope (exit) rmdirRecurse(preferences);
+
+    NativeModuleCandidate storedMod = NativeModuleCandidate(NativeModuleSource.communityModification,
+        "stored.mod", "@module:stored");
+    NativeModuleCandidate cliMod = NativeModuleCandidate(NativeModuleSource.communityModification,
+        "cli.mod", "@module:cli");
+    string reason;
+    {
+        PlayerOptions withPreferences;
+        withPreferences.userConfigPath = preferences;
+        ExecutionTrustPolicy policy;
+        assert(playerTrustPolicy(withPreferences, policy, error), error);
+        assert(policy.permitsNativeModule(storedMod, reason), reason);
+        assert(!policy.permitsModScripts("stored.mod", reason));
+        assert(!policy.permitsNativeModule(cliMod, reason));
+        assert(!policy.permitsDocumentScripts("@asset:scene.x3d", reason));
+    }
+    {
+        PlayerOptions overridden;
+        overridden.userConfigPath = preferences;
+        overridden.allowedMods = ["cli.mod", "stored.mod"];
+        overridden.deniedMods = ["stored.mod"];
+        ExecutionTrustPolicy policy;
+        assert(playerTrustPolicy(overridden, policy, error), error);
+        assert(!policy.permitsNativeModule(storedMod, reason));
+        assert(policy.permitsNativeModule(cliMod, reason), reason);
+        assert(policy.permitsModScripts("cli.mod", reason), reason);
+    }
+    {
+        PlayerOptions defaults;
+        ExecutionTrustPolicy policy;
+        assert(playerTrustPolicy(defaults, policy, error), error);
+        assert(policy.permitsDocumentScripts("@asset:scene.x3d", reason), reason);
+        defaults.noScripts = true;
+        assert(playerTrustPolicy(defaults, policy, error), error);
+        assert(!policy.permitsDocumentScripts("@asset:scene.x3d", reason));
+    }
+    {
+        PlayerOptions missing;
+        missing.userConfigPath = preferences ~ ".missing";
+        ExecutionTrustPolicy policy;
+        assert(!playerTrustPolicy(missing, policy, error));
+        assert(error.indexOf(missing.userConfigPath) >= 0, error);
+    }
 }

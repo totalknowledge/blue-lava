@@ -16,6 +16,8 @@ Wardrobe owns structured database and resource storage behavior. Blue Lava uses 
 
 Core exposes a database-independent `ResourceProvider` contract and an explicit per-`EngineContext` provider registry. Providers remain independently owned and may target separate databases. Resource retrieval returns owned byte values and metadata; active simulation state remains in memory. The Wardrobe provider is outside Core and uses persistent C ABI handles. It closes owned handles during deterministic provider destruction.
 
+`BuiltinResourceProvider` (`bluelava.core.builtin_resource`) is a read-only provider for the resources that ship with Blue Lava in `resources/`, registered by the Player under `builtin`. It finds the resources directory from the executable's location, never from the working directory: Bazel runfiles in development mode, or the directories named by a `bundle.json` marker in bundled mode (PD-4), and leaves caching to `ResourceCache`. The window icon (`WindowRequest.iconResource`) defaults to `builtin://branding/icon.png`. See AD-19 in `ARCHITECTURE.md`.
+
 ## Core
 
 The core is a headless reusable library. It is independent of player executables, servers, designers, builders and development CLIs.

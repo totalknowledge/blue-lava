@@ -8,6 +8,7 @@ import bluelava.core.resource;
 import bluelava.core.resource_cache;
 import bluelava.core.context : EngineContext;
 import bluelava.sulfur.native;
+import std.algorithm.searching : startsWith;
 
 private final class MemoryResourceProvider : ResourceProvider
 {
@@ -59,7 +60,7 @@ private final class MemoryPrefabSource : PrefabProvider
             prefab = *found;
             return true;
         }
-        error = identifier;
+        error = "no stored prefab named '" ~ identifier ~ "'";
         return false;
     }
 }
@@ -207,7 +208,15 @@ unittest
     assert(cache.invalidate(prefab.identifier) == SULFUR_STATUS_SUCCESS);
     assert(cached.loadPrefab(prefab.identifier, loaded, error));
     assert(source.loads == 2);
+    // The source provider's error reaches the caller through the cache, and so does the reason a
+    // stored definition is invalid.
     assert(!cached.loadPrefab("bluelava.test.cache.absent", loaded, error));
+    assert(error == "no stored prefab named 'bluelava.test.cache.absent'", error);
+    Prefab empty;
+    empty.identifier = "bluelava.test.cache.empty";
+    source.stored[empty.identifier] = empty;
+    assert(!cached.loadPrefab(empty.identifier, loaded, error));
+    assert(error.startsWith("the stored definition is invalid"), error);
     assert(cache.destroy() == SULFUR_STATUS_SUCCESS);
 }
 

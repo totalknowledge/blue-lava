@@ -296,3 +296,94 @@ unittest
         assert(context.applyManifest(startupManifest()) == ManifestStatus.startupInstantiationFailed);
     }
 }
+
+// Startup failures identify the domain, the prefab and the cause, including a failing base
+// prefab, an unregistered component type and a missing module dependency.
+unittest
+{
+    import bluelava.core.context : ManifestFailure;
+    import bluelava.core.module_registry : ModuleActivationStatus;
+    import bluelava.core.prefab_model : PrefabComponentTemplate;
+    import std.string : indexOf;
+
+    PrefabEntityTemplate beaconEntity;
+    beaconEntity.localId = "beacon";
+    beaconEntity.name = "Beacon";
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        ManifestFailure failure;
+        ManifestStatus applied = context.applyManifest(startupManifest(), failure);
+        assert(applied == ManifestStatus.startupInstantiationFailed);
+        assert(failure.status == ManifestStatus.startupInstantiationFailed);
+        assert(failure.domainIdentifier == "bluelava.test.manifest.world");
+        assert(failure.prefabIdentifier == "bluelava.test.manifest.beacon");
+        assert(failure.prefab.status == PrefabStatus.prefabNotFound);
+        assert(failure.prefab.failedPrefab == "bluelava.test.manifest.beacon");
+        string text = failure.describe();
+        assert(text.indexOf("'bluelava.test.manifest.world'") >= 0, text);
+        assert(text.indexOf("'bluelava.test.manifest.beacon'") >= 0, text);
+        assert(text.indexOf("prefabNotFound") >= 0, text);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        Prefab beacon;
+        beacon.identifier = "bluelava.test.manifest.beacon";
+        beacon.basePrefabIdentifier = "bluelava.test.manifest.lamp";
+        beacon.entities = [beaconEntity];
+        PrefabStatus registered = context.prefabs().register(beacon);
+        assert(registered == PrefabStatus.success);
+        ManifestFailure failure;
+        ManifestStatus applied = context.applyManifest(startupManifest(), failure);
+        assert(applied == ManifestStatus.startupInstantiationFailed);
+        assert(failure.prefab.status == PrefabStatus.prefabNotFound);
+        assert(failure.prefab.failedPrefab == "bluelava.test.manifest.lamp");
+        assert(failure.prefab.inheritanceChain ==
+            ["bluelava.test.manifest.beacon", "bluelava.test.manifest.lamp"]);
+        string text = failure.describe();
+        assert(text.indexOf("bluelava.test.manifest.beacon -> bluelava.test.manifest.lamp") >= 0, text);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        PrefabComponentTemplate unregistered;
+        unregistered.typeIdentifier = "bluelava.test.manifest.unregistered";
+        PrefabEntityTemplate lit = beaconEntity;
+        lit.components = [unregistered];
+        Prefab beacon;
+        beacon.identifier = "bluelava.test.manifest.beacon";
+        beacon.entities = [lit];
+        PrefabStatus registered = context.prefabs().register(beacon);
+        assert(registered == PrefabStatus.success);
+        ManifestFailure failure;
+        ManifestStatus applied = context.applyManifest(startupManifest(), failure);
+        assert(applied == ManifestStatus.startupInstantiationFailed);
+        assert(failure.prefab.status == PrefabStatus.componentTypeNotRegistered);
+        assert(failure.prefab.failedPrefab == "bluelava.test.manifest.beacon");
+        assert(failure.prefab.failedEntity == "beacon");
+        assert(failure.prefab.failedComponent == "bluelava.test.manifest.unregistered");
+        Domain world;
+        assert(context.domains().lookup("bluelava.test.manifest.world", world));
+        assert(world.entities().enumerate().length == 0);
+    }
+    {
+        EngineContext context = activationContext();
+        scope (exit) context.destroy();
+        ModuleDescriptor needy = manifestTestProvider("bluelava.test.manifest.needy",
+            "bluelava.test.needy", ModuleExecutionEnvironment.headless);
+        needy.requiredDependencies = ["bluelava.test.manifest.absent"];
+        ModuleRegistrationStatus registered = context.modules().registerDescriptor(needy);
+        assert(registered == ModuleRegistrationStatus.success);
+        GameManifest manifest = activationManifest();
+        manifest.requiredCapabilities = ["bluelava.test.needy"];
+        ManifestFailure failure;
+        ManifestStatus applied = context.applyManifest(manifest, failure);
+        assert(applied == ManifestStatus.invalidModuleRequirement);
+        assert(failure.moduleActivation.status == ModuleActivationStatus.missingRequiredDependency);
+        assert(failure.moduleActivation.dependencyPath == ["capability bluelava.test.needy",
+            "bluelava.test.manifest.needy", "bluelava.test.manifest.absent"]);
+        string text = failure.describe();
+        assert(text.indexOf("bluelava.test.manifest.needy -> bluelava.test.manifest.absent") >= 0, text);
+    }
+}

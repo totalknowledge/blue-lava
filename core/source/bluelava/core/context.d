@@ -44,6 +44,43 @@ struct EngineConfig
     size_t resourceCacheBudgetBytes;
 }
 
+/// Why applying a manifest failed, with the detail each failing step reports.
+struct ManifestFailure
+{
+    ManifestStatus status = ManifestStatus.success;
+    /// Startup domain being created or populated, if any.
+    string domainIdentifier;
+    /// Startup prefab being instantiated, if any.
+    string prefabIdentifier;
+    /// Module activation failure, for `ManifestStatus.invalidModuleRequirement`.
+    ModuleActivationFailure moduleActivation;
+    /// Domain creation failure, for `ManifestStatus.invalidDomainDeclaration`.
+    DomainStatus domainStatus = DomainStatus.success;
+    /// Prefab resolution or instantiation failure, for `ManifestStatus.startupInstantiationFailed`.
+    PrefabInstantiationResult prefab;
+
+    /// One-line account of the failure for diagnostics.
+    string describe() const
+    {
+        import std.conv : to;
+
+        switch (status)
+        {
+        case ManifestStatus.invalidModuleRequirement:
+            return "a required module or capability could not be activated: " ~
+                moduleActivation.describe();
+        case ManifestStatus.invalidDomainDeclaration:
+            return "the startup domain '" ~ domainIdentifier ~ "' could not be created: " ~
+                domainStatus.to!string;
+        case ManifestStatus.startupInstantiationFailed:
+            return "the startup prefab '" ~ prefabIdentifier ~ "' could not be instantiated in the domain '" ~
+                domainIdentifier ~ "': " ~ prefab.describe();
+        default:
+            return status.to!string;
+        }
+    }
+}
+
 extern(C) private sulfur_status collectResourceCache(sulfur_runtime* runtime,
     const(sulfur_runtime_context)* frame, void* user)
 {
@@ -59,6 +96,13 @@ extern(C) private sulfur_status collectResourceCache(sulfur_runtime* runtime,
 }
 
 /// Reusable Blue Lava engine context that owns exactly one Sulfur Runtime.
+///
+/// Native resources are released only by `destroy()`, never by garbage collection: a context has
+/// no finalizer, so collection order and timing cannot destroy the Sulfur Runtime while a domain
+/// still uses it. Each domain holds a strong reference to its context, so the context stays
+/// reachable while any domain is. The resulting context, domain manager and domain reference
+/// cycle is ordinary garbage-collected memory and owns nothing native on its own. A context that
+/// is never destroyed leaks its Sulfur Runtime.
 final class EngineContext
 {
     private sulfur_runtime* nativeRuntime;
@@ -124,7 +168,7 @@ final class EngineContext
         instanceIdentifier = ((cast(ulong) cast(void*) runtime) ^ (ticks * 0x9E3779B97F4A7C15UL)) | 1UL;
         typeRegistry = new TypeRegistry();
         moduleRegistry = new ModuleRegistry(typeRegistry);
-        domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier);
+        domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier, this);
         resourceProviders = new ResourceProviderRegistry();
         configurationManager = new ConfigurationManager();
         prefabRegistry = new PrefabRegistry(typeRegistry);
@@ -188,23 +232,36 @@ final class EngineContext
         bool activateRequiredModules = true,
         bool createStartupDomains = true)
     {
+        ManifestFailure ignored;
+        return applyManifest(gameManifest, ignored, activateRequiredModules, createStartupDomains);
+    }
+
+    /// Binds the manifest, activates its modules and creates and populates its startup domains.
+    /// On failure `failure` records which domain, prefab, module or capability failed and why.
+    ManifestStatus applyManifest(GameManifest gameManifest, out ManifestFailure failure,
+        bool activateRequiredModules = true,
+        bool createStartupDomains = true)
+    {
         if (destroyed)
         {
-            return ManifestStatus.invalidMetadata;
+            failure.status = ManifestStatus.invalidMetadata;
+            return failure.status;
         }
         ManifestStatus bound = configurationManager.bindManifest(gameManifest,
             moduleRegistry.actualEngineVersion(),
             moduleRegistry.actualExecutionEnvironment());
         if (bound != ManifestStatus.success)
         {
+            failure.status = bound;
             return bound;
         }
 
         if (activateRequiredModules)
         {
-            ManifestStatus activation = activateManifestModules(gameManifest);
+            ManifestStatus activation = activateManifestModules(gameManifest, failure.moduleActivation);
             if (activation != ManifestStatus.success)
             {
+                failure.status = activation;
                 return activation;
             }
         }
@@ -218,9 +275,13 @@ final class EngineContext
                 if (!domainManager.lookup(domConfig.identifier, existing))
                 {
                     Domain created;
-                    if (domainManager.create(domConfig, created) != DomainStatus.success)
+                    DomainStatus domainStatus = domainManager.create(domConfig, created);
+                    if (domainStatus != DomainStatus.success)
                     {
-                        return ManifestStatus.invalidDomainDeclaration;
+                        failure.status = ManifestStatus.invalidDomainDeclaration;
+                        failure.domainIdentifier = domConfig.identifier;
+                        failure.domainStatus = domainStatus;
+                        return failure.status;
                     }
                     createdDomains[domConfig.identifier] = created;
                 }
@@ -239,7 +300,11 @@ final class EngineContext
                 if (prefabRegistry.instantiate(*target, instance.prefabIdentifier, result) !=
                     PrefabStatus.success)
                 {
-                    return ManifestStatus.startupInstantiationFailed;
+                    failure.status = ManifestStatus.startupInstantiationFailed;
+                    failure.domainIdentifier = instance.domainIdentifier;
+                    failure.prefabIdentifier = instance.prefabIdentifier;
+                    failure.prefab = result;
+                    return failure.status;
                 }
             }
         }
@@ -249,7 +314,8 @@ final class EngineContext
     /// Activates the manifest's required modules and capabilities together, deactivating everything
     /// this call activated when any of them fails, then activates the optional modules and
     /// capabilities that can run in the current execution environment.
-    private ManifestStatus activateManifestModules(const GameManifest gameManifest)
+    private ManifestStatus activateManifestModules(const GameManifest gameManifest,
+        out ModuleActivationFailure failure)
     {
         bool[string] activeBefore;
         foreach (identifier; moduleRegistry.activeModuleIdentifiers())
@@ -260,7 +326,7 @@ final class EngineContext
         bool requiredActive = true;
         foreach (modId; gameManifest.requiredModules)
         {
-            ModuleActivationStatus status = moduleRegistry.activateModule(modId);
+            ModuleActivationStatus status = moduleRegistry.activateModule(modId, failure);
             if (status != ModuleActivationStatus.success &&
                 status != ModuleActivationStatus.alreadyActive)
             {
@@ -268,8 +334,8 @@ final class EngineContext
                 break;
             }
         }
-        if (requiredActive && moduleRegistry.activateCapabilities(gameManifest.requiredCapabilities) !=
-            ModuleActivationStatus.success)
+        if (requiredActive && moduleRegistry.activateCapabilities(gameManifest.requiredCapabilities,
+            failure) != ModuleActivationStatus.success)
         {
             requiredActive = false;
         }
@@ -298,11 +364,6 @@ final class EngineContext
             cast(void) moduleRegistry.activateCapabilities([capability]);
         }
         return ManifestStatus.success;
-    }
-
-    ~this()
-    {
-        destroyNativeRuntime();
     }
 
     sulfur_status initialize()
@@ -515,6 +576,11 @@ final class EngineContext
         }
     }
 
+    /// Releases the context's native resources in dependency order: domains (stopping their
+    /// modules, systems and entities while the runtime still exists), then modules, the resource
+    /// cache, the resource providers and finally the Sulfur Runtime. Domains still referenced
+    /// afterwards report `DomainLifecycleState.destroyed` and make no further native calls.
+    /// Calling it again does nothing.
     void destroy()
     {
         if (destroyed)

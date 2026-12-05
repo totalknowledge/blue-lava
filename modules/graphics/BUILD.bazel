@@ -1,0 +1,50 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+GRAPHICS_TEST_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]
+
+GRAPHICS_TEST_RUNFILES = [
+    "@sulfur_sdk//:sulfur_core_shared_runfiles",
+    "@sulfur_sdk//:sulfur_client_shared_runfiles",
+]
+
+d_library(
+    name = "graphics_api",
+    srcs = ["source/bluelava/modules/graphics/api.d"],
+    imports = ["source"],
+)
+
+d_library(
+    name = "graphics_sulfur",
+    srcs = ["source/bluelava/modules/graphics/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":graphics_api",
+        "//core:bluelava_core",
+        "//modules/window:window_sulfur",
+        "@sulfur_sdk//:sulfur_window_shared",
+    ],
+)
+
+# Offscreen targets on a Vulkan device, with no window: needs a Vulkan device, not a display.
+d_test(
+    name = "graphics_sulfur_test",
+    srcs = ["source/bluelava/modules/graphics/sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":graphics_sulfur"],
+    data = GRAPHICS_TEST_RUNFILES,
+    linkopts = GRAPHICS_TEST_LINKOPTS,
+)
+
+# Window panes composited by Sulfur. Opens a native window, so it needs a Wayland display:
+# bazel test --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR //modules/graphics:graphics_sulfur_window_test
+d_test(
+    name = "graphics_sulfur_window_test",
+    srcs = ["source/bluelava/modules/graphics/sulfur_window_test.d"],
+    imports = ["source"],
+    deps = [":graphics_sulfur"],
+    data = GRAPHICS_TEST_RUNFILES,
+    linkopts = GRAPHICS_TEST_LINKOPTS,
+    tags = ["manual"],
+)

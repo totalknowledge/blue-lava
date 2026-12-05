@@ -3,6 +3,7 @@
 
 module bluelava.core.domain_manager;
 
+import bluelava.core.context : EngineContext;
 import bluelava.core.domain;
 import bluelava.core.modules;
 import bluelava.sulfur.native;
@@ -76,13 +77,17 @@ final class DomainManager
     private ulong nextStableIdentifier = 1;
     private ulong contextIdentifier;
     private sulfur_runtime* nativeRuntime;
+    private EngineContext owningContext;
     private sulfur_runtime_hook runtimeHook;
     private sulfur_runtime_hook prepareHook;
     private bool managerDestroyed;
     private bool inBatchTeardown;
 
-    this(ModuleRegistry modules, sulfur_runtime* runtime, ulong owningContextId = 1)
+    /// Every domain created here holds a strong reference to `owner`.
+    this(ModuleRegistry modules, sulfur_runtime* runtime, ulong owningContextId = 1,
+        EngineContext owner = null)
     {
+        owningContext = owner;
         moduleRegistry = modules;
         nativeRuntime = runtime;
         contextIdentifier = owningContextId;
@@ -153,7 +158,7 @@ final class DomainManager
         }
 
         domain = new Domain(moduleRegistry, config, stableId,
-            contextIdentifier, nativeRuntime, &removeDestroyedEntry);
+            contextIdentifier, nativeRuntime, owningContext, &removeDestroyedEntry);
         domains[config.identifier] = domain;
         identifiers ~= config.identifier;
         (cast(void) registeredHookNow);

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.modules.graphics.api;
+
+enum graphicsCapability = "bluelava.graphics";
+
+/// Runtime hook priority at which offscreen targets render by default. The Sulfur Runtime runs
+/// higher priorities first within a phase, and the window provider presents at priority 0, so
+/// offscreen targets finish before the window frame that samples them. A target that another
+/// target samples is given a higher priority than its consumer.
+enum int defaultOffscreenRenderPriority = 100;
+
+/// Size in logical units.
+struct GraphicsExtent
+{
+    uint width;
+    uint height;
+}
+
+/// Rectangle of a window in logical units, origin at the window's top-left corner.
+struct PaneBounds
+{
+    int x;
+    int y;
+    uint width;
+    uint height;
+}
+
+/// A pane of the window. Panes render in their own coordinate space and the provider composites
+/// them by stacking order, lowest first. The window's default pane has stacking order 0.
+struct PaneDescription
+{
+    PaneBounds bounds;
+    int stackingOrder;
+    bool visible = true;
+    /// Keep the pane's rendering in its own GPU image so an unchanged pane is composited without redrawing.
+    bool buffered;
+    /// Draw every frame. When false the pane is drawn again only after `invalidate`, and its
+    /// previous frame is reused in between.
+    bool redrawEveryFrame = true;
+}
+
+/// An offscreen render target, rendered before presentation so its result can be sampled by
+/// panes, scenes or other targets. It renders on demand: once after creation, then in the next
+/// frame after each `invalidate` or resize, unless `redrawEveryFrame` is set.
+struct OffscreenTargetDescription
+{
+    GraphicsExtent extent;
+    /// Runtime render hook priority. Higher priorities render first.
+    int renderPriority = defaultOffscreenRenderPriority;
+    /// Draw every frame instead of on demand.
+    bool redrawEveryFrame;
+}
+
+/// Identifies a pane or offscreen target of one graphics provider. Zero is never valid.
+struct GraphicsHandle
+{
+    ulong value;
+
+    bool isValid() const
+    {
+        return value != 0;
+    }
+}
+
+/// The frame of one pane or offscreen target, valid only while its renderer runs. Coordinates
+/// are local to the pane or target.
+interface GraphicsFrame
+{
+    GraphicsHandle handle();
+    GraphicsExtent extent();
+    /// Ratio of framebuffer pixels to logical units.
+    double scale();
+}
+
+alias GraphicsRenderer = void delegate(GraphicsFrame frame);
+
+/// Library-neutral graphics capability. A provider renders panes inside the window's frames and
+/// offscreen targets in the runtime's render phase; it runs no loop of its own.
+interface GraphicsCapability
+{
+    /// True when the provider presents into a window, so panes can be created.
+    bool windowed();
+
+    /// Creates a pane of the window. Returns an invalid handle without a window.
+    GraphicsHandle createPane(PaneDescription description, GraphicsRenderer renderer);
+    bool setPaneBounds(GraphicsHandle pane, PaneBounds bounds);
+    bool setPaneStackingOrder(GraphicsHandle pane, int stackingOrder);
+    bool setPaneVisible(GraphicsHandle pane, bool visible);
+
+    GraphicsHandle createOffscreenTarget(OffscreenTargetDescription description,
+        GraphicsRenderer renderer);
+    bool resizeOffscreenTarget(GraphicsHandle target, GraphicsExtent extent);
+
+    /// Asks for a pane or target that does not redraw every frame to be drawn in the next frame.
+    bool invalidate(GraphicsHandle handle);
+
+    /// Destroys a pane or target. Refused from the renderer of the same pane or target.
+    bool destroy(GraphicsHandle handle);
+}

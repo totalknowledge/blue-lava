@@ -81,12 +81,14 @@ bluelava/
 ├── server/           dedicated headless runtime (not started)
 ├── designer/         GPL development environment (not started)
 ├── modules/          optional runtime modules
+│   ├── graphics/
 │   ├── window/
 │   ├── input/
-│   └── ui/           (graphics, scene, physics, animation, audio, network to follow)
-└── integrations/
-    ├── sulfur/       Sulfur native bindings
-    └── wardrobe/     Wardrobe storage integration
+│   └── ui/           (scene, physics, animation, audio, network to follow)
+├── integrations/
+│   ├── sulfur/       Sulfur native bindings
+│   └── wardrobe/     Wardrobe storage integration
+└── resources/        built-in resources served under builtin:// (see AD-19)
 ```
 
 The Player and runtime modules are developed in parallel. Each Player feature that needs a Sulfur subsystem is built as a reusable module first.
@@ -148,22 +150,23 @@ Sulfur owns the language runtimes, adapter registration, execution contexts and 
 
 - `EngineContext.create` creates one `ResourceCache` over the context's `ResourceProviderRegistry`. `EngineConfig.resourceCacheBudgetBytes` sets its budget, and 0 means unlimited. A context whose cache cannot be created is not returned.
 - The context registers a `SULFUR_RUNTIME_END_TICK` hook that collects the cache once per tick. Deferred release and budget eviction therefore run on Sulfur's runtime, not on a Blue Lava loop.
-- `EngineContext.destroy` destroys domains, then modules, then the cache, then the resource providers. The cache never outlives the providers it reads. A cache that is still busy because handles are held is reported through `resourceCacheTeardownStatus()` rather than ignored.
-- The Player reads game prefabs through `CachedPrefabProvider` over the game database, so prefab definitions are shared through Sulfur's cache.
+- `EngineContext.destroy` destroys domains, then modules, then the cache, then the resource providers, then the Sulfur Runtime. The cache never outlives the providers it reads. Domains are destroyed while the runtime still exists (AD-20). A cache that is still busy because handles are held is reported through `resourceCacheTeardownStatus()` rather than ignored.
+- The Player reads game prefabs through `CachedPrefabProvider` over the game database, so prefab definitions are shared through Sulfur's cache. When the cache cannot load a prefab, `CachedPrefabProvider.loadPrefab` returns the source provider's error or the reason the stored definition is invalid, not just the identifier (AD-21).
 - The SDK was re-acquired from Sulfur HEAD with Sulfur's own `./scripts/distribute`, run on a `git archive` snapshot outside `../sulfur`. No Sulfur file was changed, and the live working tree's uncommitted edits were not packaged.
 
 ### AD-15. Startup content is declared in the manifest and instantiated by Core
 
 - `GameManifest.startupInstances` lists `StartupPrefabInstance` values (a startup domain identifier and a prefab identifier). Validation returns `invalidStartupInstance` when an instance names a domain that is not a startup domain, or has no prefab identifier.
-- `EngineContext.applyManifest` activates modules, so component types exist, then creates startup domains, then instantiates the startup instances in declaration order through `PrefabRegistry`. Instances go only into domains created by that call, so applying a manifest twice does not duplicate content. A failed instantiation returns `startupInstantiationFailed`.
+- `EngineContext.applyManifest` activates modules, so component types exist, then creates startup domains, then instantiates the startup instances in declaration order through `PrefabRegistry`. Instances go only into domains created by that call, so applying a manifest twice does not duplicate content. A failed instantiation returns `startupInstantiationFailed`, and the `applyManifest` overload with a `ManifestFailure` names the domain, the prefab and the cause (AD-21).
 - Startup instances are stored in the Wardrobe manifest record.
 
-### AD-16. The Player discovers native modules before applying the manifest
+### AD-16. Native modules are discovered, authorized and loaded as separate steps
 
-- `registerNativeModules` (Player) registers each `--module PATH` through `NativeLibrary` and the versioned C ABI. It then registers every module stored in the game database's `module` drawer through `WardrobeModuleDiscovery`. Registration only describes modules; the manifest and the requested capabilities decide which ones activate.
-- A module that fails to load or register stops the Player. `WardrobeModuleDiscovery.error()` reports why discovery returned nothing, because an empty result alone cannot tell "no modules" from "failed".
-- A provider supplied as a native module competes with the linked providers like any other. `--provider CAPABILITY=ID` chooses between them, and an unselected capability with several providers stays ambiguous (AD-4).
-- Native modules run with full process privileges. Only the user (`--module`) and the installed game content can supply them. Community modifications do not load native modules through this path.
+- Native modules run with full process privileges, so finding one never loads it. Discovery produces `NativeModuleCandidate` values (source, origin, identifier, integrity verification). The `ExecutionTrustPolicy` (AD-22) decides which candidates may load. Only permitted candidates are loaded.
+- `WardrobeModuleDiscovery` keeps the steps apart. `discoverCandidates` only lists the `module` drawer, and `loadCandidate` loads one candidate the caller has authorized. `discoverDescriptors` runs the three steps with the policy given at construction and reports what it refused through `denials()`. `ResourceModuleDiscovery` in Core takes a source, an origin and a policy in the same way.
+- `registerNativeModules` (Player) applies the policy built by `playerTrustPolicy` (AD-22).
+- A refused candidate is reported on stderr and left unloaded. A manifest that requires its capability then fails at activation with the dependency path (AD-21). A permitted module that fails to load or register stops the Player. `WardrobeModuleDiscovery.error()` reports why discovery failed, because an empty result alone cannot tell "no modules" from "failed".
+- Registration only describes modules; the manifest and the requested capabilities decide which ones activate. A provider supplied as a native module competes with the linked providers like any other. `--provider CAPABILITY=ID` chooses between them, and an unselected capability with several providers stays ambiguous (AD-4).
 
 ### AD-17. Local authoritative execution runs on Sulfur's runtime
 
@@ -176,6 +179,94 @@ Sulfur owns the language runtimes, adapter registration, execution contexts and 
 - `//player:player` (options and runtime) depends on Core, the Wardrobe integration and the library-neutral module `api` targets only. Linked providers are passed in as a `LinkedProviderRegistration` function.
 - `//player:bluelava-player` links `providers.d` and the Sulfur window, input and UI providers. `//player:bluelava-player-headless` links none, always runs in the `headless` environment, and does not load the Sulfur window, UI, graphics or compute libraries. It still loads Sulfur core, math, scene, format and audio, which come in transitively through Sulfur's shared libraries.
 - Capabilities that a headless build lacks fail at activation as missing providers. They are not silently ignored.
+
+### AD-19. Built-in resources and branding
+
+- `resources/` at the repository root holds the resources that ship with Blue Lava:
+  - `resources/branding/`: Blue Lava's logo (`logo.png`, the original artwork, moved from `resources/images/bluelava.png`) and icon (`icon.png`), shared by every application.
+  - `resources/engine/`: default engine resources. It is created when the first one exists.
+  - Application-specific assets that ship with Blue Lava's own applications go in `resources/<application>/` when one exists. Games supply their assets through their own content (the Wardrobe game database), not through `resources/`.
+- Sulfur-owned default resources, such as Sulfur's UI fonts and theme, stay in Sulfur and are not copied here.
+- `BuiltinResourceProvider` (`bluelava.core.builtin_resource`, part of `bluelava_core`) implements Core's `ResourceProvider` and is registered under `builtin`, so `builtin://branding/icon.png` resolves through the existing provider registry, Sulfur asset resolver and `ResourceCache`. It is read-only: the interface has no write operations, identifiers are relative paths that may not leave the resources directory, and files are only read. It reads a file on each request and keeps nothing; caching stays in `ResourceCache` (AD-14). It imports neither Wardrobe nor Sulfur.
+- The Player registers it during initialization: `locateBuiltinResources` runs before the engine context is created (PD-4), and `registerBuiltinResources` registers the provider after the context is created and before the game is adopted.
+- `WindowRequest.iconResource` is an optional resource identifier. Empty means no icon. The Sulfur window provider acquires the bytes through the context's `ResourceCache`, decodes them with Sulfur's `sulfur_image_decode_memory`, and calls `sulfur_window_set_title_icon`.
+- A missing or broken icon does not stop the window (confirmed by the project owner on 2026-12-04). When the icon cannot be resolved, loaded or decoded, or Sulfur rejects it, the window provider writes a warning naming the icon and the Sulfur status, opens the window without an icon, and the Player continues normally.
+- `GameManifest.icon` is the game's icon resource, stored in the Wardrobe manifest record next to `title`.
+- Bazel ships the resources as runtime data: `//resources:branding` and `//resources:builtin` are filegroups, and `//player:bluelava-player` and `//player:player_test` list `//resources:builtin` in `data`. `//player:bluelava-player-headless` does not.
+- The icon was derived from the logo with Pillow 12.1.1: crop the 988×988 square centered on the logo's circle (center 758,510, radius 494), mask it with a 4× supersampled anti-aliased circle, and resize to 256×256 with Lanczos filtering. The logo is unchanged.
+
+### AD-20. Domains keep their EngineContext alive; only `destroy()` releases native resources
+
+- Every domain created by an `EngineContext` holds a strong reference to it (`Domain.owningContext()`). The context, and therefore its Sulfur Runtime, stays reachable while any domain is, even after the caller drops its own reference to the context.
+- `EngineContext` has no finalizer. Garbage collection never destroys the Sulfur Runtime, so collection order and timing cannot free native state that a domain, entity manager or component manager still uses. Native resources are released only by `EngineContext.destroy()`. A context that is never destroyed leaks its runtime rather than freeing it at an unpredictable time and on an unpredictable thread.
+- Context, domain manager and domain form a reference cycle. That cycle is ordinary garbage-collected memory and owns nothing native on its own, so the tracing collector reclaims it once nothing outside references it. No reference counting is involved.
+- `destroy()` is deterministic and ordered: domains first (their modules, systems and entities stop and emit their final events while the runtime exists), then modules, the resource cache, the resource providers and finally the runtime. Calling it while domains are running is safe. Those domains report `destroyed` and make no further native calls; entity creation returns `domainDestroyed`, and runtime operations on the destroyed context return `SULFUR_STATUS_INVALID_ARGUMENT`. Calling it again does nothing.
+- The Wardrobe integration's `WardrobeNativeClient` still closes its handle in a finalizer when `close()` was not called. Its owners (`WardrobeResourceProvider`, the context's provider registry) close it explicitly, so the finalizer is only a fallback.
+
+### AD-21. Startup failures carry structured detail through Core
+
+- Core keeps the detail of a failure as it crosses boundaries instead of reducing it to a status. Each step returns its status and fills a detail value.
+- `PrefabInstantiationResult` records the prefab in the inheritance chain that failed (`failedPrefab`), the chain from the requested prefab to it (`inheritanceChain`), the entity template (`failedEntity`), the component type (`failedComponent`), the subject (`failedSubject`) and the underlying error (`reason`), such as the provider's message or an entity, component or relationship status.
+- `ModuleActivationFailure` records the activation status and the dependency path from the requested module or capability to the module, dependency or capability requirement that failed. `ModuleRegistry.activateModule` and `activateCapabilities` have overloads that return it. `ModuleResolution.failurePath` carries it out of dependency resolution.
+- `ManifestFailure` (`bluelava.core.context`) combines them for `EngineContext.applyManifest`: the domain, the prefab, the module activation failure, the domain creation status and the prefab result. Each detail type has `describe()`, the one formatter shared by every application.
+- The Player reports `ManifestFailure.describe()` together with the game database location. The Wardrobe prefab provider's error names the record (`@prefab:<identifier>`), and `CachedPrefabProvider` passes it through (AD-14).
+
+### AD-22. Execution trust has three independently configured tiers
+
+Decided by the project owner on 2026-12-05. `bluelava.core.trust` holds the types: `TrustTier`, `ExecutableKind`, `ExecutionAuthorization`, `NativeModuleCandidate` and `ExecutionTrustPolicy`.
+
+- **First-party:** the installed game and official expansions. Trusted by default.
+  - The installed game is trusted because the user chose to run it.
+  - An official expansion is trusted only when its signature or content hash was verified (`NativeModuleCandidate.integrityVerified`). Unverified or unsigned packages are untrusted.
+  - First-party trust comes from verification, never from stored authorizations.
+- **Public mods:** native modules and mod scripts. Untrusted by default.
+  - Per-mod authorization is stored as `ExecutionAuthorization` records (tier, kind, mod identifier, allowed) in the user preferences database's `authorization` drawer. `WardrobeResourceProvider` provides `upsertAuthorization` and `readAllAuthorizations`.
+  - `--allow-mod ID` and `--deny-mod ID` override the stored records for both native modules and scripts. A denial overrides an allowance.
+  - Authorizations never go into distributed game content.
+- **Embedded document scripts:** ECMAScript in X3D and other scene formats. Enabled by default and always run inside Sulfur's worker sandbox, under the `sulfur_execution_policy` Blue Lava passes.
+  - They can be enabled or disabled per document origin, or for every origin (`everyOrigin`, `"*"`), through records in the same drawer.
+  - `--no-scripts` disables them regardless of stored settings.
+- **Precedence:** a decision for a specific origin beats one for every origin. Later decisions for the same tier, kind and origin replace earlier ones, so command-line decisions applied after stored ones win. `--module` paths are trusted because the user named them.
+- **Player construction:** `playerTrustPolicy` (Player) builds the policy in this order: `ExecutionTrustPolicy.standard()`, then the `--user-config` authorizations, then `--allow-mod`, `--deny-mod` and `--no-scripts`.
+- **Current consumers:** only native module loading uses the policy today, because the Player loads neither mods, expansions nor scene documents yet. `permitsModScripts` and `permitsDocumentScripts` are the checks those loaders must use when they arrive.
+- **Scripting decisions:** mod scripts and document scripts still go through the existing scripting architecture (AD-10). PD-1 to PD-3 are unchanged.
+- **Sulfur requests:** per-document permission for composed X3D documents (Inline children and external Script sources) needs a Sulfur capability, requested in `sulfur-requests/008-x3d-per-document-script-permission.md`. Until then, the root document's decision is the only one Blue Lava can make.
+- **Expansion verification** (decided by the project owner on 2026-12-05): Ed25519 signatures over a SHA-256 manifest, with the public key embedded in the Player and installer. Expansions stay untrusted whenever signature verification is not implemented or fails.
+  - `bluelava.core.content_verification` defines the format. A `SignedContentManifest` lists the SHA-256 digest of each resource pointer. `canonicalManifestBytes` gives the signed bytes: a version line, the content identifier, then `<lowercase hex digest>  <pointer>` lines sorted by pointer, each ending in a line feed.
+  - `verifySignedContent` takes the manifest, the embedded public key and a resource reader. Only `ContentVerificationStatus.verified` may set `NativeModuleCandidate.integrityVerified`.
+  - Sulfur exports no Ed25519 verification. Its SHA-256 (`sulfur_sha256_single`) is exported only by `libsulfur-compute`, which the headless Player and the server must not load. `verifySignedContent` therefore fails closed. It reports `missingSignature` or `malformedSignature` where it can, and otherwise `verificationUnavailable`, so every expansion stays untrusted. The primitives are requested in `sulfur-requests/009-ed25519-and-sha256-without-compute.md`.
+  - When they arrive, verification checks the signature first, then the digest of every listed resource. Tests then cover valid, tampered-resource, bad-signature and missing-signature packages with a test-only key pair. No private key is ever embedded.
+  - No official public key exists yet. The project owner generates the key pair and keeps the private key outside distributed software. The public key is embedded once the expansion loader exists.
+
+### AD-23. Graphics is thin glue over Sulfur's panes and targets
+
+Confirmed by the project owner on 2026-12-05. It replaces a first version with two Sulfur providers, viewport clips and a Blue Lava render order, which the owner rejected.
+
+- `bluelava.graphics` stays an overridable capability. `//modules/graphics:graphics_api` holds `GraphicsCapability`, `PaneDescription`, `OffscreenTargetDescription`, `GraphicsHandle`, `GraphicsFrame` and `GraphicsRenderer`, and mirrors Sulfur's model: window panes and offscreen targets.
+- One Sulfur provider, `bluelava.graphics.sulfur` (`graphics_sulfur`), supports both. It lists the Sulfur window module as an optional dependency:
+  - With the window module active, it borrows the window context's graphics context through `sulfur_window_context_get_graphics` and never destroys it. Window panes are Sulfur panes (`sulfur_pane_create`). The provider renders each one inside the window module's frame, as one of its frame renderers, with `sulfur_pane_frame_begin`/`end`. A pane that does not redraw every frame uses `sulfur_pane_frame_reuse`, and redraws when Sulfur reports its cache invalid or after `invalidate`. Sulfur composites panes by stacking order when the window frame ends. The window module keeps its render hook, clear and presentation.
+  - Without a window (no window module, or an environment where it cannot run) it owns a context from `sulfur_graphics_context_create`, which is enough for offscreen targets.
+  - Offscreen targets are `sulfur_graphics_target`s from `sulfur_graphics_offscreen_target_create`, for pre-rendering that feeds scenes, panes or other targets (`SulfurGraphicsAccess.nativeTarget`, then `sulfur_graphics_target_get_texture`). Each one renders from its own `SULFUR_RUNTIME_RENDER` hook at its `renderPriority` (default 100, above the window module's 0), so Sulfur's hook priorities order offscreen work before the window frame and producers before consumers.
+  - Offscreen targets render on demand by default (confirmed 2026-12-05): once after creation, then in the next frame after `invalidate` or a resize. `OffscreenTargetDescription.redrawEveryFrame` makes a target render every frame.
+- Blue Lava adds no ordering layer, viewport emulation or rendering loop. Renderers draw in their pane's or target's own space. Teardown goes through Sulfur: `sulfur_pane_destroy` (Sulfur defers panes still in flight), and `sulfur_graphics_target_wait` before `sulfur_graphics_target_destroy`. The provider keeps only what the glue needs: each pane's or target's native handle, renderer and redraw flag.
+- A pane failure inside the window frame cannot be returned by the window's frame renderer interface. The provider returns it from a `SULFUR_RUNTIME_PRESENT` hook, so Sulfur's run stops with that status.
+- One graphics provider per context. The Sulfur provider refuses to initialize when another provider of `bluelava.graphics` is active.
+- `//modules/graphics:graphics_sulfur_window_test` opens a real Wayland window and stays tagged `manual` (confirmed 2026-12-05), so `bazel test //...` passes without a display server. Run it with `bazel test --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR //modules/graphics:graphics_sulfur_window_test`.
+- Optional dependencies in Core (`ModuleRegistry`): an optional dependency that cannot run in the current execution environment is skipped. An active optional dependency is ordered before its dependent for teardown and cannot be deactivated while the dependent is active.
+
+### AD-24. The Sulfur UI draws in the window's default pane
+
+Confirmed by the project owner on 2026-12-05.
+
+
+The Sulfur UI module keeps drawing with the window's Sulfur graphics as one of the window module's frame renderers. It now draws inside the window's default pane (`sulfur_window_get_default_pane`, stacking order 0) rather than on the unpaned window content, which Sulfur draws beneath every pane. Graphics panes with a negative stacking order composite under the UI and positive ones over it.
+
+### AD-25. The Player registers the Sulfur graphics provider
+
+Confirmed by the project owner on 2026-12-05.
+
+
+`//player:bluelava-player` links `graphics_sulfur` and registers `sulfurGraphicsModuleDescriptor`. The Player selects nothing for graphics beyond the usual `--provider` option, and `bluelava.graphics` is part of the built-in client capability set (window, input, graphics, UI).
 
 ## Pending decisions
 
@@ -195,14 +286,40 @@ A script system registers as serial by default and then runs in the `ScriptRunti
 
 Core refuses `parallel` until Sulfur can move an idle context to another thread (`sulfur-requests/004-embed-context-thread-handoff.md`). WebAssembly also needs several contexts per process (`sulfur-requests/005-webassembly-multiple-contexts.md`). Java stays serial, because Sulfur allows one Java VM per process.
 
+### PD-4. Development and bundled modes, and the resource root lookup order
+
+The project owner asked for these to differ between development runs and bundled games and left the details to Claude (2026-12-04). They await the owner's review.
+
+- The mode is detected at runtime from the executable's location, not from the build configuration, because developers also run release builds under Bazel.
+  - Bundled mode: a bundle marker `bundle.json` exists at `<exe dir>/../share/bluelava/` (layout `<bundle>/bin/<exe>`, `<bundle>/share/bluelava/resources/` for the engine's built-in resources, `<bundle>/share/<game id>/` for game assets) or at `<exe dir>/` (flat layout, `<exe dir>/resources/`).
+  - Development mode: no marker.
+- The marker is JSON: `{"format": 1, "game": {"identifier": ..., "name": ...}, "resources": [...]}`. Only `format` and the optional `resources` (directories relative to the marker, inside the bundle; the first that exists wins) affect built-in resource lookup. A marker that cannot be read, has another format, or names a directory outside the bundle still selects bundled mode, with a warning, and uses the layout's default `resources/` directory. The future builder writes the marker.
+- Development lookup: `--resources PATH`, then `BLUELAVA_RESOURCES`, then Bazel runfiles (`$RUNFILES_DIR/_main/resources`, `$RUNFILES_MANIFEST_FILE`, `<exe>.runfiles/_main/resources`, `<exe>.runfiles_manifest`).
+- Bundled lookup: `--resources PATH` (kept for support and debugging), then the marker's resource directories. `BLUELAVA_RESOURCES` and runfiles are ignored, so a development environment cannot redirect a shipped game.
+- The executable path comes from `thisExePath()`, never from the working directory or `argv[0]`. A relative `--resources` or `BLUELAVA_RESOURCES` value is taken relative to the working directory, because the user typed it there. An option or environment directory that does not exist is an error in either mode.
+- The Player locates the resources before creating the engine context and logs the mode and the resource root once at startup.
+
+### PD-5. Icon override precedence
+
+Chosen by Claude at the owner's request (2026-12-04); awaiting the owner's review. The window icon is `--icon RESOURCE`, then the manifest's `icon`, then `builtin://branding/icon.png`, in both modes. This mirrors the title (AD-12). The icon is a manifest field rather than a configuration setting because the window request is built before configuration layers are applied. A game points at its own content, such as `game://@image:icon.png`.
+
+### PD-6. Missing built-in resources and unsupported title icons
+
+Chosen by Claude at the owner's request (2026-12-04); awaiting the owner's review.
+
+- No built-in resources in development mode is an error for a windowed run: it means the executable's Bazel target lacks `//resources:builtin` in `data`. The message says so.
+- No built-in resources in a bundle warns and continues, matching the confirmed warn-and-continue rule for icons (AD-19).
+- Headless runs need no built-in resources in either mode and never load an icon, because the window module cannot activate in the `headless` environment (AD-8). `//player:bluelava-player-headless` ships without them.
+- `SULFUR_STATUS_UNSUPPORTED` from `sulfur_window_set_title_icon` means the compositor draws the title bar, which has no Sulfur title icon. The window opens without one. Development mode logs one info line saying so (`WindowRequest.developmentDiagnostics`); bundled mode stays silent. `sulfur-requests/006-window-application-icon.md` asks Sulfur for an application icon that compositor-drawn frames and task switchers show.
+
 ## Open questions
 
-- Linked providers. The Player links the Sulfur providers statically and registers them in `player/source/bluelava/player/providers.d`. Since AD-16, a different library can supply a capability as a native module without relinking the Player. Whether the Sulfur providers themselves should also ship as native modules, which would need a C ABI wrapper around D modules, is still open.
+- Linked providers. The Player links the Sulfur providers statically and registers them in `player/source/bluelava/player/providers.d`. Since AD-16, a different library can supply a capability as a native module without relinking the Player, subject to the native module trust policy. Whether the Sulfur providers themselves should also ship as native modules, which would need a C ABI wrapper around D modules, is still open.
 - Scripting and Wardrobe as modules. Both are optional today through separate Bazel targets, but neither is activated through capabilities yet.
 
 ## Player Foundation milestone scopes
 
-No written definition existed for milestones P04 to P11, so each scope below was derived from the milestone title and the decisions above. Each milestone is done when its acceptance items pass under `bazel build //...` and `bazel test //...`. Progress notes are in `PLAYER_FOUNDATION_PROGRESS.md`.
+No written definition existed for milestones P04 to P11, so each scope below was derived from the milestone title and the decisions above. Each milestone is done when its acceptance items pass under `bazel build //...` and `bazel test //...`.
 
 ### P04. Wardrobe game database loading
 
@@ -235,14 +352,14 @@ No written definition existed for milestones P04 to P11, so each scope below was
 ### P08. Startup domain and entity instantiation
 
 - A manifest may list startup instances: a prefab identifier and the startup domain it is placed in. Validation rejects instances that name an unknown startup domain.
-- `EngineContext.applyManifest` creates startup domains and then instantiates the startup instances in declaration order, after the manifest's modules are active so their component types exist. A failed instantiation stops the Player.
+- `EngineContext.applyManifest` creates startup domains and then instantiates the startup instances in declaration order, after the manifest's modules are active so their component types exist. A failed instantiation stops the Player with a message naming the domain, the prefab, its resource and the cause (AD-21).
 - Startup instances are stored and read with the rest of the manifest record in Wardrobe.
 
 ### P09. Dynamic provider and game module discovery
 
-- Before the manifest is applied, the Player loads every native module stored in the game database's `module` drawer through `WardrobeModuleDiscovery`, so a game can ship its own modules without relinking the Player.
+- Before the manifest is applied, the Player discovers the native modules stored in the game database's `module` drawer through `WardrobeModuleDiscovery` and loads those its trust policy permits (AD-16), so a game can ship its own modules without relinking the Player.
 - `--module PATH` loads a native module from the filesystem through the versioned C ABI. This is how a different library supplies a capability provider without relinking the Player. Explicit `--provider` selection still decides between several providers.
-- A module that fails to load or register stops the Player; nothing is silently skipped.
+- A permitted module that fails to load or register stops the Player. A module the trust policy refuses is reported, not silently skipped.
 
 ### P10. Local authoritative execution
 

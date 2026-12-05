@@ -5,6 +5,7 @@ module bluelava.player.providers;
 
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
+import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
 import bluelava.modules.ui.sulfur_provider : sulfurUiModuleDescriptor;
 import bluelava.modules.window.api : WindowRequest;
@@ -12,15 +13,11 @@ import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
 import bluelava.player.options : PlayerOptions;
 
 ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const PlayerOptions options,
-    string windowTitle)
+    WindowRequest window)
 {
-    WindowRequest request;
-    request.title = windowTitle;
-    request.width = options.width;
-    request.height = options.height;
-
     ModuleDescriptor[] linked = [
-        sulfurWindowModuleDescriptor(context, request),
+        sulfurWindowModuleDescriptor(context, window),
+        sulfurGraphicsModuleDescriptor(context),
         sulfurInputModuleDescriptor(context),
         sulfurUiModuleDescriptor(context),
     ];

@@ -9,6 +9,7 @@ import bluelava.core.manifest;
 import bluelava.core.module_descriptors : ModuleEngineCompatibility,
     ModuleExecutionEnvironment, ModuleRegistrationStatus, ModuleVersion;
 import bluelava.core.module_registry : discoverModules;
+import bluelava.core.trust : ExecutionTrustPolicy, NativeModuleSource;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     nativeAssetResolveUser, nativeAssetResolver, nativeRelativeAssetResolver;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
@@ -172,6 +173,7 @@ unittest
     GameManifest authoredManifest;
     authoredManifest.identifier = "bluelava.game.demo";
     authoredManifest.title = "Blue Lava Wardrobe Dynamic Demo";
+    authoredManifest.icon = "game://@image:icon.png";
     authoredManifest.description = "Loads manifest, modules, config, and binary assets from Wardrobe BSON";
     authoredManifest.author = "Bryan Patrick Coleman";
     authoredManifest.license = "MIT";
@@ -273,14 +275,30 @@ unittest
     assert(context !is null);
     assert(context.resources().add("asset", runtimeContent));
 
-    WardrobeModuleDiscovery moduleDiscovery = new WardrobeModuleDiscovery(
-        runtimeContent, context.modules(), context.types());
+    // An untrusted source loads nothing until the policy permits it.
+    ExecutionTrustPolicy untrusted;
+    WardrobeModuleDiscovery deniedDiscovery = new WardrobeModuleDiscovery(runtimeContent,
+        context.modules(), context.types(), NativeModuleSource.communityModification,
+        contentDb, untrusted);
+    assert(discoverModules(context.modules(), deniedDiscovery) == ModuleRegistrationStatus.success);
+    assert(context.modules().count() == 0);
+    assert(deniedDiscovery.libraries().length == 0);
+    assert(deniedDiscovery.denials().length == 1);
+    assert(deniedDiscovery.denials()[0].candidate.identifier == "@module:bluelava.test.native-c");
+
+    ExecutionTrustPolicy authorized;
+    authorized.authorize(deniedDiscovery.denials()[0].candidate);
+    WardrobeModuleDiscovery moduleDiscovery = new WardrobeModuleDiscovery(runtimeContent,
+        context.modules(), context.types(), NativeModuleSource.communityModification,
+        contentDb, authorized);
     assert(discoverModules(context.modules(), moduleDiscovery) ==
         ModuleRegistrationStatus.success);
+    assert(moduleDiscovery.denials().length == 0);
     assert(context.modules().count() == 1);
 
     GameManifest loadedManifest;
     assert(runtimeContent.readManifest("bluelava.game.demo", loadedManifest, err), err);
+    assert(loadedManifest.icon == authoredManifest.icon);
     assert(context.applyManifest(loadedManifest) == ManifestStatus.success);
     assert(context.modules().moduleIsActive("bluelava.test.native-c"));
 
