@@ -1,5 +1,9 @@
 # Sulfur request 010: format-neutral scene document loading
 
+## Status
+
+Item 1 is implemented on Sulfur branch `claude/scene-document` as `<sulfur/format/scene_document.h>` (`//:sulfur_format_scene_document`, distributed in `libsulfur-format-x3d`), together with format-independent diagnostics, instance creation and a runtime for behavior, input and deferred loads. Blue Lava's scene module uses it. Items 2 and 3 are still open.
+
 ## Requested by
 
 Blue Lava's scene module (`modules/scene`, `bluelava.scene.sulfur`), for scenes stored as game resources and composed from several formats (ARCHITECTURE.md AD-26).

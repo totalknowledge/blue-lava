@@ -3,20 +3,27 @@
 
 module bluelava.modules.scene.sulfur_provider;
 
+import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
+import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReference, EntityStatus;
+import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.module_descriptors;
 import bluelava.core.resource : nativeAssetResolver, nativeAssetResolveUser, nativeRelativeAssetResolver;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
 import bluelava.modules.scene.api;
+import bluelava.modules.scene.entity_api;
 import bluelava.sulfur.native;
 import core.lifetime : emplace;
-import core.stdc.stdlib : calloc, free, malloc;
+import core.stdc.stdlib : free, malloc;
 import std.conv : to;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
 enum sulfurSceneModuleIdentifier = "bluelava.scene.sulfur";
+
+/// `SULFUR_SCENE_DOCUMENT_NONE`, which ImportC does not translate.
+private enum uint noDocumentAnimation = uint.max;
 
 /// Resource cache class holding scenes loaded by Sulfur's format libraries.
 enum sulfurSceneResourceClass = "bluelava.scene.sulfur";
@@ -44,22 +51,18 @@ struct SceneInstanceDestroyingEvent
 static immutable sulfur_event_type sceneInstanceDestroyingEventType = sulfur_event_type(
     SceneInstanceDestroyingEvent.sizeof, null, null, null, null);
 
-/// A scene loaded by Sulfur. X3D documents are loaded by Sulfur's X3D library, which composes
-/// their Inline documents (X3D, glTF and GLB) itself. Every other scene is loaded by Sulfur's
-/// model library, which identifies OBJ, FBX, glTF and GLB. Lives in native memory owned by the
-/// resource cache.
-private struct SulfurLoadedScene
+/// A scene resource's cached object is the `sulfur_scene_document` Sulfur loaded it into. Sulfur
+/// identifies the format and selects the loader; composed documents (X3D Inline) are loaded by
+/// Sulfur too.
+private sulfur_scene_document* sceneDocument(ref const ResourceHandle scene)
 {
-    sulfur_x3d* x3d;
-    sulfur_model* model;
+    return cast(sulfur_scene_document*) scene.object();
 }
 
 private sulfur_scene_asset* sceneAsset(ref const ResourceHandle scene)
 {
-    auto loaded = cast(SulfurLoadedScene*) scene.object();
-    if (loaded is null)
-        return null;
-    return loaded.x3d !is null ? sulfur_x3d_get_scene(loaded.x3d) : sulfur_model_get_scene(loaded.model);
+    sulfur_scene_document* document = sceneDocument(scene);
+    return document is null ? null : sulfur_scene_document_get_scene(document);
 }
 
 /// Loads scenes into the context's resource cache, so every instance of one scene resource shares
@@ -109,131 +112,60 @@ private final class SulfurSceneLoader : ResourceLoader
         }
         scope (exit) sulfur_asset_resource_release(&source);
 
-        auto loaded = cast(SulfurLoadedScene*) calloc(1, SulfurLoadedScene.sizeof);
-        if (loaded is null)
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        const(ubyte)[] bytes = (cast(const(ubyte)*) source.data)[0 .. source.size];
-        string reason;
-        status = startsAsXml(bytes)
-            ? loadX3d(bytes, identifier, resolveUser, loaded, reason)
-            : loadModel(bytes, identifier, resolveUser, loaded, reason);
+        sulfur_scene_document_config config;
+        sulfur_scene_document_config_default(&config);
+        config.resolver.path = nativeAssetResolver();
+        config.resolver.relative = nativeRelativeAssetResolver();
+        config.resolver.user = resolveUser;
+        // Document scripts are not retained: this module creates no scene document runtime, so no
+        // embedded script can run (AD-22).
+        config.retain_scripts = false;
+
+        sulfur_scene_document_diagnostic diagnostic;
+        sulfur_scene_document* document;
+        status = sulfur_scene_document_load_memory(source.data, source.size, identifier.toStringz, &config,
+            &diagnostic, &document);
         if (status != SULFUR_STATUS_SUCCESS)
         {
-            free(loaded);
-            failures[identifier] = Failure(SceneStatus.invalidScene,
-                reason.length != 0 ? reason : statusText(status));
+            failures[identifier] = Failure(SceneStatus.invalidScene, diagnosticText(diagnostic));
             return status;
         }
-        object = loaded;
+        reportRecoveredProblems(document, identifier);
+        object = document;
         residentBytes = source.size;
         return SULFUR_STATUS_SUCCESS;
     }
 
     sulfur_status destroy(void* object)
     {
-        auto loaded = cast(SulfurLoadedScene*) object;
-        if (loaded !is null)
-        {
-            sulfur_x3d_destroy(loaded.x3d);
-            sulfur_model_destroy(loaded.model);
-            free(loaded);
-        }
+        sulfur_scene_document_destroy(cast(sulfur_scene_document*) object);
         return SULFUR_STATUS_SUCCESS;
     }
 
-    /// Document scripts are not converted: this module creates no X3D runtime, so no embedded
-    /// script can run (AD-22).
-    private static sulfur_status loadX3d(const(ubyte)[] bytes, string identifier, void* resolveUser,
-        SulfurLoadedScene* loaded, out string reason)
+    /// Partial composition (failed Inlines, unsupported nodes) still yields a scene, so it is
+    /// reported as a warning naming the first problem.
+    private static void reportRecoveredProblems(sulfur_scene_document* document, string identifier)
     {
-        sulfur_x3d_config config;
-        sulfur_x3d_config_default(&config);
-        config.resolve = nativeAssetResolver();
-        config.resolve_relative = nativeRelativeAssetResolver();
-        config.resolve_user = resolveUser;
-        config.enable_scripts = false;
-
-        sulfur_x3d_document_diagnostic diagnostic;
-        sulfur_x3d_document* document;
-        sulfur_status status = sulfur_x3d_document_load_memory(bytes.ptr, bytes.length, identifier.toStringz,
-            &config, &diagnostic, &document);
-        if (status == SULFUR_STATUS_SUCCESS)
-        {
-            status = sulfur_x3d_document_convert(document, &diagnostic, &loaded.x3d);
-            sulfur_x3d_document_destroy(document);
-        }
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            loaded.x3d = null;
-            reason = x3dDiagnosticText(diagnostic);
-            return status;
-        }
-
-        const(sulfur_x3d_scene_info)* info = sulfur_x3d_get_scene_info(loaded.x3d);
-        if (info !is null && info.unsupported_count != 0)
-            stderr.writeln(sulfurSceneModuleIdentifier, ": warning: scene '", identifier, "' has ",
-                info.unsupported_count, " unsupported or unresolved feature(s), first: ",
-                x3dDiagnosticText(info.first_unsupported), ".");
-        return SULFUR_STATUS_SUCCESS;
+        sulfur_scene_document_info info;
+        if (sulfur_scene_document_get_info(document, &info) != SULFUR_STATUS_SUCCESS)
+            return;
+        size_t problems = info.diagnostic_count + info.omitted_diagnostic_count;
+        sulfur_scene_document_diagnostic first;
+        if (problems == 0 || sulfur_scene_document_get_diagnostic(document, 0, &first) != SULFUR_STATUS_SUCCESS)
+            return;
+        stderr.writeln(sulfurSceneModuleIdentifier, ": warning: scene '", identifier, "' has ", problems,
+            " unsupported or unresolved feature(s), first: ", diagnosticText(first), ".");
     }
 
-    private static sulfur_status loadModel(const(ubyte)[] bytes, string identifier, void* resolveUser,
-        SulfurLoadedScene* loaded, out string reason)
-    {
-        sulfur_model_config config;
-        config.format = sulfur_model_format.SULFUR_MODEL_AUTO;
-        config.resolve = nativeAssetResolver();
-        config.resolve_relative = nativeRelativeAssetResolver();
-        config.resolve_user = resolveUser;
-
-        sulfur_model_diagnostic diagnostic;
-        sulfur_status status = sulfur_model_load_memory(bytes.ptr, bytes.length, identifier.toStringz,
-            &config, &diagnostic, &loaded.model);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            loaded.model = null;
-            reason = modelDiagnosticText(diagnostic);
-        }
-        return status;
-    }
-
-    /// X3D is Sulfur's only XML scene encoding; the model library identifies every other format.
-    private static bool startsAsXml(const(ubyte)[] bytes)
-    {
-        size_t first = bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
-        while (first < bytes.length && (bytes[first] == ' ' || bytes[first] == '\t' ||
-            bytes[first] == '\r' || bytes[first] == '\n'))
-            ++first;
-        return first < bytes.length && bytes[first] == '<';
-    }
-
-    private static string x3dDiagnosticText(ref const sulfur_x3d_document_diagnostic diagnostic)
+    private static string diagnosticText(ref const sulfur_scene_document_diagnostic diagnostic)
     {
         string text = diagnostic.reason.ptr.fromStringz.idup;
-        string source = diagnostic.effective_url[0] != 0 ? diagnostic.effective_url.ptr.fromStringz.idup
-            : diagnostic.source.ptr.fromStringz.idup;
+        string source = diagnostic.source.ptr.fromStringz.idup;
         if (source.length != 0)
             text ~= " (" ~ source ~ (diagnostic.line != 0 ? ":" ~ diagnostic.line.to!string : "") ~ ")";
         else if (diagnostic.line != 0)
             text ~= " (line " ~ diagnostic.line.to!string ~ ")";
         return text;
-    }
-
-    private static string modelDiagnosticText(ref const sulfur_model_diagnostic diagnostic)
-    {
-        switch (diagnostic.format)
-        {
-            case sulfur_model_format.SULFUR_MODEL_OBJ:
-                return diagnostic.obj.reason.ptr.fromStringz.idup ~
-                    (diagnostic.obj.line != 0 ? " (line " ~ diagnostic.obj.line.to!string ~ ")" : "");
-            case sulfur_model_format.SULFUR_MODEL_FBX:
-                return diagnostic.fbx.reason.ptr.fromStringz.idup;
-            case sulfur_model_format.SULFUR_MODEL_GLTF:
-            case sulfur_model_format.SULFUR_MODEL_GLB:
-                return diagnostic.gltf.asset.reason.ptr.fromStringz.idup;
-            default:
-                return null;
-        }
     }
 }
 
@@ -284,7 +216,12 @@ private string describeConvention(SceneConvention convention)
 /// evaluates every instance with `sulfur_scene_instance_update_at` at its domain's simulation time
 /// in the runtime's prepare phase, and destroys a domain's instances when Core reports that the
 /// domain was destroyed.
-final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, SulfurSceneAccess
+///
+/// Entities are associated with instances through `SceneInstanceComponent` and `SceneNodeComponent`,
+/// followed through Core's component lifecycle events. Component edits are applied in the prepare
+/// phase, before evaluation.
+final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, SulfurSceneAccess,
+    SceneEntityAssociation
 {
     private static final class Instance
     {
@@ -292,6 +229,11 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         string resource;
         ResourceHandle scene;
         sulfur_scene_instance* native;
+        /// Sulfur's document behavior (routes, sensors, interpolators, animation playback) for a scene
+        /// that authors any; null otherwise. No script worker is given, so document scripts never run.
+        sulfur_scene_document_runtime* behavior;
+        /// The instance's root transform, the base of its top-level occurrences.
+        sulfur_mat4d root = sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     }
 
     private static final class DomainInstances
@@ -299,6 +241,82 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         Domain domain;
         SceneConvention convention;
         Instance[] instances;
+    }
+
+    private static struct EntityKey
+    {
+        ulong domain;
+        ulong entity;
+    }
+
+    private static struct NodeKey
+    {
+        ulong instance;
+        uint occurrence;
+    }
+
+    /// What a placement was last attempted with, so an unchanged failed attempt is neither repeated
+    /// nor reported again.
+    private static struct PlacementAttempt
+    {
+        SceneInstanceHandle host;
+        ulong structureRevision;
+        string node;
+        string scene;
+        string parent;
+        SceneFailure failure;
+    }
+
+    /// The scene state of one entity, kept from its scene components while it holds any of them.
+    private static final class SceneEntity
+    {
+        Domain domain;
+        EntityReference entity;
+
+        bool holdsInstance;
+        string scene;
+        SceneInstanceHandle instance;
+        SceneFailure instanceFailure;
+
+        bool holdsNode;
+        bool holdsMount;
+        string node;
+        string mountScene;
+        string mountParent;
+        SceneInstanceHandle host;
+        uint occurrence = uint.max;
+        uint mountDefinition = uint.max;
+        ulong structureRevision;
+        SceneFailure placementFailure;
+        PlacementAttempt attempt;
+
+        bool holdsTransform;
+        bool transformCurrent;
+        SceneTransformComponent transform;
+        SceneFailure transformFailure;
+
+        bool hidden;
+        SceneInstanceHandle hiddenInstance;
+        uint[] hiddenOccurrences;
+
+        bool holdsAny() const
+        {
+            return holdsInstance || holdsNode || holdsMount || holdsTransform;
+        }
+
+        bool placed() const
+        {
+            return host.isValid();
+        }
+    }
+
+    private enum SceneComponentKind
+    {
+        none,
+        instance,
+        node,
+        mount,
+        transform,
     }
 
     private EngineContext context;
@@ -310,6 +328,10 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     private sulfur_event_subscription domainSubscription;
     private bool domainSubscribed;
     private sulfur_event_context* events;
+    private sulfur_event_subscription componentSubscription;
+    private bool componentSubscribed;
+    private SceneEntity[EntityKey] sceneEntities;
+    private EntityReference[NodeKey] placedNodes;
 
     private this(EngineContext context, SulfurSceneLoader loader)
     {
@@ -328,11 +350,18 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                 return false;
             loader.registered = true;
         }
+        if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
+            !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent())
+            return false;
         events = context.eventContext();
         if (context.registerEvent(&domainDestroyedEventType, 0, &releaseDestroyedDomain,
             cast(void*) this, &domainSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         domainSubscribed = true;
+        if (context.registerEvent(&componentLifecycleEventType, 0, &followComponentEvent,
+            cast(void*) this, &componentSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        componentSubscribed = true;
         if (context.registerRuntimeHook(SULFUR_RUNTIME_PREPARE, sceneEvaluationPriority, &evaluateInstances,
             cast(void*) this, &evaluationHook) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -364,9 +393,16 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
             cast(void) context.unregisterEvent(domainSubscription);
             domainSubscribed = false;
         }
+        if (componentSubscribed)
+        {
+            cast(void) context.unregisterEvent(componentSubscription);
+            componentSubscribed = false;
+        }
         foreach_reverse (record; domains)
             releaseInstances(record);
         domains = null;
+        sceneEntities = null;
+        placedNodes = null;
         events = null;
     }
 
@@ -396,20 +432,39 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         SceneConvention target = convention == SceneConvention.init ? recordFor(domain).convention : convention;
         SceneConvention authored = authoredConventionOf(sceneAsset(scene));
         if (!presentsIn(authored, target))
+        {
+            scene.release();
             return fail(failure, SceneStatus.unsupportedConvention, "authored in " ~
                 describeConvention(authored) ~ ", requested " ~ describeConvention(target) ~
                 "; Sulfur offers no conversion between conventions yet");
+        }
 
         sulfur_scene_instance* native;
-        sulfur_status status = sulfur_scene_instance_create(sceneAsset(scene), &native);
+        sulfur_status status = sulfur_scene_document_instance_create(sceneDocument(scene), &native);
+        sulfur_scene_document_runtime* behavior;
+        sulfur_scene_document_info info;
+        if (status == SULFUR_STATUS_SUCCESS &&
+            sulfur_scene_document_get_info(sceneDocument(scene), &info) == SULFUR_STATUS_SUCCESS && info.interactive)
+        {
+            sulfur_scene_document_runtime_config config;
+            sulfur_scene_document_runtime_config_default(&config);
+            config.start_time = domain.elapsedSimulationNanoseconds() / 1e9;
+            status = sulfur_scene_document_runtime_create(sceneDocument(scene), native, &config, &behavior);
+            if (status != SULFUR_STATUS_SUCCESS)
+                sulfur_scene_instance_destroy(native);
+        }
         if (status != SULFUR_STATUS_SUCCESS)
+        {
+            scene.release();
             return fail(failure, SceneStatus.failed, statusText(status));
+        }
 
         Instance created = new Instance;
         created.handle = SceneInstanceHandle(nextHandle++);
         created.resource = sceneResource;
         created.scene = scene;
         created.native = native;
+        created.behavior = behavior;
         recordFor(domain).instances ~= created;
         instance = created.handle;
         return SceneStatus.success;
@@ -451,28 +506,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         Instance target = find(instance);
         if (target is null)
             return fail(failure, SceneStatus.instanceNotFound, null);
-        ResourceHandle scene;
-        if (!acquireScene(sceneResource, scene, failure))
-            return failure.status;
-
-        sulfur_scene_asset* child = sceneAsset(scene);
-        sulfur_scene_asset* host = sulfur_scene_instance_get_asset(target.native);
-        double scale = child.unit_meters > 0 && host.unit_meters > 0 ? child.unit_meters / host.unit_meters : 1.0;
-
-        auto owner = cast(ResourceHandle*) malloc(ResourceHandle.sizeof);
-        if (owner is null)
-            return fail(failure, SceneStatus.failed, statusText(SULFUR_STATUS_ALLOCATION_FAILED));
-        emplace(owner, scene);
-        sulfur_scene_subscene_mapping mapping;
-        sulfur_status status = sulfur_scene_instance_replace_subscene(target.native, parent.value, child, scale,
-            &releaseAttachedScene, owner, &mapping);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            releaseAttachedScene(owner);
-            return fail(failure, status == SULFUR_STATUS_INVALID_ARGUMENT ? SceneStatus.invalidNode
-                : SceneStatus.failed, statusText(status));
-        }
-        return SceneStatus.success;
+        return mountScene(target, parent.value, sceneResource, failure);
     }
 
     bool destroyInstance(SceneInstanceHandle instance)
@@ -509,6 +543,116 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     {
         Instance found = find(instance);
         return found is null ? null : found.native;
+    }
+
+    SceneInstanceHandle entityInstance(EntityReference entity)
+    {
+        SceneEntity record = sceneEntity(entity);
+        return record is null ? SceneInstanceHandle.init : record.instance;
+    }
+
+    bool entityNode(EntityReference entity, out SceneInstanceHandle instance, out SceneNode node)
+    {
+        SceneEntity record = sceneEntity(entity);
+        if (record is null || !record.placed())
+            return false;
+        instance = record.host;
+        node = SceneNode(record.occurrence);
+        return true;
+    }
+
+    bool nodeEntity(SceneInstanceHandle instance, SceneNode node, out EntityReference entity)
+    {
+        Instance target = find(instance);
+        if (target is null)
+            return false;
+        for (uint occurrence = node.value; occurrence != uint.max;
+            occurrence = sulfur_scene_instance_parent(target.native, occurrence))
+        {
+            if (EntityReference* placed = NodeKey(instance.value, occurrence) in placedNodes)
+            {
+                entity = *placed;
+                return true;
+            }
+        }
+        foreach (record; sceneEntities.byValue)
+        {
+            if (record.instance == instance)
+            {
+                entity = record.entity;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    SceneFailure associationFailure(EntityReference entity)
+    {
+        SceneEntity record = sceneEntity(entity);
+        if (record is null)
+            return SceneFailure.init;
+        foreach (failure; [record.instanceFailure, record.placementFailure, record.transformFailure])
+            if (failure.status != SceneStatus.success)
+                return failure;
+        return SceneFailure.init;
+    }
+
+    SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure)
+    {
+        Instance target;
+        if (!animatedScene(entity, target, failure))
+            return failure.status;
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+        foreach (uint index; 0 .. asset.clip_count)
+        {
+            if (asset.clips[index].name !is null && asset.clips[index].name.fromStringz == animation)
+            {
+                sulfur_animation_playback playback = sulfur_animation_playback(0, 1, loop, false);
+                sulfur_status status = sulfur_scene_document_runtime_play_animation(target.behavior, index,
+                    &playback);
+                return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success
+                    : fail(failure, SceneStatus.failed, statusText(status));
+            }
+        }
+        return fail(failure, SceneStatus.animationNotFound, "no animation named '" ~ animation ~ "'");
+    }
+
+    SceneStatus stopAnimation(EntityReference entity, out SceneFailure failure)
+    {
+        Instance target;
+        if (!animatedScene(entity, target, failure))
+            return failure.status;
+        sulfur_status status = sulfur_scene_document_runtime_play_animation(target.behavior,
+            noDocumentAnimation, null);
+        return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success
+            : fail(failure, SceneStatus.failed, statusText(status));
+    }
+
+    SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure)
+    {
+        uint scope_;
+        Instance target = representation(sceneEntity(entity), scope_);
+        if (target is null)
+            return fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+        uint changed;
+        foreach (uint occurrence; 0 .. asset.node_count)
+        {
+            if (scope_ != uint.max && !sulfur_scene_instance_within(target.native, occurrence, scope_))
+                continue;
+            sulfur_scene_light* current;
+            if (sulfur_scene_instance_get_occurrence_light_description(target.native, occurrence, &current) !=
+                SULFUR_STATUS_SUCCESS || current is null)
+                continue;
+            sulfur_scene_light light = *current;
+            light.color = sulfur_vec3f(red, green, blue);
+            sulfur_status status = sulfur_scene_instance_set_occurrence_light(target.native, occurrence, &light);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(failure, SceneStatus.failed, statusText(status));
+            ++changed;
+        }
+        return changed != 0 ? SceneStatus.success
+            : fail(failure, SceneStatus.lightNotFound, "the entity's representation holds no light");
     }
 
     private bool acquireScene(string sceneResource, out ResourceHandle scene, ref SceneFailure failure)
@@ -554,17 +698,709 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         return null;
     }
 
+    /// Registered as this module's types, so Core refuses to deactivate the module while entities
+    /// hold them and unregisters them when it is deactivated.
+    private bool registerComponentType(T)()
+    {
+        return context.types().register!T(sulfurSceneModuleIdentifier) == TypeRegistrationStatus.success;
+    }
+
+    private static EntityKey keyOf(EntityReference entity)
+    {
+        return EntityKey(entity.domainIdentifier, entity.entityIdentifier);
+    }
+
+    private SceneEntity sceneEntity(EntityReference entity)
+    {
+        SceneEntity* found = keyOf(entity) in sceneEntities;
+        return found is null || (*found).entity != entity ? null : *found;
+    }
+
+    private Domain liveDomain(ulong domainIdentifier)
+    {
+        foreach (domain; context.domains().enumerate())
+            if (domain.id() == domainIdentifier)
+                return domain;
+        return null;
+    }
+
+    /// The instance that represents the entity and the node within it: its placement in its host, or
+    /// its own instance as a whole (`uint.max`).
+    private Instance representation(SceneEntity record, out uint occurrence)
+    {
+        occurrence = uint.max;
+        if (record is null)
+            return null;
+        if (record.placed())
+        {
+            occurrence = record.occurrence;
+            return find(record.host);
+        }
+        return find(record.instance);
+    }
+
+    /// The scene whose document behavior plays animations for the entity's representation.
+    private bool animatedScene(EntityReference entity, out Instance target, ref SceneFailure failure)
+    {
+        SceneEntity record = sceneEntity(entity);
+        uint occurrence;
+        target = representation(record, occurrence);
+        if (target is null)
+        {
+            fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
+            return false;
+        }
+        if (record.placed() && record.mountDefinition != uint.max)
+        {
+            fail(failure, SceneStatus.unsupported, "animations of a scene placed with SceneMountComponent are " ~
+                "not played yet (sulfur-requests/015-scene-entity-support.md)");
+            return false;
+        }
+        if (target.behavior is null)
+        {
+            fail(failure, SceneStatus.animationNotFound, "the scene has no animations");
+            return false;
+        }
+        return true;
+    }
+
+    private static void reportEntityFailure(EntityReference entity, SceneFailure failure)
+    {
+        stderr.writeln(sulfurSceneModuleIdentifier, ": entity ", entity.entityIdentifier, " in domain '",
+            entity.domainName, "': ", failure.describe(), ".");
+    }
+
+    private static SceneComponentKind componentKindOf(const(char)[] type)
+    {
+        if (type == componentIdentifierOf!SceneInstanceComponent)
+            return SceneComponentKind.instance;
+        if (type == componentIdentifierOf!SceneNodeComponent)
+            return SceneComponentKind.node;
+        if (type == componentIdentifierOf!SceneMountComponent)
+            return SceneComponentKind.mount;
+        if (type == componentIdentifierOf!SceneTransformComponent)
+            return SceneComponentKind.transform;
+        return SceneComponentKind.none;
+    }
+
+    private void followComponent(Domain domain, EntityReference entity, SceneComponentKind kind)
+    {
+        SceneEntity* found = keyOf(entity) in sceneEntities;
+        SceneEntity record = found is null ? null : *found;
+        if (record is null || record.entity != entity)
+        {
+            if (record !is null)
+                forgetEntity(keyOf(entity));
+            record = new SceneEntity;
+            record.domain = domain;
+            record.entity = entity;
+            sceneEntities[keyOf(entity)] = record;
+        }
+        final switch (kind)
+        {
+            case SceneComponentKind.none: break;
+            case SceneComponentKind.instance: record.holdsInstance = true; break;
+            case SceneComponentKind.node: record.holdsNode = true; break;
+            case SceneComponentKind.mount: record.holdsMount = true; break;
+            case SceneComponentKind.transform: record.holdsTransform = true; break;
+        }
+        refreshInstance(record);
+        refreshPlacement(record);
+        refreshVisibility(record);
+        pushTransform(record);
+    }
+
+    private void unfollowComponent(EntityKey key, SceneComponentKind kind)
+    {
+        SceneEntity* found = key in sceneEntities;
+        if (found is null)
+            return;
+        SceneEntity record = *found;
+        final switch (kind)
+        {
+            case SceneComponentKind.none:
+                break;
+            case SceneComponentKind.instance:
+                record.holdsInstance = false;
+                replaceInstance(record, null);
+                record.instanceFailure = SceneFailure.init;
+                break;
+            case SceneComponentKind.node:
+            case SceneComponentKind.mount:
+                if (kind == SceneComponentKind.node)
+                    record.holdsNode = false;
+                else
+                    record.holdsMount = false;
+                unplace(record);
+                record.node = record.mountScene = record.mountParent = null;
+                record.placementFailure = SceneFailure.init;
+                record.attempt = PlacementAttempt.init;
+                break;
+            case SceneComponentKind.transform:
+                record.holdsTransform = false;
+                record.transformCurrent = false;
+                record.transformFailure = SceneFailure.init;
+                break;
+        }
+        if (!record.holdsAny())
+            forgetEntity(key);
+    }
+
+    private void forgetEntity(EntityKey key)
+    {
+        SceneEntity* found = key in sceneEntities;
+        if (found is null)
+            return;
+        SceneEntity record = *found;
+        unplace(record);
+        replaceInstance(record, null);
+        reveal(record);
+        sceneEntities.remove(key);
+    }
+
+    /// Applies an edited `SceneInstanceComponent.scene`. A scene that cannot be instantiated is reported
+    /// once and not retried until the component names another scene.
+    private void refreshInstance(SceneEntity record)
+    {
+        if (!record.holdsInstance)
+            return;
+        SceneInstanceComponent* component = record.domain.components().get!SceneInstanceComponent(record.entity);
+        if (component is null || component.scene == record.scene)
+            return;
+        replaceInstance(record, component.scene);
+    }
+
+    private void replaceInstance(SceneEntity record, string scene)
+    {
+        if (record.instance.isValid())
+        {
+            SceneInstanceHandle previous = record.instance;
+            if (record.hiddenInstance == previous)
+                reveal(record);
+            record.instance = SceneInstanceHandle.init;
+            destroyInstance(previous);
+        }
+        record.scene = scene;
+        record.instanceFailure = SceneFailure.init;
+        if (scene.length == 0)
+            return;
+        SceneInstanceHandle created;
+        SceneFailure failure;
+        if (createInstance(record.domain.identifier(), scene, created, failure) != SceneStatus.success)
+        {
+            record.instanceFailure = failure;
+            reportEntityFailure(record.entity, failure);
+            return;
+        }
+        record.instance = created;
+    }
+
+    /// Keeps the entity placed in its host's instance as its node or mount component describes: binds or
+    /// mounts when the host and its instance exist, swaps a mounted scene in place, and finds the
+    /// entity's node again when the host's structure changes.
+    private void refreshPlacement(SceneEntity record)
+    {
+        if (!record.holdsNode && !record.holdsMount)
+            return;
+        if (record.holdsNode && record.holdsMount)
+        {
+            unplace(record);
+            fail(record.placementFailure, SceneStatus.unsupported,
+                "an entity is placed by either SceneNodeComponent or SceneMountComponent, not both");
+            return;
+        }
+        string node, scene, parent;
+        if (record.holdsNode)
+        {
+            SceneNodeComponent* component = record.domain.components().get!SceneNodeComponent(record.entity);
+            if (component is null)
+                return;
+            node = component.node;
+        }
+        else
+        {
+            SceneMountComponent* component = record.domain.components().get!SceneMountComponent(record.entity);
+            if (component is null)
+                return;
+            scene = component.scene;
+            parent = component.parent;
+        }
+
+        if (record.placed())
+        {
+            Instance target = find(record.host);
+            bool sameInputs = record.node == node && record.mountScene == scene && record.mountParent == parent;
+            if (sameInputs && sulfur_scene_instance_structure_revision(target.native) == record.structureRevision)
+                return;
+            if (sameInputs && relocate(record, target))
+                return;
+            if (record.holdsMount && record.mountParent == parent && record.mountScene != scene && scene.length != 0)
+            {
+                SceneFailure failure;
+                failure.resource = scene;
+                if (mountScene(target, record.mountDefinition, scene, failure) == SceneStatus.success)
+                {
+                    record.mountScene = scene;
+                    if (relocate(record, target))
+                        return;
+                }
+                else
+                {
+                    unplace(record);
+                    record.mountScene = scene;
+                    record.placementFailure = failure;
+                    reportEntityFailure(record.entity, failure);
+                    return;
+                }
+            }
+            unplace(record);
+        }
+        place(record, node, scene, parent);
+    }
+
+    private void place(SceneEntity record, string node, string scene, string parent)
+    {
+        record.node = node;
+        record.mountScene = scene;
+        record.mountParent = parent;
+        record.placementFailure = SceneFailure.init;
+        if (record.holdsMount && scene.length == 0)
+            return;
+        Instance target = hostInstance(record, record.placementFailure);
+        if (target is null)
+            return;
+        PlacementAttempt attempt = PlacementAttempt(target.handle,
+            sulfur_scene_instance_structure_revision(target.native), node, scene, parent);
+        if (record.attempt.host == attempt.host && record.attempt.structureRevision == attempt.structureRevision &&
+            record.attempt.node == node && record.attempt.scene == scene && record.attempt.parent == parent)
+        {
+            record.placementFailure = record.attempt.failure;
+            return;
+        }
+        uint occurrence;
+        uint definition = uint.max;
+        bool placed = record.holdsNode ? findOccurrence(target, node, occurrence, attempt.failure)
+            : mount(target, scene, parent, definition, occurrence, attempt.failure);
+        record.attempt = attempt;
+        if (!placed)
+        {
+            record.placementFailure = attempt.failure;
+            reportEntityFailure(record.entity, attempt.failure);
+            return;
+        }
+        record.host = target.handle;
+        record.occurrence = occurrence;
+        record.mountDefinition = definition;
+        record.structureRevision = sulfur_scene_instance_structure_revision(target.native);
+        record.transformCurrent = false;
+        placedNodes[NodeKey(target.handle.value, occurrence)] = record.entity;
+    }
+
+    /// Finds the entity's node again after its host's structure changed: by name for a bound node, by
+    /// its definition for a mounted scene.
+    private bool relocate(SceneEntity record, Instance target)
+    {
+        uint occurrence;
+        if (record.mountDefinition != uint.max)
+            occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(target.native),
+                record.mountDefinition, uint.max);
+        else
+        {
+            SceneFailure ignored;
+            if (!findOccurrence(target, record.node, occurrence, ignored))
+                occurrence = uint.max;
+        }
+        if (occurrence == uint.max)
+            return false;
+        placedNodes.remove(NodeKey(target.handle.value, record.occurrence));
+        placedNodes[NodeKey(target.handle.value, occurrence)] = record.entity;
+        if (record.hidden && record.hiddenInstance == target.handle)
+            foreach (ref hidden; record.hiddenOccurrences)
+                if (hidden == record.occurrence)
+                    hidden = occurrence;
+        record.occurrence = occurrence;
+        record.structureRevision = sulfur_scene_instance_structure_revision(target.native);
+        return true;
+    }
+
+    /// Removes the entity from its host: a mounted scene and its node are removed from the host's
+    /// instance, a bound node is left as authored.
+    private void unplace(SceneEntity record)
+    {
+        if (!record.placed())
+            return;
+        if (record.hiddenInstance == record.host)
+            reveal(record);
+        placedNodes.remove(NodeKey(record.host.value, record.occurrence));
+        Instance target = find(record.host);
+        if (target !is null && record.mountDefinition != uint.max)
+        {
+            sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+            for (uint occurrence = sulfur_scene_next_occurrence(asset, record.mountDefinition, uint.max);
+                occurrence != uint.max;
+                occurrence = sulfur_scene_next_occurrence(asset, record.mountDefinition, uint.max))
+            {
+                if (sulfur_scene_instance_remove_occurrence(target.native, occurrence) != SULFUR_STATUS_SUCCESS)
+                    break;
+                asset = sulfur_scene_instance_get_asset(target.native);
+            }
+            cast(void) sulfur_scene_instance_remove_definition(target.native, record.mountDefinition);
+        }
+        record.host = SceneInstanceHandle.init;
+        record.occurrence = uint.max;
+        record.mountDefinition = uint.max;
+    }
+
+    /// The instance of the entity the record's entity relates to through `sceneHostRelationship`.
+    private Instance hostInstance(SceneEntity record, ref SceneFailure failure)
+    {
+        Entity live;
+        if (record.domain.entities().resolve(record.entity, live) != EntityStatus.success)
+            return null;
+        EntityReference[] hosts = live.related(sceneHostRelationship);
+        if (hosts.length != 1)
+        {
+            fail(failure, SceneStatus.instanceNotFound, hosts.length == 0
+                ? "no '" ~ sceneHostRelationship ~ "' relationship"
+                : "more than one '" ~ sceneHostRelationship ~ "' relationship");
+            return null;
+        }
+        SceneEntity* host = keyOf(hosts[0]) in sceneEntities;
+        Instance target = host is null ? null : find((*host).instance);
+        if (target is null)
+            fail(failure, SceneStatus.instanceNotFound, "host entity " ~ hosts[0].entityIdentifier.to!string ~
+                " holds no scene instance");
+        return target;
+    }
+
+    /// The one live occurrence named `name`. Sulfur publishes occurrence names but no lookup yet
+    /// (sulfur-requests/014-scene-occurrence-lookup-by-name.md).
+    private static bool findOccurrence(Instance target, string name, out uint occurrence, ref SceneFailure failure)
+    {
+        occurrence = uint.max;
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+        uint matches;
+        foreach (uint index; 0 .. asset.node_count)
+        {
+            if (!sulfur_scene_occurrence_exists(asset, index) || asset.nodes[index].name is null)
+                continue;
+            if (asset.nodes[index].name.fromStringz == name)
+            {
+                occurrence = index;
+                ++matches;
+            }
+        }
+        if (matches == 1)
+            return true;
+        failure.resource = target.resource;
+        fail(failure, SceneStatus.invalidNode, matches == 0 ? "no node named '" ~ name ~ "'"
+            : matches.to!string ~ " nodes are named '" ~ name ~ "'");
+        return false;
+    }
+
+    /// Places `scene` in the host as a node of its own: a new definition instantiated beneath `parent`
+    /// (or at the top of the host), with the scene composed beneath it.
+    private bool mount(Instance target, string scene, string parent, out uint definition, out uint occurrence,
+        ref SceneFailure failure)
+    {
+        definition = occurrence = uint.max;
+        uint parentOccurrence = uint.max;
+        if (parent.length != 0 && !findOccurrence(target, parent, parentOccurrence, failure))
+            return false;
+        failure.resource = scene;
+        sulfur_scene_node node = sulfur_scene_node_default();
+        sulfur_status status = sulfur_scene_instance_add_definition(target.native, &node, &definition);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            definition = uint.max;
+            fail(failure, SceneStatus.failed, statusText(status));
+            return false;
+        }
+        uint created;
+        status = sulfur_scene_instance_instantiate(target.native, definition, parentOccurrence, &created);
+        if (status == SULFUR_STATUS_SUCCESS && mountScene(target, definition, scene, failure) == SceneStatus.success)
+        {
+            occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(target.native), definition,
+                uint.max);
+            return true;
+        }
+        if (status != SULFUR_STATUS_SUCCESS)
+            fail(failure, SceneStatus.failed, statusText(status));
+        else
+            cast(void) sulfur_scene_instance_remove_occurrence(target.native, created);
+        cast(void) sulfur_scene_instance_remove_definition(target.native, definition);
+        definition = uint.max;
+        return false;
+    }
+
+    /// Composes the scene stored at `sceneResource` beneath `definition`, replacing what was composed
+    /// there, scaled from its units to the host's. Sulfur's release callback drops the cache handle.
+    private SceneStatus mountScene(Instance target, uint definition, string sceneResource, ref SceneFailure failure)
+    {
+        ResourceHandle scene;
+        if (!acquireScene(sceneResource, scene, failure))
+            return failure.status;
+        sulfur_scene_asset* child = sceneAsset(scene);
+        sulfur_scene_asset* host = sulfur_scene_instance_get_asset(target.native);
+        double scale = child.unit_meters > 0 && host.unit_meters > 0 ? child.unit_meters / host.unit_meters : 1.0;
+
+        auto owner = cast(ResourceHandle*) malloc(ResourceHandle.sizeof);
+        if (owner is null)
+        {
+            scene.release();
+            return fail(failure, SceneStatus.failed, statusText(SULFUR_STATUS_ALLOCATION_FAILED));
+        }
+        emplace(owner, scene);
+        sulfur_scene_subscene_mapping mapping;
+        sulfur_status status = sulfur_scene_instance_replace_subscene(target.native, definition, child, scale,
+            &releaseAttachedScene, owner, &mapping);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            releaseAttachedScene(owner);
+            return fail(failure, status == SULFUR_STATUS_INVALID_ARGUMENT ? SceneStatus.invalidNode
+                : SceneStatus.failed, statusText(status));
+        }
+        return SceneStatus.success;
+    }
+
+    /// Hides an inactive entity's representation and shows it again once the entity is active. Only
+    /// nodes authored as visible are hidden and shown again; nothing is destroyed.
+    private void refreshVisibility(SceneEntity record)
+    {
+        Entity live;
+        bool active = record.domain.entities().resolve(record.entity, live) == EntityStatus.success &&
+            live.state() == EntityLifecycleState.active;
+        if (active)
+        {
+            reveal(record);
+            return;
+        }
+        if (record.hidden)
+            return;
+        uint occurrence;
+        Instance target = representation(record, occurrence);
+        if (target is null)
+            return;
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+        uint[] hiding;
+        foreach (uint candidate; 0 .. asset.node_count)
+        {
+            bool represents = occurrence != uint.max ? candidate == occurrence
+                : sulfur_scene_occurrence_exists(asset, candidate) && asset.nodes[candidate].parent == uint.max;
+            if (represents && asset.nodes[candidate].visible &&
+                sulfur_scene_instance_set_visible(target.native, candidate, false) == SULFUR_STATUS_SUCCESS)
+                hiding ~= candidate;
+        }
+        record.hidden = true;
+        record.hiddenInstance = target.handle;
+        record.hiddenOccurrences = hiding;
+    }
+
+    private void reveal(SceneEntity record)
+    {
+        if (!record.hidden)
+            return;
+        Instance target = find(record.hiddenInstance);
+        if (target !is null)
+            foreach (occurrence; record.hiddenOccurrences)
+                cast(void) sulfur_scene_instance_set_visible(target.native, occurrence, true);
+        record.hidden = false;
+        record.hiddenInstance = SceneInstanceHandle.init;
+        record.hiddenOccurrences = null;
+    }
+
+    /// Validates the transform's authority. An unknown authority is reported once.
+    private SceneTransformComponent* transformComponent(SceneEntity record)
+    {
+        if (!record.holdsTransform)
+            return null;
+        SceneTransformComponent* component = record.domain.components().get!SceneTransformComponent(record.entity);
+        if (component is null)
+            return null;
+        if (component.authority == sceneAuthority || component.authority == gameplayAuthority)
+        {
+            record.transformFailure = SceneFailure.init;
+            return component;
+        }
+        string reason = "unknown transform authority '" ~ component.authority ~ "'; use '" ~ sceneAuthority ~
+            "' or '" ~ gameplayAuthority ~ "'";
+        if (record.transformFailure.reason != reason)
+        {
+            fail(record.transformFailure, SceneStatus.failed, reason);
+            reportEntityFailure(record.entity, record.transformFailure);
+        }
+        return null;
+    }
+
+    /// Gameplay authority: writes the component's transform to the representing node when it changed
+    /// or the node was bound or placed again.
+    private void pushTransform(SceneEntity record)
+    {
+        SceneTransformComponent* component = transformComponent(record);
+        if (component is null || component.authority != gameplayAuthority)
+            return;
+        if (record.transformCurrent && *component == record.transform)
+            return;
+        uint occurrence;
+        Instance target = representation(record, occurrence);
+        if (target is null)
+            return;
+        sulfur_mat4d rotation;
+        sulfur_status status = sulfur_transform_from_quat_f64(sulfur_quatd(component.rotationX, component.rotationY,
+            component.rotationZ, component.rotationW), &rotation);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            sulfur_mat4d local = sulfur_transform_compose_f64(
+                sulfur_transform_translation_f64(sulfur_vec3d(component.translationX, component.translationY,
+                    component.translationZ)),
+                sulfur_transform_compose_f64(rotation, sulfur_transform_scale_f64(sulfur_vec3d(component.scaleX,
+                    component.scaleY, component.scaleZ))));
+            if (occurrence == uint.max)
+            {
+                status = sulfur_scene_instance_set_root_f64(target.native, local);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    target.root = local;
+            }
+            else
+            {
+                // An authored placement (an X3D translation, for one) adds its position to the local
+                // transform. Gameplay now drives the whole transform, so the placement's position is
+                // disabled; it was already part of the values gameplay took over.
+                sulfur_scene_placement placement;
+                status = sulfur_scene_instance_get_placement(target.native, occurrence, &placement);
+                if (status == SULFUR_STATUS_SUCCESS && placement.frame !is null)
+                    status = SULFUR_STATUS_UNSUPPORTED;
+                if (status == SULFUR_STATUS_SUCCESS && placement.enabled)
+                {
+                    placement.enabled = false;
+                    status = sulfur_scene_instance_set_placement(target.native, occurrence, &placement);
+                }
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_scene_instance_set_local_f64(target.native, occurrence, local);
+            }
+        }
+        record.transform = *component;
+        record.transformCurrent = true;
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            fail(record.transformFailure, SceneStatus.failed, "the transform cannot be applied: " ~
+                statusText(status));
+            reportEntityFailure(record.entity, record.transformFailure);
+        }
+    }
+
+    /// Scene authority: reports the representing node's evaluated transform, relative to its parent, in
+    /// the component. An entity's own instance has no authored root transform to report.
+    private void pullTransform(SceneEntity record)
+    {
+        SceneTransformComponent* component = transformComponent(record);
+        if (component is null || component.authority != sceneAuthority)
+            return;
+        uint occurrence;
+        Instance target = representation(record, occurrence);
+        if (target is null || occurrence == uint.max || !sulfur_scene_instance_is_evaluated(target.native))
+            return;
+        // The transform relative to the parent is the evaluated world transform brought into the
+        // parent's world: the local transform alone omits an authored placement's position.
+        uint parent = sulfur_scene_instance_parent(target.native, occurrence);
+        sulfur_mat4d world, geometryWorld, base, inverseBase;
+        if (parent == uint.max)
+            base = target.root;
+        else if (sulfur_scene_instance_get_world_f64(target.native, parent, &base, &geometryWorld) !=
+            SULFUR_STATUS_SUCCESS)
+            return;
+        sulfur_scene_placement placement;
+        if (sulfur_scene_instance_get_placement(target.native, occurrence, &placement) == SULFUR_STATUS_SUCCESS &&
+            placement.frame !is null)
+        {
+            fail(record.transformFailure, SceneStatus.unsupported,
+                "the node is placed in a reference frame, whose transform Sulfur does not publish");
+            return;
+        }
+        if (sulfur_scene_instance_get_world_f64(target.native, occurrence, &world, &geometryWorld) !=
+                SULFUR_STATUS_SUCCESS ||
+            sulfur_transform_inverse_f64(base, &inverseBase) != SULFUR_STATUS_SUCCESS)
+            return;
+        sulfur_mat4d local = sulfur_transform_compose_f64(inverseBase, world);
+        // Sulfur decomposes only single-precision transforms (sulfur-requests/015-scene-entity-support.md).
+        sulfur_mat4f narrowed;
+        foreach (index; 0 .. 16)
+            narrowed.m[index] = cast(float) local.m[index];
+        sulfur_vec3f translation, scale;
+        sulfur_quatf rotation;
+        if (sulfur_transform_decompose_trs_f32(narrowed, &translation, &rotation, &scale) != SULFUR_STATUS_SUCCESS)
+            return;
+        component.translationX = translation.x;
+        component.translationY = translation.y;
+        component.translationZ = translation.z;
+        component.rotationX = rotation.x;
+        component.rotationY = rotation.y;
+        component.rotationZ = rotation.z;
+        component.rotationW = rotation.w;
+        component.scaleX = scale.x;
+        component.scaleY = scale.y;
+        component.scaleZ = scale.z;
+        record.transform = *component;
+        record.transformCurrent = true;
+    }
+
+    /// Applies component edits and entity activation made since the last frame, before evaluation:
+    /// entities' own instances first, so the placements that depend on them find them.
+    private void refreshAssociations()
+    {
+        foreach (record; sceneEntities.byValue)
+            refreshInstance(record);
+        foreach (record; sceneEntities.byValue)
+            refreshPlacement(record);
+        foreach (record; sceneEntities.byValue)
+        {
+            refreshVisibility(record);
+            pushTransform(record);
+        }
+    }
+
+    /// Drops every association with an instance that is being destroyed. Placements wait for their
+    /// host to have an instance again; an entity's own instance is not recreated until its component
+    /// names another scene.
+    private void forgetInstance(SceneInstanceHandle instance)
+    {
+        foreach (record; sceneEntities.byValue)
+        {
+            if (record.hiddenInstance == instance)
+            {
+                record.hidden = false;
+                record.hiddenInstance = SceneInstanceHandle.init;
+                record.hiddenOccurrences = null;
+            }
+            if (record.instance == instance)
+                record.instance = SceneInstanceHandle.init;
+            if (record.host == instance)
+            {
+                placedNodes.remove(NodeKey(instance.value, record.occurrence));
+                record.host = SceneInstanceHandle.init;
+                record.occurrence = uint.max;
+                record.mountDefinition = uint.max;
+                record.attempt = PlacementAttempt.init;
+                fail(record.placementFailure, SceneStatus.instanceNotFound, "the host's scene instance was destroyed");
+            }
+        }
+    }
+
     /// Announces the instance's destruction, so its consumers release what borrows it, then destroys
     /// the Sulfur instance, which releases the scenes attached to it, and then its own reference to
     /// its scene, because an imported scene must outlive its instances.
     private void release(Instance instance)
     {
+        forgetInstance(instance.handle);
         if (events !is null)
         {
             SceneInstanceDestroyingEvent payload = SceneInstanceDestroyingEvent(context.id(), instance.handle);
             cast(void) sulfur_event_emit(events, cast(sulfur_event_type*) &sceneInstanceDestroyingEventType,
                 &payload);
         }
+        if (instance.behavior !is null)
+            sulfur_scene_document_runtime_destroy(instance.behavior);
+        instance.behavior = null;
         sulfur_scene_instance_destroy(instance.native);
         instance.native = null;
         instance.scene.release();
@@ -579,6 +1415,9 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
 
     private void releaseDomain(ulong domainIdentifier)
     {
+        foreach (key; sceneEntities.keys)
+            if (key.domain == domainIdentifier)
+                forgetEntity(key);
         foreach (index, record; domains)
         {
             if (record.domain.id() == domainIdentifier)
@@ -612,22 +1451,58 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
     }
 
+    private static extern(C) sulfur_event_flow followComponentEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            SulfurSceneModule self = cast(SulfurSceneModule) user;
+            auto event = cast(const(ComponentLifecycleEvent)*) payload;
+            if (event.contextIdentifier != self.context.id())
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            SceneComponentKind kind = componentKindOf(event.typeIdentifierBuffer[0 .. event.typeIdentifierLength]);
+            if (kind == SceneComponentKind.none)
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            EntityKey key = EntityKey(event.domainIdentifier, event.entityIdentifier);
+            if (event.kind == ComponentLifecycleEventKind.removed)
+            {
+                self.unfollowComponent(key, kind);
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            }
+            Domain domain = self.liveDomain(event.domainIdentifier);
+            if (domain is null)
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            self.followComponent(domain, EntityReference(domain.identifier(), event.domainIdentifier,
+                event.entityIdentifier, event.contextIdentifier, event.entityGeneration), kind);
+        }
+        catch (Exception)
+        {
+        }
+        return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+    }
+
     private static extern(C) sulfur_status evaluateInstances(sulfur_runtime* runtime,
         const(sulfur_runtime_context)* tick, void* user)
     {
         try
         {
             SulfurSceneModule self = cast(SulfurSceneModule) user;
+            self.refreshAssociations();
             foreach (record; self.domains)
             {
                 double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
                 foreach (instance; record.instances)
                 {
-                    sulfur_status status = sulfur_scene_instance_update_at(instance.native, seconds);
+                    // The document behavior's aspect only frames viewpoint transitions; presentations
+                    // pass their own aspect when they prepare the camera.
+                    sulfur_status status = instance.behavior !is null
+                        ? sulfur_scene_document_runtime_step(instance.behavior, seconds, 1.0f)
+                        : sulfur_scene_instance_update_at(instance.native, seconds);
                     if (status != SULFUR_STATUS_SUCCESS)
                         return status;
                 }
             }
+            foreach (entity; self.sceneEntities.byValue)
+                self.pullTransform(entity);
             return SULFUR_STATUS_SUCCESS;
         }
         catch (Exception)

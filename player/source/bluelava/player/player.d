@@ -10,7 +10,7 @@ import bluelava.core.context;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options;
 import bluelava.core.native_modules : NativeLibrary;
-import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
+import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
     NativeModuleCandidate, NativeModuleSource, TrustTier;
 import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
 import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
@@ -175,6 +175,9 @@ bool adoptGameDatabase(EngineContext context, GameDatabase game, out string erro
         return false;
     }
     context.prefabs().setProvider(cached);
+    // The user chose to run the installed game, so its shader and compute programs are first-party.
+    context.contentTrust().recordProviderOrigin(gameResourceProvider,
+        ContentOrigin(NativeModuleSource.installedGame, game.manifest.identifier, false));
     return true;
 }
 
@@ -210,6 +213,7 @@ bool playerTrustPolicy(const PlayerOptions options, out ExecutionTrustPolicy pol
         {
             policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.nativeModule, mod, allowed));
             policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, mod, allowed));
+            policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.shader, mod, allowed));
         }
     }
     if (options.noScripts)
@@ -428,6 +432,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         stderr.writeln("bluelava-player: ", error);
         return 1;
     }
+    context.contentTrust().setPolicy(trustPolicy);
 
     foreach (capability, identifier; options.providers)
     {

@@ -6,6 +6,7 @@ d_library(
     name = "bluelava_sulfur",
     srcs = [
         "source/bluelava/sulfur/package.d",
+        "source/bluelava/sulfur/device.d",
         "source/bluelava/sulfur/native/package.d",
         "source/bluelava/sulfur/native/sulfur_bindings.c",
     ],

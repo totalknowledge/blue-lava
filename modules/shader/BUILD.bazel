@@ -1,0 +1,124 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Library-neutral: parameter blocks, statuses and failures over Core's shader definitions.
+d_library(
+    name = "shader_api",
+    srcs = ["source/bluelava/modules/shader/api.d"],
+    imports = ["source"],
+    deps = ["//core:bluelava_core"],
+)
+
+# Shader programs read through Core's resource providers, subject to the context's content trust,
+# and shared through its resource cache.
+d_library(
+    name = "shader_resource",
+    srcs = ["source/bluelava/modules/shader/resource.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_api",
+        "//core:bluelava_core",
+    ],
+)
+
+# Components and queries that associate Core entities with shader programs.
+d_library(
+    name = "shader_entity_api",
+    srcs = ["source/bluelava/modules/shader/entity_api.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_api",
+        "//core:bluelava_core",
+    ],
+)
+
+# Library-neutral: serves the shader surface of the script API over any bluelava.shader and
+# bluelava.compute providers.
+d_library(
+    name = "shader_script",
+    srcs = ["source/bluelava/modules/shader/script.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_entity_api",
+        "//core:bluelava_core",
+        "//modules/compute:compute_api",
+    ],
+)
+
+# Sulfur-specific access to the Sulfur shader provider, for Sulfur scene presentation.
+d_library(
+    name = "shader_sulfur_api",
+    srcs = ["source/bluelava/modules/shader/sulfur_api.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_api",
+        "//core:bluelava_core",
+        "//modules/scene:scene_api",
+    ],
+)
+
+# The bluelava.shader provider over the windowed Sulfur graphics provider.
+d_library(
+    name = "shader_sulfur",
+    srcs = ["source/bluelava/modules/shader/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_entity_api",
+        ":shader_resource",
+        ":shader_sulfur_api",
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_sulfur",
+        "//modules/scene:scene_entity_api",
+    ],
+)
+
+# The same provider over the offscreen-only Sulfur graphics provider, for headless applications.
+d_library(
+    name = "shader_sulfur_offscreen",
+    srcs = ["source/bluelava/modules/shader/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_entity_api",
+        ":shader_resource",
+        ":shader_sulfur_api",
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_sulfur_offscreen",
+        "//modules/scene:scene_entity_api",
+    ],
+)
+
+# Synthetic geometry and post-processing test programs, compiled and validated at build time.
+[genrule(
+    name = name + "_spirv",
+    srcs = ["tests/" + name + ".frag"],
+    outs = ["tests/" + name + ".frag.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+        "$(location tests/" + name + ".frag) -o $@ && " +
+        "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+) for name in ["tint", "swap"]]
+
+# Definitions, trust, programs and entity associations; the provider tests create Sulfur shaders on an
+# offscreen Vulkan device, without a display, and draw scenes with them through scene presentation.
+d_test(
+    name = "shader_test",
+    srcs = ["source/bluelava/modules/shader/shader_test.d"],
+    imports = ["source"],
+    deps = [
+        ":shader_script",
+        ":shader_sulfur_offscreen",
+        "//modules/scene:scene_presentation_sulfur_offscreen",
+    ],
+    data = [
+        ":swap_spirv",
+        ":tint_spirv",
+        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)

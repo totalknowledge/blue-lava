@@ -5,10 +5,12 @@ module bluelava.player.providers;
 
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
+import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
 import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+import bluelava.modules.shader.sulfur_provider : sulfurShaderModuleDescriptor;
 import bluelava.modules.ui.sulfur_provider : sulfurUiModuleDescriptor;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
@@ -24,6 +26,8 @@ ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const Pl
         sulfurScenePresentationModuleDescriptor(context),
         sulfurInputModuleDescriptor(context),
         sulfurUiModuleDescriptor(context),
+        sulfurShaderModuleDescriptor(context),
+        sulfurComputeModuleDescriptor(context),
     ];
     foreach (descriptor; linked)
     {

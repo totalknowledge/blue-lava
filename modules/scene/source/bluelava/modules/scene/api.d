@@ -90,6 +90,9 @@ enum SceneStatus
     invalidNode,
     invalidConvention,
     unsupportedConvention,
+    animationNotFound,
+    lightNotFound,
+    unsupported,
     failed,
 }
 
@@ -124,6 +127,9 @@ struct SceneFailure
             case SceneStatus.invalidNode: return "invalid node";
             case SceneStatus.invalidConvention: return "invalid coordinate convention";
             case SceneStatus.unsupportedConvention: return "unsupported coordinate convention";
+            case SceneStatus.animationNotFound: return "animation not found";
+            case SceneStatus.lightNotFound: return "light not found";
+            case SceneStatus.unsupported: return "unsupported";
             case SceneStatus.failed: return "failed";
         }
     }

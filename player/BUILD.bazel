@@ -22,22 +22,26 @@ PLAYER_DEPS = [
 CLIENT_PROVIDER_SRCS = ["source/bluelava/player/providers.d"]
 
 CLIENT_PROVIDER_DEPS = [
+    "//modules/compute:compute_sulfur",
     "//modules/graphics:graphics_sulfur",
     "//modules/input:input_sulfur",
     "//modules/scene:scene_presentation_sulfur",
     "//modules/scene:scene_sulfur",
+    "//modules/shader:shader_sulfur",
     "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",
 ]
 
-# Statically linked Sulfur providers used by the headless Player: scenes, and graphics for
-# offscreen targets only, so it links no Sulfur Window library.
+# Statically linked Sulfur providers used by the headless Player: scenes, graphics for offscreen
+# targets only, shader programs and compute, so it links no Sulfur Window library.
 HEADLESS_PROVIDER_SRCS = ["source/bluelava/player/headless_providers.d"]
 
 HEADLESS_PROVIDER_DEPS = [
+    "//modules/compute:compute_sulfur",
     "//modules/graphics:graphics_sulfur_offscreen",
     "//modules/scene:scene_presentation_sulfur_offscreen",
     "//modules/scene:scene_sulfur",
+    "//modules/shader:shader_sulfur_offscreen",
 ]
 
 CORE_RUNFILES = [

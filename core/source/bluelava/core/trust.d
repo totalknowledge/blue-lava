@@ -22,6 +22,9 @@ enum ExecutableKind
 {
     nativeModule,
     script,
+    /// Graphics shader and compute programs, which run on a GPU device. Sulfur validates only
+    /// their structure, which is not a security sandbox.
+    shader,
 }
 
 /// One authorization decision for a mod or document origin. `origin` is a mod identifier for
@@ -73,6 +76,16 @@ struct NativeModuleDenial
 {
     NativeModuleCandidate candidate;
     string reason;
+}
+
+/// Where the content of a resource provider comes from. The source decides the trust tier of
+/// executable content the provider supplies, such as shader programs; for
+/// `NativeModuleSource.communityModification` the origin is the mod identifier.
+struct ContentOrigin
+{
+    NativeModuleSource source;
+    string origin;
+    bool integrityVerified;
 }
 
 /// Execution trust across the three tiers. Discovery produces candidates, this policy decides,
@@ -159,6 +172,36 @@ struct ExecutionTrustPolicy
         }
     }
 
+    /// Whether shader and compute programs supplied by `content` may run. First-party content and
+    /// content named on the command line follow the same rules as native modules; programs from
+    /// a public mod need an authorization for `ExecutableKind.shader`.
+    bool permitsShaders(const ContentOrigin content, out string reason) const
+    {
+        final switch (content.source)
+        {
+        case NativeModuleSource.explicitArgument:
+            if (trustExplicitArguments)
+                return true;
+            reason = "shaders named on the command line are not trusted by this policy";
+            return false;
+        case NativeModuleSource.installedGame:
+            if (trustInstalledGame)
+                return true;
+            reason = format("shaders from the installed game '%s' are not trusted by this policy", content.origin);
+            return false;
+        case NativeModuleSource.officialExpansion:
+            if (trustVerifiedExpansions && content.integrityVerified)
+                return true;
+            reason = content.integrityVerified
+                ? format("shaders from the official expansion '%s' are not trusted by this policy", content.origin)
+                : format("the official expansion '%s' has not passed signature or content-hash verification",
+                    content.origin);
+            return false;
+        case NativeModuleSource.communityModification:
+            return permitsTier(TrustTier.publicMod, ExecutableKind.shader, content.origin, false, "shaders", reason);
+        }
+    }
+
     /// Whether scripts from the public mod `modIdentifier` may run.
     bool permitsModScripts(string modIdentifier, out string reason) const
     {
@@ -200,5 +243,59 @@ struct ExecutionTrustPolicy
     private static string decisionKey(TrustTier tier, ExecutableKind kind, string origin)
     {
         return format("%s\x1f%s\x1f%s", tier, kind, origin);
+    }
+}
+
+/// The execution trust of one engine context: its policy and the content origin of each resource
+/// provider whose content may hold executable programs. Consumers that load executable content
+/// through a provider ask whether that provider's content may run; a provider with no recorded
+/// origin supplies no executable content.
+final class ContentTrust
+{
+    private ExecutionTrustPolicy trustPolicy;
+    private ContentOrigin[string] providerOrigins;
+
+    this()
+    {
+        trustPolicy = ExecutionTrustPolicy.standard();
+    }
+
+    /// Replaces the policy, which starts as `ExecutionTrustPolicy.standard()`.
+    void setPolicy(ExecutionTrustPolicy policy)
+    {
+        trustPolicy = policy;
+    }
+
+    ref const(ExecutionTrustPolicy) policy() const return
+    {
+        return trustPolicy;
+    }
+
+    /// Records where the content of the provider registered as `providerIdentifier` comes from.
+    void recordProviderOrigin(string providerIdentifier, ContentOrigin origin)
+    {
+        providerOrigins[providerIdentifier] = origin;
+    }
+
+    bool providerOrigin(string providerIdentifier, out ContentOrigin origin) const
+    {
+        const(ContentOrigin)* found = providerIdentifier in providerOrigins;
+        if (found is null)
+            return false;
+        origin = *found;
+        return true;
+    }
+
+    /// Whether shader and compute programs read through the provider `providerIdentifier` may run.
+    bool permitsShaders(string providerIdentifier, out string reason) const
+    {
+        const(ContentOrigin)* found = providerIdentifier in providerOrigins;
+        if (found is null)
+        {
+            reason = format("the resource provider '%s' has no recorded content origin, so its shaders are not trusted",
+                providerIdentifier);
+            return false;
+        }
+        return trustPolicy.permitsShaders(*found, reason);
     }
 }

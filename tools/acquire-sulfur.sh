@@ -306,6 +306,19 @@ cc_import(
 )
 
 cc_library(
+    name = "sulfur_compute_shared",
+    deps = [
+        ":sulfur_modular_shared",
+        ":sulfur_compute_soname_shared",
+    ],
+)
+
+filegroup(
+    name = "sulfur_compute_shared_runfiles",
+    srcs = glob(["lib/libsulfur-compute.so*"]),
+)
+
+cc_library(
     name = "sulfur_graphics_shared",
     deps = [
         ":sulfur_modular_shared",

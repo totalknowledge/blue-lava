@@ -4,13 +4,20 @@
 module bluelava.modules.scene.sulfur_provider_test;
 
 import bluelava.core.context;
+import bluelava.core.component : ComponentStatus;
 import bluelava.core.domain;
+import bluelava.core.entity_model : Entity, EntityConfig, EntityReference, EntityStatus;
 import bluelava.core.module_descriptors;
 import bluelava.core.module_registry;
 import bluelava.core.resource;
 import bluelava.modules.scene.api;
+import bluelava.modules.scene.entity_api;
+import bluelava.modules.scene.script;
 import bluelava.modules.scene.sulfur_provider;
+import bluelava.core.scripting : ScriptApiSurface, ScriptFunction;
 import bluelava.sulfur.native;
+import core.stdc.string : strlen;
+import std.math : abs;
 
 /// Serves synthetic scene documents from memory under `memory://`.
 private final class MemoryResourceProvider : ResourceProvider
@@ -68,6 +75,28 @@ private enum compositeX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<Shape><Box/></Shape>` ~
     `</Scene></X3D>`;
 
+/// A level whose nodes gameplay entities bind to by name. `Pillar` has two occurrences.
+private enum levelX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
+    `<X3D profile="Interchange" version="4.0"><Scene>` ~
+    `<Transform DEF="Door" translation="1 0 0"><Shape DEF="DoorPanel"><Box/></Shape></Transform>` ~
+    `<Transform DEF="Pillar" translation="-1 0 0"><Shape><Box/></Shape></Transform>` ~
+    `<Transform translation="0 0 -4"><Transform USE="Pillar"/></Transform>` ~
+    `<Transform DEF="Lantern" translation="0 2 0"><PointLight color="1 1 1"/></Transform>` ~
+    `</Scene></X3D>`;
+
+/// A triangle node named `Slider` and an animation `Slide` moving it from x 0 to x 4 over one second.
+private enum animatedGltf = `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],` ~
+    `"nodes":[{"name":"Slider","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],` ~
+    `"animations":[{"name":"Slide","channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],` ~
+    `"samplers":[{"input":1,"output":2,"interpolation":"LINEAR"}]}],` ~
+    `"buffers":[{"byteLength":68,"uri":"data:application/octet-stream;base64,` ~
+    `AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIBAAAAAAAAAAAA="}],` ~
+    `"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8},` ~
+    `{"buffer":0,"byteOffset":44,"byteLength":24}],` ~
+    `"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},` ~
+    `{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},` ~
+    `{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}]}`;
+
 private enum domainIdentifier = "bluelava.test.scene";
 
 private EngineContext sceneContext()
@@ -80,6 +109,8 @@ private EngineContext sceneContext()
     memory.add("scenes/triangle.gltf", triangleGltf);
     memory.add("scenes/attached.gltf", triangleGltf);
     memory.add("scenes/broken.x3d", "<X3D><Scene></X3D>");
+    memory.add("scenes/level.x3d", levelX3d);
+    memory.add("scenes/animated.gltf", animatedGltf);
     assert(context.resources().add("memory", memory));
     assert(context.modules().registerDescriptor(sulfurSceneModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
@@ -309,4 +340,519 @@ unittest
     assert(scene.setDomainConvention(domainIdentifier, SceneConvention.init, failure) == SceneStatus.success);
     instantiate(scene, "memory://scenes/composite.x3d");
     assert(scene.instances(domainIdentifier).length == 4);
+}
+
+private EntityReference createEntity(Domain domain, ulong identifier)
+{
+    EntityConfig config;
+    config.identifier = identifier;
+    config.name = "entity";
+    Entity entity;
+    assert(domain.entities().create(config, entity) == EntityStatus.success);
+    return entity.reference();
+}
+
+private void frame(EngineContext context)
+{
+    assert(context.requestRender() == SULFUR_STATUS_SUCCESS);
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+}
+
+private uint occurrenceNamed(sulfur_scene_instance* native, string name)
+{
+    import std.string : fromStringz;
+    sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(native);
+    foreach (uint index; 0 .. asset.node_count)
+        if (asset.nodes[index].name !is null && asset.nodes[index].name.fromStringz == name)
+            return index;
+    assert(false, "no occurrence named " ~ name);
+}
+
+// An entity holding SceneInstanceComponent owns an instance of its scene in its domain. Changing the
+// scene replaces the instance before evaluation; removing the component or destroying the entity
+// destroys it. A scene that cannot be instantiated is reported as the entity's association failure.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    assert(association !is null);
+    Domain domain = manualDomain(context);
+
+    EntityReference level = createEntity(domain, 1);
+    assert(!association.entityInstance(level).isValid());
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/composite.x3d")) ==
+        ComponentStatus.success);
+    SceneInstanceHandle first = association.entityInstance(level);
+    assert(first.isValid());
+    assert(scene.instances(domainIdentifier) == [first]);
+    assert(association.associationFailure(level).status == SceneStatus.success);
+    EntityReference owner;
+    assert(association.nodeEntity(first, SceneNode(0), owner) && owner == level);
+
+    domain.components().get!SceneInstanceComponent(level).scene = "memory://scenes/triangle.gltf";
+    frame(context);
+    SceneInstanceHandle second = association.entityInstance(level);
+    assert(second.isValid() && second != first);
+    assert(access.nativeInstance(first) is null);
+    assert(scene.instances(domainIdentifier) == [second]);
+    assert(sulfur_scene_instance_is_evaluated(access.nativeInstance(second)));
+
+    domain.components().get!SceneInstanceComponent(level).scene = "memory://scenes/broken.x3d";
+    frame(context);
+    assert(!association.entityInstance(level).isValid());
+    assert(association.associationFailure(level).status == SceneStatus.invalidScene);
+    assert(scene.instances(domainIdentifier) is null);
+
+    domain.components().get!SceneInstanceComponent(level).scene = "memory://scenes/triangle.gltf";
+    frame(context);
+    assert(association.entityInstance(level).isValid());
+    assert(domain.components().remove!SceneInstanceComponent(level) == ComponentStatus.success);
+    assert(!association.entityInstance(level).isValid());
+    assert(scene.instances(domainIdentifier) is null);
+
+    EntityReference prop = createEntity(domain, 2);
+    assert(domain.components().attach(prop, SceneInstanceComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    assert(scene.instances(domainIdentifier).length == 1);
+    assert(domain.entities().destroy(prop.entityIdentifier) == EntityStatus.success);
+    assert(scene.instances(domainIdentifier) is null);
+    assert(acquiredScenes(context) == 0);
+
+    EntityReference empty = createEntity(domain, 3);
+    assert(domain.components().attach(empty, SceneInstanceComponent.init) == ComponentStatus.success);
+    assert(!association.entityInstance(empty).isValid());
+    assert(association.associationFailure(empty).status == SceneStatus.success);
+}
+
+// An entity holding SceneNodeComponent is bound to the one occurrence of that name in the instance of
+// its host entity. A node, or any node beneath it, answers with the bound entity; the rest of the
+// scene answers with the host. Bindings wait for the host relationship and the host's instance.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference level = createEntity(domain, 1);
+    EntityReference door = createEntity(domain, 2);
+    assert(domain.components().attach(door, SceneNodeComponent("Door")) == ComponentStatus.success);
+    SceneInstanceHandle instance;
+    SceneNode node;
+    assert(!association.entityNode(door, instance, node));
+    assert(association.associationFailure(door).status == SceneStatus.instanceNotFound);
+
+    assert(domain.entities().addRelationship(door.entityIdentifier, sceneHostRelationship, level) ==
+        EntityStatus.success);
+    frame(context);
+    assert(association.associationFailure(door).status == SceneStatus.instanceNotFound);
+
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    SceneInstanceHandle levelInstance = association.entityInstance(level);
+    frame(context);
+    assert(association.entityNode(door, instance, node));
+    assert(instance == levelInstance);
+    sulfur_scene_instance* native = access.nativeInstance(levelInstance);
+    assert(node.value == occurrenceNamed(native, "Door"));
+    assert(association.associationFailure(door).status == SceneStatus.success);
+
+    EntityReference found;
+    assert(association.nodeEntity(levelInstance, node, found) && found == door);
+    uint panel = occurrenceNamed(native, "DoorPanel");
+    assert(sulfur_scene_instance_parent(native, panel) == node.value);
+    assert(association.nodeEntity(levelInstance, SceneNode(panel), found) && found == door);
+    assert(association.nodeEntity(levelInstance, SceneNode(occurrenceNamed(native, "Pillar")), found) &&
+        found == level);
+
+    EntityReference pillar = createEntity(domain, 3);
+    assert(domain.entities().addRelationship(pillar.entityIdentifier, sceneHostRelationship, level) ==
+        EntityStatus.success);
+    assert(domain.components().attach(pillar, SceneNodeComponent("Pillar")) == ComponentStatus.success);
+    assert(association.associationFailure(pillar).status == SceneStatus.invalidNode);
+    domain.components().get!SceneNodeComponent(pillar).node = "Missing";
+    frame(context);
+    assert(association.associationFailure(pillar).status == SceneStatus.invalidNode);
+    assert(!association.entityNode(pillar, instance, node));
+
+    domain.components().get!SceneNodeComponent(door).node = "DoorPanel";
+    frame(context);
+    assert(association.entityNode(door, instance, node) && node.value == panel);
+
+    assert(domain.components().remove!SceneInstanceComponent(level) == ComponentStatus.success);
+    assert(!association.entityNode(door, instance, node));
+    assert(association.associationFailure(door).status == SceneStatus.instanceNotFound);
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    frame(context);
+    assert(association.entityNode(door, instance, node) && instance == association.entityInstance(level));
+
+    SceneInstanceHandle rebound = instance;
+    SceneNode doorPanel = node;
+    assert(domain.components().remove!SceneNodeComponent(door) == ComponentStatus.success);
+    assert(!association.entityNode(door, instance, node));
+    assert(association.nodeEntity(rebound, doorPanel, found) && found == level);
+
+    assert(domain.destroy() == DomainStatus.success);
+    assert(acquiredScenes(context) == 0);
+}
+
+// The provider owns the scene component types: Core refuses to deactivate it while entities hold
+// them, and it registers them again when it is activated again.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    activeScene(context);
+    Domain domain = manualDomain(context);
+    EntityReference level = createEntity(domain, 1);
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+
+    assert(context.modules().deactivateModule(sulfurSceneModuleIdentifier) ==
+        ModuleActivationStatus.domainDependenciesActive);
+    assert(acquiredScenes(context) == 1);
+    assert(domain.components().remove!SceneInstanceComponent(level) == ComponentStatus.success);
+    assert(context.modules().deactivateModule(sulfurSceneModuleIdentifier) == ModuleActivationStatus.success);
+    assert(acquiredScenes(context) == 0);
+
+    SceneEntityAssociation association = cast(SceneEntityAssociation) activeScene(context);
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    assert(association.entityInstance(level).isValid());
+}
+
+private EntityReference placedEntity(Domain domain, ulong identifier, EntityReference host)
+{
+    EntityReference entity = createEntity(domain, identifier);
+    assert(domain.entities().addRelationship(entity.entityIdentifier, sceneHostRelationship, host) ==
+        EntityStatus.success);
+    return entity;
+}
+
+private bool resolvedVisible(sulfur_scene_instance* native, uint occurrence)
+{
+    bool visible;
+    assert(sulfur_scene_instance_get_visible(native, occurrence, &visible) == SULFUR_STATUS_SUCCESS);
+    return visible;
+}
+
+/// The x translation of a top-level occurrence of an instance whose root is not moved.
+private double worldTranslationX(sulfur_scene_instance* native, uint occurrence)
+{
+    sulfur_mat4d world, geometryWorld;
+    assert(sulfur_scene_instance_get_world_f64(native, occurrence, &world, &geometryWorld) == SULFUR_STATUS_SUCCESS);
+    return world.m[3];
+}
+
+// Many entities share one world instance: each SceneMountComponent places its scene in the host's
+// instance as a node of its own, beneath a named node or at the top. Changing the scene swaps it in
+// place, and removing the component or destroying the entity removes it, so scenes such as the floors
+// of a castle can be appended, swapped and removed while one presentation draws the whole world.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    SceneInstanceHandle worldInstance = association.entityInstance(world);
+    sulfur_scene_instance* native = access.nativeInstance(worldInstance);
+
+    EntityReference first = placedEntity(domain, 2, world);
+    EntityReference second = placedEntity(domain, 3, world);
+    assert(domain.components().attach(first, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    assert(domain.components().attach(second, SceneMountComponent("memory://scenes/triangle.gltf", "Door")) ==
+        ComponentStatus.success);
+    assert(scene.instances(domainIdentifier) == [worldInstance]);
+    assert(acquiredScenes(context) == 2);
+
+    SceneInstanceHandle instance;
+    SceneNode firstNode, secondNode;
+    assert(association.entityNode(first, instance, firstNode) && instance == worldInstance);
+    assert(association.entityNode(second, instance, secondNode) && instance == worldInstance);
+    assert(firstNode != secondNode);
+    assert(sulfur_scene_instance_parent(native, firstNode.value) == uint.max);
+    assert(sulfur_scene_instance_parent(native, secondNode.value) == occurrenceNamed(native, "Door"));
+    EntityReference found;
+    assert(association.nodeEntity(worldInstance, firstNode, found) && found == first);
+    frame(context);
+    assert(sulfur_scene_instance_is_evaluated(native));
+    uint placedChild = sulfur_scene_next_child(sulfur_scene_instance_get_asset(native), firstNode.value, uint.max);
+    assert(placedChild != uint.max);
+    assert(association.nodeEntity(worldInstance, SceneNode(placedChild), found) && found == first);
+
+    domain.components().get!SceneMountComponent(first).scene = "memory://scenes/attached.gltf";
+    frame(context);
+    assert(association.entityNode(first, instance, firstNode));
+    assert(association.associationFailure(first).status == SceneStatus.success);
+    assert(acquiredScenes(context) == 3);
+
+    assert(domain.components().remove!SceneMountComponent(first) == ComponentStatus.success);
+    assert(!association.entityNode(first, instance, firstNode));
+    assert(acquiredScenes(context) == 2);
+    frame(context);
+    assert(association.entityNode(second, instance, secondNode));
+    assert(sulfur_scene_instance_parent(native, secondNode.value) == occurrenceNamed(native, "Door"));
+
+    EntityReference missing = placedEntity(domain, 4, world);
+    assert(domain.components().attach(missing, SceneMountComponent("memory://scenes/triangle.gltf", "Missing")) ==
+        ComponentStatus.success);
+    assert(association.associationFailure(missing).status == SceneStatus.invalidNode);
+    EntityReference both = placedEntity(domain, 5, world);
+    assert(domain.components().attach(both, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    assert(domain.components().attach(both, SceneNodeComponent("Door")) == ComponentStatus.success);
+    assert(association.associationFailure(both).status == SceneStatus.unsupported);
+
+    assert(domain.entities().destroy(second.entityIdentifier) == EntityStatus.success);
+    assert(acquiredScenes(context) == 1);
+    assert(domain.destroy() == DomainStatus.success);
+    assert(acquiredScenes(context) == 0);
+}
+
+// An inactive entity's representation is hidden, not destroyed, and shown again when the entity is
+// activated: a bound node, a placed scene, or the top of the entity's own instance.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    EntityReference door = placedEntity(domain, 2, world);
+    assert(domain.components().attach(door, SceneNodeComponent("Door")) == ComponentStatus.success);
+    EntityReference floor = placedEntity(domain, 3, world);
+    assert(domain.components().attach(floor, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    frame(context);
+    uint doorNode = occurrenceNamed(native, "Door");
+    SceneInstanceHandle instance;
+    SceneNode floorNode;
+    assert(association.entityNode(floor, instance, floorNode));
+    assert(resolvedVisible(native, doorNode) && resolvedVisible(native, floorNode.value));
+
+    assert(domain.entities().deactivate(door.entityIdentifier) == EntityStatus.success);
+    assert(domain.entities().deactivate(floor.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(!resolvedVisible(native, doorNode) && !resolvedVisible(native, floorNode.value));
+    assert(resolvedVisible(native, occurrenceNamed(native, "Lantern")));
+    assert(association.entityNode(floor, instance, floorNode));
+
+    assert(domain.entities().activate(door.entityIdentifier) == EntityStatus.success);
+    assert(domain.entities().activate(floor.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(resolvedVisible(native, doorNode) && resolvedVisible(native, floorNode.value));
+
+    assert(domain.entities().deactivate(world.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(!resolvedVisible(native, doorNode) && !resolvedVisible(native, occurrenceNamed(native, "Lantern")));
+    assert(association.entityInstance(world).isValid());
+    assert(domain.entities().activate(world.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(resolvedVisible(native, doorNode) && resolvedVisible(native, occurrenceNamed(native, "Lantern")));
+}
+
+// One side drives a transform. With scene authority the component reports the node's transform, so
+// attaching it moves nothing; with gameplay authority the component's values are written to the node.
+// Switching hands over the current transform without a jump.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    EntityReference door = placedEntity(domain, 2, world);
+    assert(domain.components().attach(door, SceneNodeComponent("Door")) == ComponentStatus.success);
+    assert(domain.components().attach(door, SceneTransformComponent.init) == ComponentStatus.success);
+    uint doorNode = occurrenceNamed(native, "Door");
+    frame(context);
+    SceneTransformComponent* doorTransform = domain.components().get!SceneTransformComponent(door);
+    assert(abs(doorTransform.translationX - 1) < 1e-6);
+    assert(abs(worldTranslationX(native, doorNode) - 1) < 1e-9);
+
+    doorTransform.authority = gameplayAuthority;
+    frame(context);
+    assert(abs(worldTranslationX(native, doorNode) - 1) < 1e-6);
+    doorTransform.translationX = 3;
+    frame(context);
+    assert(worldTranslationX(native, doorNode) == 3);
+
+    EntityReference enemy = placedEntity(domain, 3, world);
+    SceneTransformComponent spawn;
+    spawn.authority = gameplayAuthority;
+    spawn.translationX = 5;
+    assert(domain.components().attach(enemy, spawn) == ComponentStatus.success);
+    assert(domain.components().attach(enemy, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    SceneInstanceHandle instance;
+    SceneNode enemyNode;
+    assert(association.entityNode(enemy, instance, enemyNode));
+    sulfur_mat4d enemyLocal;
+    assert(sulfur_scene_instance_get_local_f64(native, enemyNode.value, &enemyLocal) == SULFUR_STATUS_SUCCESS);
+    assert(enemyLocal.m[3] == 5);
+    domain.components().get!SceneTransformComponent(enemy).translationX = 7;
+    frame(context);
+    assert(worldTranslationX(native, enemyNode.value) == 7);
+
+    domain.components().get!SceneTransformComponent(enemy).authority = "physics";
+    frame(context);
+    assert(association.associationFailure(enemy).status == SceneStatus.failed);
+}
+
+// Animations and lights of an entity's representation are driven through the association and the
+// scene surface of the script API. A bound node animated by its scene reports the animated transform.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    assert(domain.start() == DomainStatus.success);
+
+    EntityReference model = createEntity(domain, 1);
+    assert(domain.components().attach(model, SceneInstanceComponent("memory://scenes/animated.gltf")) ==
+        ComponentStatus.success);
+    EntityReference slider = placedEntity(domain, 2, model);
+    assert(domain.components().attach(slider, SceneNodeComponent("Slider")) == ComponentStatus.success);
+    assert(domain.components().attach(slider, SceneTransformComponent.init) == ComponentStatus.success);
+
+    ScriptFunction[] functions = new ScriptSceneApi(context, association).functions();
+    foreach (function_; functions)
+        assert(function_.surface == ScriptApiSurface.scene);
+    sulfur_embed_value domainId = integerValue(cast(long) domain.id());
+    ScriptCallResult played = invoke(functions, "scene_play_animation", domainId,
+        integerValue(cast(long) slider.entityIdentifier), textValue("Slide"));
+    assert(played.status == SULFUR_STATUS_SUCCESS, played.message);
+    assert(domain.advanceManual(500_000_000) == 500_000_000);
+    frame(context);
+    assert(abs(domain.components().get!SceneTransformComponent(slider).translationX - 2) < 1e-3);
+
+    ScriptCallResult unknown = invoke(functions, "scene_play_animation", domainId,
+        integerValue(cast(long) slider.entityIdentifier), textValue("Jump"));
+    assert(unknown.status != SULFUR_STATUS_SUCCESS);
+    assert(unknown.message == "scene_play_animation: scene: animation not found: no animation named 'Jump'");
+    assert(invoke(functions, "scene_stop_animation", domainId,
+        integerValue(cast(long) model.entityIdentifier)).status == SULFUR_STATUS_SUCCESS);
+
+    Domain levelDomain = manualDomain(context, "bluelava.test.scene.level");
+    EntityReference world = createEntity(levelDomain, 1);
+    assert(levelDomain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    EntityReference lantern = placedEntity(levelDomain, 2, world);
+    assert(levelDomain.components().attach(lantern, SceneNodeComponent("Lantern")) == ComponentStatus.success);
+    sulfur_embed_value levelId = integerValue(cast(long) levelDomain.id());
+    ScriptCallResult colored = invoke(functions, "scene_set_light_color", levelId,
+        integerValue(cast(long) lantern.entityIdentifier), floatValue(0), floatValue(1), floatValue(0));
+    assert(colored.status == SULFUR_STATUS_SUCCESS, colored.message);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    bool checked;
+    sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(native);
+    foreach (uint occurrence; 0 .. asset.node_count)
+    {
+        sulfur_scene_light* light;
+        if (sulfur_scene_instance_get_occurrence_light_description(native, occurrence, &light) ==
+            SULFUR_STATUS_SUCCESS && light !is null)
+        {
+            if (sulfur_scene_instance_within(native, occurrence, occurrenceNamed(native, "Lantern")))
+            {
+                assert(light.color.x == 0 && light.color.y == 1 && light.color.z == 0);
+                checked = true;
+            }
+            else
+                assert(light.color.x == 1 && light.color.y == 1 && light.color.z == 1);
+        }
+    }
+    assert(checked);
+
+    EntityReference door = placedEntity(levelDomain, 3, world);
+    assert(levelDomain.components().attach(door, SceneNodeComponent("Door")) == ComponentStatus.success);
+    ScriptCallResult dark = invoke(functions, "scene_set_light_color", levelId,
+        integerValue(cast(long) door.entityIdentifier), floatValue(1), floatValue(0), floatValue(0));
+    assert(dark.message == "scene_set_light_color: scene: light not found: the entity's representation holds no light");
+    EntityReference placed = placedEntity(levelDomain, 4, world);
+    assert(levelDomain.components().attach(placed, SceneMountComponent("memory://scenes/animated.gltf")) ==
+        ComponentStatus.success);
+    SceneFailure failure;
+    assert(association.playAnimation(placed, "Slide", true, failure) == SceneStatus.unsupported);
+    ScriptCallResult stranger = invoke(functions, "scene_stop_animation", levelId, integerValue(99));
+    assert(stranger.message == "scene_stop_animation: unknown entity 99");
+}
+
+private sulfur_embed_value integerValue(long value)
+{
+    sulfur_embed_value result;
+    result.kind = SULFUR_EMBED_I64;
+    result.as.i64 = value;
+    return result;
+}
+
+private sulfur_embed_value floatValue(double value)
+{
+    sulfur_embed_value result;
+    result.kind = SULFUR_EMBED_F64;
+    result.as.f64 = value;
+    return result;
+}
+
+private sulfur_embed_value textValue(string value)
+{
+    sulfur_embed_value result;
+    result.kind = SULFUR_EMBED_STRING;
+    result.as.string.data = value.ptr;
+    result.as.string.size = value.length;
+    return result;
+}
+
+private struct ScriptCallResult
+{
+    sulfur_status status;
+    sulfur_embed_value value;
+    sulfur_embed_diagnostic diagnostic;
+
+    string message() const
+    {
+        return diagnostic.message[0 .. strlen(diagnostic.message.ptr)].idup;
+    }
+}
+
+private ScriptCallResult invoke(ScriptFunction[] functions, string name, sulfur_embed_value[] arguments...)
+{
+    foreach (function_; functions)
+    {
+        if (function_.name == name)
+        {
+            ScriptCallResult result;
+            result.status = function_.call(null, null, arguments.ptr, arguments.length,
+                &result.value, &result.diagnostic, function_.user);
+            return result;
+        }
+    }
+    assert(false, "unknown script function " ~ name);
 }

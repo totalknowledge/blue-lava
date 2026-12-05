@@ -508,3 +508,78 @@ unittest
     assert(merged.entities.length == 2);
     assert(merged.entities[0].components.length == 1);
 }
+
+// Shader definitions round-trip through the `shader` drawer; their compiled programs are binary
+// resources beside them.
+unittest
+{
+    import bluelava.core.shader_model;
+    import std.file : tempDir;
+
+    static ulong shaderSequence;
+    string location = buildPath(tempDir(), format("bluelava-wardrobe-shader-%s", ++shaderSequence));
+    mkdirRecurse(location);
+    scope (exit) rmdirRecurse(location);
+
+    ShaderDefinition glow;
+    glow.identifier = "bluelava.test.wardrobe.glow";
+    glow.displayName = "Glow";
+    glow.kind = ShaderKind.postProcess;
+    glow.stages = [ShaderStageProgram(ShaderStage.fragment, "game://@shaderprogram:glow.frag",
+        "main", "game://@shadersource:glow.frag")];
+    glow.parameterBlockSize = 8;
+    glow.parameters = [ShaderParameter("strength", ShaderParameterType.float32, 0, 1, [0.5]),
+        ShaderParameter("radius", ShaderParameterType.float32, 4, 1, [2])];
+    glow.textures = [ShaderTextureBinding("frame", 0), ShaderTextureBinding("noise", 1, "game://noise.png")];
+
+    ShaderDefinition blur;
+    blur.identifier = "bluelava.test.wardrobe.blur";
+    blur.kind = ShaderKind.compute;
+    blur.stages = [ShaderStageProgram(ShaderStage.compute, "game://@shaderprogram:blur.comp")];
+    blur.parameterBlockSize = 4;
+    blur.parameters = [ShaderParameter("count", ShaderParameterType.uint32, 0)];
+    blur.compute.localSize = [64, 1, 1];
+    blur.compute.sharedMemoryBytes = 1024;
+    blur.compute.bindings = [ShaderBinding(0, ShaderBindingKind.storageBuffer, ShaderBindingAccess.read),
+        ShaderBinding(1, ShaderBindingKind.uniformBuffer)];
+    blur.compute.requiredFeatures = ["float_64"];
+
+    string err;
+    WardrobeResourceProvider writer = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertShaderDefinition(glow, err), err);
+    assert(writer.upsertShaderDefinition(blur, err), err);
+    ResourceMetadata programMetadata;
+    programMetadata.mediaType = "application/spirv";
+    assert(writer.upsertResource(ResourceId("@shaderprogram:glow.frag"), [3, 2, 35, 7], programMetadata, err), err);
+
+    ShaderDefinition invalid = glow;
+    invalid.identifier = "bluelava.test.wardrobe.invalid";
+    invalid.textures = [ShaderTextureBinding("noise", 1)];
+    assert(!writer.upsertShaderDefinition(invalid, err));
+    assert(err.indexOf("consecutive") >= 0, err);
+    invalid = blur;
+    invalid.identifier = "bluelava.test.wardrobe.invalid";
+    invalid.stages = [ShaderStageProgram(ShaderStage.fragment, "game://x")];
+    assert(!writer.upsertShaderDefinition(invalid, err));
+    writer.destroy();
+
+    WardrobeNativeClient checkpoint = WardrobeNativeClient.open(location, WARDROBE_READ_WRITE);
+    assert(checkpoint !is null);
+    checkpoint.close();
+
+    WardrobeResourceProvider content = WardrobeResourceProvider.open(location, WARDROBE_READ_ONLY, err);
+    assert(content !is null, err);
+    scope (exit) content.destroy();
+    ShaderDefinitionProvider definitions = content;
+    assert(definitions.shaderExists(glow.identifier));
+    assert(!definitions.shaderExists("bluelava.test.wardrobe.invalid"));
+
+    ShaderDefinition loaded;
+    assert(definitions.loadShaderDefinition(glow.identifier, loaded, err), err);
+    assert(loaded == glow);
+    assert(definitions.loadShaderDefinition(blur.identifier, loaded, err), err);
+    assert(loaded == blur);
+    assert(!definitions.loadShaderDefinition("bluelava.test.wardrobe.absent", loaded, err));
+    assert(content.retrieve(ResourceId("@shaderprogram:glow.frag")).bytes == [3, 2, 35, 7]);
+}

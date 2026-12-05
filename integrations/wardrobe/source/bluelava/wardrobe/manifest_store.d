@@ -10,6 +10,8 @@ import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
+import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderParameter, ShaderStageProgram,
+    ShaderTextureBinding, validateShaderDefinition;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
 import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, TrustTier;
@@ -672,5 +674,239 @@ package bool decodePrefabRecord(const BsonValue record, out Prefab prefab, out s
         }
         prefab.entities ~= entity;
     }
+    return true;
+}
+
+/// Encodes an authored shader definition. Enumerations are stored by name.
+package BsonValue encodeShaderRecord(string pointer, const ref ShaderDefinition definition)
+{
+    import std.conv : to;
+
+    BsonValue[] stages;
+    foreach (ref const stage; definition.stages)
+    {
+        stages ~= BsonValue.makeDocument([
+            BsonEntry("stage", BsonValue.fromString(stage.stage.to!string)),
+            BsonEntry("program", BsonValue.fromString(stage.program)),
+            BsonEntry("entryPoint", BsonValue.fromString(stage.entryPoint)),
+            BsonEntry("source", BsonValue.fromString(stage.source)),
+        ]);
+    }
+    BsonValue[] parameters;
+    foreach (ref const parameter; definition.parameters)
+    {
+        BsonValue[] defaults;
+        foreach (value; parameter.defaultValues)
+            defaults ~= BsonValue.fromDouble(value);
+        parameters ~= BsonValue.makeDocument([
+            BsonEntry("name", BsonValue.fromString(parameter.name)),
+            BsonEntry("type", BsonValue.fromString(parameter.type.to!string)),
+            BsonEntry("offset", BsonValue.fromInt64(parameter.offset)),
+            BsonEntry("count", BsonValue.fromInt64(parameter.count)),
+            BsonEntry("defaultValues", BsonValue.fromArray(defaults)),
+        ]);
+    }
+    BsonValue[] textures;
+    foreach (ref const texture; definition.textures)
+    {
+        textures ~= BsonValue.makeDocument([
+            BsonEntry("name", BsonValue.fromString(texture.name)),
+            BsonEntry("slot", BsonValue.fromInt64(texture.slot)),
+            BsonEntry("defaultTexture", BsonValue.fromString(texture.defaultTexture)),
+        ]);
+    }
+    BsonValue[] bindings;
+    foreach (ref const binding; definition.compute.bindings)
+    {
+        bindings ~= BsonValue.makeDocument([
+            BsonEntry("binding", BsonValue.fromInt64(binding.binding)),
+            BsonEntry("kind", BsonValue.fromString(binding.kind.to!string)),
+            BsonEntry("access", BsonValue.fromString(binding.access.to!string)),
+        ]);
+    }
+    BsonValue[] localSize;
+    foreach (size; definition.compute.localSize)
+        localSize ~= BsonValue.fromInt64(size);
+
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("identifier", BsonValue.fromString(definition.identifier)),
+        BsonEntry("displayName", BsonValue.fromString(definition.displayName)),
+        BsonEntry("description", BsonValue.fromString(definition.description)),
+        BsonEntry("kind", BsonValue.fromString(definition.kind.to!string)),
+        BsonEntry("stages", BsonValue.fromArray(stages)),
+        BsonEntry("parameterBlockSize", BsonValue.fromInt64(definition.parameterBlockSize)),
+        BsonEntry("parameters", BsonValue.fromArray(parameters)),
+        BsonEntry("textures", BsonValue.fromArray(textures)),
+        BsonEntry("compute", BsonValue.makeDocument([
+            BsonEntry("localSize", BsonValue.fromArray(localSize)),
+            BsonEntry("sharedMemoryBytes", BsonValue.fromInt64(definition.compute.sharedMemoryBytes)),
+            BsonEntry("bindings", BsonValue.fromArray(bindings)),
+            BsonEntry("requiredFeatures", encodeStringList(definition.compute.requiredFeatures)),
+        ])),
+    ]);
+}
+
+/// Decodes a stored shader definition and validates its structure.
+package bool decodeShaderRecord(const BsonValue record, out ShaderDefinition definition, out string error)
+{
+    definition = ShaderDefinition.init;
+    if (record.kind != BsonKind.document)
+    {
+        error = "Invalid shader BSON document";
+        return false;
+    }
+    definition.identifier = bsonStr(record, "identifier");
+    definition.displayName = bsonStr(record, "displayName");
+    definition.description = bsonStr(record, "description");
+    string subject = "Shader '" ~ definition.identifier ~ "'";
+    if (!enumByName(bsonStr(record, "kind"), definition.kind))
+    {
+        error = subject ~ " has an unknown kind";
+        return false;
+    }
+    if (!unsignedField(record, "parameterBlockSize", definition.parameterBlockSize))
+    {
+        error = subject ~ " has an invalid parameter block size";
+        return false;
+    }
+
+    BsonValue field;
+    if (record.tryGet("stages", field) && field.kind == BsonKind.array)
+    {
+        foreach (stageDoc; field.arrayValues)
+        {
+            ShaderStageProgram stage;
+            if (!enumByName(bsonStr(stageDoc, "stage"), stage.stage))
+            {
+                error = subject ~ " has a stage of unknown kind";
+                return false;
+            }
+            stage.program = bsonStr(stageDoc, "program");
+            stage.entryPoint = bsonStr(stageDoc, "entryPoint", "main");
+            stage.source = bsonStr(stageDoc, "source");
+            definition.stages ~= stage;
+        }
+    }
+    if (record.tryGet("parameters", field) && field.kind == BsonKind.array)
+    {
+        foreach (parameterDoc; field.arrayValues)
+        {
+            ShaderParameter parameter;
+            parameter.name = bsonStr(parameterDoc, "name");
+            if (!enumByName(bsonStr(parameterDoc, "type"), parameter.type) ||
+                !unsignedField(parameterDoc, "offset", parameter.offset) ||
+                !unsignedField(parameterDoc, "count", parameter.count))
+            {
+                error = subject ~ " has an invalid declaration of parameter '" ~ parameter.name ~ "'";
+                return false;
+            }
+            BsonValue defaults;
+            if (parameterDoc.tryGet("defaultValues", defaults) && defaults.kind == BsonKind.array)
+                foreach (value; defaults.arrayValues)
+                {
+                    if (value.kind != BsonKind.floatingPoint && value.kind != BsonKind.int32 &&
+                        value.kind != BsonKind.int64)
+                    {
+                        error = subject ~ " has a non-numeric default for parameter '" ~ parameter.name ~ "'";
+                        return false;
+                    }
+                    parameter.defaultValues ~= value.kind == BsonKind.floatingPoint ? value.floatValue : value.intValue;
+                }
+            definition.parameters ~= parameter;
+        }
+    }
+    if (record.tryGet("textures", field) && field.kind == BsonKind.array)
+    {
+        foreach (textureDoc; field.arrayValues)
+        {
+            ShaderTextureBinding texture;
+            texture.name = bsonStr(textureDoc, "name");
+            texture.defaultTexture = bsonStr(textureDoc, "defaultTexture");
+            if (!unsignedField(textureDoc, "slot", texture.slot))
+            {
+                error = subject ~ " has an invalid slot for texture '" ~ texture.name ~ "'";
+                return false;
+            }
+            definition.textures ~= texture;
+        }
+    }
+    BsonValue compute;
+    if (record.tryGet("compute", compute) && compute.kind == BsonKind.document)
+    {
+        if (compute.tryGet("localSize", field) && field.kind == BsonKind.array)
+        {
+            if (field.arrayValues.length != 3)
+            {
+                error = subject ~ " has a local size without three values";
+                return false;
+            }
+            foreach (index, value; field.arrayValues)
+            {
+                if ((value.kind != BsonKind.int32 && value.kind != BsonKind.int64) || value.intValue < 0 ||
+                    value.intValue > uint.max)
+                {
+                    error = subject ~ " has an invalid local size";
+                    return false;
+                }
+                definition.compute.localSize[index] = cast(uint) value.intValue;
+            }
+        }
+        if (!unsignedField(compute, "sharedMemoryBytes", definition.compute.sharedMemoryBytes))
+        {
+            error = subject ~ " has an invalid shared memory size";
+            return false;
+        }
+        if (compute.tryGet("bindings", field) && field.kind == BsonKind.array)
+        {
+            foreach (bindingDoc; field.arrayValues)
+            {
+                ShaderBinding binding;
+                if (!unsignedField(bindingDoc, "binding", binding.binding) ||
+                    !enumByName(bsonStr(bindingDoc, "kind"), binding.kind) ||
+                    !enumByName(bsonStr(bindingDoc, "access", "readWrite"), binding.access))
+                {
+                    error = subject ~ " has an invalid buffer binding";
+                    return false;
+                }
+                definition.compute.bindings ~= binding;
+            }
+        }
+        if (compute.tryGet("requiredFeatures", field))
+            definition.compute.requiredFeatures = decodeStringList(field);
+    }
+    if (!validateShaderDefinition(definition, error))
+    {
+        error = subject ~ ": " ~ error;
+        return false;
+    }
+    return true;
+}
+
+private bool enumByName(E)(string name, out E value)
+{
+    static foreach (member; __traits(allMembers, E))
+    {
+        if (name == member)
+        {
+            value = __traits(getMember, E, member);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Reads an optional unsigned 32-bit field; an absent field keeps `value`.
+private bool unsignedField(const BsonValue doc, string key, ref uint value)
+{
+    BsonValue found;
+    if (!doc.tryGet(key, found))
+        return true;
+    if (found.kind != BsonKind.int32 && found.kind != BsonKind.int64)
+        return false;
+    long number = found.intValue;
+    if (number < 0 || number > uint.max)
+        return false;
+    value = cast(uint) number;
     return true;
 }

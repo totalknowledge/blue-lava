@@ -14,6 +14,8 @@ public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.resource_cache;
+public import bluelava.core.shader_model;
+public import bluelava.core.trust : ContentOrigin, ContentTrust;
 import core.time : MonoTime;
 
 /// Execution mode for an independent engine context.
@@ -114,6 +116,7 @@ final class EngineContext
     private ResourceProviderRegistry resourceProviders;
     private ConfigurationManager configurationManager;
     private PrefabRegistry prefabRegistry;
+    private ContentTrust executionTrust;
     private ResourceCache resourceCacheInstance;
     private sulfur_runtime_hook resourceCacheHook;
     private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
@@ -172,6 +175,7 @@ final class EngineContext
         resourceProviders = new ResourceProviderRegistry();
         configurationManager = new ConfigurationManager();
         prefabRegistry = new PrefabRegistry(typeRegistry);
+        executionTrust = new ContentTrust();
     }
 
     ulong id() const
@@ -212,6 +216,13 @@ final class EngineContext
     PrefabRegistry prefabs()
     {
         return prefabRegistry;
+    }
+
+    /// The context's execution trust policy and the content origins of its resource providers,
+    /// consulted before executable content read through a provider runs.
+    ContentTrust contentTrust()
+    {
+        return executionTrust;
     }
 
     /// Context-owned Sulfur resource cache reading through `resources()`. It is collected at the

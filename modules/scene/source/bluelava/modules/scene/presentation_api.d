@@ -29,6 +29,10 @@ struct ScenePresentationDescription
     bool drawBackground = true;
     /// Side of the shadow atlas in pixels; zero draws no shadows.
     uint shadowAtlasSize;
+    /// Post-processing shader definitions applied to the drawn scene, in order, each reading the
+    /// previous result. Refused with `unsupported` when no shader provider for the presentation's
+    /// renderer is active.
+    string[] postProcessShaders;
 }
 
 /// Identifies a presentation of one presentation provider. Zero is never valid.
@@ -49,6 +53,7 @@ enum ScenePresentationStatus
     presentationNotFound,
     invalidCamera,
     surfaceUnavailable,
+    unsupported,
     failed,
 }
 
@@ -75,6 +80,7 @@ struct ScenePresentationFailure
             case ScenePresentationStatus.presentationNotFound: return "presentation not found";
             case ScenePresentationStatus.invalidCamera: return "invalid camera";
             case ScenePresentationStatus.surfaceUnavailable: return "surface unavailable";
+            case ScenePresentationStatus.unsupported: return "unsupported";
             case ScenePresentationStatus.failed: return "failed";
         }
     }

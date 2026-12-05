@@ -12,7 +12,11 @@ import bluelava.modules.scene.api;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess,
     sceneInstanceDestroyingEventType, sulfurSceneModuleIdentifier;
+import bluelava.modules.shader.api : ShaderFailure, ShaderKind, ShaderParameterBlock, ShaderStatus, shaderCapability;
+import bluelava.modules.shader.sulfur_api : SceneShaderBinding, SulfurGraphicsShaderHandle, SulfurShaderAccess,
+    applyShaderParameters;
 import bluelava.sulfur.native;
+import std.algorithm.sorting : sort;
 import std.conv : to;
 import std.stdio : stderr;
 import std.string : fromStringz;
@@ -26,6 +30,14 @@ enum sulfurScenePresentationModuleIdentifier = "bluelava.scene.presentation.sulf
 /// bound camera at the surface's aspect ratio, and destroys a renderer when its instance is about to
 /// be destroyed. It requires the Sulfur scene and graphics modules, which Core therefore tears down
 /// after it, so every renderer is destroyed before its instance and its graphics context.
+///
+/// With a `bluelava.shader` provider active, it applies the geometry shaders that entities give
+/// their scene representation (`SulfurShaderAccess.sceneShaderBindings`) to its renderers with
+/// `sulfur_graphics_scene_renderer_set_occurrence_shader`, and runs a presentation's
+/// post-processing chain: the scene is drawn into an offscreen target, and each post-processing
+/// shader reads the previous result in texture slot 0 through `sulfur_graphics_draw_post_process`,
+/// alternating between two offscreen targets, the last writing the surface. Shader execution
+/// stays in Sulfur.
 final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability
 {
     private static final class Presentation
@@ -42,6 +54,25 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ulong materialRevision;
         ulong lightingRevision;
         uint viewpoint;
+        // Post-processing chain, acquired at the first draw, when a graphics target exists.
+        bool postProcessAcquired;
+        SulfurGraphicsShaderHandle[] postProcess;
+        sulfur_graphics_shader_inputs[] postProcessInputs;
+        sulfur_graphics_target*[2] intermediates;
+        uint intermediateWidth;
+        uint intermediateHeight;
+        // Entity geometry shaders applied to the renderer.
+        SceneShaderBinding[] appliedBindings;
+        ulong appliedStructureRevision;
+        OccurrenceSection[] appliedSections;
+        SulfurGraphicsShaderHandle[string] sceneShaders;
+        bool[string] refusedSceneShaders;
+    }
+
+    private static struct OccurrenceSection
+    {
+        uint occurrence;
+        uint section;
     }
 
     private EngineContext context;
@@ -185,6 +216,9 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         string problem = cameraProblem(native, description.camera);
         if (problem.length != 0)
             return fail(failure, ScenePresentationStatus.invalidCamera, problem);
+        if (description.postProcessShaders.length != 0 && shaderAccess() is null)
+            return fail(failure, ScenePresentationStatus.unsupported, "post-processing shaders need an active " ~
+                shaderCapability ~ " provider for Sulfur");
 
         Presentation presentation = new Presentation;
         presentation.handle = ScenePresentationHandle(nextHandle++);
@@ -250,8 +284,41 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
                 ": warning: unable to destroy the surface of a presentation while a graphics renderer runs.");
         }
         destroyRenderer(presentation);
+        releaseShaders(presentation);
         presentation.nativeInstance = null;
         return true;
+    }
+
+    private SulfurShaderAccess shaderAccess()
+    {
+        return cast(SulfurShaderAccess) context.modules().capabilityProvider(shaderCapability);
+    }
+
+    /// Releases the presentation's shaders and post-processing targets once its renderer is gone,
+    /// then collects the resource cache, so Sulfur shaders that the shader provider has already
+    /// retired are destroyed while the graphics context exists.
+    private void releaseShaders(Presentation presentation)
+    {
+        foreach (ref target; presentation.intermediates)
+        {
+            if (target is null)
+                continue;
+            cast(void) sulfur_graphics_target_wait(target);
+            sulfur_graphics_target_destroy(target);
+            target = null;
+        }
+        bool held = presentation.postProcess.length != 0 || presentation.sceneShaders.length != 0;
+        foreach (ref shader; presentation.postProcess)
+            shader.release();
+        presentation.postProcess = null;
+        presentation.postProcessInputs = null;
+        foreach (ref shader; presentation.sceneShaders.byValue)
+            shader.release();
+        presentation.sceneShaders = null;
+        presentation.appliedBindings = null;
+        presentation.appliedSections = null;
+        if (held && context.resourceCache() !is null)
+            cast(void) context.resourceCache().collect();
     }
 
     private bool surfaceExists(GraphicsHandle surface)
@@ -299,6 +366,9 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         }
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
+        status = applySceneShaders(presentation);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
         presentation.prepared = true;
         presentation.cameraChanged = false;
         presentation.revision = revision;
@@ -344,9 +414,237 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             recordDrawFailure(status, "unable to prepare camera occurrence " ~ camera.to!string);
             return;
         }
-        status = sulfur_graphics_scene_renderer_draw(presentation.renderer, target, &command);
+        if (presentation.description.postProcessShaders.length == 0)
+        {
+            status = sulfur_graphics_scene_renderer_draw(presentation.renderer, target, &command);
+            if (status != SULFUR_STATUS_SUCCESS)
+                recordDrawFailure(status, "unable to draw the scene");
+            return;
+        }
+        drawPostProcessed(presentation, target, frame, command);
+    }
+
+    /// Draws the scene into the first offscreen target, then runs each post-processing shader on the
+    /// previous result, alternating between the two offscreen targets; the last writes `target`.
+    private void drawPostProcessed(Presentation presentation, sulfur_graphics_target* target, GraphicsFrame frame,
+        ref sulfur_graphics_scene_draw command)
+    {
+        if (!acquirePostProcess(presentation))
+            return;
+        GraphicsExtent extent = frame.extent();
+        uint width = cast(uint)(extent.width * frame.scale() + 0.5);
+        uint height = cast(uint)(extent.height * frame.scale() + 0.5);
+        size_t needed = presentation.postProcess.length > 1 ? 2 : 1;
+        foreach (index; 0 .. needed)
+        {
+            sulfur_status status = presentation.intermediates[index] is null
+                ? sulfur_graphics_offscreen_target_create(graphicsAccess.nativeGraphics(), width, height,
+                    &presentation.intermediates[index])
+                : width == presentation.intermediateWidth && height == presentation.intermediateHeight
+                    ? SULFUR_STATUS_SUCCESS
+                    : sulfur_graphics_target_resize(presentation.intermediates[index], width, height);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                recordDrawFailure(status, "unable to create a post-processing target");
+                return;
+            }
+        }
+        presentation.intermediateWidth = width;
+        presentation.intermediateHeight = height;
+
+        const float[4] clear = presentation.description.clearColor;
+        sulfur_graphics_target* source = presentation.intermediates[0];
+        sulfur_status status = sulfur_graphics_begin(source, width, height, 1);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_graphics_clear(source, sulfur_graphics_color(clear[0], clear[1], clear[2], clear[3]));
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_graphics_scene_renderer_draw(presentation.renderer, source, &command);
+        sulfur_status ended = sulfur_graphics_end(source);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = ended;
         if (status != SULFUR_STATUS_SUCCESS)
-            recordDrawFailure(status, "unable to draw the scene");
+        {
+            recordDrawFailure(status, "unable to draw the scene for post-processing");
+            return;
+        }
+
+        foreach (index, ref shader; presentation.postProcess)
+        {
+            sulfur_graphics_texture* frameTexture;
+            status = sulfur_graphics_target_get_texture(source, &frameTexture);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                recordDrawFailure(status, "unable to read the frame to post-process");
+                return;
+            }
+            sulfur_graphics_shader_inputs inputs = presentation.postProcessInputs[index];
+            inputs.textures[0].texture = frameTexture;
+            bool last = index + 1 == presentation.postProcess.length;
+            sulfur_graphics_target* destination = last ? target : presentation.intermediates[(index + 1) % 2];
+            if (!last)
+                status = sulfur_graphics_begin(destination, width, height, 1);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_graphics_draw_post_process(destination, shader.native(), &inputs);
+            if (!last)
+            {
+                ended = sulfur_graphics_end(destination);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = ended;
+            }
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                recordDrawFailure(status, "unable to apply post-processing shader '" ~
+                    presentation.description.postProcessShaders[index] ~ "'");
+                return;
+            }
+            source = destination;
+        }
+    }
+
+    /// Acquires the presentation's post-processing shaders once. Each receives the frame it processes
+    /// in texture slot 0 and its definition's default parameters.
+    private bool acquirePostProcess(Presentation presentation)
+    {
+        if (presentation.postProcessAcquired)
+            return presentation.postProcess.length == presentation.description.postProcessShaders.length;
+        presentation.postProcessAcquired = true;
+        SulfurShaderAccess shaders = shaderAccess();
+        foreach (identifier; presentation.description.postProcessShaders)
+        {
+            SulfurGraphicsShaderHandle shader;
+            ShaderFailure failure;
+            string problem;
+            if (shaders is null)
+                problem = "no " ~ shaderCapability ~ " provider for Sulfur is active";
+            else if (shaders.acquireGraphicsShader(identifier, shader, failure) != ShaderStatus.success)
+                problem = failure.describe();
+            else if (shader.definition().kind != ShaderKind.postProcess)
+                problem = "shader '" ~ identifier ~ "' is not a post-processing shader";
+            else if (shader.definition().textures.length != 1)
+                problem = "shader '" ~ identifier ~ "' samples textures beyond the processed frame, which " ~
+                    "post-processing does not bind yet";
+            if (problem.length != 0)
+            {
+                shader.release();
+                recordDrawFailure(SULFUR_STATUS_INVALID_ARGUMENT, problem);
+                return false;
+            }
+            sulfur_graphics_shader_inputs inputs;
+            ShaderParameterBlock defaults = ShaderParameterBlock(*shader.definition());
+            applyShaderParameters(defaults, inputs);
+            presentation.postProcess ~= shader;
+            presentation.postProcessInputs ~= inputs;
+        }
+        return true;
+    }
+
+    /// Applies the geometry shaders that entities give the presentation's instance to its renderer,
+    /// when the bindings or the instance's structure changed since they were last applied. Bindings of
+    /// whole instances apply first and deeper nodes last, so the innermost entity's shader wins.
+    private sulfur_status applySceneShaders(Presentation presentation)
+    {
+        SulfurShaderAccess shaders = shaderAccess();
+        SceneShaderBinding[] bindings = shaders is null ? null : shaders.sceneShaderBindings(presentation.instance);
+        sulfur_scene_instance* instance = presentation.nativeInstance;
+        ulong structure = sulfur_scene_instance_structure_revision(instance);
+        if (bindings == presentation.appliedBindings && structure == presentation.appliedStructureRevision)
+            return SULFUR_STATUS_SUCCESS;
+
+        // ImportC drops const from Sulfur's parameters; the asset is only read.
+        sulfur_scene_asset* asset = cast(sulfur_scene_asset*) sulfur_scene_instance_get_asset(instance);
+        uint depth(const ref SceneShaderBinding binding)
+        {
+            if (binding.wholeInstance)
+                return 0;
+            uint levels = 1;
+            for (uint node = binding.node.value; node != uint.max; node = sulfur_scene_instance_parent(instance, node))
+                ++levels;
+            return levels;
+        }
+        SceneShaderBinding[] ordered = bindings.dup;
+        ordered.sort!((a, b) => depth(a) < depth(b));
+
+        sulfur_graphics_shader_material[OccurrenceSection] desired;
+        bool[string] used;
+        foreach (ref binding; ordered)
+        {
+            SulfurGraphicsShaderHandle* shader = binding.shader in presentation.sceneShaders;
+            if (shader is null)
+            {
+                if ((binding.shader in presentation.refusedSceneShaders) !is null)
+                    continue;
+                SulfurGraphicsShaderHandle acquired;
+                ShaderFailure failure;
+                string problem;
+                if (shaders.acquireGraphicsShader(binding.shader, acquired, failure) != ShaderStatus.success)
+                    problem = failure.describe();
+                else if (acquired.definition().textures.length != 0)
+                    problem = "shader '" ~ binding.shader ~ "' samples textures, which scene shader bindings " ~
+                        "do not bind yet";
+                if (problem.length != 0)
+                {
+                    acquired.release();
+                    presentation.refusedSceneShaders[binding.shader] = true;
+                    stderr.writeln(sulfurScenePresentationModuleIdentifier, ": warning: entity ",
+                        binding.entity.entityIdentifier, ": ", problem, ".");
+                    continue;
+                }
+                presentation.sceneShaders[binding.shader] = acquired;
+                shader = binding.shader in presentation.sceneShaders;
+            }
+            used[binding.shader] = true;
+            sulfur_graphics_shader_material material;
+            material.shader = shader.native();
+            material.color = sulfur_graphics_color(1, 1, 1, 1);
+            material.inputs.parameters = binding.parameters;
+            foreach (uint occurrence; 0 .. asset.node_count)
+            {
+                uint mesh = uint.max;
+                if (!sulfur_scene_occurrence_exists(asset, occurrence) ||
+                    (!binding.wholeInstance && !sulfur_scene_instance_within(instance, occurrence, binding.node.value)) ||
+                    sulfur_scene_instance_get_associations(instance, occurrence, &mesh, null, null) !=
+                        SULFUR_STATUS_SUCCESS || mesh == uint.max)
+                    continue;
+                const(sulfur_scene_mesh)* source = sulfur_scene_instance_mesh_resource(instance, mesh, null);
+                uint sections = source is null ? 0 : source.geometry.section_count;
+                foreach (uint section; 0 .. sections)
+                    if (binding.section < 0 || cast(uint) binding.section == section)
+                        desired[OccurrenceSection(occurrence, section)] = material;
+            }
+        }
+
+        sulfur_graphics_scene_renderer* renderer = presentation.renderer;
+        OccurrenceSection[] applied;
+        foreach (entry; presentation.appliedSections)
+        {
+            if ((entry in desired) !is null)
+                continue;
+            sulfur_status status = sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, entry.occurrence,
+                entry.section, null);
+            if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_INVALID_ARGUMENT)
+                return status;
+        }
+        foreach (entry, ref material; desired)
+        {
+            sulfur_status status = sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, entry.occurrence,
+                entry.section, &material);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            applied ~= entry;
+        }
+        foreach (identifier; presentation.sceneShaders.keys)
+        {
+            if ((identifier in used) is null)
+            {
+                presentation.sceneShaders[identifier].release();
+                presentation.sceneShaders.remove(identifier);
+            }
+        }
+        presentation.appliedSections = applied;
+        presentation.appliedBindings = bindings;
+        presentation.appliedStructureRevision = structure;
+        cast(void) graphics.invalidate(presentation.surface);
+        return SULFUR_STATUS_SUCCESS;
     }
 
     private void recordDrawFailure(sulfur_status status, string reason)

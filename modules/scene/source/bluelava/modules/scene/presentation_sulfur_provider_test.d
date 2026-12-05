@@ -218,7 +218,8 @@ unittest
 }
 
 // A presentation needs a camera: a scene that binds no viewpoint, an occurrence without a camera and
-// an unknown instance are refused with the reason, and nothing is created.
+// an unknown instance are refused with the reason, and nothing is created. Post-processing shaders are
+// refused without an active Sulfur shader provider.
 unittest
 {
     Modules modules = presentationModules();
@@ -245,6 +246,13 @@ unittest
     assert(modules.presentation.presentOffscreen(SceneInstanceHandle(9999), offscreenTarget(),
         ScenePresentationDescription.init, presentation, surface, failure) ==
         ScenePresentationStatus.instanceNotFound);
+
+    ScenePresentationDescription postProcessed;
+    postProcessed.postProcessShaders = ["memory://bloom"];
+    assert(modules.presentation.presentOffscreen(box, offscreenTarget(), postProcessed, presentation, surface,
+        failure) == ScenePresentationStatus.unsupported);
+    assert(failure.reason == "post-processing shaders need an active bluelava.shader provider for Sulfur");
+    assert(!presentation.isValid() && !surface.isValid());
 
     assert(modules.presentation.presentOffscreen(box, offscreenTarget(), ScenePresentationDescription.init,
         presentation, surface, failure) == ScenePresentationStatus.success);

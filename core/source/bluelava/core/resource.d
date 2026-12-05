@@ -71,6 +71,21 @@ final class ResourceProviderRegistry
         return providers[identifier];
     }
 
+    /// The provider that serves the resource identifier `identifier`, with that provider's
+    /// registered identifier and the resource's identifier within it, or null when no registered
+    /// provider serves it. Accepts the same forms as Sulfur asset resolution: `provider://path`,
+    /// `@provider:path` and `provider:path`.
+    ResourceProvider resolve(string identifier, out string providerIdentifier, out ResourceId resourceId)
+    {
+        providerIdentifier = resolveProviderIdentifier(this, identifier);
+        if (providerIdentifier is null)
+        {
+            return null;
+        }
+        resourceId = resourceIdFromIdentifier(identifier);
+        return get(providerIdentifier);
+    }
+
     void destroy()
     {
         foreach (identifier; identifiers)
@@ -189,26 +204,35 @@ private string relativeResourceIdentifier(string source, string reference)
 private ResourceProvider resolveProvider(ResourceProviderRegistry registry,
     string identifier)
 {
+    string providerIdentifier = resolveProviderIdentifier(registry, identifier);
+    return providerIdentifier is null ? null : registry.get(providerIdentifier);
+}
+
+/// The identifier of the registered provider that serves `identifier`, or null.
+private string resolveProviderIdentifier(ResourceProviderRegistry registry, string identifier)
+{
     if (identifier.length > 1 && identifier[0] == '@')
     {
         ptrdiff_t separator = identifier.indexOf(':');
         if (separator > 1)
         {
-            return registry.get(identifier[1 .. separator]);
+            string candidate = identifier[1 .. separator];
+            return registry.get(candidate) is null ? null : candidate;
         }
     }
 
     ptrdiff_t scheme = identifier.indexOf("://");
     if (scheme > 0)
     {
-        return registry.get(identifier[0 .. scheme]);
+        string candidate = identifier[0 .. scheme];
+        return registry.get(candidate) is null ? null : candidate;
     }
 
     ptrdiff_t separator = identifier.indexOf(':');
     if (separator > 0)
     {
-        ResourceProvider provider = registry.get(identifier[0 .. separator]);
-        if (provider !is null) return provider;
+        string candidate = identifier[0 .. separator];
+        if (registry.get(candidate) !is null) return candidate;
     }
 
     return null;

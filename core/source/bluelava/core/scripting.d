@@ -38,6 +38,13 @@ enum ScriptApiSurface
     /// Building game-defined interfaces and binding them to gameplay state, served by the
     /// UI module's script functions (`bluelava.modules.ui.script`) over the `bluelava.ui` capability.
     ui,
+    /// Driving the scene representations of entities (animations, lights), served by the Scene
+    /// module's script functions (`bluelava.modules.scene.script`) over the `bluelava.scene` capability.
+    scene,
+    /// Reading and writing the parameters of the shader programs entities hold and of compute
+    /// workloads, served by the Shader module's script functions (`bluelava.modules.shader.script`)
+    /// over the `bluelava.shader` and `bluelava.compute` capabilities.
+    shader,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as

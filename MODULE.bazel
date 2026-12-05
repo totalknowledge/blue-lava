@@ -33,3 +33,16 @@ local_repository(
     name = "wardrobe_sdk",
     path = "external/wardrobe",
 )
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# Test-only: glslc and spirv-val compile and validate the synthetic test shaders at build time, as
+# Sulfur does. Games are compiled to SPIR-V when they are built; nothing compiles shader source at runtime.
+http_archive(
+    name = "vulkan_sdk_tools",
+    dev_dependency = True,
+    urls = ["https://sdk.lunarg.com/sdk/download/1.4.363.1/linux/vulkansdk-linux-x86_64-1.4.363.1.tar.xz"],
+    sha256 = "b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8",
+    strip_prefix = "1.4.363.1/x86_64",
+    build_file_content = 'exports_files(["bin/glslc", "bin/spirv-val"], visibility = ["//visibility:public"])',
+)

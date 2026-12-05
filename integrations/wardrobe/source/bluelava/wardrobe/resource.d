@@ -9,12 +9,14 @@ import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
 import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     ResourceProvider;
+import bluelava.core.shader_model : ShaderDefinition, ShaderDefinitionProvider, validateShaderDefinition;
 import bluelava.core.trust : ExecutionAuthorization;
 import bluelava.core.types : validIdentifier;
 import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizationRecord,
     encodeAuthorizationRecord, validAuthorization, decodeConfigurationRecord,
-    decodeGameManifestRecord, decodePrefabRecord, decodeStringList, encodeConfigurationRecord,
-    encodeGameManifestRecord, encodePrefabRecord, encodeStringList;
+    decodeGameManifestRecord, decodePrefabRecord, decodeShaderRecord, decodeStringList,
+    encodeConfigurationRecord, encodeGameManifestRecord, encodePrefabRecord, encodeShaderRecord,
+    encodeStringList;
 import bluelava.wardrobe.native;
 import std.string : indexOf;
 
@@ -45,7 +47,7 @@ private BsonValue makeFilterCommand(string op, string filterKind,
 }
 
 /// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, and prefab store.
-final class WardrobeResourceProvider : ResourceProvider, PrefabProvider
+final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -341,6 +343,46 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider
             return false;
         }
         return decodePrefabRecord(record, prefab, error);
+    }
+
+    /// Stores an authored shader definition at `@shader:<identifier>`, in the `shader` drawer,
+    /// after structural validation. The stage programs and any retained source are separate
+    /// binary resources the definition names.
+    bool upsertShaderDefinition(const ShaderDefinition definition, out string error)
+    {
+        if (!validIdentifier(definition.identifier))
+        {
+            error = "Invalid shader identifier";
+            return false;
+        }
+        if (!validateShaderDefinition(definition, error))
+        {
+            error = "Shader '" ~ definition.identifier ~ "' failed validation prior to Wardrobe upsert: " ~ error;
+            return false;
+        }
+        string pointer = "@shader:" ~ definition.identifier;
+        return upsertPointerRecord(pointer, encodeShaderRecord(pointer, definition), error);
+    }
+
+    bool shaderExists(string identifier)
+    {
+        return validIdentifier(identifier) && exists(ResourceId("@shader:" ~ identifier));
+    }
+
+    bool loadShaderDefinition(string identifier, out ShaderDefinition definition, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(identifier))
+        {
+            error = "Invalid shader identifier or closed provider";
+            return false;
+        }
+        BsonValue record = readPointerRecord("@shader:" ~ identifier, BsonValue.makeDocument());
+        if (record.kind != BsonKind.document)
+        {
+            error = "no shader record at '@shader:" ~ identifier ~ "'";
+            return false;
+        }
+        return decodeShaderRecord(record, definition, error);
     }
 
     bool upsertConfiguration(const ConfigurationLayer layer, out string error)

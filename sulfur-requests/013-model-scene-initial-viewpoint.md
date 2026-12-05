@@ -1,5 +1,9 @@
 # Sulfur request 013: an initial viewpoint for model scenes
 
+## Status
+
+Partly met on Sulfur branch `claude/scene-document`: `sulfur_scene_document_instance_create` binds a model scene's first camera occurrence when the scene binds no viewpoint, so glTF, GLB and FBX scenes with cameras can be presented. Scenes without any camera still need item 1's generated default camera or item 2.
+
 ## Requested by
 
 Blue Lava's scene presentation module (`bluelava.scene.presentation.sulfur`), which draws scene instances with `sulfur_graphics_scene_renderer` through the scene's own camera (ARCHITECTURE.md PD-8).

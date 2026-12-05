@@ -17,9 +17,9 @@ enum playerUsage = `Usage: bluelava-player [options]
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
   --module PATH              Load a native module from PATH. Repeat for more.
-  --allow-mod ID             Authorize the native modules and scripts of public mod ID.
+  --allow-mod ID             Authorize the native modules, scripts and shaders of public mod ID.
                              Overrides the user preferences database. Repeat for more.
-  --deny-mod ID              Refuse the native modules and scripts of public mod ID.
+  --deny-mod ID              Refuse the native modules, scripts and shaders of public mod ID.
                              Overrides the user preferences database and --allow-mod.
   --no-scripts               Disable scripts embedded in documents, such as X3D scenes.
   --headless                 Run without window, input and UI capabilities.

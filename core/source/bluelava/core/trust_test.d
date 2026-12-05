@@ -4,6 +4,7 @@
 module bluelava.core.trust_test;
 
 import bluelava.core.trust;
+import std.string : indexOf;
 
 // The standard policy separates the three tiers and lets later decisions override earlier ones.
 unittest
@@ -55,4 +56,32 @@ unittest
     assert(!empty.permitsDocumentScripts("doc", reason));
     empty.authorize(game);
     assert(empty.permitsNativeModule(game, reason));
+}
+
+// Shader and compute programs run only from providers whose recorded content origin the policy
+// trusts; public mods need a shader authorization of their own.
+unittest
+{
+    auto trust = new ContentTrust();
+    string reason;
+    assert(!trust.permitsShaders("game", reason));
+    assert(reason.indexOf("no recorded content origin") >= 0, reason);
+
+    trust.recordProviderOrigin("game", ContentOrigin(NativeModuleSource.installedGame, "game", false));
+    trust.recordProviderOrigin("expansion", ContentOrigin(NativeModuleSource.officialExpansion, "expansion", false));
+    trust.recordProviderOrigin("mod", ContentOrigin(NativeModuleSource.communityModification, "example.mod", false));
+    assert(trust.permitsShaders("game", reason), reason);
+    assert(!trust.permitsShaders("expansion", reason));
+    assert(reason.indexOf("verification") >= 0, reason);
+    assert(!trust.permitsShaders("mod", reason));
+
+    ExecutionTrustPolicy policy = ExecutionTrustPolicy.standard();
+    policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, "example.mod", true));
+    trust.setPolicy(policy);
+    assert(!trust.permitsShaders("mod", reason), "a script authorization does not cover shaders");
+    policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.shader, "example.mod", true));
+    trust.setPolicy(policy);
+    assert(trust.permitsShaders("mod", reason), reason);
+    ContentOrigin origin;
+    assert(trust.providerOrigin("mod", origin) && origin.origin == "example.mod");
 }

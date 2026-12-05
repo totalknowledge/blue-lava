@@ -8,6 +8,7 @@ import bluelava.core.module_descriptors;
 import bluelava.modules.graphics.api;
 version (BlueLavaGraphicsWindowPanes)
     import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
+import bluelava.sulfur.device : SulfurDeviceLender;
 import bluelava.sulfur.native;
 import std.conv : to;
 import std.stdio : stderr;
@@ -42,7 +43,7 @@ interface SulfurGraphicsFrame
 /// without it: it links no Sulfur Window library, never borrows a window context, and creates no
 /// panes, so headless applications render offscreen targets without a display server.
 final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapability,
-    SulfurGraphicsAccess
+    SulfurGraphicsAccess, SulfurDeviceLender
 {
     private static final class Surface
     {
@@ -311,6 +312,15 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             }
         }
         return false;
+    }
+
+    /// The graphics context's device, which compute consumers reuse instead of opening another.
+    sulfur_device* lentDevice()
+    {
+        sulfur_device* device;
+        if (graphics is null || sulfur_graphics_get_device(graphics, &device) != SULFUR_STATUS_SUCCESS)
+            return null;
+        return device;
     }
 
     sulfur_graphics_context* nativeGraphics()
