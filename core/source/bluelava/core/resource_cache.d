@@ -5,8 +5,7 @@ module bluelava.core.resource_cache;
 
 import bluelava.core.prefab_model : clonePrefab, Prefab, PrefabProvider, validatePrefabStructure,
     PrefabStatus;
-import bluelava.core.resource : nativeAssetResolver, nativeAssetResolveUser,
-    resourceDependencies, ResourceProviderRegistry;
+import bluelava.core.resource : resourceDependencies, ResourceProviderRegistry;
 import bluelava.sulfur.native;
 import core.memory : GC;
 import core.stdc.stdlib : free, malloc;
@@ -317,9 +316,10 @@ extern(C) private sulfur_status loadStoredBytes(void* user, sulfur_cache* cache,
     *resource = sulfur_asset_resource.init;
     try
     {
-        // Reuse the provider-backed Sulfur asset resolver instead of a second retrieval path.
-        sulfur_status st = nativeAssetResolver()(key, size_t.max,
-            nativeAssetResolveUser(binding.owner.providers), resource);
+        string identifier = key[0 .. strlen(key)].idup;
+        string location = binding.owner.providers.nativeLocation(identifier);
+        sulfur_status st = location is null ? SULFUR_STATUS_UNSUPPORTED
+            : sulfur_asset_load(location.toStringz, size_t.max, resource);
         if (st != SULFUR_STATUS_SUCCESS)
         {
             free(resource);
@@ -328,7 +328,7 @@ extern(C) private sulfur_status loadStoredBytes(void* user, sulfur_cache* cache,
 
         // Stored dependency metadata (for example Wardrobe resource relationships) becomes cache edges.
         string[] dependencies;
-        resourceDependencies(binding.owner.providers, key[0 .. strlen(key)].idup, dependencies);
+        resourceDependencies(binding.owner.providers, identifier, dependencies);
         foreach (dependency; dependencies)
         {
             sulfur_cache_entry* dependencyEntry;

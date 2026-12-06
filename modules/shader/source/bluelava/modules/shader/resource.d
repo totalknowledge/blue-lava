@@ -17,23 +17,18 @@ enum shaderProgramResourceClass = "bluelava.shader.program";
 /// First word of every SPIR-V module.
 private enum uint spirvMagic = 0x07230203;
 
-/// A shader definition and the compiled SPIR-V of each of its stages, in stage order.
+/// A shader definition and the compiled SPIR-V of each of its stages, in stage order. The code is
+/// borrowed from the resource cache: the entry that loaded this source depends on each code
+/// resource, which the cache keeps alive as long as that entry.
 struct ShaderSource
 {
     ShaderDefinition definition;
-    ResourceHandle[] code;
+    const(ubyte)[][] code;
 
-    /// Borrowed code of stage `index`; valid while this source is held.
+    /// Borrowed code of stage `index`; valid while the loading entry is cached.
     const(ubyte)[] stageCode(size_t index) const
     {
-        return code[index].bytes();
-    }
-
-    void release()
-    {
-        foreach (ref handle; code)
-            handle.release();
-        code = null;
+        return code[index];
     }
 }
 
@@ -82,20 +77,17 @@ ShaderStatus loadShaderSource(ref ResourceLoadContext context, ShaderSourceAcces
         ResourceId programId;
         if (access.providers.resolve(stage.program, programProvider, programId) is null)
         {
-            source.release();
             return fail(failure, ShaderStatus.resourceUnavailable, "no registered resource provider serves the " ~
                 "program '" ~ stage.program ~ "'");
         }
         if (!access.trust.permitsShaders(programProvider, reason))
         {
-            source.release();
             return fail(failure, ShaderStatus.untrusted, "program '" ~ stage.program ~ "': " ~ reason);
         }
         ResourceHandle code;
         sulfur_status status = context.acquireBytes(stage.program, code);
         if (status != SULFUR_STATUS_SUCCESS)
         {
-            source.release();
             return fail(failure, ShaderStatus.resourceUnavailable, "program '" ~ stage.program ~ "': " ~
                 statusText(status));
         }
@@ -103,18 +95,14 @@ ShaderStatus loadShaderSource(ref ResourceLoadContext context, ShaderSourceAcces
         if (bytes.length < 20 || bytes.length % 4 != 0 || *cast(const(uint)*) bytes.ptr != spirvMagic)
         {
             code.release();
-            source.release();
             return fail(failure, ShaderStatus.invalidDefinition, "program '" ~ stage.program ~ "' is not a " ~
                 "SPIR-V module; shaders are compiled to SPIR-V when the game is built");
         }
         status = context.dependOn(code);
+        code.release();
         if (status != SULFUR_STATUS_SUCCESS)
-        {
-            code.release();
-            source.release();
             return fail(failure, ShaderStatus.failed, statusText(status));
-        }
-        source.code ~= code;
+        source.code ~= bytes;
     }
     return ShaderStatus.success;
 }
@@ -244,7 +232,6 @@ final class ShaderProgramLibrary : ResourceLoader
         if (object is null)
             return SULFUR_STATUS_SUCCESS;
         auto program = cast(ShaderProgram) object;
-        program.source.release();
         GC.removeRoot(object);
         return SULFUR_STATUS_SUCCESS;
     }

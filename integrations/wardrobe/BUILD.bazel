@@ -40,7 +40,8 @@ d_test(
         "@wardrobe_sdk//:wardrobe_client_shared",
     ],
     data = [
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
         "//:native_module_test.so",
     ],

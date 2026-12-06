@@ -70,67 +70,58 @@ unittest
     provider.entries["@asset:models/triangle.bin"] = vertexBytes;
     provider.entries["@asset:models/empty.bin"] = emptyBytes;
 
-    auto resolve = nativeAssetResolver();
-    auto resolveRelative = nativeRelativeAssetResolver();
-    void* user = nativeAssetResolveUser(registry);
+    import std.string : toStringz;
+
+    // Sulfur reads the registry's resources through the scheme it registered.
+    string triangle = registry.nativeLocation("@asset:models/triangle.bin");
+    assert(triangle.length != 0);
+    assert(registry.nativeLocation("asset://models/triangle.bin") != triangle);
+    assert(registry.nativeLocation("@other:models/triangle.bin") is null);
+    assert(registry.nativeLocation("@asset:../secret.bin") is null);
 
     sulfur_asset_resource direct;
-    assert(resolve("@asset:models/triangle.bin\0".ptr, 64, user, &direct) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_asset_load(triangle.toStringz, 64, &direct) == SULFUR_STATUS_SUCCESS);
     assert(direct.size == vertexBytes.length);
-    assert(direct.data !is null);
+    assert((cast(const(float)*) direct.data)[0 .. 3] == vertices);
     assert(provider.releaseCount == 1);
     sulfur_asset_resource_release(&direct);
     assert(direct.data is null);
 
     sulfur_asset_resource tooSmall;
-    assert(resolve("@asset:models/triangle.bin\0".ptr, 4, user, &tooSmall) == SULFUR_STATUS_INVALID_RANGE);
+    assert(sulfur_asset_load(triangle.toStringz, 4, &tooSmall) != SULFUR_STATUS_SUCCESS);
+    sulfur_asset_resource emptyResource;
+    assert(sulfur_asset_load(registry.nativeLocation("@asset:models/empty.bin").toStringz, 64,
+        &emptyResource) != SULFUR_STATUS_SUCCESS);
 
-    sulfur_asset_resource emptyRes;
-    assert(resolve("@asset:models/empty.bin\0".ptr, 64, user, &emptyRes) == SULFUR_STATUS_UNSUPPORTED);
-
-    sulfur_asset_resource unknownProvider;
-    assert(resolve("@other:models/triangle.bin\0".ptr, 64, user, &unknownProvider) == SULFUR_STATUS_UNSUPPORTED);
-
-    sulfur_asset_resource traversal;
+    // References inside a resource resolve relative to it, within its provider and drawer.
+    string document = registry.nativeLocation("@asset:models/triangle.gltf");
+    sulfur_asset_resource relative;
     sulfur_asset_location location;
-    assert(resolveRelative("@asset:models/triangle.gltf\0".ptr, "../secret.bin\0".ptr,
-        64, user, &traversal, &location) == SULFUR_STATUS_INVALID_ARGUMENT);
-    assert(resolveRelative("@asset:models/triangle.gltf\0".ptr, "/secret.bin\0".ptr,
-        64, user, &traversal, &location) == SULFUR_STATUS_INVALID_ARGUMENT);
-    assert(resolveRelative("@asset:models/triangle.gltf\0".ptr, "@other:secret.bin\0".ptr,
-        64, user, &traversal, &location) == SULFUR_STATUS_INVALID_ARGUMENT);
-    assert(resolveRelative("@asset:models/triangle.gltf\0".ptr, "http://example.com/a.bin\0".ptr,
-        64, user, &traversal, &location) == SULFUR_STATUS_INVALID_ARGUMENT);
+    assert(sulfur_asset_resolve(document.toStringz, "triangle.bin", 64, null, &relative, &location) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(relative.size == vertexBytes.length);
+    sulfur_asset_resource_release(&relative);
+    provider.entries["@asset:secret.bin"] = vertexBytes;
+    provider.entries["@other:models/triangle.bin"] = vertexBytes;
+    sulfur_asset_resource escaped;
+    assert(sulfur_asset_resolve(document.toStringz, "../secret.bin", 64, null, &escaped, &location) !=
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_asset_resolve(document.toStringz, "/@other:models/triangle.bin", 64, null, &escaped,
+        &location) != SULFUR_STATUS_SUCCESS);
 
-    enum string gltfJson = `{
-        "asset": { "version": "2.0" },
-        "buffers": [{ "uri": "triangle.bin", "byteLength": 12 }],
-        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 12 }],
-        "accessors": [{
-            "bufferView": 0,
-            "componentType": 5126,
-            "count": 1,
-            "type": "VEC3"
-        }]
-    }`;
+    // Each registry is its own scheme: another registry's documents never reach this one.
+    auto otherRegistry = new ResourceProviderRegistry();
+    auto otherProvider = new InMemoryResourceProvider();
+    assert(otherRegistry.add("asset", otherProvider));
+    string otherDocument = otherRegistry.nativeLocation("@asset:models/triangle.gltf");
+    assert(otherDocument.length != 0 && otherDocument != document);
+    assert(sulfur_asset_resolve(otherDocument.toStringz, triangle.toStringz, 64, null, &escaped, &location) !=
+        SULFUR_STATUS_SUCCESS);
+    otherRegistry.destroy();
+    assert(otherProvider.destroyed);
+    sulfur_asset_resource unregistered;
+    assert(sulfur_asset_load(otherDocument.toStringz, 64, &unregistered) != SULFUR_STATUS_SUCCESS);
 
-    sulfur_gltf_config config;
-    sulfur_gltf_config_default(&config);
-    config.resolve = resolve;
-    config.resolve_relative = resolveRelative;
-    config.resolve_user = user;
-
-    sulfur_gltf_diagnostic diagnostic;
-    sulfur_gltf_document* document;
-    assert(sulfur_gltf_document_load_memory(gltfJson.ptr, gltfJson.length,
-        "@asset:models/triangle.gltf\0".ptr, &config, &diagnostic, &document) == SULFUR_STATUS_SUCCESS);
-    assert(document !is null);
-
-    float[3] readBack;
-    assert(sulfur_gltf_accessor_read_f32(document, 0, 0, 1, readBack.ptr, readBack.length) == SULFUR_STATUS_SUCCESS);
-    assert(readBack[0] == 1.5f && readBack[1] == -2.0f && readBack[2] == 3.25f);
-
-    sulfur_gltf_document_destroy(document);
     registry.destroy();
     assert(provider.destroyed);
 }

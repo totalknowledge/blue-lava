@@ -98,279 +98,67 @@ module(
     version = "0.0.0",
 )
 EOF
-cat > "$staging_root/BUILD.bazel" <<'EOF'
-load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+# One Bazel target per Sulfur SDK library, generated from the distribution manifest so the targets
+# follow Sulfur's modular library structure. @sulfur_sdk//:sulfur_<subsystem> links that library and
+# every library it requires; @sulfur_sdk//:sulfur_<subsystem>_runfiles carries their shared objects.
+# Adapters that Sulfur discovers at run time, such as the X3D scene adapter and the Embed language
+# adapters, need no link: consumers add their runfiles where they want them available.
+python3 - "$staging_root/manifest.json" "$staging_root/BUILD.bazel" <<'PY'
+import json
+import sys
 
-package(default_visibility = ["//visibility:public"])
+manifest_path, build_path = sys.argv[1], sys.argv[2]
+with open(manifest_path, "r", encoding="utf-8") as stream:
+    manifest = json.load(stream)
 
-cc_library(
-    name = "sulfur_headers",
-    hdrs = glob(["include/**/*.h"]),
-    includes = ["include"],
-)
+libraries = [entry for entry in manifest.get("libraries", []) if entry.get("model") == "modular"]
+if not any(entry["subsystem"] == "core" for entry in libraries):
+    raise SystemExit("Error: the distribution manifest lists no modular sulfur-core library.")
 
-cc_import(
-    name = "sulfur_core_static",
-    static_library = "lib/libsulfur-core.a",
-)
 
-cc_import(
-    name = "sulfur_math_static",
-    static_library = "lib/libsulfur-math.a",
-)
+def target(subsystem):
+    return "sulfur_" + subsystem.replace("-", "_")
 
-cc_import(
-    name = "sulfur_scene_static",
-    static_library = "lib/libsulfur-scene.a",
-)
 
-cc_import(
-    name = "sulfur_format_static",
-    static_library = "lib/libsulfur-format.a",
-)
-
-cc_import(
-    name = "sulfur_core_soname_shared",
-    shared_library = "lib/libsulfur-core.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_math_soname_shared",
-    shared_library = "lib/libsulfur-math.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_scene_soname_shared",
-    shared_library = "lib/libsulfur-scene.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_format_soname_shared",
-    shared_library = "lib/libsulfur-format.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_audio_soname_shared",
-    shared_library = "lib/libsulfur-audio.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_modular_core_shared",
-    deps = [
-        ":sulfur_headers",
-        ":sulfur_core_soname_shared",
-    ],
-)
-
-cc_library(
-    name = "sulfur_modular_shared",
-    deps = [
-        ":sulfur_headers",
-        ":sulfur_core_soname_shared",
-        ":sulfur_math_soname_shared",
-        ":sulfur_scene_soname_shared",
-        ":sulfur_format_soname_shared",
-        ":sulfur_audio_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_core_shared_runfiles",
-    srcs = glob([
-        "lib/libsulfur-core.so*",
-        "lib/libsulfur-math.so*",
-        "lib/libsulfur-scene.so*",
-        "lib/libsulfur-format.so*",
-        "lib/libsulfur-audio.so*",
-    ]),
-)
-
-cc_import(
-    name = "sulfur_embed_soname_shared",
-    shared_library = "lib/libsulfur-embed.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_embed_shared",
-    deps = [
-        ":sulfur_headers",
-        ":sulfur_core_soname_shared",
-        ":sulfur_embed_soname_shared",
-    ],
-)
-
-cc_import(
-    name = "sulfur_embed_webassembly_soname_shared",
-    shared_library = "lib/libsulfur-embed-webassembly.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_embed_webassembly_shared",
-    deps = [
-        ":sulfur_embed_shared",
-        ":sulfur_embed_webassembly_soname_shared",
-    ],
-)
-
-cc_import(
-    name = "sulfur_embed_javascript_soname_shared",
-    shared_library = "lib/libsulfur-embed-javascript.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_embed_javascript_shared",
-    deps = [
-        ":sulfur_embed_shared",
-        ":sulfur_embed_javascript_soname_shared",
-    ],
-)
-
-cc_import(
-    name = "sulfur_embed_python_soname_shared",
-    shared_library = "lib/libsulfur-embed-python.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_embed_python_shared",
-    deps = [
-        ":sulfur_embed_shared",
-        ":sulfur_embed_python_soname_shared",
-    ],
-)
-
-cc_import(
-    name = "sulfur_embed_java_soname_shared",
-    shared_library = "lib/libsulfur-embed-java.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_embed_java_shared",
-    deps = [
-        ":sulfur_embed_shared",
-        ":sulfur_embed_java_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_embed_shared_runfiles",
-    srcs = glob(["lib/libsulfur-embed*.so*"]),
-)
-
-cc_import(
-    name = "sulfur_scene_audio_soname_shared",
-    shared_library = "lib/libsulfur-scene-audio.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_format_x3d_soname_shared",
-    shared_library = "lib/libsulfur-format-x3d.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_format_x3d_shared",
-    deps = [
-        ":sulfur_modular_shared",
-        ":sulfur_embed_soname_shared",
-        ":sulfur_scene_audio_soname_shared",
-        ":sulfur_format_x3d_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_format_x3d_shared_runfiles",
-    srcs = glob([
-        "lib/libsulfur-format-x3d.so*",
-        "lib/libsulfur-scene-audio.so*",
-        "lib/libsulfur-embed.so*",
-    ]),
-)
-
-cc_import(
-    name = "sulfur_compute_soname_shared",
-    shared_library = "lib/libsulfur-compute.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_graphics_soname_shared",
-    shared_library = "lib/libsulfur-graphics.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_window_soname_shared",
-    shared_library = "lib/libsulfur-window.so.@SOVERSION@",
-)
-
-cc_import(
-    name = "sulfur_ui_soname_shared",
-    shared_library = "lib/libsulfur-ui.so.@SOVERSION@",
-)
-
-cc_library(
-    name = "sulfur_compute_shared",
-    deps = [
-        ":sulfur_modular_shared",
-        ":sulfur_compute_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_compute_shared_runfiles",
-    srcs = glob(["lib/libsulfur-compute.so*"]),
-)
-
-cc_library(
-    name = "sulfur_graphics_shared",
-    deps = [
-        ":sulfur_modular_shared",
-        ":sulfur_compute_soname_shared",
-        ":sulfur_graphics_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_graphics_shared_runfiles",
-    srcs = glob([
-        "lib/libsulfur-compute.so*",
-        "lib/libsulfur-graphics.so*",
-    ]),
-)
-
-cc_library(
-    name = "sulfur_window_shared",
-    deps = [
-        ":sulfur_modular_shared",
-        ":sulfur_compute_soname_shared",
-        ":sulfur_graphics_soname_shared",
-        ":sulfur_window_soname_shared",
-    ],
-)
-
-cc_library(
-    name = "sulfur_ui_shared",
-    deps = [
-        ":sulfur_window_shared",
-        ":sulfur_ui_soname_shared",
-    ],
-)
-
-filegroup(
-    name = "sulfur_client_shared_runfiles",
-    srcs = glob([
-        "lib/libsulfur-compute.so*",
-        "lib/libsulfur-graphics.so*",
-        "lib/libsulfur-window.so*",
-        "lib/libsulfur-ui.so*",
-    ]),
-)
-EOF
-
-sulfur_soversion=$(find "$staging_root/lib" -maxdepth 1 -name 'libsulfur-core.so.*' -printf '%f\n' |
-  sed -n 's/^libsulfur-core\.so\.\([0-9][0-9]*\)$/\1/p' | head -n 1)
-if [[ -z "$sulfur_soversion" ]]; then
-  echo "Error: Sulfur SDK does not contain a versioned libsulfur-core.so.N library." >&2
-  exit 1
-fi
-sed -i "s/@SOVERSION@/$sulfur_soversion/g" "$staging_root/BUILD.bazel"
+lines = [
+    'load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")',
+    "",
+    'package(default_visibility = ["//visibility:public"])',
+    "",
+    "cc_library(",
+    '    name = "sulfur_headers",',
+    '    hdrs = glob(["include/**/*.h"]),',
+    '    includes = ["include"],',
+    ")",
+    "",
+    "filegroup(",
+    '    name = "sulfur_embed_workers",',
+    '    srcs = glob(["libexec/sulfur-embed-*-worker"]),',
+    ")",
+]
+requirements = {entry["subsystem"]: list(entry.get("requires", [])) for entry in libraries}
+def required_closure(subsystem):
+    closure, pending = [], [subsystem]
+    while pending:
+        current = pending.pop(0)
+        if current not in closure:
+            closure.append(current)
+            pending += requirements.get(current, [])
+    return closure
+for entry in libraries:
+    name = target(entry["subsystem"])
+    closure = required_closure(entry["subsystem"])
+    lines += ["", "cc_import(", '    name = "%s_library",' % name,
+              '    shared_library = "lib/%s",' % entry["soname"], ")"]
+    lines += ["", "cc_library(", '    name = "%s",' % name, "    deps = [", '        ":sulfur_headers",']
+    lines += ['        ":%s_library",' % target(subsystem) for subsystem in closure]
+    lines += ["    ],", ")"]
+    lines += ["", "filegroup(", '    name = "%s_runfiles",' % name, "    srcs = glob(["]
+    lines += ['        "lib/libsulfur-%s.so*",' % subsystem for subsystem in closure]
+    lines += ["    ]),", ")"]
+with open(build_path, "w", encoding="utf-8") as stream:
+    stream.write("\n".join(lines) + "\n")
+PY
 
 PKG_CONFIG_PATH="$staging_root/lib/pkgconfig" pkg-config --exists sulfur-core 2>/dev/null || true
 

@@ -17,7 +17,7 @@ d_library(
         ":compute_api",
         "//core:bluelava_core",
         "//modules/shader:shader_resource",
-        "@sulfur_sdk//:sulfur_compute_shared",
+        "@sulfur_sdk//:sulfur_compute",
     ],
 )
 
@@ -35,20 +35,19 @@ genrule(
         "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
 )
 
-# Dispatches workloads on a Vulkan device, without a display.
+# Runs workloads wherever Sulfur Compute places them, without a display.
 d_test(
     name = "compute_sulfur_test",
     srcs = ["source/bluelava/modules/compute/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [
         ":compute_sulfur",
-        "//modules/graphics:graphics_sulfur_offscreen",
         "//modules/shader:shader_script",
     ],
     data = [
         ":scale_offset_spirv",
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
-        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+        "@sulfur_sdk//:sulfur_compute_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

@@ -108,10 +108,12 @@ interface SceneEntityAssociation
     SceneFailure associationFailure(EntityReference entity);
 
     /// Plays the animation named `animation` of the scene that contains the entity's representation,
-    /// from its start, replacing the animation that scene was playing.
+    /// from its start, replacing the animation the entity was playing. Animations other entities play
+    /// in the same scene continue and blend with it. For an entity placed with `SceneMountComponent`,
+    /// the animation is one of the mounted scene's own.
     SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure);
 
-    /// Stops the animation of the scene that contains the entity's representation.
+    /// Stops the animation the entity plays.
     SceneStatus stopAnimation(EntityReference entity, out SceneFailure failure);
 
     /// Sets the color of every light in the entity's representation: its node and the nodes beneath it,

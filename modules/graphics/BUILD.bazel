@@ -5,8 +5,8 @@ package(default_visibility = ["//visibility:public"])
 GRAPHICS_TEST_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]
 
 GRAPHICS_TEST_RUNFILES = [
-    "@sulfur_sdk//:sulfur_core_shared_runfiles",
-    "@sulfur_sdk//:sulfur_client_shared_runfiles",
+    "@sulfur_sdk//:sulfur_network_runfiles",
+    "@sulfur_sdk//:sulfur_window_runfiles",
 ]
 
 d_library(
@@ -24,7 +24,7 @@ d_library(
         ":graphics_api",
         "//core:bluelava_core",
         "//modules/window:window_sulfur",
-        "@sulfur_sdk//:sulfur_window_shared",
+        "@sulfur_sdk//:sulfur_window",
     ],
 )
 
@@ -37,7 +37,7 @@ d_library(
     deps = [
         ":graphics_api",
         "//core:bluelava_core",
-        "@sulfur_sdk//:sulfur_graphics_shared",
+        "@sulfur_sdk//:sulfur_graphics",
     ],
 )
 
@@ -57,10 +57,7 @@ d_test(
     srcs = ["source/bluelava/modules/graphics/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [":graphics_sulfur_offscreen"],
-    data = [
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
-        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
-    ],
+    data = ["@sulfur_sdk//:sulfur_graphics_runfiles"],
     linkopts = GRAPHICS_TEST_LINKOPTS,
 )
 

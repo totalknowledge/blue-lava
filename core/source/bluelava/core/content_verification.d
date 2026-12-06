@@ -3,6 +3,7 @@
 
 module bluelava.core.content_verification;
 
+import bluelava.sulfur.native;
 import std.algorithm.sorting : sort;
 import std.array : appender;
 import std.digest : toHexString, LetterCase;
@@ -38,8 +39,7 @@ enum ContentVerificationStatus
     missingSignature,
     /// The signature or public key does not have the Ed25519 length.
     malformedSignature,
-    /// Signature verification or hashing is not available in this build, so the package cannot
-    /// be verified.
+    /// Signature verification or hashing failed to run, so the package cannot be verified.
     verificationUnavailable,
     /// The signature does not match the manifest and public key.
     invalidSignature,
@@ -87,13 +87,9 @@ immutable(ubyte)[] canonicalManifestBytes(const SignedContentManifest manifest)
 
 /// Verifies a signed content package: the Ed25519 signature over the canonical manifest with the
 /// public key embedded in the Player or installer, then the SHA-256 digest of every listed
-/// resource, read through `retrieve`. It fails closed: anything short of a successful
-/// verification leaves the package untrusted.
-///
-/// Neither Ed25519 verification nor SHA-256 hashing is available without Sulfur's compute library
-/// yet (see `sulfur-requests/009-ed25519-and-sha256-without-compute.md`), so a well-formed signed
-/// package currently yields `ContentVerificationStatus.verificationUnavailable` and is never
-/// verified.
+/// resource, read through `retrieve`, which returns null for a missing resource. Sulfur Math
+/// verifies and hashes on the CPU, without Graphics, Compute or Vulkan. It fails closed: anything
+/// short of a successful verification leaves the package untrusted.
 ContentVerificationResult verifySignedContent(const SignedContentManifest manifest,
     const(ubyte)[] publicKey, scope const(ubyte)[] delegate(string pointer) retrieve)
 {
@@ -112,9 +108,46 @@ ContentVerificationResult verifySignedContent(const SignedContentManifest manife
             "' does not have the Ed25519 length";
         return result;
     }
-    cast(void) retrieve;
-    result.status = ContentVerificationStatus.verificationUnavailable;
-    result.reason = "Ed25519 signature verification is not available in this build, so the content '" ~
-        manifest.contentIdentifier ~ "' stays untrusted";
+    immutable(ubyte)[] canonical = canonicalManifestBytes(manifest);
+    bool valid;
+    if (sulfur_ed25519_verify(publicKey.ptr, manifest.signature.ptr, canonical.ptr, canonical.length, &valid) !=
+        SULFUR_STATUS_SUCCESS)
+    {
+        result.reason = "the signature of the content '" ~ manifest.contentIdentifier ~ "' could not be verified";
+        return result;
+    }
+    if (!valid)
+    {
+        result.status = ContentVerificationStatus.invalidSignature;
+        result.reason = "the signature does not match the content '" ~ manifest.contentIdentifier ~ "'";
+        return result;
+    }
+    foreach (digest; manifest.digests)
+    {
+        result.pointer = digest.pointer;
+        const(ubyte)[] bytes = retrieve(digest.pointer);
+        if (bytes is null)
+        {
+            result.status = ContentVerificationStatus.missingContent;
+            result.reason = "the content '" ~ manifest.contentIdentifier ~ "' lacks '" ~ digest.pointer ~ "'";
+            return result;
+        }
+        sulfur_sha256_digest computed;
+        if (sulfur_sha256_single(bytes.ptr, bytes.length, &computed) != SULFUR_STATUS_SUCCESS)
+        {
+            result.status = ContentVerificationStatus.verificationUnavailable;
+            result.reason = "'" ~ digest.pointer ~ "' could not be hashed";
+            return result;
+        }
+        if (computed.bytes != digest.sha256)
+        {
+            result.status = ContentVerificationStatus.digestMismatch;
+            result.reason = "'" ~ digest.pointer ~ "' differs from the signed manifest";
+            return result;
+        }
+    }
+    result.pointer = null;
+    result.status = ContentVerificationStatus.verified;
+    result.reason = null;
     return result;
 }

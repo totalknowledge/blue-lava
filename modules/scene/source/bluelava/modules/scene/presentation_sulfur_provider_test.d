@@ -217,9 +217,10 @@ unittest
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
 }
 
-// A presentation needs a camera: a scene that binds no viewpoint, an occurrence without a camera and
-// an unknown instance are refused with the reason, and nothing is created. Post-processing shaders are
-// refused without an active Sulfur shader provider.
+// A presentation needs a camera. A scene that authors none is viewed through the framed viewpoint
+// Sulfur generates for it; an occurrence without a camera and an unknown instance are refused with the
+// reason, and nothing is created. Post-processing shaders are refused without an active Sulfur shader
+// provider.
 unittest
 {
     Modules modules = presentationModules();
@@ -232,10 +233,9 @@ unittest
     GraphicsHandle surface;
     ScenePresentationFailure failure;
     assert(modules.presentation.presentOffscreen(triangle, offscreenTarget(), ScenePresentationDescription.init,
-        presentation, surface, failure) == ScenePresentationStatus.invalidCamera);
-    assert(failure.describe() ==
-        "scene presentation: invalid camera: the scene binds no viewpoint; select a camera occurrence");
-    assert(!presentation.isValid() && !surface.isValid());
+        presentation, surface, failure) == ScenePresentationStatus.success, failure.describe());
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(modules.presentation.destroyPresentation(presentation));
 
     ScenePresentationDescription description;
     description.camera = SceneNode(0);

@@ -24,9 +24,11 @@ final class ScriptResourceApi
     {
         void* self = cast(void*) this;
         return [
-            ScriptFunction(ScriptApiSurface.resource, "resource_bytes", null,
+            ScriptFunction(ScriptApiSurface.resource, "resource_bytes",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_BYTES),
                 &scriptCallTrampoline!(ScriptResourceApi, "resourceBytes", "resource_bytes"), self),
-            ScriptFunction(ScriptApiSurface.resource, "resource_version", null,
+            ScriptFunction(ScriptApiSurface.resource, "resource_version",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptResourceApi, "resourceVersion", "resource_version"), self),
         ];
     }

@@ -38,7 +38,7 @@ d_library(
         ":scene_api",
         ":scene_entity_api",
         "//core:bluelava_core",
-        "@sulfur_sdk//:sulfur_format_x3d_shared",
+        "@sulfur_sdk//:sulfur_format_scene",
     ],
 )
 
@@ -50,10 +50,11 @@ d_test(
     deps = [
         ":scene_script",
         ":scene_sulfur",
+        # Sulfur discovers the optional X3D adapter when the application links it.
+        "@sulfur_sdk//:sulfur_format_x3d",
     ],
     data = [
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
-        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )
@@ -101,11 +102,13 @@ d_test(
     name = "scene_presentation_sulfur_test",
     srcs = ["source/bluelava/modules/scene/presentation_sulfur_provider_test.d"],
     imports = ["source"],
-    deps = [":scene_presentation_sulfur_offscreen"],
+    deps = [
+        ":scene_presentation_sulfur_offscreen",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
     data = [
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
-        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
-        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

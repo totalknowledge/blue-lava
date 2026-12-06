@@ -19,10 +19,6 @@ enum sulfurUiModuleIdentifier = "bluelava.ui.sulfur";
 /// Sulfur UI context identifier this module creates; Sulfur stamps it on its UI events.
 private enum ulong sulfurUiContextIdentifier = 1;
 
-/// Sulfur UI has no static text control yet (`sulfur-requests/012-ui-text-label.md`).
-private enum labelUnsupportedReason =
-    "Sulfur UI has no text label control yet (sulfur-requests/012-ui-text-label.md)";
-
 /// A control built from a description: the Sulfur pane of a container, or the Sulfur control,
 /// and its place in the described tree.
 private struct SulfurControl
@@ -32,13 +28,18 @@ private struct SulfurControl
     UiControlHandle parent;
     UiControlHandle[] children;
     sulfur_pane* pane;
+    sulfur_ui_control* label;
     sulfur_ui_button* button;
     sulfur_ui_checkbox* checkbox;
     sulfur_ui_slider* slider;
     ulong nativeIdentifier;
+    /// The icon artwork, kept while the control shows it.
+    sulfur_visual* icon;
 
     sulfur_ui_control* nativeControl()
     {
+        if (label !is null)
+            return label;
         if (button !is null)
             return sulfur_ui_button_control(button);
         if (checkbox !is null)
@@ -232,10 +233,14 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
             controlsByIdentifier.remove(found.identifier);
         if (found.nativeIdentifier != 0)
             controlsByNativeIdentifier.remove(found.nativeIdentifier);
+        if (found.label !is null)
+            sulfur_ui_label_destroy(found.label);
         sulfur_ui_button_destroy(found.button);
         sulfur_ui_checkbox_destroy(found.checkbox);
         sulfur_ui_slider_destroy(found.slider);
         sulfur_pane_destroy(found.pane);
+        if (found.icon !is null)
+            sulfur_visual_destroy(found.icon);
         controls.remove(control.value);
         return true;
     }
@@ -260,6 +265,8 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
         SulfurControl* found = control.value in controls;
         if (found is null)
             return UiStatus.controlNotFound;
+        if (found.label !is null)
+            return result(sulfur_ui_control_set_text(found.label, text.toStringz));
         if (found.button !is null)
             return result(sulfur_ui_button_set_text(found.button, text.toStringz));
         if (found.checkbox !is null)
@@ -377,9 +384,6 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
             return status;
         }
 
-        if (description.kind == UiControlKind.label)
-            return refuse(UiStatus.unsupportedControl, labelUnsupportedReason);
-
         SulfurControl control;
         control.kind = description.kind;
         control.identifier = description.identifier;
@@ -407,7 +411,10 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
                     status = sulfur_pane_set_visible(control.pane, false);
                 break;
             case UiControlKind.label:
-                assert(false);
+                status = sulfur_ui_label_create(ui, &control.label);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_control_set_text(control.label, description.text.toStringz);
+                break;
             case UiControlKind.button:
                 status = sulfur_ui_button_create(ui, &control.button);
                 if (status == SULFUR_STATUS_SUCCESS)
@@ -442,6 +449,22 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
                 status = sulfur_ui_control_set_visible(native, false);
             if (status == SULFUR_STATUS_SUCCESS && description.identifier.length != 0)
                 status = sulfur_ui_control_set_accessibility(native, description.identifier.toStringz, null);
+            // Artwork is read through the context's resource providers; Sulfur decodes raster or SVG.
+            if (status == SULFUR_STATUS_SUCCESS && description.icon.length != 0)
+            {
+                status = sulfur_visual_load(context.resources().nativeLocation(description.icon).toStringz,
+                    &control.icon);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_control_set_icon(native, control.icon, 0, 0);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.skin.length != 0)
+            {
+                sulfur_ui_artwork artwork;
+                artwork.layer = SULFUR_UI_ARTWORK_BACKGROUND;
+                artwork.sizing = SULFUR_UI_SKIN_STRETCH;
+                status = sulfur_ui_control_set_skin_file(native, &artwork,
+                    context.resources().nativeLocation(description.skin).toStringz);
+            }
             control.nativeIdentifier = sulfur_ui_control_id(native);
         }
 

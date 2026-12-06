@@ -85,6 +85,12 @@ struct UiControlDescription
     string identifier;
     /// Label, button and checkbox text.
     string text;
+    /// Labels, buttons and checkboxes: resource identifier of raster or vector artwork shown with
+    /// the text at its own size. Empty shows none.
+    string icon;
+    /// Buttons, checkboxes and sliders: resource identifier of raster or vector artwork drawn as the
+    /// control's background in place of the theme's. Empty keeps the theme's.
+    string skin;
     UiPlacement placement;
     /// Containers only: space between children and around them, in logical pixels.
     double gap = 0;

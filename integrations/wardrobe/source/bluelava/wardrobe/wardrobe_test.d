@@ -10,8 +10,7 @@ import bluelava.core.module_descriptors : ModuleEngineCompatibility,
     ModuleExecutionEnvironment, ModuleRegistrationStatus, ModuleVersion;
 import bluelava.core.module_registry : discoverModules;
 import bluelava.core.trust : ExecutionTrustPolicy, NativeModuleSource;
-import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
-    nativeAssetResolveUser, nativeAssetResolver, nativeRelativeAssetResolver;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.sulfur.native;
 import bluelava.wardrobe;
@@ -326,23 +325,17 @@ unittest
     OwnedResource gltfOwned = runtimeContent.retrieve(ResourceId("@asset:models/point.gltf"));
     assert(gltfOwned.bytes.length == gltfJson.length);
 
-    sulfur_gltf_config config;
-    sulfur_gltf_config_default(&config);
-    config.resolve = nativeAssetResolver();
-    config.resolve_relative = nativeRelativeAssetResolver();
-    config.resolve_user = nativeAssetResolveUser(context.resources());
-
-    sulfur_gltf_diagnostic diagnostic;
-    sulfur_gltf_document* document;
-    assert(sulfur_gltf_document_load_memory(gltfOwned.bytes.ptr, gltfOwned.bytes.length,
-        "@asset:models/point.gltf\0".ptr, &config, &diagnostic, &document) == SULFUR_STATUS_SUCCESS);
-    assert(document !is null);
-
-    float[3] values;
-    assert(sulfur_gltf_accessor_read_f32(document, 0, 0, 1, values.ptr, values.length) == SULFUR_STATUS_SUCCESS);
+    // Sulfur reads the document through the context's providers and resolves its buffer beside it.
+    import std.string : toStringz;
+    string document = context.resources().nativeLocation("@asset:models/point.gltf");
+    assert(document.length != 0);
+    sulfur_asset_resource buffer;
+    sulfur_asset_location location;
+    assert(sulfur_asset_resolve(document.toStringz, "point.bin", 64, null, &buffer, &location) ==
+        SULFUR_STATUS_SUCCESS);
+    float[3] values = (cast(const(float)*) buffer.data)[0 .. 3];
+    sulfur_asset_resource_release(&buffer);
     assert(values[0] == 4.0f && values[1] == 0.0f && values[2] == 6.0f);
-
-    sulfur_gltf_document_destroy(document);
     context.destroy();
 }
 

@@ -112,13 +112,13 @@ d_test(
         ":shader_script",
         ":shader_sulfur_offscreen",
         "//modules/scene:scene_presentation_sulfur_offscreen",
+        "@sulfur_sdk//:sulfur_format_x3d",
     ],
     data = [
         ":swap_spirv",
         ":tint_spirv",
-        "@sulfur_sdk//:sulfur_core_shared_runfiles",
-        "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
-        "@sulfur_sdk//:sulfur_graphics_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

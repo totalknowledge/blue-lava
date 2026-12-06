@@ -9,7 +9,6 @@ import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEvent
 import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReference, EntityStatus;
 import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.module_descriptors;
-import bluelava.core.resource : nativeAssetResolver, nativeAssetResolveUser, nativeRelativeAssetResolver;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
 import bluelava.modules.scene.api;
 import bluelava.modules.scene.entity_api;
@@ -102,28 +101,27 @@ private final class SulfurSceneLoader : ResourceLoader
         out void* object, out size_t residentBytes)
     {
         failures.remove(identifier);
-        void* resolveUser = nativeAssetResolveUser(context.resources());
-        sulfur_asset_resource source;
-        sulfur_status status = nativeAssetResolver()(identifier.toStringz, size_t.max, resolveUser, &source);
+        // The document is read from the cache and loaded with its provider location as its source,
+        // so Sulfur resolves the resources it refers to through the context's resource providers.
+        string location = context.resources().nativeLocation(identifier);
+        ResourceHandle source;
+        sulfur_status status = location is null ? SULFUR_STATUS_UNSUPPORTED
+            : loadContext.acquireBytes(identifier, source);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             failures[identifier] = Failure(SceneStatus.resourceUnavailable, statusText(status));
             return status;
         }
-        scope (exit) sulfur_asset_resource_release(&source);
+        const(ubyte)[] bytes = source.bytes();
 
         sulfur_scene_document_config config;
         sulfur_scene_document_config_default(&config);
-        config.resolver.path = nativeAssetResolver();
-        config.resolver.relative = nativeRelativeAssetResolver();
-        config.resolver.user = resolveUser;
-        // Document scripts are not retained: this module creates no scene document runtime, so no
-        // embedded script can run (AD-22).
+        // Document scripts are not retained: script execution in scenes is not enabled (AD-22).
         config.retain_scripts = false;
 
         sulfur_scene_document_diagnostic diagnostic;
         sulfur_scene_document* document;
-        status = sulfur_scene_document_load_memory(source.data, source.size, identifier.toStringz, &config,
+        status = sulfur_scene_document_load_memory(bytes.ptr, bytes.length, location.toStringz, &config,
             &diagnostic, &document);
         if (status != SULFUR_STATUS_SUCCESS)
         {
@@ -132,7 +130,7 @@ private final class SulfurSceneLoader : ResourceLoader
         }
         reportRecoveredProblems(document, identifier);
         object = document;
-        residentBytes = source.size;
+        residentBytes = bytes.length;
         return SULFUR_STATUS_SUCCESS;
     }
 
@@ -182,7 +180,7 @@ static assert(cast(int) SceneAxis.unspecified == cast(int) sulfur_scene_axis.SUL
     cast(int) SceneAxis.positiveZ == cast(int) sulfur_scene_axis.SULFUR_SCENE_AXIS_POSITIVE_Z &&
     cast(int) SceneAxis.negativeZ == cast(int) sulfur_scene_axis.SULFUR_SCENE_AXIS_NEGATIVE_Z);
 
-private SceneConvention authoredConventionOf(const(sulfur_scene_asset)* asset)
+private SceneConvention authoredConventionOf(sulfur_scene_asset* asset)
 {
     SceneConvention convention;
     convention.axes = SceneAxes(cast(SceneAxis) asset.axes.right, cast(SceneAxis) asset.axes.up,
@@ -193,13 +191,45 @@ private SceneConvention authoredConventionOf(const(sulfur_scene_asset)* asset)
     return convention;
 }
 
-/// True when a scene authored in `authored` already is in `target`. Sulfur records a scene's axes and
-/// unit but offers no conversion between conventions (`sulfur-requests/011-scene-axis-conversion.md`).
-private bool presentsIn(SceneConvention authored, SceneConvention target)
+/// Sulfur's signed axis number: 1 to 3 for X to Z, negative for the negative direction.
+private int signedAxis(SceneAxis axis)
 {
-    bool axesMatch = !target.isSpecified() || authored.axes == target.axes;
-    bool unitMatches = target.unitMeters == 0 || authored.unitMeters == target.unitMeters;
-    return axesMatch && unitMatches;
+    int direction = (cast(int) axis + 1) / 2;
+    return (cast(int) axis & 1) != 0 ? direction : -direction;
+}
+
+/// The transform presenting a scene authored in `authored` in `target`, computed by Sulfur Math.
+/// False when the scene does not record the axes or unit the target asks to convert.
+private bool presentationTransform(SceneConvention authored, SceneConvention target, out sulfur_mat4d transform,
+    out string reason)
+{
+    transform = sulfur_transform_scale_f64(sulfur_vec3d(1, 1, 1));
+    if (target.unitMeters > 0 && authored.unitMeters <= 0)
+    {
+        reason = "the scene records no unit to convert to " ~ describeConvention(target);
+        return false;
+    }
+    if (target.isSpecified() && !authored.isSpecified())
+    {
+        reason = "the scene records no axes to convert to " ~ describeConvention(target);
+        return false;
+    }
+    double scale = target.unitMeters > 0 ? authored.unitMeters / target.unitMeters : 1.0;
+    sulfur_status status;
+    if (target.isSpecified())
+    {
+        int[3] from = [signedAxis(authored.axes.right), signedAxis(authored.axes.up), signedAxis(authored.axes.front)];
+        int[3] to = [signedAxis(target.axes.right), signedAxis(target.axes.up), signedAxis(target.axes.front)];
+        status = sulfur_coordinate_axes_transform_f64(from.ptr, to.ptr, scale, &transform);
+    }
+    else
+    {
+        transform = sulfur_transform_scale_f64(sulfur_vec3d(scale, scale, scale));
+        status = SULFUR_STATUS_SUCCESS;
+    }
+    if (status != SULFUR_STATUS_SUCCESS)
+        reason = statusText(status);
+    return status == SULFUR_STATUS_SUCCESS;
 }
 
 private string describeConvention(SceneConvention convention)
@@ -232,8 +262,27 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         /// Sulfur's document behavior (routes, sensors, interpolators, animation playback) for a scene
         /// that authors any; null otherwise. No script worker is given, so document scripts never run.
         sulfur_scene_document_runtime* behavior;
-        /// The instance's root transform, the base of its top-level occurrences.
+        /// The instance's root transform, the base of its top-level occurrences: gameplay's placement
+        /// of the instance applied to `presentation`.
         sulfur_mat4d root = sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        /// Presents the scene's authored coordinates in its instance's or domain's convention.
+        sulfur_mat4d presentation = sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    }
+
+    /// A clip of a mounted scene, played on the host instance through Sulfur Animation: the host's
+    /// document runtime plays only its own document's clips. The mappings take the mounted scene's
+    /// occurrences and definitions to the host's.
+    private static final class MountedAnimation
+    {
+        SceneInstanceHandle host;
+        uint mountDefinition;
+        sulfur_scene_asset* child;
+        sulfur_animation_clip* clip;
+        uint[] occurrences;
+        uint[] definitions;
+        ulong structureRevision;
+        sulfur_animation_playback playback;
+        double seconds;
     }
 
     private static final class DomainInstances
@@ -298,6 +347,12 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         bool hidden;
         SceneInstanceHandle hiddenInstance;
         uint[] hiddenOccurrences;
+
+        /// The clip the entity plays in its representation's scene, alongside other entities' clips.
+        SceneInstanceHandle animationInstance;
+        uint animation = noDocumentAnimation;
+        /// The clip the entity plays in the scene mounted for it; null when it plays none.
+        MountedAnimation mountedAnimation;
 
         bool holdsAny() const
         {
@@ -431,16 +486,22 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
 
         SceneConvention target = convention == SceneConvention.init ? recordFor(domain).convention : convention;
         SceneConvention authored = authoredConventionOf(sceneAsset(scene));
-        if (!presentsIn(authored, target))
+        sulfur_mat4d presentation;
+        string reason;
+        if (!presentationTransform(authored, target, presentation, reason))
         {
             scene.release();
-            return fail(failure, SceneStatus.unsupportedConvention, "authored in " ~
-                describeConvention(authored) ~ ", requested " ~ describeConvention(target) ~
-                "; Sulfur offers no conversion between conventions yet");
+            return fail(failure, SceneStatus.unsupportedConvention, reason);
         }
 
         sulfur_scene_instance* native;
         sulfur_status status = sulfur_scene_document_instance_create(sceneDocument(scene), &native);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_scene_instance_set_root_f64(native, presentation);
+            if (status != SULFUR_STATUS_SUCCESS)
+                sulfur_scene_instance_destroy(native);
+        }
         sulfur_scene_document_runtime* behavior;
         sulfur_scene_document_info info;
         if (status == SULFUR_STATUS_SUCCESS &&
@@ -465,6 +526,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         created.scene = scene;
         created.native = native;
         created.behavior = behavior;
+        created.root = created.presentation = presentation;
         recordFor(domain).instances ~= created;
         instance = created.handle;
         return SceneStatus.success;
@@ -599,6 +661,9 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
 
     SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure)
     {
+        SceneEntity mounted = sceneEntity(entity);
+        if (mounted !is null && mounted.placed() && mounted.mountDefinition != uint.max)
+            return playMountedAnimation(mounted, animation, loop, failure);
         Instance target;
         if (!animatedScene(entity, target, failure))
             return failure.status;
@@ -607,11 +672,16 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         {
             if (asset.clips[index].name !is null && asset.clips[index].name.fromStringz == animation)
             {
+                SceneEntity record = sceneEntity(entity);
+                stopEntityAnimation(record);
                 sulfur_animation_playback playback = sulfur_animation_playback(0, 1, loop, false);
-                sulfur_status status = sulfur_scene_document_runtime_play_animation(target.behavior, index,
-                    &playback);
-                return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success
-                    : fail(failure, SceneStatus.failed, statusText(status));
+                sulfur_status status = sulfur_scene_document_runtime_set_animation(target.behavior, index,
+                    &playback, 1.0f);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return fail(failure, SceneStatus.failed, statusText(status));
+                record.animationInstance = target.handle;
+                record.animation = index;
+                return SceneStatus.success;
             }
         }
         return fail(failure, SceneStatus.animationNotFound, "no animation named '" ~ animation ~ "'");
@@ -619,13 +689,152 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
 
     SceneStatus stopAnimation(EntityReference entity, out SceneFailure failure)
     {
+        SceneEntity mounted = sceneEntity(entity);
+        if (mounted !is null && mounted.placed() && mounted.mountDefinition != uint.max)
+        {
+            if (find(mounted.host) is null)
+                return fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
+            mounted.mountedAnimation = null;
+            return SceneStatus.success;
+        }
         Instance target;
         if (!animatedScene(entity, target, failure))
             return failure.status;
-        sulfur_status status = sulfur_scene_document_runtime_play_animation(target.behavior,
-            noDocumentAnimation, null);
+        sulfur_status status = stopEntityAnimation(sceneEntity(entity));
         return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success
             : fail(failure, SceneStatus.failed, statusText(status));
+    }
+
+    /// Plays a clip of the scene mounted for the entity, by name, replacing the clip it played there.
+    private SceneStatus playMountedAnimation(SceneEntity record, string animation, bool loop, ref SceneFailure failure)
+    {
+        Instance host = find(record.host);
+        if (host is null)
+            return fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
+        auto playing = new MountedAnimation;
+        playing.host = host.handle;
+        playing.mountDefinition = record.mountDefinition;
+        if (!mapMountedScene(host.native, playing))
+            return fail(failure, SceneStatus.failed, "the mounted scene's occurrences cannot be found in the host");
+        foreach (uint index; 0 .. playing.child.clip_count)
+        {
+            sulfur_animation_clip* clip = &playing.child.clips[index];
+            if (clip.name is null || clip.name.fromStringz != animation)
+                continue;
+            playing.clip = clip;
+            playing.playback = sulfur_animation_playback(clip.start, 1, loop, false);
+            playing.seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
+            record.mountedAnimation = playing;
+            return SceneStatus.success;
+        }
+        return fail(failure, SceneStatus.animationNotFound, playing.child.clip_count == 0
+            ? "the scene has no animations" : "no animation named '" ~ animation ~ "'");
+    }
+
+    /// Maps the occurrences and definitions of the scene mounted beneath `playing.mountDefinition` to
+    /// the host instance's. Sulfur composes a mounted scene's definitions in order from the mapping's
+    /// base definition, and each of their occurrences in the order the mounted scene lists them.
+    private static bool mapMountedScene(sulfur_scene_instance* host, MountedAnimation playing)
+    {
+        sulfur_scene_asset* hostAsset = sulfur_scene_instance_get_asset(host);
+        sulfur_scene_subscene_mapping mapping;
+        sulfur_scene_asset* child;
+        if (sulfur_scene_get_subscene(hostAsset, playing.mountDefinition, &child, &mapping) != SULFUR_STATUS_SUCCESS ||
+            child is null)
+            return false;
+        bool shared_ = child.native_scene !is null;
+        playing.child = child;
+        playing.definitions = new uint[](shared_ ? sulfur_scene_definition_slots(child) : child.node_count);
+        foreach (uint index, ref definition; playing.definitions)
+            definition = mapping.definition + index;
+        playing.occurrences = new uint[](child.node_count);
+        playing.occurrences[] = uint.max;
+        uint[uint] lastOccurrence;
+        foreach (uint occurrence; 0 .. child.node_count)
+        {
+            if (!sulfur_scene_occurrence_exists(child, occurrence))
+                continue;
+            uint definition = occurrence;
+            if (shared_ && sulfur_scene_get_occurrence_definition(child, occurrence, &definition) != SULFUR_STATUS_SUCCESS)
+                return false;
+            uint mapped = sulfur_scene_next_occurrence(hostAsset, mapping.definition + definition,
+                lastOccurrence.get(definition, uint.max));
+            if (mapped == uint.max)
+                return false;
+            lastOccurrence[definition] = mapped;
+            playing.occurrences[occurrence] = mapped;
+        }
+        playing.structureRevision = sulfur_scene_instance_structure_revision(host);
+        return true;
+    }
+
+    /// Advances and applies every mounted scene clip, after the host instances were evaluated. A clip
+    /// whose entity is no longer placed in that mount, or whose mount was replaced, stops.
+    private sulfur_status applyMountedAnimations()
+    {
+        sulfur_animation_layer[][ulong] layers;
+        foreach (record; sceneEntities.byValue)
+        {
+            MountedAnimation playing = record.mountedAnimation;
+            if (playing is null)
+                continue;
+            Instance host = find(playing.host);
+            if (host is null || !record.placed() || record.host != playing.host ||
+                record.mountDefinition != playing.mountDefinition ||
+                (sulfur_scene_instance_structure_revision(host.native) != playing.structureRevision &&
+                    !remapMountedScene(host.native, playing)))
+            {
+                record.mountedAnimation = null;
+                continue;
+            }
+            double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
+            if (seconds > playing.seconds)
+            {
+                sulfur_status status = sulfur_animation_playback_advance(playing.clip, seconds - playing.seconds,
+                    &playing.playback);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+            }
+            playing.seconds = seconds;
+            sulfur_animation_layer layer;
+            layer.sample.clip = playing.clip;
+            layer.sample.time = playing.playback.time;
+            layer.sample.node_mapping = playing.occurrences.ptr;
+            layer.sample.mapping_count = cast(uint) playing.occurrences.length;
+            layer.sample.definition_mapping = playing.definitions.ptr;
+            layer.sample.definition_mapping_count = cast(uint) playing.definitions.length;
+            layer.weight = 1.0f;
+            layers[playing.host.value] ~= layer;
+        }
+        foreach (handle, hostLayers; layers)
+        {
+            sulfur_status status = sulfur_animation_apply_layers(find(SceneInstanceHandle(handle)).native,
+                hostLayers.ptr, hostLayers.length);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Maps a playing clip again after the host's structure changed, keeping its playback, as long
+    /// as the same scene is still mounted there.
+    private static bool remapMountedScene(sulfur_scene_instance* host, MountedAnimation playing)
+    {
+        sulfur_scene_asset* child = playing.child;
+        return mapMountedScene(host, playing) && playing.child is child;
+    }
+
+    /// Stops the clip the entity plays, leaving other entities' clips playing.
+    private sulfur_status stopEntityAnimation(SceneEntity record)
+    {
+        if (record.animation == noDocumentAnimation)
+            return SULFUR_STATUS_SUCCESS;
+        Instance playing = find(record.animationInstance);
+        sulfur_status status = playing is null || playing.behavior is null ? SULFUR_STATUS_SUCCESS
+            : sulfur_scene_document_runtime_stop_animation(playing.behavior, record.animation);
+        record.animationInstance = SceneInstanceHandle.init;
+        record.animation = noDocumentAnimation;
+        return status;
     }
 
     SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure)
@@ -748,12 +957,6 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         if (target is null)
         {
             fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
-            return false;
-        }
-        if (record.placed() && record.mountDefinition != uint.max)
-        {
-            fail(failure, SceneStatus.unsupported, "animations of a scene placed with SceneMountComponent are " ~
-                "not played yet (sulfur-requests/015-scene-entity-support.md)");
             return false;
         }
         if (target.behavior is null)
@@ -1073,28 +1276,16 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         return target;
     }
 
-    /// The one live occurrence named `name`. Sulfur publishes occurrence names but no lookup yet
-    /// (sulfur-requests/014-scene-occurrence-lookup-by-name.md).
+    /// The first live occurrence named `name`.
     private static bool findOccurrence(Instance target, string name, out uint occurrence, ref SceneFailure failure)
     {
         occurrence = uint.max;
-        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
-        uint matches;
-        foreach (uint index; 0 .. asset.node_count)
-        {
-            if (!sulfur_scene_occurrence_exists(asset, index) || asset.nodes[index].name is null)
-                continue;
-            if (asset.nodes[index].name.fromStringz == name)
-            {
-                occurrence = index;
-                ++matches;
-            }
-        }
-        if (matches == 1)
+        if (sulfur_scene_instance_find_occurrence(target.native, uint.max, name.toStringz, &occurrence) ==
+            SULFUR_STATUS_SUCCESS && occurrence != uint.max)
             return true;
+        occurrence = uint.max;
         failure.resource = target.resource;
-        fail(failure, SceneStatus.invalidNode, matches == 0 ? "no node named '" ~ name ~ "'"
-            : matches.to!string ~ " nodes are named '" ~ name ~ "'");
+        fail(failure, SceneStatus.invalidNode, "no node named '" ~ name ~ "'");
         return false;
     }
 
@@ -1134,15 +1325,14 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     }
 
     /// Composes the scene stored at `sceneResource` beneath `definition`, replacing what was composed
-    /// there, scaled from its units to the host's. Sulfur's release callback drops the cache handle.
+    /// there. Sulfur converts it from its axes and units to the host's. Sulfur's release callback drops
+    /// the cache handle.
     private SceneStatus mountScene(Instance target, uint definition, string sceneResource, ref SceneFailure failure)
     {
         ResourceHandle scene;
         if (!acquireScene(sceneResource, scene, failure))
             return failure.status;
         sulfur_scene_asset* child = sceneAsset(scene);
-        sulfur_scene_asset* host = sulfur_scene_instance_get_asset(target.native);
-        double scale = child.unit_meters > 0 && host.unit_meters > 0 ? child.unit_meters / host.unit_meters : 1.0;
 
         auto owner = cast(ResourceHandle*) malloc(ResourceHandle.sizeof);
         if (owner is null)
@@ -1152,7 +1342,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         }
         emplace(owner, scene);
         sulfur_scene_subscene_mapping mapping;
-        sulfur_status status = sulfur_scene_instance_replace_subscene(target.native, definition, child, scale,
+        sulfur_status status = sulfur_scene_instance_replace_subscene(target.native, definition, child, 0,
             &releaseAttachedScene, owner, &mapping);
         if (status != SULFUR_STATUS_SUCCESS)
         {
@@ -1163,8 +1353,8 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         return SceneStatus.success;
     }
 
-    /// Hides an inactive entity's representation and shows it again once the entity is active. Only
-    /// nodes authored as visible are hidden and shown again; nothing is destroyed.
+    /// Hides an inactive entity's representation and shows it again once the entity is active, with
+    /// the visibility its scene evaluates. Nothing is destroyed.
     private void refreshVisibility(SceneEntity record)
     {
         Entity live;
@@ -1187,8 +1377,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         {
             bool represents = occurrence != uint.max ? candidate == occurrence
                 : sulfur_scene_occurrence_exists(asset, candidate) && asset.nodes[candidate].parent == uint.max;
-            if (represents && asset.nodes[candidate].visible &&
-                sulfur_scene_instance_set_visible(target.native, candidate, false) == SULFUR_STATUS_SUCCESS)
+            if (represents && sulfur_scene_instance_set_hidden(target.native, candidate, true) == SULFUR_STATUS_SUCCESS)
                 hiding ~= candidate;
         }
         record.hidden = true;
@@ -1203,7 +1392,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         Instance target = find(record.hiddenInstance);
         if (target !is null)
             foreach (occurrence; record.hiddenOccurrences)
-                cast(void) sulfur_scene_instance_set_visible(target.native, occurrence, true);
+                cast(void) sulfur_scene_instance_set_hidden(target.native, occurrence, false);
         record.hidden = false;
         record.hiddenInstance = SceneInstanceHandle.init;
         record.hiddenOccurrences = null;
@@ -1257,9 +1446,10 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                     component.scaleY, component.scaleZ))));
             if (occurrence == uint.max)
             {
-                status = sulfur_scene_instance_set_root_f64(target.native, local);
+                sulfur_mat4d root = sulfur_transform_compose_f64(local, target.presentation);
+                status = sulfur_scene_instance_set_root_f64(target.native, root);
                 if (status == SULFUR_STATUS_SUCCESS)
-                    target.root = local;
+                    target.root = root;
             }
             else
             {
@@ -1322,13 +1512,9 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
             sulfur_transform_inverse_f64(base, &inverseBase) != SULFUR_STATUS_SUCCESS)
             return;
         sulfur_mat4d local = sulfur_transform_compose_f64(inverseBase, world);
-        // Sulfur decomposes only single-precision transforms (sulfur-requests/015-scene-entity-support.md).
-        sulfur_mat4f narrowed;
-        foreach (index; 0 .. 16)
-            narrowed.m[index] = cast(float) local.m[index];
-        sulfur_vec3f translation, scale;
-        sulfur_quatf rotation;
-        if (sulfur_transform_decompose_trs_f32(narrowed, &translation, &rotation, &scale) != SULFUR_STATUS_SUCCESS)
+        sulfur_vec3d translation, scale;
+        sulfur_quatd rotation;
+        if (sulfur_transform_decompose_trs_f64(local, &translation, &rotation, &scale) != SULFUR_STATUS_SUCCESS)
             return;
         component.translationX = translation.x;
         component.translationY = translation.y;
@@ -1501,6 +1687,9 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                         return status;
                 }
             }
+            sulfur_status animated = self.applyMountedAnimations();
+            if (animated != SULFUR_STATUS_SUCCESS)
+                return animated;
             foreach (entity; self.sceneEntities.byValue)
                 self.pullTransform(entity);
             return SULFUR_STATUS_SUCCESS;

@@ -16,6 +16,6 @@ d_library(
         ":input_api",
         "//core:bluelava_core",
         "//modules/window:window_sulfur",
-        "@sulfur_sdk//:sulfur_window_shared",
+        "@sulfur_sdk//:sulfur_window",
     ],
 )

@@ -183,10 +183,10 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         }
     }
 
-    /// Loads the requested icon through the context's resource cache and decodes it with Sulfur.
-    /// A compositor that draws its own title bar has no title icon, so UNSUPPORTED from Sulfur
-    /// leaves the window without one. Any other failure is reported as a warning and the window
-    /// opens without an icon.
+    /// Loads the requested icon through the context's resource cache, decodes it with Sulfur and
+    /// sets it as the application icon the compositor shows and as the icon of a title bar Sulfur
+    /// draws. A compositor that supports neither leaves the window without one (UNSUPPORTED from
+    /// Sulfur). Any other failure is reported as a warning and the window opens without an icon.
     private void applyTitleIcon()
     {
         ResourceCache cache = context.resourceCache();
@@ -204,12 +204,15 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             return warnIconFailure("unable to decode", status);
         scope (exit) sulfur_image_destroy(image);
 
+        sulfur_status application = sulfur_window_set_application_icon(window, image);
         status = sulfur_window_set_title_icon(window, image);
-        if (status == SULFUR_STATUS_UNSUPPORTED && request.developmentDiagnostics)
-            stderr.writeln(sulfurWindowModuleIdentifier, ": info: the compositor draws this window's ",
-                "title bar, so the icon '", request.iconResource, "' is not shown.");
-        else if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_UNSUPPORTED)
-            warnIconFailure("unable to set", status);
+        if (application == SULFUR_STATUS_UNSUPPORTED && status == SULFUR_STATUS_UNSUPPORTED &&
+            request.developmentDiagnostics)
+            stderr.writeln(sulfurWindowModuleIdentifier, ": info: the compositor shows no application icon ",
+                "and draws this window's title bar, so the icon '", request.iconResource, "' is not shown.");
+        foreach (result; [application, status])
+            if (result != SULFUR_STATUS_SUCCESS && result != SULFUR_STATUS_UNSUPPORTED)
+                return warnIconFailure("unable to set", result);
     }
 
     private void warnIconFailure(string action, sulfur_status status)

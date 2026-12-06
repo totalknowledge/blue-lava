@@ -15,6 +15,7 @@ d_library(
     deps = [
         ":window_api",
         "//core:bluelava_core",
-        "@sulfur_sdk//:sulfur_window_shared",
+        "@sulfur_sdk//:sulfur_format_image",
+        "@sulfur_sdk//:sulfur_window",
     ],
 )

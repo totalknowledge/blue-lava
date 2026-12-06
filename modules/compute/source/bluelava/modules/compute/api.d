@@ -32,56 +32,19 @@ struct ComputeWorkloadHandle
     }
 }
 
-/// Identifies a device of one compute provider. Zero is never valid; an invalid handle in a
-/// description selects the provider's default device.
-struct ComputeDeviceHandle
-{
-    ulong value;
-
-    bool isValid() const
-    {
-        return value != 0;
-    }
-}
-
-enum ComputeDeviceKind
-{
-    discreteGpu,
-    integratedGpu,
-    virtualGpu,
-    cpu,
-    other,
-}
-
-/// A compute device the provider can use: a device it reports by index, or one it holds.
-struct ComputeDeviceDescription
-{
-    /// Position in the provider's device report; `size_t.max` for a device borrowed from another
-    /// module, which the report cannot identify.
-    size_t index = size_t.max;
-    string name;
-    ComputeDeviceKind kind;
-    /// Supported feature names for a reported device; enabled feature names for a held device.
-    /// Names follow Sulfur's `sulfur_compute_capabilities` fields.
-    string[] features;
-    /// The held device, or an invalid handle for a device that is not open.
-    ComputeDeviceHandle handle;
-    /// Borrowed from the module that owns it, such as the graphics provider.
-    bool borrowed;
-}
-
 enum ComputeBufferUsage
 {
     storage,
     uniform,
 }
 
+/// A buffer that workloads read and write and the application reads and writes through the
+/// capability. The compute library keeps it where it is processed and decides when to move it;
+/// the description names no device.
 struct ComputeBufferDescription
 {
     ulong byteSize;
     ComputeBufferUsage usage;
-    /// The device that holds the buffer; invalid selects the default device.
-    ComputeDeviceHandle device;
 }
 
 /// Binds `size` bytes of `buffer` from `offset` to one binding of the program. A zero size binds
@@ -102,10 +65,10 @@ enum ComputeSchedule
     everyTick,
 }
 
-/// One compute program dispatched over buffers. The program is a compute shader definition
-/// (`provider://definition`); its parameters are the workload's push constants. The workload runs
-/// on the device that holds its buffers; a workload without buffers runs on a device selected for
-/// the program's required features.
+/// What to compute: one compute program dispatched over its bound buffers in `workgroups`
+/// workgroups. The program is a compute shader definition (`provider://definition`); its parameters
+/// are the workload's push constants. The workload names no device: the compute library decides
+/// where it runs and moves its buffers there.
 struct ComputeWorkloadDescription
 {
     string program;
@@ -120,7 +83,6 @@ struct ComputeWorkloadDescription
 enum ComputeStatus
 {
     success,
-    deviceUnavailable,
     programUnavailable,
     invalidProgram,
     invalidDescription,
@@ -158,7 +120,6 @@ struct ComputeFailure
         final switch (status)
         {
             case ComputeStatus.success: return "success";
-            case ComputeStatus.deviceUnavailable: return "device unavailable";
             case ComputeStatus.programUnavailable: return "program unavailable";
             case ComputeStatus.invalidProgram: return "invalid program";
             case ComputeStatus.invalidDescription: return "invalid description";
@@ -173,32 +134,14 @@ struct ComputeFailure
     }
 }
 
-/// Library-neutral compute capability: devices, device buffers, and workloads that dispatch compute
-/// programs over them from the engine's runtime. It needs no graphics, window or UI capability, so
-/// Player, Server, Designer and headless applications may activate it; applications that do not
-/// need compute leave it inactive. The provider runs no loop of its own; due workloads are
-/// dispatched together at `computeWorkloadPriority` of the runtime's update phase, one batch per
-/// device, in creation order, each seeing the writes of the ones before it on its device.
+/// Library-neutral compute capability: buffers, and workloads that run compute programs over them
+/// from the engine's runtime. Applications describe the work, never the device that does it. It needs
+/// no graphics, window or UI capability, so Player, Server, Designer and headless applications may
+/// activate it; applications that do not need compute leave it inactive. The provider runs no loop of
+/// its own; due workloads run at `computeWorkloadPriority` of the runtime's update phase, in creation
+/// order, each seeing the writes of the ones before it.
 interface ComputeCapability
 {
-    /// The devices the provider can open, with their supported features, followed by any device it
-    /// holds that the report cannot identify, such as one borrowed from the graphics provider.
-    ComputeStatus devices(out ComputeDeviceDescription[] devices, out ComputeFailure failure);
-
-    /// The default device, selected on first use: the active graphics provider's device when one
-    /// lends it, otherwise a device the provider opens independently.
-    ComputeStatus defaultDevice(out ComputeDeviceHandle device, out ComputeFailure failure);
-
-    /// Opens the reported device `index` independently, such as an additional GPU, with every
-    /// feature it supports. Returns the held device when this provider already opened it.
-    ComputeStatus openDevice(size_t index, out ComputeDeviceHandle device, out ComputeFailure failure);
-
-    /// A device with every feature in `requiredFeatures` enabled: the default device when it has
-    /// them, otherwise another held device that has them, otherwise the first reported device that
-    /// supports them, opened independently.
-    ComputeStatus selectDevice(const(string)[] requiredFeatures, out ComputeDeviceHandle device,
-        out ComputeFailure failure);
-
     ComputeStatus createBuffer(ComputeBufferDescription description, out ComputeBufferHandle buffer,
         out ComputeFailure failure);
 

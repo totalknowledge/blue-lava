@@ -340,7 +340,8 @@ unittest
 // Programs are read through the context's resource providers and shared through its resource cache:
 // one load serves every holder, and invalidating a program's code reloads it for later holders.
 // Source code is refused, because shaders are compiled when the game is built; definitions from
-// providers the content trust does not permit are refused before any code is read.
+// providers the content trust does not permit are refused before any code is read. The cache tears down
+// cleanly once every holder has released.
 unittest
 {
     EngineContext context = shaderContext(false);
@@ -394,6 +395,10 @@ unittest
     memory.define(borrowed);
     assert(library.acquire("memory://borrowed", refused, failure) == ShaderStatus.untrusted);
     assert(failure.reason.indexOf("program 'mod://shaders/glow.vert.spv'") == 0, failure.reason);
+
+    // Cached programs borrow their code through dependencies, so nothing is held at teardown.
+    context.destroy();
+    assert(context.resourceCacheTeardownStatus() == SULFUR_STATUS_SUCCESS);
 }
 
 // The provider creates Sulfur shaders on the graphics module's context from compiled SPIR-V, shares

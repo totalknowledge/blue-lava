@@ -14,6 +14,7 @@ import bluelava.core.type_registry;
 import bluelava.core.types;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
+import std.algorithm.searching : countUntil;
 
 @Component("bluelava.test.script.health")
 private struct ScriptHealth
@@ -213,7 +214,8 @@ unittest
     assert(modPolicy.policy.limits.memory_bytes != 0);
 }
 
-// Function table: unique qualified names and well-formed WebAssembly import signatures.
+// Function table: unique qualified names. Fixed-arity functions are typed so every language,
+// WebAssembly included, can call them; variadic and dynamically typed ones are not.
 unittest
 {
     ScriptFunction[] functions = new ScriptApi(null).functions();
@@ -225,20 +227,11 @@ unittest
         assert((function_.name in seen) is null);
         seen[function_.name] = true;
         assert(qualifiedScriptBindingName(function_.name) == "bluelava." ~ function_.name);
-        if (function_.webassemblySignature !is null)
-        {
-            string signature = function_.webassemblySignature;
-            assert(signature[0] == '(');
-            size_t close = 1;
-            while (signature[close] != ')')
-            {
-                assert(signature[close] == 'i' || signature[close] == 'I' ||
-                    signature[close] == 'f' || signature[close] == 'F');
-                ++close;
-            }
-            assert(signature.length <= close + 2);
-        }
+        immutable bool dynamic = function_.name == "component_get" || function_.name == "component_set";
+        assert((function_.signature is null) == dynamic, function_.name);
     }
+    ScriptFunction find = functions[functions.countUntil!(function_ => function_.name == "domain_find")];
+    assert(find.signature.parameters == [SULFUR_EMBED_STRING] && find.signature.result == SULFUR_EMBED_I64);
     assert(("entity_create" in seen) !is null);
     assert(("component_set" in seen) !is null);
     assert(("domain_find" in seen) !is null);

@@ -71,10 +71,6 @@ unittest
     sulfur_asset_resource_release(&decoded);
     assert(decoded.data is null);
 
-    sulfur_gltf_config gltfConfig;
-    sulfur_gltf_config_default(&gltfConfig);
-    assert(gltfConfig.format == sulfur_gltf_format.SULFUR_GLTF_AUTO);
-
     static ulong[16] scheduledValues;
     extern(C) static void fillRange(void* user, ulong first, ulong end, uint worker)
     {

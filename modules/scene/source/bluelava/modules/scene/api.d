@@ -142,8 +142,9 @@ struct SceneFailure
 ///
 /// Coordinate conventions are chosen per domain and per instance. An instance is presented in its
 /// own convention when one is given, otherwise in its domain's, otherwise in the scene's authored
-/// coordinates. A provider that cannot present a scene in the chosen convention refuses the instance
-/// with `unsupportedConvention` rather than presenting it in another one.
+/// coordinates. A provider converts the scene's authored axes and unit to that convention; it refuses
+/// the instance with `unsupportedConvention` only when the scene records no axes or unit to convert
+/// from, rather than presenting it in another convention.
 interface SceneCapability
 {
     /// Creates an instance of the scene stored at `sceneResource` in the domain named

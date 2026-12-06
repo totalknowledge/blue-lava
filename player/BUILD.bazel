@@ -8,6 +8,7 @@ PLAYER_SRCS = [
     "source/bluelava/player/player.d",
 ]
 
+# The Player reads X3D scenes: Sulfur's generic scene loading discovers the linked X3D adapter.
 PLAYER_DEPS = [
     "//core:bluelava_core",
     "//integrations/wardrobe:bluelava_wardrobe",
@@ -16,6 +17,7 @@ PLAYER_DEPS = [
     "//modules/scene:scene_api",
     "//modules/ui:ui_api",
     "//modules/window:window_api",
+    "@sulfur_sdk//:sulfur_format_x3d",
 ]
 
 # Statically linked Sulfur client providers used by the windowed Player.
@@ -45,15 +47,15 @@ HEADLESS_PROVIDER_DEPS = [
 ]
 
 CORE_RUNFILES = [
-    "@sulfur_sdk//:sulfur_core_shared_runfiles",
-    "@sulfur_sdk//:sulfur_format_x3d_shared_runfiles",
+    "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
 ]
 
-HEADLESS_RUNFILES = CORE_RUNFILES + ["@sulfur_sdk//:sulfur_graphics_shared_runfiles"]
+HEADLESS_RUNFILES = CORE_RUNFILES + ["@sulfur_sdk//:sulfur_graphics_runfiles"]
 
 PLAYER_RUNFILES = CORE_RUNFILES + [
-    "@sulfur_sdk//:sulfur_client_shared_runfiles",
+    "@sulfur_sdk//:sulfur_ui_runfiles",
+    "@sulfur_sdk//:sulfur_window_runfiles",
     "//resources:builtin",
 ]
 

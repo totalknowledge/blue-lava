@@ -32,7 +32,7 @@ d_library(
         "//core:bluelava_core",
         "//modules/input:input_sulfur",
         "//modules/window:window_sulfur",
-        "@sulfur_sdk//:sulfur_ui_shared",
+        "@sulfur_sdk//:sulfur_ui",
     ],
 )
 
@@ -42,6 +42,6 @@ d_test(
     srcs = ["source/bluelava/modules/ui/ui_test.d"],
     imports = ["source"],
     deps = [":ui_binding"],
-    data = ["@sulfur_sdk//:sulfur_core_shared_runfiles"],
+    data = ["@sulfur_sdk//:sulfur_network_runfiles"],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

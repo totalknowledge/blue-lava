@@ -92,7 +92,8 @@ struct ShaderComputeRequirements
     uint[3] localSize;
     uint sharedMemoryBytes;
     ShaderBinding[] bindings;
-    /// Device feature names, as Sulfur's `sulfur_compute_capabilities` fields name them.
+    /// Feature names, as Sulfur's `sulfur_compute_capabilities` fields name them. Sulfur runs the
+    /// program only where they are available.
     string[] requiredFeatures;
 }
 

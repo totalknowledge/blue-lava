@@ -35,9 +35,12 @@ final class ScriptSceneApi
         return [
             ScriptFunction(ScriptApiSurface.scene, "scene_play_animation", null,
                 &scriptCallTrampoline!(ScriptSceneApi, "playAnimation", "scene_play_animation"), self),
-            ScriptFunction(ScriptApiSurface.scene, "scene_stop_animation", "(II)",
+            ScriptFunction(ScriptApiSurface.scene, "scene_stop_animation",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptSceneApi, "stopAnimation", "scene_stop_animation"), self),
-            ScriptFunction(ScriptApiSurface.scene, "scene_set_light_color", "(IIFFF)",
+            ScriptFunction(ScriptApiSurface.scene, "scene_set_light_color",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_F64, SULFUR_EMBED_F64,
+                    SULFUR_EMBED_F64]),
                 &scriptCallTrampoline!(ScriptSceneApi, "setLightColor", "scene_set_light_color"), self),
         ];
     }

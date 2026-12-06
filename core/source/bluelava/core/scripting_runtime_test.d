@@ -61,20 +61,6 @@ private Domain createScriptDomain(EngineContext context)
     return domain;
 }
 
-private sulfur_embed_registry* createRegistry()
-{
-    sulfur_embed_registry* registry;
-    sulfur_status created = sulfur_embed_registry_create(&registry);
-    assert(created == SULFUR_STATUS_SUCCESS);
-    sulfur_status webAssembly = sulfur_embed_registry_register(registry,
-        cast(sulfur_embed_adapter*) sulfur_embed_webassembly_adapter());
-    assert(webAssembly == SULFUR_STATUS_SUCCESS);
-    sulfur_status javaScript = sulfur_embed_registry_register(registry,
-        cast(sulfur_embed_adapter*) sulfur_embed_javascript_adapter());
-    assert(javaScript == SULFUR_STATUS_SUCCESS);
-    return registry;
-}
-
 private string diagnosticMessage(ref const sulfur_embed_diagnostic diagnostic)
 {
     return diagnostic.message[0 .. strlen(diagnostic.message.ptr)].idup;
@@ -95,14 +81,12 @@ unittest
     EngineContext context = EngineContext.create(EngineConfig.init);
     scope (exit) context.destroy();
     Domain domain = createScriptDomain(context);
-    sulfur_embed_registry* registry = createRegistry();
-    scope (exit) sulfur_embed_registry_destroy(registry);
 
     ScriptingConfig config;
     config.surfaces[ScriptApiSurface.entity] = true;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.webassembly,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
         sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(diagnostic));
     foreach (function_; runtime.functionsBound())
@@ -135,40 +119,44 @@ unittest
 }
 
 // Surfaces the designer did not enable are never bound, so the module's imports cannot resolve.
+// WebAssembly runs restricted in-process; sandboxed policies need a sandbox worker.
 unittest
 {
     EngineContext context = EngineContext.create(EngineConfig.init);
     scope (exit) context.destroy();
-    sulfur_embed_registry* registry = createRegistry();
-    scope (exit) sulfur_embed_registry_destroy(registry);
 
     ScriptingConfig config;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.webassembly,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
         sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS);
     assert(runtime.functionsBound().length == 0);
     assert(loadWebAssembly(runtime) != SULFUR_STATUS_SUCCESS);
     assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
 
     ScriptRuntime disabled;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.javascript,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.javascript,
         sulfur_embed_config.init, null, disabled, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
     assert(disabled is null);
     assert(diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
     assert(diagnosticMessage(diagnostic) == "Script language disabled by configuration: javascript");
 
-    config.languages[ScriptLanguage.python] = true;
-    ScriptRuntime unregistered;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.python,
-        sulfur_embed_config.init, null, unregistered, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
-    assert(diagnosticMessage(diagnostic) == "No Sulfur Embed adapter registered for python");
 
     config.mode = ScriptExecutionModeSelection.sandboxed;
     ScriptRuntime sandboxed;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.webassembly,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
         sulfur_embed_config.init, null, sandboxed, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
     assert(diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
+
+    config.mode = ScriptExecutionModeSelection.restricted;
+    config.surfaces[ScriptApiSurface.entity] = true;
+    ScriptRuntime restricted;
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
+        sulfur_embed_config.init, null, restricted, diagnostic) == SULFUR_STATUS_SUCCESS,
+        diagnosticMessage(diagnostic));
+    assert(loadWebAssembly(restricted) == SULFUR_STATUS_SUCCESS,
+        diagnosticMessage(*sulfur_embed_last_diagnostic(restricted.context())));
+    assert(restricted.destroy() == SULFUR_STATUS_SUCCESS);
 }
 
 // JavaScript reaches every enabled surface: entities, components, systems and events.
@@ -190,8 +178,6 @@ unittest
     assert(context.types().register!ScriptMarker(moduleDescriptor.identifier) == TypeRegistrationStatus.success);
     Domain domain = createScriptDomain(context);
 
-    sulfur_embed_registry* registry = createRegistry();
-    scope (exit) sulfur_embed_registry_destroy(registry);
     ScriptingConfig config;
     config.languages[ScriptLanguage.javascript] = true;
     foreach (ref enabled; config.surfaces)
@@ -200,7 +186,7 @@ unittest
     }
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(context, registry, config, ScriptLanguage.javascript,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.javascript,
         sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(diagnostic));
 
@@ -329,8 +315,6 @@ unittest
     assert(otherRegistered == TypeRegistrationStatus.success);
     Domain domain = createScriptDomain(context);
 
-    sulfur_embed_registry* registry = createRegistry();
-    scope (exit) sulfur_embed_registry_destroy(registry);
     ScriptingConfig config;
     config.languages[ScriptLanguage.javascript] = true;
     foreach (ref enabled; config.surfaces)
@@ -339,7 +323,7 @@ unittest
     }
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    sulfur_status runtimeCreated = ScriptRuntime.create(context, registry, config, ScriptLanguage.javascript,
+    sulfur_status runtimeCreated = ScriptRuntime.create(context, config, ScriptLanguage.javascript,
         sulfur_embed_config.init, null, runtime, diagnostic);
     assert(runtimeCreated == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
 
@@ -394,14 +378,12 @@ unittest
 
     string refused = callForText(runtime.context(), "refusals", domainId);
     assert(refused ==
-        "system_register: parallel script systems need Sulfur Embed context hand-off (Sulfur request 004)|" ~
+        "system_register: no parallel context loader was supplied|" ~
         "system_register: unknown system option sideways|" ~
         "system_register: option read must be a list of component types|" ~
-        "system_register: a parallel system's callback must be a function name");
+        "system_register: a parallel system's callback must be a function name", refused);
     assert(domain.systems().count() == 0);
 
-    contextHandoffAvailable = true;
-    scope (exit) contextHandoffAvailable = false;
     string withoutLoader = callForText(runtime.context(), "registerParallel", domainId);
     assert(withoutLoader == "system_register: no parallel context loader was supplied");
 

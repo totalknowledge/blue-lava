@@ -75,7 +75,8 @@ private enum compositeX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<Shape><Box/></Shape>` ~
     `</Scene></X3D>`;
 
-/// A level whose nodes gameplay entities bind to by name. `Pillar` has two occurrences.
+/// A level whose nodes gameplay entities bind to by name. `Pillar` has two occurrences; a name binds
+/// to its first.
 private enum levelX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<X3D profile="Interchange" version="4.0"><Scene>` ~
     `<Transform DEF="Door" translation="1 0 0"><Shape DEF="DoorPanel"><Box/></Shape></Transform>` ~
@@ -97,6 +98,12 @@ private enum animatedGltf = `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"no
     `{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},` ~
     `{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}]}`;
 
+/// One OBJ triangle whose material library sits beside it, and an X3D document that inlines it.
+private enum triangleObj = "mtllib triangle.mtl\nusemtl red\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+private enum triangleMtl = "newmtl red\nKd 1 0 0\n";
+private enum objInlineX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
+    `<X3D profile="Interchange" version="4.0"><Scene><Inline url='"triangle.obj"'/></Scene></X3D>`;
+
 private enum domainIdentifier = "bluelava.test.scene";
 
 private EngineContext sceneContext()
@@ -111,6 +118,9 @@ private EngineContext sceneContext()
     memory.add("scenes/broken.x3d", "<X3D><Scene></X3D>");
     memory.add("scenes/level.x3d", levelX3d);
     memory.add("scenes/animated.gltf", animatedGltf);
+    memory.add("scenes/triangle.obj", triangleObj);
+    memory.add("scenes/triangle.mtl", triangleMtl);
+    memory.add("scenes/obj-inline.x3d", objInlineX3d);
     assert(context.resources().add("memory", memory));
     assert(context.modules().registerDescriptor(sulfurSceneModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
@@ -201,6 +211,25 @@ unittest
     assert(access.nativeInstance(first) is null);
     assert(scene.instances(domainIdentifier) == [second]);
     assert(acquiredScenes(context) == 1);
+}
+
+// An OBJ scene resource loads with its material library resolved beside it through the resource
+// providers, and an X3D document inlines the same OBJ.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    manualDomain(context);
+
+    const(sulfur_scene_asset)* obj = sulfur_scene_instance_get_asset(
+        access.nativeInstance(instantiate(scene, "memory://scenes/triangle.obj")));
+    assert(obj.mesh_count == 1 && obj.meshes[0].geometry.material_count == 1);
+    const(sulfur_mesh_material)* red = &obj.meshes[0].geometry.materials[0];
+    assert(red.diffuse.x == 1 && red.diffuse.y == 0 && red.diffuse.z == 0);
+    assert(sulfur_scene_instance_get_asset(
+        access.nativeInstance(instantiate(scene, "memory://scenes/obj-inline.x3d"))).mesh_count >= 1);
 }
 
 // A scene of another format composes into an instance beneath one of its nodes and stays loaded
@@ -297,8 +326,8 @@ unittest
 }
 
 // Conventions are chosen per instance and per domain. None is imposed: without one an instance keeps
-// its authored coordinates, and a convention the scene is already in is accepted. Sulfur offers no
-// conversion yet, so a different convention is refused rather than ignored.
+// its authored coordinates, and a scene authored in another convention is presented in the chosen one
+// through Sulfur's axis and unit conversion.
 unittest
 {
     EngineContext context = sceneContext();
@@ -324,8 +353,21 @@ unittest
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", gltfConvention, instance,
         failure) == SceneStatus.success, failure.describe());
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", zUp, instance, failure) ==
-        SceneStatus.unsupportedConvention);
-    assert(failure.reason.length != 0);
+        SceneStatus.success, failure.describe());
+    // glTF up (+Y) becomes the convention's up (+Z), and a centimeter convention scales meters by 100.
+    sulfur_mat4d world, geometryWorld;
+    auto access = cast(SulfurSceneAccess) scene;
+    sulfur_scene_instance* converted = access.nativeInstance(instance);
+    assert(sulfur_scene_instance_update_at(converted, 0) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_get_world_f64(converted, 0, &world, &geometryWorld) == SULFUR_STATUS_SUCCESS);
+    assert(world.m[4 * 2 + 1] == 1 && world.m[4 * 1 + 1] == 0);
+    SceneConvention zUpCentimeters = SceneConvention(zUp.axes, 0.01);
+    assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", zUpCentimeters, instance,
+        failure) == SceneStatus.success, failure.describe());
+    converted = access.nativeInstance(instance);
+    assert(sulfur_scene_instance_update_at(converted, 0) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_get_world_f64(converted, 0, &world, &geometryWorld) == SULFUR_STATUS_SUCCESS);
+    assert(world.m[4 * 2 + 1] > 99.99 && world.m[4 * 2 + 1] < 100.01);
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf",
         SceneConvention(SceneAxes(SceneAxis.positiveX, SceneAxis.positiveX, SceneAxis.positiveZ)), instance,
         failure) == SceneStatus.invalidConvention);
@@ -333,13 +375,13 @@ unittest
     assert(scene.setDomainConvention(domainIdentifier, zUp, failure) == SceneStatus.success);
     assert(scene.domainConvention(domainIdentifier) == zUp);
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", instance, failure) ==
-        SceneStatus.unsupportedConvention);
+        SceneStatus.success, failure.describe());
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", gltfConvention, instance,
         failure) == SceneStatus.success);
     assert(scene.setDomainConvention("bluelava.test.missing", zUp, failure) == SceneStatus.domainNotFound);
     assert(scene.setDomainConvention(domainIdentifier, SceneConvention.init, failure) == SceneStatus.success);
     instantiate(scene, "memory://scenes/composite.x3d");
-    assert(scene.instances(domainIdentifier).length == 4);
+    assert(scene.instances(domainIdentifier).length == 7);
 }
 
 private EntityReference createEntity(Domain domain, ulong identifier)
@@ -360,12 +402,11 @@ private void frame(EngineContext context)
 
 private uint occurrenceNamed(sulfur_scene_instance* native, string name)
 {
-    import std.string : fromStringz;
-    sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(native);
-    foreach (uint index; 0 .. asset.node_count)
-        if (asset.nodes[index].name !is null && asset.nodes[index].name.fromStringz == name)
-            return index;
-    assert(false, "no occurrence named " ~ name);
+    import std.string : toStringz;
+    uint occurrence;
+    assert(sulfur_scene_instance_find_occurrence(native, uint.max, name.toStringz, &occurrence) ==
+        SULFUR_STATUS_SUCCESS, "no occurrence named " ~ name);
+    return occurrence;
 }
 
 // An entity holding SceneInstanceComponent owns an instance of its scene in its domain. Changing the
@@ -474,7 +515,8 @@ unittest
     assert(domain.entities().addRelationship(pillar.entityIdentifier, sceneHostRelationship, level) ==
         EntityStatus.success);
     assert(domain.components().attach(pillar, SceneNodeComponent("Pillar")) == ComponentStatus.success);
-    assert(association.associationFailure(pillar).status == SceneStatus.invalidNode);
+    frame(context);
+    assert(association.entityNode(pillar, instance, node) && node.value == occurrenceNamed(native, "Pillar"));
     domain.components().get!SceneNodeComponent(pillar).node = "Missing";
     frame(context);
     assert(association.associationFailure(pillar).status == SceneStatus.invalidNode);
@@ -725,7 +767,8 @@ unittest
 }
 
 // Animations and lights of an entity's representation are driven through the association and the
-// scene surface of the script API. A bound node animated by its scene reports the animated transform.
+// scene surface of the script API. A bound node animated by its scene reports the animated transform,
+// and an entity placed with a mounted scene plays that scene's own clips.
 unittest
 {
     EngineContext context = sceneContext();
@@ -799,8 +842,22 @@ unittest
     EntityReference placed = placedEntity(levelDomain, 4, world);
     assert(levelDomain.components().attach(placed, SceneMountComponent("memory://scenes/animated.gltf")) ==
         ComponentStatus.success);
+    assert(levelDomain.start() == DomainStatus.success);
+    frame(context);
     SceneFailure failure;
-    assert(association.playAnimation(placed, "Slide", true, failure) == SceneStatus.unsupported);
+    assert(association.playAnimation(placed, "Jump", true, failure) == SceneStatus.animationNotFound);
+    assert(association.playAnimation(placed, "Slide", false, failure) == SceneStatus.success, failure.describe());
+    assert(levelDomain.advanceManual(500_000_000) == 500_000_000);
+    frame(context);
+    sulfur_mat4d local;
+    uint mountedSlider = occurrenceNamed(native, "Slider");
+    assert(sulfur_scene_instance_get_local_f64(native, mountedSlider, &local) == SULFUR_STATUS_SUCCESS);
+    assert(abs(local.m[3] - 2) < 1e-3, "mounted clip did not advance");
+    assert(levelDomain.advanceManual(1_000_000_000) == 1_000_000_000);
+    frame(context);
+    assert(sulfur_scene_instance_get_local_f64(native, mountedSlider, &local) == SULFUR_STATUS_SUCCESS);
+    assert(abs(local.m[3] - 4) < 1e-3, "a clip that does not loop holds its last pose");
+    assert(association.stopAnimation(placed, failure) == SceneStatus.success);
     ScriptCallResult stranger = invoke(functions, "scene_stop_animation", levelId, integerValue(99));
     assert(stranger.message == "scene_stop_animation: unknown entity 99");
 }

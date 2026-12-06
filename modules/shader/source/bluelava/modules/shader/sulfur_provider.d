@@ -407,7 +407,6 @@ private final class SulfurGraphicsShaderLoader : ResourceLoader
         ShaderFailure failure;
         if (loadShaderSource(context, access, identifier, source, failure) != ShaderStatus.success)
             return record(identifier, failure);
-        scope (exit) source.release();
         if (source.definition.kind == ShaderKind.compute)
             return record(identifier, ShaderFailure(ShaderStatus.invalidDefinition, identifier,
                 "a compute shader cannot draw; run it through bluelava.compute"));

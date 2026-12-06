@@ -1,42 +1,37 @@
 # Sulfur request 011: presenting a scene instance in another axis convention
 
+## Status
+
+Partly resolved. Sulfur now provides:
+
+- `sulfur_coordinate_axes_transform_f64`, the basis change and unit scale between two conventions;
+- conversion of a subscene's axes and unit when `sulfur_scene_instance_replace_subscene` mounts it (scale 0 takes the unit ratio);
+- the X3D convention recorded in `sulfur_scene_asset.axes` by the X3D importer.
+
+Blue Lava now presents an instance in its domain's or its own convention instead of refusing it. It computes the basis change with `sulfur_coordinate_axes_transform_f64` and composes it into the instance root beneath the gameplay transform. It refuses only a scene that records no axes or unit. What remains is below.
+
 ## Requested by
 
 Blue Lava's scene module (`bluelava.scene.sulfur`), whose scenes and domains choose their own coordinate conventions (ARCHITECTURE.md AD-26).
 
-## Need
+## Remaining need
 
-Blue Lava imposes no coordinate convention. A game chooses one per domain, and an instance may choose its own: right-handed or left-handed, Y-up or Z-up, and a length unit. A scene authored in one convention, such as a glTF scene (right `-X`, up `+Y`, front `+Z`, 1 m), must be presentable in a domain that uses another, such as right `+X`, up `+Z`, front `-Y`.
+### Presentation convention on the instance, beneath its root
 
-Sulfur already records each scene's convention: `sulfur_scene_asset.axes` (`sulfur_scene_axes`) and `unit_meters`, set by `sulfur_scene_set_axes` and by the glTF importer. FBX can convert at import (`sulfur_fbx_config.target_axes`, `target_unit_meters`). Nothing converts an asset or an instance afterwards, and the X3D importer records no axes, although the X3D specification fixes a right-handed system with `+Y` up and the default view looking along `-Z`.
+The instance root is gameplay's placement of the instance. Blue Lava has to compose the convention change into it, so the root Sulfur reports is the composition, not the placement gameplay set. Requested: a per-instance target convention, applied beneath the root, so the root keeps its gameplay meaning.
 
-Blue Lava could compute the signed permutation and scale itself and set it as an instance's root, but that would duplicate coordinate mathematics that belongs to Sulfur and would occupy the instance root, which gameplay uses to place the instance. Until this ships, Blue Lava refuses an instance whose chosen convention differs from its authored one (`SceneStatus.unsupportedConvention`).
+```c
+sulfur_status sulfur_scene_instance_set_axes(sulfur_scene_instance *instance,
+    sulfur_scene_axes axes, double unit_meters);
+```
 
-## Proposed capability
+### Reflections
 
-1. A basis-change transform between two conventions, in Math or Scene:
-
-   ```c
-   /* Maps coordinates authored in `from` to `to`, including the unit scale. Handedness changes
-    * produce a reflection; callers that need it can detect it from the determinant. */
-   sulfur_status sulfur_scene_axes_transform_f64(sulfur_scene_axes from, double from_unit_meters,
-       sulfur_scene_axes to, double to_unit_meters, sulfur_mat4d *transform);
-   ```
-
-2. Presentation of an instance in a target convention, applied beneath the instance root so the root keeps its gameplay meaning, with winding and normals corrected for reflections when rendered:
-
-   ```c
-   sulfur_status sulfur_scene_instance_set_axes(sulfur_scene_instance *instance,
-       sulfur_scene_axes axes, double unit_meters);
-   ```
-
-   Subscenes mounted with `sulfur_scene_instance_replace_subscene` would be converted from their own convention the same way.
-
-3. The X3D importer records the X3D convention in `sulfur_scene_asset.axes`, so X3D scenes take part.
+A handedness change makes the basis change a reflection (negative determinant). Checked on 2026-12-06 against Sulfur main `4e7d419`: the scene renderer sign-corrects tangents for a negative determinant, but it reverses triangle winding only for a flipped orthographic camera (`reverse_winding` in `src/graphics/scene.c`), not for a reflected instance or occurrence transform. A left-handed scene presented in a right-handed domain therefore culls its front faces. `set_axes`, or the renderer itself, should reverse the winding for reflected transforms.
 
 ## Blue Lava code waiting for it
 
-`presentsIn` and the `unsupportedConvention` refusal in `modules/scene/source/bluelava/modules/scene/sulfur_provider.d`. With item 2, the provider calls `sulfur_scene_instance_set_axes` with the instance's or domain's convention instead of refusing.
+`presentationTransform` and the root composition in `modules/scene/source/bluelava/modules/scene/sulfur_provider.d`. Both are replaced by one `sulfur_scene_instance_set_axes` call.
 
 ## Ownership
 

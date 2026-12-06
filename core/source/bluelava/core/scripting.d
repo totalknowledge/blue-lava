@@ -84,14 +84,22 @@ struct ScriptingConfig
     }
 }
 
+/// The typed parameters and result of an engine function. Sulfur marshals typed functions for
+/// every language, WebAssembly included.
+struct ScriptSignature
+{
+    sulfur_embed_value_kind[] parameters;
+    sulfur_embed_value_kind result = SULFUR_EMBED_NULL;
+}
+
 /// One language-neutral engine function registered through Sulfur's native binding
-/// infrastructure. `webassemblySignature` is the Sulfur WebAssembly import signature, or
-/// null when the arguments cannot be represented by WebAssembly numeric imports.
+/// infrastructure. `signature` is null for a function whose arguments or results are dynamic
+/// values, such as maps; it is available only to languages that take dynamic bindings.
 struct ScriptFunction
 {
     ScriptApiSurface surface;
     string name;
-    string webassemblySignature;
+    ScriptSignature* signature;
     sulfur_embed_native_fn call;
     void* user;
 }
@@ -263,6 +271,15 @@ sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
             grant.name = qualifiedScriptBindingName(function_.name).toStringz;
             result.grants ~= grant;
         }
+    }
+    // Scripts import the granted functions from the binding space's module, which restricted
+    // policies otherwise deny.
+    if (result.grants.length > result.policy.grant_count)
+    {
+        sulfur_execution_grant module_;
+        module_.access = SULFUR_EXECUTION_MODULE;
+        module_.name = scriptBindingSpace;
+        result.grants ~= module_;
     }
     result.policy.grants = result.grants.ptr;
     result.policy.grant_count = result.grants.length;
@@ -492,43 +509,59 @@ final class ScriptApi
     {
         void* self = cast(void*) this;
         return [
-            ScriptFunction(ScriptApiSurface.domain, "domain_count", "()I",
+            ScriptFunction(ScriptApiSurface.domain, "domain_count", new ScriptSignature([], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainCount", "domain_count"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_at", "(I)I",
+            ScriptFunction(ScriptApiSurface.domain, "domain_at",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainAt", "domain_at"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_find", null,
+            ScriptFunction(ScriptApiSurface.domain, "domain_find",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainFind", "domain_find"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_identifier", null,
+            ScriptFunction(ScriptApiSurface.domain, "domain_identifier",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_STRING),
                 &scriptCallTrampoline!(ScriptApi, "domainIdentifier", "domain_identifier"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_state", "(I)I",
+            ScriptFunction(ScriptApiSurface.domain, "domain_state",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainState", "domain_state"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_simulation_time", "(I)I",
+            ScriptFunction(ScriptApiSurface.domain, "domain_simulation_time",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainSimulationTime", "domain_simulation_time"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_set_time_scale", "(IF)",
+            ScriptFunction(ScriptApiSurface.domain, "domain_set_time_scale",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
                 &scriptCallTrampoline!(ScriptApi, "domainSetTimeScale", "domain_set_time_scale"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_pause", "(I)",
+            ScriptFunction(ScriptApiSurface.domain, "domain_pause", new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptApi, "domainPause", "domain_pause"), self),
-            ScriptFunction(ScriptApiSurface.domain, "domain_resume", "(I)",
+            ScriptFunction(ScriptApiSurface.domain, "domain_resume", new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptApi, "domainResume", "domain_resume"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_create", "(I)I",
+            ScriptFunction(ScriptApiSurface.entity, "entity_create",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "entityCreate", "entity_create"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_destroy", "(II)",
+            ScriptFunction(ScriptApiSurface.entity, "entity_destroy",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptApi, "entityDestroy", "entity_destroy"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_exists", "(II)I",
+            ScriptFunction(ScriptApiSurface.entity, "entity_exists",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "entityExists", "entity_exists"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_activate", "(II)",
+            ScriptFunction(ScriptApiSurface.entity, "entity_activate",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptApi, "entityActivate", "entity_activate"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_deactivate", "(II)",
+            ScriptFunction(ScriptApiSurface.entity, "entity_deactivate",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptApi, "entityDeactivate", "entity_deactivate"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_count", "(I)I",
+            ScriptFunction(ScriptApiSurface.entity, "entity_count",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "entityCount", "entity_count"), self),
-            ScriptFunction(ScriptApiSurface.entity, "entity_name", null,
+            ScriptFunction(ScriptApiSurface.entity, "entity_name",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64], SULFUR_EMBED_STRING),
                 &scriptCallTrampoline!(ScriptApi, "entityName", "entity_name"), self),
-            ScriptFunction(ScriptApiSurface.component, "component_attach", null,
+            ScriptFunction(ScriptApiSurface.component, "component_attach",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptApi, "componentAttach", "component_attach"), self),
-            ScriptFunction(ScriptApiSurface.component, "component_remove", null,
+            ScriptFunction(ScriptApiSurface.component, "component_remove",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptApi, "componentRemove", "component_remove"), self),
-            ScriptFunction(ScriptApiSurface.component, "component_has", null,
+            ScriptFunction(ScriptApiSurface.component, "component_has",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "componentHas", "component_has"), self),
             ScriptFunction(ScriptApiSurface.component, "component_get", null,
                 &scriptCallTrampoline!(ScriptApi, "componentGet", "component_get"), self),
