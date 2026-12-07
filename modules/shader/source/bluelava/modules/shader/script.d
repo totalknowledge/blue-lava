@@ -25,12 +25,15 @@ final class ScriptShaderApi
     private EngineContext engine;
     private ShaderEntityAssociation shaders;
     private ComputeCapability compute;
+    private ScriptApiSurface computeSurface;
 
-    this(EngineContext engine, ShaderEntityAssociation shaders, ComputeCapability compute)
+    this(EngineContext engine, ShaderEntityAssociation shaders, ComputeCapability compute,
+        ScriptApiSurface computeSurface = ScriptApiSurface.shader)
     {
         this.engine = engine;
         this.shaders = shaders;
         this.compute = compute;
+        this.computeSurface = computeSurface;
     }
 
     ScriptFunction[] functions()
@@ -40,18 +43,98 @@ final class ScriptShaderApi
         if (shaders !is null)
             offered ~= [
                 ScriptFunction(ScriptApiSurface.shader, "shader_set_parameter", null,
-                    &scriptCallTrampoline!(ScriptShaderApi, "setShaderParameter", "shader_set_parameter"), self),
+                    &scriptCallTrampoline!(ScriptShaderApi, "setShaderParameter", "shader_set_parameter"), self,
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64])),
                 ScriptFunction(ScriptApiSurface.shader, "shader_parameter", null,
-                    &scriptCallTrampoline!(ScriptShaderApi, "shaderParameter", "shader_parameter"), self),
+                    &scriptCallTrampoline!(ScriptShaderApi, "shaderParameter", "shader_parameter"), self,
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                        SULFUR_EMBED_I64], SULFUR_EMBED_F64)),
             ];
         if (compute !is null)
             offered ~= [
-                ScriptFunction(ScriptApiSurface.shader, "compute_set_parameter", null,
-                    &scriptCallTrampoline!(ScriptShaderApi, "setComputeParameter", "compute_set_parameter"), self),
-                ScriptFunction(ScriptApiSurface.shader, "compute_parameter", null,
-                    &scriptCallTrampoline!(ScriptShaderApi, "computeParameter", "compute_parameter"), self),
+                ScriptFunction(computeSurface, "compute_set_parameter", null,
+                    &scriptCallTrampoline!(ScriptShaderApi, "setComputeParameter", "compute_set_parameter"), self,
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64])),
+                ScriptFunction(computeSurface, "compute_parameter", null,
+                    &scriptCallTrampoline!(ScriptShaderApi, "computeParameter", "compute_parameter"), self,
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_I64],
+                        SULFUR_EMBED_F64)),
             ];
+        if (compute !is null && computeSurface == ScriptApiSurface.compute)
+            offered ~= ScriptFunction(computeSurface, "compute_dispatch",
+                new ScriptSignature([SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptShaderApi, "dispatchCompute", "compute_dispatch"), self);
         return offered;
+    }
+
+    ScriptFunction[] parameterElementFunctions()
+    {
+        void* self = cast(void*) this;
+        if (shaders !is null)
+        {
+            return [ScriptFunction(ScriptApiSurface.shader, "shader_set_parameter_element",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
+                &scriptCallTrampoline!(ScriptShaderApi, "setShaderParameterElement",
+                    "shader_set_parameter_element"), self)];
+        }
+        return [ScriptFunction(computeSurface, "compute_set_parameter_element",
+            new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
+            &scriptCallTrampoline!(ScriptShaderApi, "setComputeParameterElement",
+                "compute_set_parameter_element"), self)];
+    }
+
+    sulfur_status setShaderParameterElement(ref ScriptCall call)
+    {
+        EntityReference entity;
+        string name;
+        long index;
+        double value;
+        if (!call.expectArguments(5) || !entityArgument(call, entity) || !call.text(2, name) ||
+            !call.integer(3, index) || !call.floating(4, value))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        double[] values;
+        ShaderFailure failure;
+        if (shaders.parameter(entity, name, values, failure) != ShaderStatus.success)
+        {
+            return call.failRuntime(failure.describe());
+        }
+        if (index < 0 || index >= values.length)
+        {
+            return call.failRuntime("parameter index is out of range");
+        }
+        values[cast(size_t) index] = value;
+        return shaders.setParameter(entity, name, values, failure) == ShaderStatus.success
+            ? call.returnNothing() : call.failRuntime(failure.describe());
+    }
+
+    sulfur_status setComputeParameterElement(ref ScriptCall call)
+    {
+        ulong workloadId;
+        string name;
+        long index;
+        double value;
+        if (!call.expectArguments(4) || !call.identifier(0, workloadId) || !call.text(1, name) ||
+            !call.integer(2, index) || !call.floating(3, value))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        ComputeWorkloadHandle workload = ComputeWorkloadHandle(workloadId);
+        double[] values;
+        ComputeFailure failure;
+        if (compute.parameter(workload, name, values, failure) != ComputeStatus.success)
+        {
+            return call.failRuntime(failure.describe());
+        }
+        if (index < 0 || index >= values.length)
+        {
+            return call.failRuntime("parameter index is out of range");
+        }
+        values[cast(size_t) index] = value;
+        return compute.setParameter(workload, name, values, failure) == ComputeStatus.success
+            ? call.returnNothing() : call.failRuntime(failure.describe());
     }
 
     /// shader_set_parameter(domain, entity, name, value[, value...]): sets every value of the entity's
@@ -116,6 +199,17 @@ final class ScriptShaderApi
         if (compute.parameter(ComputeWorkloadHandle(workload), name, values, failure) != ComputeStatus.success)
             return call.failRuntime(failure.describe());
         return returnValue(call, values, index);
+    }
+
+    sulfur_status dispatchCompute(ref ScriptCall call)
+    {
+        ulong workload;
+        if (!call.expectArguments(1) || !call.identifier(0, workload))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        ComputeFailure failure;
+        if (compute.dispatch(ComputeWorkloadHandle(workload), failure) != ComputeStatus.success)
+            return call.failRuntime(failure.describe());
+        return call.returnNothing();
     }
 
     /// The live entity named by the domain and entity identifiers in arguments 0 and 1.

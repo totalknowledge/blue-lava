@@ -9,6 +9,7 @@ import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
 import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     ResourceProvider;
+import bluelava.core.scripting : ScriptDefinition, ScriptDefinitionProvider, validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderDefinitionProvider, validateShaderDefinition;
 import bluelava.core.trust : ExecutionAuthorization;
 import bluelava.core.types : validIdentifier;
@@ -16,7 +17,7 @@ import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizat
     encodeAuthorizationRecord, validAuthorization, decodeConfigurationRecord,
     decodeGameManifestRecord, decodePrefabRecord, decodeShaderRecord, decodeStringList,
     encodeConfigurationRecord, encodeGameManifestRecord, encodePrefabRecord, encodeShaderRecord,
-    encodeStringList;
+    encodeStringList, decodeScriptRecord, encodeScriptRecord;
 import bluelava.wardrobe.native;
 import std.string : indexOf;
 
@@ -47,7 +48,7 @@ private BsonValue makeFilterCommand(string op, string filterKind,
 }
 
 /// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, and prefab store.
-final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider
+final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider, ScriptDefinitionProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -295,14 +296,15 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
         }
         string pointer = manifestIdentifier[0] == '@'
             ? manifestIdentifier : "@manifest:" ~ manifestIdentifier;
-        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument());
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
         if (record.kind != BsonKind.document)
         {
             error = "Manifest record not found";
             return false;
         }
-        decodeGameManifestRecord(record, manifest);
-        return true;
+        return decodeGameManifestRecord(record, manifest, error);
     }
 
     /// Stores an authored prefab at `@prefab:<identifier>` after structural validation.
@@ -336,7 +338,9 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
             error = "Invalid prefab identifier or closed provider";
             return false;
         }
-        BsonValue record = readPointerRecord("@prefab:" ~ identifier, BsonValue.makeDocument());
+        BsonValue record = readPointerRecord("@prefab:" ~ identifier, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
         if (record.kind != BsonKind.document)
         {
             error = "no prefab record at '@prefab:" ~ identifier ~ "'";
@@ -383,6 +387,40 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
             return false;
         }
         return decodeShaderRecord(record, definition, error);
+    }
+
+    bool upsertScriptDefinition(const ref ScriptDefinition script, out string error)
+    {
+        if (!validateScriptDefinition(script, error))
+            return false;
+        string pointer = "@script:" ~ script.identifier;
+        return upsertPointerRecord(pointer, encodeScriptRecord(pointer, script), error);
+    }
+
+    bool loadScriptDefinition(string identifier, out ScriptDefinition script, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(identifier))
+        {
+            error = "invalid script identifier or closed provider";
+            return false;
+        }
+        string pointer = "@script:" ~ identifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "no script record at '" ~ pointer ~ "'";
+            return false;
+        }
+        if (!decodeScriptRecord(record, script, error))
+            return false;
+        if (script.identifier != identifier)
+        {
+            error = "script record identifier does not match '" ~ pointer ~ "'";
+            return false;
+        }
+        return true;
     }
 
     bool upsertConfiguration(const ConfigurationLayer layer, out string error)

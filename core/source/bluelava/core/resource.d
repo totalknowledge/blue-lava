@@ -180,9 +180,9 @@ extern(C) private void releaseNativeResource(const(void)* data, void* user)
     free(owner);
 }
 
-private bool validResourceReference(string reference)
+package bool validResourceReference(string reference)
 {
-    if (reference.length == 0 || reference.startsWith("/") ||
+    if (reference.length == 0 || reference.indexOf('\0') >= 0 || reference.startsWith("/") ||
         reference.startsWith("\\") || reference.indexOf("..") >= 0)
     {
         return false;

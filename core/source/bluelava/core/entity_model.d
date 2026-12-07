@@ -112,6 +112,7 @@ struct EntityConfig
     string description;
     string definitionIdentifier;
     string[] tags;
+    string[] scripts;
 }
 
 package enum PendingEntityOperationKind
@@ -305,6 +306,7 @@ final class Entity
     private string entityDescription;
     private string definitionIdentifier;
     private string[] entityTags;
+    private string[] scriptDefinitions;
     private EntityReference[][string] relationships;
     private string domainName;
 
@@ -320,6 +322,7 @@ final class Entity
         entityDescription = config.description;
         definitionIdentifier = config.definitionIdentifier;
         entityTags = config.tags.dup;
+        scriptDefinitions = config.scripts.dup;
     }
 
     ulong id() const { return stableIdentifier; }
@@ -341,6 +344,8 @@ final class Entity
     {
         return PersistentEntityId(domainName, stableIdentifier);
     }
+
+    const(string)[] scripts() const { return scriptDefinitions; }
 
     string[] tags() const { return entityTags.dup; }
 

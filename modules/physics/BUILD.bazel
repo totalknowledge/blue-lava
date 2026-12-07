@@ -10,6 +10,7 @@ d_library(
 )
 
 PHYSICS_DEPS = [
+    ":physics_script",
     ":physics_api",
     ":physics_events",
     "//core:bluelava_core",

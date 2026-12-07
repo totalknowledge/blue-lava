@@ -121,6 +121,7 @@ final class EngineContext
     private sulfur_runtime_hook resourceCacheHook;
     private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
     private bool destroyed;
+    private bool destroying;
 
     /// Creates a native Sulfur Runtime for this context.
     static EngineContext create(EngineConfig config = EngineConfig.init)
@@ -174,6 +175,8 @@ final class EngineContext
         domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier, this);
         resourceProviders = new ResourceProviderRegistry();
         configurationManager = new ConfigurationManager();
+        import bluelava.core.scripting : registerScriptingSettings;
+        registerScriptingSettings(configurationManager);
         prefabRegistry = new PrefabRegistry(typeRegistry);
         executionTrust = new ContentTrust();
     }
@@ -594,11 +597,12 @@ final class EngineContext
     /// Calling it again does nothing.
     void destroy()
     {
-        if (destroyed)
+        if (destroyed || destroying)
         {
             return;
         }
-        destroyed = true;
+        destroying = true;
+        scope (exit) destroyed = true;
 
         if (domainManager !is null)
         {

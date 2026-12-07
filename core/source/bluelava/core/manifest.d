@@ -114,6 +114,7 @@ struct GameManifest
     DomainConfig[] startupDomains;
     StartupPrefabInstance[] startupInstances;
     ConfigurationSettingPolicy[] settings;
+    string[] scripts;
 }
 
 public bool isDistributableScope(ConfigurationScope scopeLevel)

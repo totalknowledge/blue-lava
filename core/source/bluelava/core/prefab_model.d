@@ -76,6 +76,7 @@ struct PrefabEntityTemplate
     PrefabActivation activation = PrefabActivation.inherit;
     PrefabComponentTemplate[] components;
     PrefabRelationshipTemplate[] relationships;
+    string[] scripts;
 }
 
 /// Reusable, database-independent game entity and hierarchy definition.
@@ -202,6 +203,7 @@ package PrefabEntityTemplate cloneEntityTemplate(const ref PrefabEntityTemplate 
         entCopy.components ~= compCopy;
     }
     entCopy.relationships = ent.relationships.dup;
+    entCopy.scripts = ent.scripts.dup;
     return entCopy;
 }
 
@@ -346,6 +348,12 @@ package Prefab mergeInheritedPrefab(const ref Prefab basePrefab, const ref Prefa
         if (dEnt.name.length != 0) { target.name = dEnt.name; }
         if (dEnt.description.length != 0) { target.description = dEnt.description; }
         if (dEnt.activation != PrefabActivation.inherit) { target.activation = dEnt.activation; }
+        foreach (script; dEnt.scripts)
+        {
+            import std.algorithm.searching : canFind;
+            if (!target.scripts.canFind(script))
+                target.scripts ~= script;
+        }
         foreach (tag; dEnt.tags)
         {
             bool hasTag = false;

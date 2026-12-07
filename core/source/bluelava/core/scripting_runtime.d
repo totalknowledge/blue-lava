@@ -5,6 +5,19 @@ module bluelava.core.scripting_runtime;
 
 import bluelava.core.component_pool : ComponentLifecycleEvent, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
+import bluelava.core.domain_types : DomainLifecycleState, DomainStepMode;
+import bluelava.core.entity_model : Entity, EntityLifecycleEventKind, EntityLifecycleState,
+    EntityReference;
+import bluelava.core.manifest : GameManifest, ManifestStatus;
+import bluelava.core.module_descriptors;
+import bluelava.core.module_registry : ModuleActivationFailure, ModuleActivationStatus;
+import bluelava.core.resource : ResourceId, validResourceReference;
+import bluelava.core.resource_cache : ResourceHandle;
+import bluelava.core.scripting_resource : ScriptResourceApi;
+import bluelava.core.trust : ContentOrigin, NativeModuleSource;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
+import std.algorithm.searching : canFind;
+import std.string : startsWith;
 import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : EntityLifecycleEvent, entityLifecycleEventType;
 import bluelava.core.scripting;
@@ -37,23 +50,38 @@ final class ScriptRuntime
 {
     private EngineContext engine;
     private ScriptApi api;
-    private ScriptLanguage scriptLanguage;
+    private string adapterName;
     private sulfur_embed_config embedConfiguration;
     private ScriptExecutionPolicy executionPolicy;
     private ScriptContextLoader contextLoader;
+    private sulfur_status delegate(sulfur_embed_context*, ref sulfur_embed_diagnostic) artifactLoader;
+    private sulfur_status delegate(ScriptRuntime, ref sulfur_embed_diagnostic) workerLoader;
+    private string workerPath;
     private sulfur_embed_context* nativeContext;
+    private sulfur_sandbox* sandbox;
+    private sulfur_embed_sandbox_broker* broker;
+    private bool requestingWorker;
+    private bool managedCallbacks;
+    private bool callbacksEnabled = true;
+    private ulong nextCallback = 1;
+    private GameplayCallback[ulong] callbacks;
+    private ulong nextEvent = 1;
+    private ulong activeEvent;
+    private const(sulfur_embed_value)* activeEventPayload;
     private ScriptFunction[] boundFunctions;
     private sulfur_embed_binding[] bindings;
     private ScriptSystem[] systems;
     private bool[sulfur_embed_registration] eventRegistrations;
     private ScriptEvent[string] additionalEvents;
     private bool destroyed;
+    private bool[sulfur_embed_registration] timerRegistrations;
+    private string callbackFailure;
 
-    private this(EngineContext engineContext, ScriptLanguage language)
+    private this(EngineContext engineContext, string language)
     {
         engine = engineContext;
         api = new ScriptApi(engineContext);
-        scriptLanguage = language;
+        adapterName = language;
     }
 
     /// Opens a Sulfur Embed context for `language`, which Sulfur finds among the language
@@ -64,10 +92,6 @@ final class ScriptRuntime
         sulfur_embed_config embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
         out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null)
     {
-        if (engine is null || engine.isDestroyed())
-        {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
         if (!config.languageEnabled(language))
         {
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY,
@@ -75,10 +99,24 @@ final class ScriptRuntime
             return SULFUR_STATUS_UNSUPPORTED;
         }
 
+        return create(engine, config, to!string(language), embedConfig, additionalFunctions,
+            runtime, diagnostic, events);
+    }
+
+    package static sulfur_status create(EngineContext engine, const ScriptingConfig config, string language,
+        sulfur_embed_config embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
+        out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null, string worker = null,
+        bool managedCallbacks = false)
+    {
+        if (engine is null || engine.isDestroyed() || language.length == 0)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+
         auto created = new ScriptRuntime(engine, language);
+        created.managedCallbacks = managedCallbacks;
+        created.callbacksEnabled = !managedCallbacks;
         foreach (event; events)
         {
-            if (!config.surfaceEnabled(event.surface))
+            if (!config.surfaceEnabled(event.surface, event.namedSurface))
                 continue;
             if (event.name.length == 0 || event.type is null || event.convert is null ||
                 event.name == "entity_lifecycle" || event.name == "component_lifecycle" ||
@@ -91,7 +129,8 @@ final class ScriptRuntime
         }
         ScriptFunction[] functions = created.api.functions() ~ created.functions() ~ additionalFunctions;
         ScriptExecutionPolicy policy;
-        sulfur_status status = buildScriptExecutionPolicy(config, functions, policy);
+        sulfur_status status = buildScriptExecutionPolicy(config, functions, policy,
+            worker.length == 0 ? SULFUR_EXECUTION_FINITE : SULFUR_EXECUTION_PERSISTENT);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Invalid scripting execution policy");
@@ -101,15 +140,223 @@ final class ScriptRuntime
         created.embedConfiguration = embedConfig;
         created.embedConfiguration.execution_policy = &created.executionPolicy.policy;
         ScriptFunction[] permitted = permittedScriptFunctions(created.executionPolicy, functions);
-        status = openBoundContext(language, created.embedConfiguration, permitted,
-            created.nativeContext, created.bindings, diagnostic);
+        if (worker.length != 0)
+        {
+            created.workerPath = worker;
+            status = created.openWorker(worker, permitted, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                created.destroy();
+                return status;
+            }
+        }
+        else
+        {
+            status = openBoundContext(language, created.embedConfiguration, permitted,
+                created.nativeContext, created.bindings, diagnostic, managedCallbacks);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            const ulong operations = sulfur_embed_context_adapter(created.nativeContext).capabilities;
+            foreach (function_; permitted)
+            {
+                if (function_.signature !is null || function_.portableSignature !is null ||
+                    (operations & (1UL << SULFUR_EMBED_REGISTER_BINDINGS)) != 0)
+                    created.boundFunctions ~= function_;
+            }
+        }
+        runtime = created;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private sulfur_status openWorker(string worker, ScriptFunction[] permitted,
+        ref sulfur_embed_diagnostic diagnostic)
+    {
+        sulfur_sandbox_diagnostic launch;
+        import std.process : environment;
+        string runtimeLibraries = environment.get("SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY", null);
+        sulfur_status status = sulfur_sandbox_create_with_runtime(worker.toStringz,
+            runtimeLibraries.length == 0 ? null : runtimeLibraries.toStringz,
+            &executionPolicy.policy, &sandbox, &launch);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            workerDiagnostic(launch, diagnostic);
+            return status;
+        }
+        sulfur_sandbox_state state;
+        status = waitWorker(SULFUR_SANDBOX_STARTING, state);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            workerFailure(status, "wait for the worker to start", diagnostic);
+            return status;
+        }
+        if (state != SULFUR_SANDBOX_IDLE)
+        {
+            workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        status = sulfur_embed_sandbox_broker_create(&executionPolicy.policy, &broker);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_sandbox_set_broker(sandbox, &sulfur_embed_sandbox_broker_handle, broker);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            workerFailure(status, "configure the binding broker", diagnostic);
+            return status;
+        }
+
+        foreach (function_; permitted)
+        {
+            ScriptSignature* types = function_.signature is null ? function_.portableSignature : function_.signature;
+            if (types is null)
+                continue;
+
+            sulfur_embed_binding binding;
+            binding.space = scriptBindingSpace.ptr;
+            binding.name = function_.name.toStringz;
+            binding.kind = SULFUR_EMBED_BIND_FUNCTION;
+            __traits(getMember, binding.as, "function").call = function_.call;
+            __traits(getMember, binding.as, "function").user = function_.user;
+            status = sulfur_embed_sandbox_broker_add(broker, &binding, types.parameters.ptr,
+                types.parameters.length, types.result);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "authorize binding '" ~ function_.name ~ "'", diagnostic);
+                return status;
+            }
+
+            sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
+                types.parameters.length, types.result);
+            sulfur_embed_request request;
+            request.operation = SULFUR_EMBED_REGISTER_TYPED_BINDING;
+            request.as.typed_binding.binding = &binding;
+            request.as.typed_binding.signature = &signature;
+            status = execute(request, null, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                if (diagnostic.message[0] == 0)
+                {
+                    workerFailure(status, "register binding '" ~ function_.name ~ "'", diagnostic);
+                }
+                return status;
+            }
+            boundFunctions ~= function_;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void workerFailure(sulfur_status status, string action,
+        ref sulfur_embed_diagnostic diagnostic)
+    {
+        auto failure = sulfur_sandbox_last_diagnostic(sandbox);
+        if (failure.failure != SULFUR_SANDBOX_OK)
+        {
+            workerDiagnostic(failure, diagnostic);
+            return;
+        }
+        setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME,
+            "unable to " ~ action ~ ": " ~ sulfur_status_string(status).fromStringz.idup);
+    }
+
+    private sulfur_status waitWorker(sulfur_sandbox_state busy, out sulfur_sandbox_state state)
+    {
+        state = sulfur_sandbox_poll(sandbox);
+        if (state != busy)
+        {
+            return SULFUR_STATUS_SUCCESS;
+        }
+
+        sulfur_event_context* events;
+        sulfur_status status = sulfur_event_context_create(null, &events);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             return status;
         }
-        created.boundFunctions = permitted;
-        runtime = created;
-        return SULFUR_STATUS_SUCCESS;
+        scope (exit) sulfur_event_context_destroy(events);
+        sulfur_event_loop* loop;
+        status = sulfur_event_loop_create(events, null, &loop);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        scope (exit) sulfur_event_loop_destroy(loop);
+
+        status = sulfur_sandbox_attach(sandbox, loop, &workerReady, &state);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        scope (exit) cast(void) sulfur_sandbox_detach(sandbox);
+        while (state == busy && status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_event_loop_wait_timeout(loop, 10_000_000);
+            if (state == busy && status == SULFUR_STATUS_SUCCESS)
+            {
+                state = sulfur_sandbox_poll(sandbox);
+            }
+        }
+        return status;
+    }
+
+    private static extern(C) void workerReady(sulfur_sandbox* sandbox,
+        sulfur_sandbox_state state, void* user) nothrow
+    {
+        *cast(sulfur_sandbox_state*) user = state;
+    }
+
+    private sulfur_status execute(ref sulfur_embed_request request, sulfur_embed_value* result,
+        ref sulfur_embed_diagnostic diagnostic)
+    {
+        if (sandbox is null)
+        {
+            sulfur_status status = sulfur_embed_execute(nativeContext, &request, result);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                if (auto last = sulfur_embed_last_diagnostic(nativeContext))
+                    diagnostic = *last;
+            }
+            return status;
+        }
+
+        if (requestingWorker)
+        {
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "sandbox request is already running");
+            return SULFUR_STATUS_RESOURCE_BUSY;
+        }
+        requestingWorker = true;
+        scope (exit) requestingWorker = false;
+        sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &request);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (status == SULFUR_STATUS_INVALID_RANGE)
+            {
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_CONVERSION,
+                    "request payload exceeds the Sulfur sandbox transport limit");
+            }
+            else
+            {
+                workerFailure(status, "submit the worker request", diagnostic);
+            }
+            return status;
+        }
+        sulfur_sandbox_state state;
+        status = waitWorker(SULFUR_SANDBOX_PENDING, state);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            workerFailure(status, "wait for the worker reply", diagnostic);
+            return status;
+        }
+        if (state != SULFUR_SANDBOX_REPLY)
+        {
+            workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+            return SULFUR_STATUS_COMPUTE_FAILED;
+        }
+        sulfur_status operation;
+        status = sulfur_embed_sandbox_take_execution(sandbox, &operation, result, &diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            workerFailure(status, "read the worker reply", diagnostic);
+            return status;
+        }
+        return operation;
     }
 
     /// Sets the loader that fills the context of each parallel script system. Without one,
@@ -127,7 +374,7 @@ final class ScriptRuntime
 
     ScriptLanguage language() const
     {
-        return scriptLanguage;
+        return to!ScriptLanguage(adapterName);
     }
 
     /// Engine functions installed in the script context.
@@ -140,41 +387,157 @@ final class ScriptRuntime
     ScriptFunction[] functions()
     {
         void* self = cast(void*) this;
-        return [
+        ScriptFunction[] registered = [
             ScriptFunction(ScriptApiSurface.system, "system_register", null,
-                &scriptCallTrampoline!(ScriptRuntime, "systemRegister", "system_register"), self),
-            ScriptFunction(ScriptApiSurface.system, "system_unregister", null,
+                &scriptCallTrampoline!(ScriptRuntime, "systemRegister", "system_register"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_STRING])),
+            ScriptFunction(ScriptApiSurface.system, "system_unregister",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptRuntime, "systemUnregister", "system_unregister"), self),
             ScriptFunction(ScriptApiSurface.system, "system_set_enabled", null,
-                &scriptCallTrampoline!(ScriptRuntime, "systemSetEnabled", "system_set_enabled"), self),
+                &scriptCallTrampoline!(ScriptRuntime, "systemSetEnabled", "system_set_enabled"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_I64])),
             ScriptFunction(ScriptApiSurface.event, "event_on", null,
-                &scriptCallTrampoline!(ScriptRuntime, "eventOn", "event_on"), self),
-            ScriptFunction(ScriptApiSurface.event, "event_off", null,
+                &scriptCallTrampoline!(ScriptRuntime, "eventOn", "event_on"), self,
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_I64)),
+            ScriptFunction(ScriptApiSurface.core, "timer_add", null,
+                &scriptCallTrampoline!(ScriptRuntime, "timerAdd", "timer_add"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING], SULFUR_EMBED_I64)),
+            ScriptFunction(ScriptApiSurface.core, "timer_cancel",
+                new ScriptSignature([SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptRuntime, "timerCancel", "timer_cancel"), self),
+            ScriptFunction(ScriptApiSurface.event, "event_off", new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptRuntime, "eventOff", "event_off"), self),
         ];
+        if (managedCallbacks)
+        {
+            registered ~= [
+                ScriptFunction(ScriptApiSurface.event, "event_on_handle",
+                    new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                    &scriptCallTrampoline!(ScriptRuntime, "eventOnHandle", "event_on_handle"), self),
+                ScriptFunction(ScriptApiSurface.event, "event_integer",
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                    &scriptCallTrampoline!(ScriptRuntime, "eventInteger", "event_integer"), self),
+                ScriptFunction(ScriptApiSurface.event, "event_text",
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING], SULFUR_EMBED_STRING),
+                    &scriptCallTrampoline!(ScriptRuntime, "eventText", "event_text"), self),
+            ];
+        }
+        return registered;
     }
 
     /// Removes script systems and event registrations, then destroys the Sulfur context.
     sulfur_status destroy()
     {
-        if (destroyed)
+        if (destroyed && nativeContext is null)
         {
             return SULFUR_STATUS_SUCCESS;
         }
         destroyed = true;
+        foreach (registration; callbacks.byValue)
+            registration.release();
+        callbacks.clear();
         foreach (registration; eventRegistrations.keys)
         {
             (cast(void) sulfur_embed_registration_remove(nativeContext, registration));
         }
         eventRegistrations.clear();
+        foreach (registration; timerRegistrations.keys)
+            cast(void) sulfur_embed_registration_remove(nativeContext, registration);
+        timerRegistrations.clear();
         foreach (system; systems)
         {
             system.release();
         }
         systems = null;
+        if (sandbox !is null)
+        {
+            sulfur_sandbox_destroy(sandbox);
+            sandbox = null;
+        }
+        if (broker !is null)
+        {
+            sulfur_embed_sandbox_broker_destroy(broker);
+            broker = null;
+        }
+        if (nativeContext is null)
+            return SULFUR_STATUS_SUCCESS;
         sulfur_status status = sulfur_embed_context_destroy(nativeContext);
-        nativeContext = null;
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            nativeContext = null;
+        }
         return status;
+    }
+
+    package sulfur_status timerAdd(ref ScriptCall call)
+    {
+        ulong delay;
+        long repeating;
+        if (!call.expectArguments(3) || !call.identifier(0, delay) ||
+            !call.integer(1, repeating) || !callbackArgument(call, 2))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+
+        if (managedCallbacks)
+        {
+            auto registration = new GameplayCallback(this, nextCallback, &call.arguments[2]);
+            registration.loop = engine.eventLoop();
+            registration.repeating = repeating != 0;
+            registration.interval = delay;
+            sulfur_status status = registration.startTimer();
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                registration.release();
+                return call.failRuntime("timer registration failed: " ~ status.to!string);
+            }
+            callbacks[nextCallback] = registration;
+            return call.returnInteger(cast(long) nextCallback++);
+        }
+        sulfur_embed_callback callback;
+        __traits(getMember, callback, "function") = *cast(sulfur_embed_value*) &call.arguments[2];
+        callback.error = &reportCallbackFailure;
+        callback.user = cast(void*) this;
+        sulfur_embed_registration registration;
+        sulfur_status status = sulfur_embed_timer_add(nativeContext, engine.eventLoop(),
+            delay, repeating != 0, &callback, &registration);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return call.failRuntime("timer registration failed: " ~ status.to!string);
+        timerRegistrations[registration] = true;
+        return call.returnInteger(cast(long) registration);
+    }
+
+    package sulfur_status timerCancel(ref ScriptCall call)
+    {
+        ulong registration;
+        if (!call.expectArguments(1) || !call.identifier(0, registration))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (managedCallbacks)
+        {
+            auto found = registration in callbacks;
+            if (found is null || (*found).loop is null)
+                return call.failRuntime("unknown timer registration " ~ registration.to!string);
+            (*found).release();
+            callbacks.remove(registration);
+            return call.returnNothing();
+        }
+        if (!timerRegistrations.remove(registration) ||
+            sulfur_embed_registration_remove(nativeContext, registration) != SULFUR_STATUS_SUCCESS)
+            return call.failRuntime("unknown timer registration " ~ registration.to!string);
+        return call.returnNothing();
+    }
+
+    private static extern(C) void reportCallbackFailure(sulfur_status status,
+        const(sulfur_embed_diagnostic)* diagnostic, void* user)
+    {
+        try
+        {
+            auto runtime = cast(ScriptRuntime) user;
+            runtime.callbackFailure = describeScriptFailure(status, diagnostic);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private ScriptSystem findSystem(ulong domainId, string identifier)
@@ -192,7 +555,13 @@ final class ScriptRuntime
     private bool callbackArgument(ref ScriptCall call, size_t index)
     {
         sulfur_embed_value_kind kind = call.arguments[index].kind;
-        if (kind == SULFUR_EMBED_STRING || kind == SULFUR_EMBED_CALLABLE)
+        if (kind == SULFUR_EMBED_STRING)
+        {
+            string name;
+            if (call.text(index, name) && name.length != 0 && !name.canFind('\0'))
+                return true;
+        }
+        else if (kind == SULFUR_EMBED_CALLABLE && sandbox is null)
         {
             return true;
         }
@@ -203,13 +572,15 @@ final class ScriptRuntime
 
     private string parallelRefusal()
     {
+        if (sandbox !is null)
+            return workerLoader is null ? "parallel system has no sandbox program loader" : null;
         if ((sulfur_embed_context_adapter(nativeContext).capabilities & parallelContextCapabilities) !=
             parallelContextCapabilities)
         {
-            return "the " ~ to!string(scriptLanguage) ~
+            return "the " ~ adapterName ~
                 " runtime cannot hand concurrent contexts to scheduler workers";
         }
-        if (contextLoader is null)
+        if (contextLoader is null && artifactLoader is null)
         {
             return "no parallel context loader was supplied";
         }
@@ -260,6 +631,14 @@ final class ScriptRuntime
                 }
                 descriptor.executionMode = pair.value.as.boolean
                     ? SystemExecutionMode.parallel : SystemExecutionMode.serial;
+                break;
+            case "workEstimate":
+                if (sulfur_embed_value_to_f64(cast(sulfur_embed_value*) &pair.value,
+                    &descriptor.workEstimate) != SULFUR_STATUS_SUCCESS)
+                {
+                    call.fail(SULFUR_EMBED_ERROR_CONVERSION, "option workEstimate must be a number");
+                    return false;
+                }
                 break;
             case "read":
                 if (!componentList(call, &pair.value, key, descriptor.readComponents))
@@ -320,57 +699,63 @@ final class ScriptRuntime
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status = registerSystem(domain, descriptor, &call.arguments[3], diagnostic);
+        return status == SULFUR_STATUS_SUCCESS ? call.returnNothing()
+            : call.fail(diagnostic.kind, describeScriptFailure(status, &diagnostic), status);
+    }
+
+    private sulfur_status registerSystem(Domain domain, SystemDescriptor descriptor,
+        const(sulfur_embed_value)* callback, ref sulfur_embed_diagnostic diagnostic)
+    {
         bool parallel = descriptor.executionMode == SystemExecutionMode.parallel;
+        if (parallel && callback.kind != SULFUR_EMBED_STRING)
+        {
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_CONVERSION,
+                "a parallel system's callback must be a function name");
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         if (parallel)
         {
-            if (call.arguments[3].kind != SULFUR_EMBED_STRING)
-            {
-                return call.fail(SULFUR_EMBED_ERROR_CONVERSION,
-                    "a parallel system's callback must be a function name");
-            }
             string refusal = parallelRefusal();
             if (refusal !is null)
             {
-                return call.fail(SULFUR_EMBED_ERROR_POLICY, refusal, SULFUR_STATUS_UNSUPPORTED);
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, refusal);
+                return SULFUR_STATUS_UNSUPPORTED;
             }
         }
         SystemStatus valid = validateSystemDescriptor(descriptor);
         if (valid != SystemStatus.success)
         {
-            return call.failRuntime(to!string(valid));
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, valid.to!string);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
         }
 
-        auto system = new ScriptSystem(this, domain.id(), identifier);
-        sulfur_status status = sulfur_embed_value_retain(
-            cast(sulfur_embed_value*) &call.arguments[3], &system.callback);
+        auto system = new ScriptSystem(this, domain.id(), descriptor.identifier);
+        sulfur_status status = sulfur_embed_value_retain(cast(sulfur_embed_value*) callback, &system.callback);
         if (status != SULFUR_STATUS_SUCCESS)
-        {
-            return call.failRuntime("cannot retain system callback");
-        }
+            return status;
         if (system.callback.kind == SULFUR_EMBED_STRING)
-        {
             system.callbackName = system.callback.as.string.data[0 .. system.callback.as.string.size].idup;
-        }
         if (parallel)
         {
-            sulfur_embed_diagnostic contextDiagnostic;
-            status = system.createContext(descriptor, contextDiagnostic);
+            status = system.createContext(descriptor, diagnostic);
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 system.release();
-                return call.failRuntime("parallel system context: " ~
-                    fromStringz(contextDiagnostic.message.ptr).idup);
+                return status;
             }
         }
         SystemStatus registered = domain.systems().register(descriptor, &system.execute);
         if (registered != SystemStatus.success)
         {
             system.release();
-            return call.failRuntime(to!string(registered));
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, registered.to!string);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         system.registered = true;
         systems ~= system;
-        return call.returnNothing();
+        return SULFUR_STATUS_SUCCESS;
     }
 
     sulfur_status systemUnregister(ref ScriptCall call)
@@ -431,7 +816,7 @@ final class ScriptRuntime
 
     /// event_on(kind, callback): kind is "entity_lifecycle" or "component_lifecycle"; the
     /// callback receives one map describing the event. Returns the registration identifier.
-    sulfur_status eventOn(ref ScriptCall call)
+    sulfur_status eventOn(ref ScriptCall call, bool useHandle = false)
     {
         string kind;
         if (!call.expectArguments(2) || !call.text(0, kind) || !callbackArgument(call, 1))
@@ -464,8 +849,26 @@ final class ScriptRuntime
         {
             return call.failRuntime("engine context destroyed");
         }
+        if (managedCallbacks)
+        {
+            auto registration = new GameplayCallback(this, nextCallback, &call.arguments[1]);
+            registration.events = events;
+            registration.convert = convert;
+            registration.useHandle = useHandle;
+            sulfur_status status = sulfur_event_on(events, cast(sulfur_event_type*) eventType, 0,
+                &GameplayCallback.receiveEvent, cast(void*) registration, &registration.subscription);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                registration.release();
+                return call.failRuntime("event registration failed: " ~ status.to!string);
+            }
+            callbacks[nextCallback] = registration;
+            return call.returnInteger(cast(long) nextCallback++);
+        }
         sulfur_embed_callback callback;
         __traits(getMember, callback, "function") = *cast(sulfur_embed_value*) &call.arguments[1];
+        callback.error = &reportCallbackFailure;
+        callback.user = cast(void*) this;
         sulfur_embed_registration registration;
         sulfur_status status = sulfur_embed_event_on(nativeContext, events,
             cast(sulfur_event_type*) eventType, 0, &callback, convert, &registration);
@@ -477,12 +880,80 @@ final class ScriptRuntime
         return call.returnInteger(cast(long) registration);
     }
 
+    package sulfur_status eventOnHandle(ref ScriptCall call)
+    {
+        return eventOn(call, true);
+    }
+
+    private const(sulfur_embed_value)* eventField(ref ScriptCall call)
+    {
+        ulong handle;
+        string key;
+        if (!call.expectArguments(2) || !call.identifier(0, handle) || !call.text(1, key))
+        {
+            return null;
+        }
+        if (activeEvent != handle || activeEventPayload is null || activeEventPayload.kind != SULFUR_EMBED_MAP)
+        {
+            call.failRuntime("event handle has expired");
+            return null;
+        }
+        foreach (ref const pair; activeEventPayload.as.map.items[0 .. activeEventPayload.as.map.count])
+        {
+            if (pair.key[0 .. pair.key_size] == key)
+            {
+                return &pair.value;
+            }
+        }
+        call.failRuntime("event field '" ~ key ~ "' does not exist");
+        return null;
+    }
+
+    package sulfur_status eventInteger(ref ScriptCall call)
+    {
+        auto value = eventField(call);
+        if (value is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        long number;
+        if (sulfur_embed_value_to_i64(cast(sulfur_embed_value*) value, &number) != SULFUR_STATUS_SUCCESS)
+        {
+            return call.failRuntime("event field is outside the signed integer range");
+        }
+        return call.returnInteger(number);
+    }
+
+    package sulfur_status eventText(ref ScriptCall call)
+    {
+        auto value = eventField(call);
+        if (value is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (value.kind != SULFUR_EMBED_STRING)
+        {
+            return call.failRuntime("event field is not text");
+        }
+        return call.result is null ? SULFUR_STATUS_SUCCESS
+            : sulfur_embed_value_retain(cast(sulfur_embed_value*) value, call.result);
+    }
+
     sulfur_status eventOff(ref ScriptCall call)
     {
         ulong registration;
         if (!call.expectArguments(1) || !call.identifier(0, registration))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (managedCallbacks)
+        {
+            auto found = registration in callbacks;
+            if (found is null || (*found).events is null)
+                return call.failRuntime("unknown event registration " ~ registration.to!string);
+            (*found).release();
+            callbacks.remove(registration);
+            return call.returnNothing();
         }
         if ((registration in eventRegistrations) is null)
         {
@@ -505,8 +976,11 @@ private final class ScriptSystem
     sulfur_embed_value callback;
     bool registered;
     sulfur_embed_context* ownContext;
+    ScriptRuntime ownWorker;
     ScriptApi ownApi;
     sulfur_embed_binding[] ownBindings;
+
+    string failure;
 
     this(ScriptRuntime owner, ulong owningDomainId, string systemIdentifier)
     {
@@ -520,15 +994,32 @@ private final class ScriptSystem
     /// creating thread so the scheduler worker that runs the system can take it.
     sulfur_status createContext(const SystemDescriptor descriptor, ref sulfur_embed_diagnostic diagnostic)
     {
-        ownApi = new ScriptApi(runtime.engine, descriptor.readComponents, descriptor.writeComponents);
+        ownApi = new ScriptApi(runtime.engine, descriptor.readComponents, descriptor.writeComponents, domainId);
         ScriptFunction[] permitted = permittedScriptFunctions(runtime.executionPolicy, ownApi.functions());
-        sulfur_status status = openBoundContext(runtime.scriptLanguage, runtime.embedConfiguration, permitted,
-            ownContext, ownBindings, diagnostic);
+        if (runtime.sandbox !is null)
+        {
+            ownWorker = new ScriptRuntime(runtime.engine, runtime.adapterName);
+            ownWorker.executionPolicy = runtime.executionPolicy;
+            sulfur_status workerStatus = ownWorker.openWorker(runtime.workerPath, permitted, diagnostic);
+            if (workerStatus == SULFUR_STATUS_SUCCESS)
+                workerStatus = runtime.workerLoader(ownWorker, diagnostic);
+            if (workerStatus != SULFUR_STATUS_SUCCESS)
+            {
+                ownWorker.destroy();
+                ownWorker = null;
+            }
+            return workerStatus;
+        }
+
+        sulfur_status status = openBoundContext(runtime.adapterName, runtime.embedConfiguration, permitted,
+            ownContext, ownBindings, diagnostic, runtime.managedCallbacks);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             return status;
         }
-        status = runtime.contextLoader(ownContext, runtime.scriptLanguage, identifier, diagnostic);
+        status = runtime.artifactLoader !is null
+            ? runtime.artifactLoader(ownContext, diagnostic)
+            : runtime.contextLoader(ownContext, runtime.language(), identifier, diagnostic);
         if (status == SULFUR_STATUS_SUCCESS)
         {
             status = sulfur_embed_context_release_thread(ownContext);
@@ -544,13 +1035,16 @@ private final class ScriptSystem
     bool execute(ref SystemExecutionContext context)
     {
         sulfur_embed_context* scriptContext = ownContext !is null ? ownContext : runtime.nativeContext;
-        if (runtime.destroyed || scriptContext is null)
+        if (!runtime.callbacksEnabled)
+            return true;
+        if (runtime.destroyed || (scriptContext is null && runtime.sandbox is null))
         {
             return false;
         }
         if (ownContext !is null ? sulfur_embed_context_acquire_thread(ownContext) != SULFUR_STATUS_SUCCESS
-            : !sulfur_embed_context_is_owner(scriptContext))
+            : (scriptContext !is null && !sulfur_embed_context_is_owner(scriptContext)))
         {
+            failure = "unable to acquire the Sulfur Embed context on the scheduler worker";
             return false;
         }
         scope (exit)
@@ -578,10 +1072,23 @@ private final class ScriptSystem
         request.as.call.arguments = arguments.ptr;
         request.as.call.count = arguments.length;
         sulfur_embed_value result;
-        sulfur_status status = sulfur_embed_execute(scriptContext, &request, &result);
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status;
+        if (ownWorker !is null)
+            status = ownWorker.execute(request, &result, diagnostic);
+        else if (ownContext !is null)
+            status = sulfur_embed_execute(ownContext, &request, &result);
+        else
+            status = runtime.execute(request, &result, diagnostic);
         bool succeeded = status == SULFUR_STATUS_SUCCESS &&
             !(result.kind == SULFUR_EMBED_BOOL && !result.as.boolean);
         sulfur_embed_value_release(&result);
+        if (!succeeded)
+        {
+            auto details = ownContext is null ? &diagnostic : sulfur_embed_last_diagnostic(ownContext);
+            failure = status == SULFUR_STATUS_SUCCESS ? "entry point returned false"
+                : describeScriptFailure(status, details);
+        }
         return succeeded;
     }
 
@@ -604,6 +1111,11 @@ private final class ScriptSystem
             registered = false;
         }
         sulfur_embed_value_release(&callback);
+        if (ownWorker !is null)
+        {
+            ownWorker.destroy();
+            ownWorker = null;
+        }
         if (ownContext !is null)
         {
             (cast(void) sulfur_embed_context_acquire_thread(ownContext));
@@ -617,15 +1129,26 @@ private final class ScriptSystem
 /// functions with Sulfur's typed bindings, which every language takes, and the others with
 /// dynamic bindings where the language takes them. On failure the context is destroyed and
 /// `diagnostic` explains why.
-private sulfur_status openBoundContext(ScriptLanguage language, sulfur_embed_config config,
+private sulfur_status openBoundContext(string language, sulfur_embed_config config,
     ScriptFunction[] permitted, out sulfur_embed_context* context, out sulfur_embed_binding[] bindings,
-    ref sulfur_embed_diagnostic diagnostic)
+    ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false)
 {
-    sulfur_status status = sulfur_embed_context_open(to!string(language).toStringz, &config, &context,
+    if (limitGameplay)
+        config.memory_limit_bytes = 64 * 1024 * 1024;
+    sulfur_status status = sulfur_embed_context_open(language.toStringz, &config, &context,
         &diagnostic);
     if (status != SULFUR_STATUS_SUCCESS)
     {
         return status;
+    }
+    enum ulong timeLimitCapability = 1UL << 35;
+    if (limitGameplay && (sulfur_embed_context_adapter(context).capabilities & timeLimitCapability) != 0)
+    {
+        cast(void) sulfur_embed_context_destroy(context);
+        config.time_limit_ns = 250_000_000;
+        status = sulfur_embed_context_open(language.toStringz, &config, &context, &diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
     }
     // Sulfur borrows the bindings, so the array never moves once they are registered.
     bindings.reserve(2 * permitted.length);
@@ -640,7 +1163,10 @@ private sulfur_status openBoundContext(ScriptLanguage language, sulfur_embed_con
         bindings[index].kind = SULFUR_EMBED_BIND_FUNCTION;
         __traits(getMember, bindings[index].as, "function").call = function_.call;
         __traits(getMember, bindings[index].as, "function").user = function_.user;
-        if (function_.signature is null)
+        ScriptSignature* types = function_.signature;
+        if (types is null && !dynamicBindings)
+            types = function_.portableSignature;
+        if (types is null)
         {
             if (dynamicBindings)
             {
@@ -648,8 +1174,8 @@ private sulfur_status openBoundContext(ScriptLanguage language, sulfur_embed_con
             }
             continue;
         }
-        sulfur_embed_signature signature = sulfur_embed_signature(function_.signature.parameters.ptr,
-            function_.signature.parameters.length, function_.signature.result);
+        sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
+            types.parameters.length, types.result);
         status = sulfur_embed_register_typed_binding(context, &bindings[index], &signature);
         if (status != SULFUR_STATUS_SUCCESS)
         {
@@ -672,6 +1198,43 @@ private sulfur_status openBoundContext(ScriptLanguage language, sulfur_embed_con
         context = null;
     }
     return status;
+}
+
+private void workerDiagnostic(sulfur_sandbox_diagnostic failure, ref sulfur_embed_diagnostic diagnostic)
+{
+    char[512] message;
+    sulfur_sandbox_format_diagnostic(&failure, message.ptr, message.length);
+    setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, message.ptr.fromStringz.idup);
+}
+
+private string scriptWorkerPath(string adapter)
+{
+    import std.file : exists, isFile, thisExePath;
+    import std.path : absolutePath, buildPath, dirName;
+    import std.process : environment;
+
+    enum sdk = "+local_repository+sulfur_sdk";
+    string name = "sulfur-embed-" ~ adapter ~ "-worker";
+    string executable = thisExePath();
+    string directory = dirName(executable);
+    string runfiles = environment.get("RUNFILES_DIR", executable ~ ".runfiles");
+    foreach (path; [buildPath(runfiles, sdk, "libexec", name),
+        buildPath(directory, "libexec", name), buildPath(dirName(directory), "libexec", name)])
+    {
+        if (exists(path) && isFile(path))
+            return absolutePath(path);
+    }
+    return null;
+}
+
+private string describeScriptFailure(sulfur_status status, const(sulfur_embed_diagnostic)* diagnostic)
+{
+    if (diagnostic is null)
+        return sulfur_status_string(status).fromStringz.idup;
+    string message = diagnostic.message.ptr.fromStringz.idup;
+    string detail = diagnostic.detail.ptr.fromStringz.idup;
+    return (message.length == 0 ? sulfur_status_string(status).fromStringz.idup : message) ~
+        (detail.length == 0 ? "" : " (" ~ detail ~ ")");
 }
 
 private void setDiagnostic(ref sulfur_embed_diagnostic diagnostic, sulfur_embed_error_kind kind, string message)
@@ -799,5 +1362,1059 @@ sulfur_status scriptEventIntegers(const(string)[] keys, const(ulong)[] values,
     catch (Exception)
     {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+}
+
+enum gameplayScriptingModuleIdentifier = "bluelava.scripting.gameplay";
+
+final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
+{
+    private EngineContext engine;
+    private string defaultProvider;
+    private string[] gameDefinitions;
+    private ScriptingConfig settings;
+    private GameplayScript[] gameScripts;
+    private DomainScripts[ulong] domains;
+    private sulfur_runtime_hook updateHook;
+    private sulfur_event_subscription lifecycleSubscription;
+    private bool updateHookRegistered;
+    private bool failed;
+    private string lastFailure;
+
+    private this(EngineContext engine, string provider, const string[] definitions)
+    {
+        this.engine = engine;
+        defaultProvider = provider;
+        gameDefinitions = definitions.dup;
+    }
+
+    static bool start(EngineContext engine, const GameManifest manifest, string provider,
+        out GameplayScripting scripting, out string error)
+    {
+        auto created = new GameplayScripting(engine, provider, manifest.scripts);
+        ModuleDescriptor descriptor;
+        descriptor.identifier = gameplayScriptingModuleIdentifier;
+        descriptor.displayName = "Gameplay scripting";
+        descriptor.description = "Script lifecycle and bindings through Sulfur Embed";
+        descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+        descriptor.executionEnvironments = [ModuleExecutionEnvironment.sharedEnvironment];
+        descriptor.instanceFactory = () => created;
+        auto registered = engine.modules().registerDescriptor(descriptor);
+        if (registered != ModuleRegistrationStatus.success)
+        {
+            error = "unable to register gameplay scripting: " ~ registered.to!string;
+            return false;
+        }
+        ModuleActivationFailure failure;
+        if (engine.modules().activateModule(descriptor.identifier, failure) != ModuleActivationStatus.success)
+        {
+            error = created.lastFailure.length == 0 ? failure.describe() : created.lastFailure;
+            return false;
+        }
+        scripting = created;
+        return true;
+    }
+
+    string error()
+    {
+        if (lastFailure.length != 0)
+            return lastFailure;
+        string systemFailure(GameplayScript[] scripts)
+        {
+            foreach (script; scripts)
+            {
+                if (script.runtime is null)
+                    continue;
+                foreach (system; script.runtime.systems)
+                {
+                    if (system.failure.length != 0)
+                    {
+                        fail(script, "system '" ~ system.identifier ~ "'", system.failure);
+                        return lastFailure;
+                    }
+                }
+            }
+            return null;
+        }
+        string reason = systemFailure(gameScripts);
+        if (reason.length != 0)
+            return reason;
+        foreach (state; domains.byValue)
+        {
+            reason = systemFailure(state.scripts);
+            if (reason.length != 0)
+                return reason;
+            foreach (entity; state.entities)
+            {
+                reason = systemFailure(entity.scripts);
+                if (reason.length != 0)
+                    return reason;
+            }
+        }
+        return null;
+    }
+
+    bool initializeModule()
+    {
+        ManifestStatus status = resolveScriptingConfig(engine.configuration(), settings);
+        if (status == ManifestStatus.success)
+            return true;
+        lastFailure = "unable to resolve scripting settings: " ~ status.to!string;
+        return false;
+    }
+
+    bool startModule()
+    {
+        if (!load(gameDefinitions, 0, 0, gameScripts) ||
+            !invoke(gameScripts, "activate"))
+            return false;
+        sulfur_status status = engine.registerEvent(&entityLifecycleEventType, 200,
+            &entityLifecycle, cast(void*) this, &lifecycleSubscription);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = engine.registerRuntimeHook(SULFUR_RUNTIME_UPDATE, -50,
+                &gameUpdate, cast(void*) this, &updateHook);
+            updateHookRegistered = status == SULFUR_STATUS_SUCCESS;
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+            return true;
+        lastFailure = "unable to attach gameplay scripting to the Sulfur Runtime: " ~
+            describeScriptFailure(status, null);
+        return false;
+    }
+
+    bool executeModule(ulong deltaNanoseconds) { return true; }
+
+    void shutdownModule()
+    {
+        finish();
+    }
+
+    bool finish()
+    {
+        if (updateHookRegistered)
+        {
+            cast(void) engine.removeRuntimeHook(updateHook);
+            updateHookRegistered = false;
+        }
+        if (lifecycleSubscription != 0)
+        {
+            cast(void) engine.unregisterEvent(lifecycleSubscription);
+            lifecycleSubscription = 0;
+        }
+        return release(gameScripts);
+    }
+
+    void destroyModule() {}
+
+    bool initializeDomain(void* domain) { return true; }
+
+    bool startDomain(void* owner)
+    {
+        auto domain = cast(Domain) owner;
+        auto state = new DomainScripts(domain);
+        domains[domain.id()] = state;
+        return load(domain.config().scripts, domain.id(), 0, state.scripts) &&
+            invoke(state.scripts, "activate") && reconcileEntities(state);
+    }
+
+    bool pauseDomain(void* owner)
+    {
+        return changeDomainPause(cast(Domain) owner, true);
+    }
+
+    bool resumeDomain(void* owner)
+    {
+        return changeDomainPause(cast(Domain) owner, false);
+    }
+
+    private bool changeDomainPause(Domain domain, bool paused)
+    {
+        if (invokeDomain(domain, paused ? "pause" : "resume"))
+        {
+            return true;
+        }
+        if (auto state = domain.id() in domains)
+        {
+            foreach (script; (*state).scripts)
+            {
+                script.runtime.callbacksEnabled = paused && script.active;
+            }
+            foreach (entity; (*state).entities)
+            {
+                foreach (script; entity.scripts)
+                {
+                    script.runtime.callbacksEnabled = paused && script.active;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool stopDomain(void* owner)
+    {
+        auto domain = cast(Domain) owner;
+        auto state = domain.id() in domains;
+        if (state is null)
+            return true;
+        bool result = releaseDomain(*state);
+        domains.remove(domain.id());
+        return result;
+    }
+
+    void destroyDomain(void* owner)
+    {
+        stopDomain(owner);
+    }
+
+    bool fixedUpdateDomain(void* owner, ulong deltaNanoseconds)
+    {
+        return advanceDomain(cast(Domain) owner, deltaNanoseconds);
+    }
+
+    bool variableUpdateDomain(void* owner, ulong deltaNanoseconds)
+    {
+        return advanceDomain(cast(Domain) owner, deltaNanoseconds);
+    }
+
+    private bool releaseDomain(DomainScripts state)
+    {
+        bool succeeded = true;
+        foreach_reverse (entity; state.entities)
+            succeeded = release(entity.scripts) && succeeded;
+        state.entities = null;
+        return release(state.scripts) && succeeded;
+    }
+
+    private bool advanceDomain(Domain domain, ulong delta)
+    {
+        auto state = domain.id() in domains;
+        return state is null ||
+            (reconcileEntities(*state) && invokeDomain(domain, "update", delta));
+    }
+
+    private bool invokeDomain(Domain domain, string phase, ulong delta = 0)
+    {
+        auto state = domain.id() in domains;
+        if (state is null)
+            return true;
+        if (!invoke(state.scripts, phase, delta))
+            return false;
+        foreach (entity; state.entities)
+        {
+            if (entity.active && !invoke(entity.scripts, phase, delta))
+                return false;
+        }
+        return true;
+    }
+
+    private static extern(C) sulfur_event_flow entityLifecycle(const(void)* payload, void* user)
+    {
+        auto scripting = cast(GameplayScripting) user;
+        auto event = cast(const(EntityLifecycleEvent)*) payload;
+        try
+        {
+            if (auto state = event.domainIdentifier in scripting.domains)
+            {
+                (*state).entitiesChanged = true;
+                if (event.kind != EntityLifecycleEventKind.created)
+                {
+                    foreach (owner; (*state).entities)
+                    {
+                        if (owner.reference.entityIdentifier != event.entityIdentifier ||
+                            owner.reference.generation != event.generation)
+                            continue;
+                        owner.transitions ~= event.kind;
+                        if (event.kind != EntityLifecycleEventKind.activated)
+                        {
+                            foreach (script; owner.scripts)
+                            {
+                                if (script.runtime !is null)
+                                    script.runtime.callbacksEnabled = false;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        catch (Exception cause)
+        {
+            scripting.lastFailure = cause.msg;
+            scripting.failed = true;
+        }
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private bool reconcileEntities(DomainScripts state, bool initializeNew = true)
+    {
+        if (!state.entitiesChanged)
+            return true;
+        state.entitiesChanged = false;
+        auto domain = state.domain;
+        foreach_reverse (index, entity; state.entities)
+        {
+            auto transitions = entity.transitions;
+            entity.transitions = null;
+            foreach (transition; transitions)
+            {
+                if (transition == EntityLifecycleEventKind.destroyed)
+                    break;
+                bool active = transition == EntityLifecycleEventKind.activated;
+                if (entity.active != active)
+                {
+                    entity.active = active;
+                    if (!invoke(entity.scripts, active ? "activate" : "deactivate"))
+                        return false;
+                    if (active && domain.state() == DomainLifecycleState.paused)
+                    {
+                        foreach (script; entity.scripts)
+                            script.runtime.callbacksEnabled = false;
+                    }
+                }
+            }
+            Entity live;
+            if (!domain.entities().lookup(entity.reference.entityIdentifier, live) ||
+                live.reference() != entity.reference)
+            {
+                if (!release(entity.scripts))
+                    return false;
+                state.entities = state.entities[0 .. index] ~ state.entities[index + 1 .. $];
+            }
+        }
+
+        if (!initializeNew)
+        {
+            state.entitiesChanged = true;
+            return true;
+        }
+        foreach (entity; domain.entities().enumerate())
+        {
+            if (entity.scripts().length == 0)
+                continue;
+            EntityReference reference = entity.reference();
+            EntityScripts scriptOwner;
+            foreach (existing; state.entities)
+            {
+                if (existing.reference == reference)
+                {
+                    scriptOwner = existing;
+                    break;
+                }
+            }
+            if (scriptOwner is null)
+            {
+                scriptOwner = new EntityScripts(reference);
+                state.entities ~= scriptOwner;
+                if (!load(entity.scripts(), domain.id(), entity.id(), scriptOwner.scripts))
+                    return false;
+            }
+            bool active = entity.state() == EntityLifecycleState.active;
+            if (active && scriptOwner.active && domain.state() != DomainLifecycleState.paused)
+            {
+                foreach (script; scriptOwner.scripts)
+                    script.runtime.callbacksEnabled = true;
+            }
+            if (scriptOwner.active != active)
+            {
+                scriptOwner.active = active;
+                if (!invoke(scriptOwner.scripts, active ? "activate" : "deactivate"))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static extern(C) sulfur_status gameUpdate(sulfur_runtime* runtime,
+        const(sulfur_runtime_context)* context, void* user)
+    {
+        try
+        {
+            auto scripting = cast(GameplayScripting) user;
+            if (scripting.failed)
+                return SULFUR_STATUS_COMPUTE_FAILED;
+            foreach (domain; scripting.engine.domains().enumerate())
+            {
+                auto state = domain.id() in scripting.domains;
+                if (state !is null && !scripting.reconcileEntities(*state,
+                    domain.state() == DomainLifecycleState.running))
+                    return SULFUR_STATUS_COMPUTE_FAILED;
+            }
+            return scripting.invoke(scripting.gameScripts, "update", context.delta_ns)
+                ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_COMPUTE_FAILED;
+        }
+        catch (Exception)
+            return SULFUR_STATUS_COMPUTE_FAILED;
+    }
+
+    private bool load(const string[] declarations, ulong domain, ulong entity, ref GameplayScript[] scripts)
+    {
+        foreach (reference; declarations)
+        {
+            auto script = new GameplayScript(domain, entity);
+            scripts ~= script;
+            if (!loadDefinition(script, reference))
+                return false;
+        }
+        return true;
+    }
+
+    private bool loadDefinition(GameplayScript script, string reference)
+    {
+        script.reference = reference;
+        string location = reference.startsWith("@script:") ? defaultProvider ~ "://" ~ reference : reference;
+        string provider;
+        ResourceId pointer;
+        auto definitions = cast(ScriptDefinitionProvider) engine.resources().resolve(location, provider, pointer);
+        ContentOrigin definitionOrigin;
+        string reason;
+        if (definitions is null || !pointer.value.startsWith("@script:"))
+            return fail(script, "definition", "no script definition provider for '" ~ location ~ "'");
+        if (!engine.contentTrust().providerOrigin(provider, definitionOrigin))
+            return fail(script, "authorization", "the definition provider '" ~ provider ~ "' has no content origin");
+        if (!engine.contentTrust().policy().permitsGameplayScripts(definitionOrigin, reason))
+            return fail(script, "authorization", reason);
+        if (!definitions.loadScriptDefinition(pointer.value["@script:".length .. $], script.definition, reason) ||
+            !validateScriptDefinition(script.definition, reason))
+            return fail(script, "definition", reason);
+
+        string program = script.definition.resource;
+        if (program.startsWith("@resource:"))
+            program = provider ~ "://" ~ program;
+        string programProvider;
+        ResourceId programId;
+        ContentOrigin programOrigin;
+        if (engine.resources().resolve(program, programProvider, programId) is null ||
+            !engine.contentTrust().providerOrigin(programProvider, programOrigin))
+            return fail(script, "authorization", "the program resource '" ~ program ~ "' has no trusted provider");
+        if (!engine.contentTrust().policy().permitsGameplayScripts(programOrigin, reason))
+            return fail(script, "authorization", reason);
+
+        PropertyValue allowed;
+        string language = script.definition.language;
+        if (!engine.configuration().get(scriptingLanguageSettingPrefix ~ language, allowed) ||
+            allowed.kind != PropertyValueKind.boolean || !allowed.booleanValue)
+            return fail(script, "authorization", "adapter '" ~ language ~ "' is disabled by configuration");
+
+        ScriptingConfig config = settings;
+        config.surfaces[] = false;
+        foreach (surface; script.definition.requiredSurfaces)
+        {
+            if (!settings.surfaceEnabled(surface))
+                return fail(script, "authorization", "surface '" ~ surface.to!string ~ "' is not granted");
+            config.surfaces[surface] = true;
+        }
+
+        foreach (surface; script.definition.requiredNamedSurfaces)
+        {
+            if (!engine.configuration().get(scriptingApiSettingPrefix ~ surface, allowed) ||
+                allowed.kind != PropertyValueKind.boolean || !allowed.booleanValue)
+            {
+                return fail(script, "authorization", "surface '" ~ surface ~ "' is not granted");
+            }
+            config.grantedNamedSurfaces ~= surface;
+        }
+
+        bool publicContent = definitionOrigin.source == NativeModuleSource.communityModification ||
+            programOrigin.source == NativeModuleSource.communityModification;
+        if (publicContent || config.profile == SULFUR_EXECUTION_GAME_MOD || config.profile == SULFUR_EXECUTION_X3D)
+        {
+            config.profile = SULFUR_EXECUTION_GAME_MOD;
+            config.mode = ScriptExecutionModeSelection.sandboxed;
+        }
+        else if (config.mode == ScriptExecutionModeSelection.profile)
+            config.mode = ScriptExecutionModeSelection.restricted;
+        else if (config.mode == ScriptExecutionModeSelection.trusted)
+            return fail(script, "authorization", "gameplay scripts require restricted or sandboxed execution");
+
+        ScriptFunction[] bindings = script.functions();
+        ScriptEvent[] events;
+        ScriptResourceApi resourceApi;
+        if (config.surfaceEnabled(ScriptApiSurface.resource))
+        {
+            string[] grants;
+            foreach (resource; script.definition.resources)
+            {
+                string resourceProvider;
+                ResourceId id;
+                if (!validResourceReference(resource) ||
+                    engine.resources().resolve(resource, resourceProvider, id) is null)
+                    return fail(script, "authorization", "unknown resource '" ~ resource ~ "'");
+                if (publicContent && (programProvider != provider || resourceProvider != provider))
+                    return fail(script, "authorization", "a public mod can only grant its own resources");
+                grants ~= resource;
+            }
+            config.resourceGrantCount = grants.length;
+            resourceApi = new ScriptResourceApi(engine.resourceCache(), grants);
+            bindings ~= resourceApi.functions();
+        }
+
+        foreach (identifier; engine.modules().activeModuleIdentifiers())
+        {
+            auto bindingProvider = cast(ScriptBindingProvider) engine.modules().activeModule(identifier);
+            if (bindingProvider is null)
+                continue;
+            ScriptBindings offered = bindingProvider.scriptBindings(config);
+            bool used;
+            foreach (function_; offered.functions)
+            {
+                if (config.surfaceEnabled(function_.surface, function_.namedSurface))
+                {
+                    bindings ~= function_;
+                    used = true;
+                }
+            }
+            foreach (event; offered.events)
+            {
+                if (config.surfaceEnabled(event.surface, event.namedSurface))
+                {
+                    events ~= event;
+                    used = true;
+                }
+            }
+            if (used)
+            {
+                script.providers ~= identifier;
+                engine.modules().retainDomainResource(identifier);
+            }
+            if (offered.cleanup !is null)
+                script.cleanup ~= offered.cleanup;
+        }
+
+        string worker;
+        if (config.mode == ScriptExecutionModeSelection.sandboxed)
+        {
+            worker = scriptWorkerPath(language);
+            if (worker.length == 0)
+                return fail(script, "open " ~ language, "Sulfur sandbox worker is unavailable");
+        }
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
+            bindings, script.runtime, diagnostic, events, worker, true);
+        if (status == SULFUR_STATUS_UNSUPPORTED && worker.length == 0)
+        {
+            worker = scriptWorkerPath(language);
+            if (worker.length != 0)
+            {
+                config.mode = ScriptExecutionModeSelection.sandboxed;
+                status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
+                    bindings, script.runtime, diagnostic, events, worker, true);
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "open " ~ language, describeScriptFailure(status, &diagnostic));
+
+        if (resourceApi !is null)
+            resourceApi.setPolicy(&script.runtime.executionPolicy.policy);
+
+        bool[ScriptApiSurface.max + 1] available;
+        bool[string] namedAvailable;
+        foreach (function_; script.runtime.functionsBound())
+        {
+            if (function_.namedSurface.length == 0)
+            {
+                available[function_.surface] = true;
+            }
+            else
+            {
+                namedAvailable[function_.namedSurface] = true;
+            }
+        }
+        foreach (event; events)
+        {
+            if (event.namedSurface.length != 0 && config.surfaceEnabled(ScriptApiSurface.event))
+            {
+                namedAvailable[event.namedSurface] = true;
+            }
+        }
+        foreach (surface; script.definition.requiredSurfaces)
+        {
+            if (!available[surface] && !(surface == ScriptApiSurface.system &&
+                script.definition.systems.length != 0 && script.domain != 0))
+                return fail(script, "bind", "surface '" ~ surface.to!string ~ "' is unavailable for adapter '" ~
+                    language ~ "' and the active capabilities");
+        }
+
+        foreach (surface; script.definition.requiredNamedSurfaces)
+        {
+            if (surface !in namedAvailable)
+            {
+                return fail(script, "bind", "surface '" ~ surface ~ "' is unavailable for adapter '" ~
+                    language ~ "' and the active capabilities");
+            }
+        }
+
+        status = engine.resourceCache().acquireBytes(program, script.program);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "load '" ~ program ~ "'", describeScriptFailure(status, null));
+        script.runtime.artifactLoader = &script.loadParallelProgram;
+        script.runtime.workerLoader = &script.loadWorkerProgram;
+        status = script.loadProgram(diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "load '" ~ program ~ "'", describeScriptFailure(status, &diagnostic));
+
+        script.loaded = true;
+        if (!invoke([script], "initialize"))
+            return false;
+        if (script.definition.systems.length == 0)
+            return true;
+        if (!config.surfaceEnabled(ScriptApiSurface.system) || script.domain == 0)
+            return fail(script, "register systems", "declared systems require a domain and the system grant");
+
+        Domain domain;
+        foreach (candidate; engine.domains().enumerate())
+        {
+            if (candidate.id() == script.domain)
+                domain = candidate;
+        }
+        foreach (ref system; script.definition.systems)
+        {
+            auto callback = textPair("", system.entryPoint).value;
+            status = script.runtime.registerSystem(domain, system.descriptor, &callback, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(script, "system '" ~ system.descriptor.identifier ~ "'",
+                    describeScriptFailure(status, &diagnostic));
+        }
+        return true;
+    }
+
+    private bool invoke(GameplayScript[] scripts, string phase, ulong delta = 0)
+    {
+        foreach (script; scripts)
+        {
+            if (!script.loaded)
+                continue;
+            if (script.runtime.callbackFailure.length != 0 && phase == "update")
+                return fail(script, "callback", script.runtime.callbackFailure);
+            string entryPoint;
+            foreach (member; __traits(allMembers, ScriptEntryPoints))
+            {
+                if (phase == member)
+                    entryPoint = __traits(getMember, script.definition.entryPoints, member);
+            }
+            if (phase == "activate")
+                script.active = true;
+            if (phase == "deactivate")
+                script.active = false;
+            if (phase == "deactivate" || phase == "pause" || phase == "destroy")
+                script.runtime.callbacksEnabled = false;
+            if (entryPoint.length == 0)
+            {
+                if (phase == "activate" || phase == "resume")
+                    script.runtime.callbacksEnabled = true;
+                continue;
+            }
+
+            sulfur_embed_diagnostic diagnostic;
+            sulfur_status status = script.callEntry(entryPoint, delta, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(script, phase ~ " (" ~ entryPoint ~ ")", describeScriptFailure(status, &diagnostic));
+            if (phase == "activate" || phase == "resume")
+                script.runtime.callbacksEnabled = true;
+        }
+        return true;
+    }
+
+    private bool release(ref GameplayScript[] scripts)
+    {
+        bool success = true;
+        foreach_reverse (script; scripts)
+        {
+            if (script.active)
+                success = invoke([script], "deactivate") && success;
+            success = invoke([script], "destroy") && success;
+            if (script.runtime !is null)
+            {
+                sulfur_status status = script.runtime.destroy();
+                if (status != SULFUR_STATUS_SUCCESS)
+                    success = fail(script, "close", describeScriptFailure(status, null));
+            }
+            foreach_reverse (cleanup; script.cleanup)
+                cleanup();
+            foreach (provider; script.providers)
+                engine.modules().releaseDomainResource(provider);
+            script.program.release();
+        }
+        scripts = null;
+        return success;
+    }
+
+    private bool fail(GameplayScript script, string operation, string reason)
+    {
+        lastFailure = "gameplay script '" ~ script.reference ~ "' (domain " ~ script.domain.to!string ~
+            ", entity " ~ script.entity.to!string ~ "), " ~ operation ~ ": " ~ reason;
+        return false;
+    }
+}
+
+private final class GameplayCallback
+{
+    ScriptRuntime runtime;
+    ulong identifier;
+    string name;
+    sulfur_embed_value callable;
+    sulfur_event_context* events;
+    sulfur_event_subscription subscription;
+    sulfur_embed_event_convert_fn convert;
+    bool useHandle;
+    sulfur_embed_value[] deferredEvents;
+    sulfur_event_timer deferredTimer;
+    sulfur_event_loop* loop;
+    sulfur_event_timer timer;
+    bool repeating;
+    ulong interval;
+
+    this(ScriptRuntime runtime, ulong identifier, const(sulfur_embed_value)* callback)
+    {
+        this.runtime = runtime;
+        this.identifier = identifier;
+        if (callback.kind == SULFUR_EMBED_STRING)
+            name = callback.as.string.data[0 .. callback.as.string.size].idup;
+        else
+            cast(void) sulfur_embed_value_retain(cast(sulfur_embed_value*) callback, &callable);
+    }
+
+    void release()
+    {
+        if (subscription != 0)
+            cast(void) sulfur_event_off(events, subscription);
+        if (timer != 0)
+            cast(void) sulfur_event_loop_cancel_timer(loop, timer);
+        if (deferredTimer != 0)
+        {
+            cast(void) sulfur_event_loop_cancel_timer(runtime.engine.eventLoop(), deferredTimer);
+            deferredTimer = 0;
+        }
+        foreach (ref value; deferredEvents)
+        {
+            sulfur_embed_value_release(&value);
+        }
+        deferredEvents = null;
+        subscription = 0;
+        timer = 0;
+        sulfur_embed_value_release(&callable);
+    }
+
+    sulfur_status startTimer()
+    {
+        return repeating
+            ? sulfur_event_loop_every(loop, interval, &timerElapsed, cast(void*) this, &timer)
+            : sulfur_event_loop_after(loop, interval, &timerElapsed, cast(void*) this, &timer);
+    }
+
+    private bool invoke(sulfur_embed_value* arguments, size_t count)
+    {
+        sulfur_embed_request request;
+        request.operation = SULFUR_EMBED_CALL;
+        sulfur_embed_value retainedCallable;
+        scope (exit) sulfur_embed_value_release(&retainedCallable);
+        if (name !is null)
+        {
+            request.as.call.name = name.toStringz;
+        }
+        else
+        {
+            if (sulfur_embed_value_retain(&callable, &retainedCallable) != SULFUR_STATUS_SUCCESS)
+            {
+                runtime.callbackFailure = "unable to retain the script callback during dispatch";
+                return false;
+            }
+            request.as.call.callable = &retainedCallable;
+        }
+        request.as.call.arguments = arguments;
+        request.as.call.count = count;
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_embed_value result;
+        sulfur_status status = runtime.execute(request, &result, diagnostic);
+        scope (exit) sulfur_embed_value_release(&result);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            runtime.callbackFailure = describeScriptFailure(status, &diagnostic);
+            return false;
+        }
+        return result.kind == SULFUR_EMBED_BOOL && result.as.boolean;
+    }
+
+    private bool invokeEvent(ref sulfur_embed_value value)
+    {
+        if (!useHandle)
+        {
+            return invoke(&value, 1);
+        }
+        if (runtime.nextEvent > long.max)
+        {
+            runtime.callbackFailure = "event handle space exhausted";
+            return false;
+        }
+        ulong previous = runtime.activeEvent;
+        auto previousPayload = runtime.activeEventPayload;
+        runtime.activeEvent = runtime.nextEvent++;
+        runtime.activeEventPayload = &value;
+        scope (exit)
+        {
+            runtime.activeEvent = previous;
+            runtime.activeEventPayload = previousPayload;
+        }
+        sulfur_embed_value handle;
+        handle.kind = SULFUR_EMBED_I64;
+        handle.as.i64 = cast(long) runtime.activeEvent;
+        return invoke(&handle, 1);
+    }
+
+    private void deferEvent(ref sulfur_embed_value value)
+    {
+        if (deferredTimer == 0)
+        {
+            sulfur_status status = sulfur_event_loop_after(runtime.engine.eventLoop(), 1,
+                &deliverDeferredEvents, cast(void*) this, &deferredTimer);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                runtime.callbackFailure = "unable to defer an event raised during a worker request";
+                return;
+            }
+        }
+        deferredEvents ~= value;
+        value = sulfur_embed_value.init;
+    }
+
+    private static extern(C) void deliverDeferredEvents(void* user)
+    {
+        auto registration = cast(GameplayCallback) user;
+        auto pending = registration.deferredEvents;
+        registration.deferredEvents = null;
+        registration.deferredTimer = 0;
+        scope (exit)
+        {
+            foreach (ref value; pending)
+            {
+                sulfur_embed_value_release(&value);
+            }
+        }
+        try
+        {
+            foreach (ref value; pending)
+            {
+                if (registration.subscription == 0 || !registration.runtime.callbacksEnabled)
+                {
+                    break;
+                }
+                registration.invokeEvent(value);
+            }
+        }
+        catch (Exception failure)
+        {
+            registration.runtime.callbackFailure = failure.msg;
+        }
+    }
+
+    static extern(C) sulfur_event_flow receiveEvent(const(void)* payload, void* user)
+    {
+        auto registration = cast(GameplayCallback) user;
+        try
+        {
+            if (!registration.runtime.callbacksEnabled)
+                return SULFUR_EVENT_CONTINUE;
+            sulfur_embed_value value;
+            scope (exit) sulfur_embed_value_release(&value);
+            sulfur_status status = registration.convert(payload, null, &value);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                registration.runtime.callbackFailure = describeScriptFailure(status, null);
+            }
+            else if (registration.runtime.requestingWorker)
+            {
+                registration.deferEvent(value);
+            }
+            else if (registration.invokeEvent(value))
+            {
+                return SULFUR_EVENT_STOP;
+            }
+        }
+        catch (Exception failure)
+        {
+            registration.runtime.callbackFailure = failure.msg;
+        }
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    static extern(C) void timerElapsed(void* user)
+    {
+        auto registration = cast(GameplayCallback) user;
+        try
+        {
+            if (!registration.repeating)
+                registration.timer = 0;
+            if (registration.runtime.callbacksEnabled)
+            {
+                registration.invoke(null, 0);
+                if (!registration.repeating)
+                {
+                    registration.release();
+                    registration.runtime.callbacks.remove(registration.identifier);
+                }
+            }
+            else if (!registration.repeating && registration.startTimer() != SULFUR_STATUS_SUCCESS)
+                registration.runtime.callbackFailure = "unable to defer a timer for a paused script";
+        }
+        catch (Exception failure)
+        {
+            registration.runtime.callbackFailure = failure.msg;
+        }
+    }
+}
+
+private final class DomainScripts
+{
+    Domain domain;
+    GameplayScript[] scripts;
+    EntityScripts[] entities;
+    bool entitiesChanged = true;
+
+    this(Domain domain) { this.domain = domain; }
+}
+
+private final class EntityScripts
+{
+    EntityReference reference;
+    GameplayScript[] scripts;
+    bool active;
+    EntityLifecycleEventKind[] transitions;
+
+    this(EntityReference reference) { this.reference = reference; }
+}
+
+private final class GameplayScript
+{
+    ScriptDefinition definition;
+    string reference;
+    ScriptRuntime runtime;
+    ResourceHandle program;
+    ulong domain;
+    ulong entity;
+    bool loaded;
+    bool active;
+    string[] providers;
+    void delegate()[] cleanup;
+
+    this(ulong domain, ulong entity)
+    {
+        this.domain = domain;
+        this.entity = entity;
+    }
+
+    ScriptFunction[] functions()
+    {
+        return [ScriptFunction(ScriptApiSurface.core, "script_config",
+            new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_STRING),
+            &scriptCallTrampoline!(GameplayScript, "configuration", "script_config"), cast(void*) this)];
+    }
+
+    sulfur_status configuration(ref ScriptCall call)
+    {
+        string key;
+        if (!call.expectArguments(1) || !call.text(0, key))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        foreach (ref entry; definition.configuration)
+        {
+            if (entry.identifier != key)
+                continue;
+            string text;
+            final switch (entry.value.kind)
+            {
+            case PropertyValueKind.string:
+            case PropertyValueKind.enumeration:
+                text = entry.value.stringValue;
+                break;
+            case PropertyValueKind.boolean:
+                text = entry.value.booleanValue.to!string;
+                break;
+            case PropertyValueKind.signedInteger:
+                text = entry.value.signedValue.to!string;
+                break;
+            case PropertyValueKind.unsignedInteger:
+                text = entry.value.unsignedValue.to!string;
+                break;
+            case PropertyValueKind.floatingPoint:
+                text = entry.value.floatingValue.to!string;
+                break;
+            case PropertyValueKind.unsupported:
+                return call.failRuntime("unsupported configuration value");
+            }
+            if (call.result is null)
+                return SULFUR_STATUS_SUCCESS;
+            sulfur_embed_value value;
+            value.kind = SULFUR_EMBED_STRING;
+            value.as.string.data = text.ptr;
+            value.as.string.size = text.length;
+            return sulfur_embed_value_retain(&value, call.result);
+        }
+        return call.failRuntime("unknown script configuration key '" ~ key ~ "'");
+    }
+
+    private sulfur_embed_request programRequest()
+    {
+        const(ubyte)[] bytes = program.bytes();
+        sulfur_embed_request request;
+        if (definition.compiled)
+        {
+            request.operation = SULFUR_EMBED_LOAD_ARTIFACT;
+            request.as.artifact.data = bytes.ptr;
+            request.as.artifact.size = bytes.length;
+        }
+        else
+        {
+            request.operation = SULFUR_EMBED_EVALUATE;
+            request.as.evaluate.source = cast(const(char)*) bytes.ptr;
+            request.as.evaluate.size = bytes.length;
+            request.as.evaluate.filename = reference.toStringz;
+        }
+        return request;
+    }
+
+    sulfur_status loadProgram(ref sulfur_embed_diagnostic diagnostic)
+    {
+        return loadWorkerProgram(runtime, diagnostic);
+    }
+
+    sulfur_status loadWorkerProgram(ScriptRuntime target, ref sulfur_embed_diagnostic diagnostic)
+    {
+        auto request = programRequest();
+        return target.execute(request, null, diagnostic);
+    }
+
+    sulfur_status loadParallelProgram(sulfur_embed_context* context, ref sulfur_embed_diagnostic diagnostic)
+    {
+        auto request = programRequest();
+        sulfur_status status = sulfur_embed_execute(context, &request, null);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (auto last = sulfur_embed_last_diagnostic(context))
+                diagnostic = *last;
+        }
+        return status;
+    }
+
+    sulfur_status callEntry(string entry, ulong delta, out sulfur_embed_diagnostic diagnostic)
+    {
+        sulfur_embed_value[3] arguments;
+        foreach (index, value; [domain, entity, delta])
+        {
+            arguments[index].kind = SULFUR_EMBED_I64;
+            arguments[index].as.i64 = cast(long) value;
+        }
+        sulfur_embed_request request;
+        request.operation = SULFUR_EMBED_CALL;
+        request.as.call.name = entry.toStringz;
+        request.as.call.arguments = arguments.ptr;
+        request.as.call.count = arguments.length;
+        sulfur_embed_value result;
+        sulfur_status status = runtime.execute(request, &result, diagnostic);
+        scope (exit) sulfur_embed_value_release(&result);
+        if (status == SULFUR_STATUS_SUCCESS && (result.kind == SULFUR_EMBED_BOOL && !result.as.boolean))
+        {
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "entry point returned false");
+            status = SULFUR_STATUS_COMPUTE_FAILED;
+        }
+        return status;
     }
 }

@@ -24,7 +24,7 @@ extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
         foreach (domain; manager.enumerate())
         {
             if (domain.state() == DomainLifecycleState.running &&
-                domain.config().stepMode != DomainStepMode.manual)
+                domain.stepMode() != DomainStepMode.manual)
             {
                 domain.advanceRealTime(context.delta_ns);
                 if (domain.lastStatus() != DomainStatus.success)

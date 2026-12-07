@@ -64,6 +64,7 @@ d_library(
     srcs = ["source/bluelava/modules/shader/sulfur_provider.d"],
     imports = ["source"],
     deps = [
+        ":shader_script",
         ":shader_entity_api",
         ":shader_resource",
         ":shader_sulfur_api",
@@ -79,6 +80,7 @@ d_library(
     srcs = ["source/bluelava/modules/shader/sulfur_provider.d"],
     imports = ["source"],
     deps = [
+        ":shader_script",
         ":shader_entity_api",
         ":shader_resource",
         ":shader_sulfur_api",

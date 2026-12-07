@@ -3,6 +3,8 @@
 
 module bluelava.modules.shader.sulfur_provider;
 
+import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.shader.script : ScriptShaderApi;
 import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
@@ -38,7 +40,7 @@ enum int shaderAssociationPriority = -120;
 /// events, and reports them as scene shader bindings, which the Sulfur scene presentation applies
 /// to its renderers through `sulfur_graphics_scene_renderer_set_occurrence_shader`. Pipelines,
 /// descriptor sets and shader execution stay in Sulfur.
-final class SulfurShaderModule : EngineModule, ModuleLifecycle, ShaderEntityAssociation, SulfurShaderAccess
+final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ShaderEntityAssociation, SulfurShaderAccess
 {
     private static struct EntityKey
     {
@@ -71,6 +73,12 @@ final class SulfurShaderModule : EngineModule, ModuleLifecycle, ShaderEntityAsso
         this.context = context;
         this.library = library;
         this.graphicsShaders = graphicsShaders;
+    }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        auto api = new ScriptShaderApi(context, this, null);
+        return ScriptBindings(api.functions() ~ api.parameterElementFunctions());
     }
 
     bool initializeModule()

@@ -14,7 +14,9 @@ import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleIdentifie
 import bluelava.modules.input.sulfur_provider : sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.modules.ui.sulfur_provider : sulfurUiModuleIdentifier;
-import bluelava.modules.window.api : windowCapability;
+import bluelava.modules.window.api : WindowRequest, windowCapability;
+import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptCall,
+    ScriptFunction, ScriptSignature, ScriptingConfig, scriptCallTrampoline, scriptingApiSettingPrefix;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleIdentifier;
 import bluelava.player.options;
 import bluelava.player.headless_providers : registerHeadlessProviders;
@@ -64,8 +66,10 @@ private void writeGameDatabase(string location, void delegate(WardrobeResourcePr
 
 private string testDatabaseLocation(string label)
 {
+    import std.process : environment, thisProcessID;
     static ulong sequence;
-    return buildPath(tempDir(), format("bluelava-player-%s-%s", label, ++sequence));
+    string directory = environment.get("TEST_TMPDIR", tempDir());
+    return buildPath(directory, format("bluelava-player-%s-%s-%s", thisProcessID, label, ++sequence));
 }
 
 unittest
@@ -751,4 +755,650 @@ unittest
         assert(!playerTrustPolicy(missing, policy, error));
         assert(error.indexOf(missing.userConfigPath) >= 0, error);
     }
+}
+
+private enum scriptFixtureSurface = "test.counter";
+
+private final class ScriptFixtureProvider : EngineModule, ScriptBindingProvider
+{
+    ScriptBindings scriptBindings(const ScriptingConfig configuration)
+    {
+        ScriptFunction count = ScriptFunction(ScriptApiSurface.core, "fixture_count",
+            new ScriptSignature([], SULFUR_EMBED_I64),
+            &scriptCallTrampoline!(ScriptFixtureProvider, "count", "fixture_count"), cast(void*) this);
+        count.namedSurface = scriptFixtureSurface;
+        return ScriptBindings([count]);
+    }
+
+    sulfur_status count(ref ScriptCall call)
+    {
+        return call.expectArguments(0) ? call.returnInteger(17) : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+}
+
+private ModuleRegistrationStatus registerScriptingTestProviders(EngineContext context,
+    const PlayerOptions options, WindowRequest window)
+{
+    auto linked = registerHeadlessProviders(context, options, window);
+    if (linked != ModuleRegistrationStatus.success)
+    {
+        return linked;
+    }
+    ModuleDescriptor descriptor;
+    descriptor.identifier = "bluelava.test.script-provider";
+    descriptor.displayName = "Test gameplay binding";
+    descriptor.description = "Exposes a separately granted scripting surface";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    descriptor.providedCapabilities = ["bluelava.test.script-fixture"];
+    descriptor.instanceFactory = () => new ScriptFixtureProvider();
+    return context.modules().registerDescriptor(descriptor);
+}
+
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition, ScriptSystemDefinition;
+    import bluelava.core.system : SystemExecutionMode;
+    import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+
+    string location = testDatabaseLocation("gameplay-scripts");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = startupGameManifest();
+        manifest.scripts = ["@script:game"];
+        manifest.requiredCapabilities = ["bluelava.test.script-fixture"];
+        ConfigurationSettingPolicy fixtureGrant;
+        fixtureGrant.identifier = scriptingApiSettingPrefix ~ scriptFixtureSurface;
+        fixtureGrant.valueKind = PropertyValueKind.boolean;
+        fixtureGrant.defaultValue = PropertyValue(PropertyValueKind.boolean, true);
+        manifest.settings = [fixtureGrant];
+        manifest.startupDomains[0].scripts = ["@script:world", "@script:wasm", "@script:wasm.event"];
+        manifest.startupDomains[0].stepMode = DomainStepMode.manual;
+        auto prefab = beaconPrefab();
+        prefab.entities[0].scripts = ["@script:beacon"];
+        assert(builder.upsertManifest(manifest, error), error);
+        assert(builder.upsertPrefab(prefab, error), error);
+
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "scripts";
+        foreach (setting; ["language.javascript", "api.core", "api.domain", "api.entity",
+            "api.event", "api.system", "api.resource"])
+        {
+            settings.entries ~= ConfigurationEntry("scripting." ~ setting,
+                PropertyValue(PropertyValueKind.boolean, true));
+        }
+        assert(builder.upsertConfiguration(settings, error), error);
+
+        void addScript(string identifier, ScriptApiSurface[] surfaces, string code)
+        {
+            ScriptDefinition definition;
+            definition.identifier = identifier;
+            definition.resource = "@resource:" ~ identifier ~ ".js";
+            definition.language = "javascript";
+            definition.requiredSurfaces = surfaces;
+            definition.entryPoints.initialize = "initialize";
+            if (identifier == "game")
+            {
+                definition.requiredNamedSurfaces = [scriptFixtureSurface];
+            }
+            if (identifier == "world")
+            {
+                definition.resources = ["game://@resource:world.js"];
+                definition.entryPoints.pause = "pause";
+                definition.entryPoints.resume = "resume";
+                definition.entryPoints.destroy = "destroy";
+                definition.configuration = [ConfigurationEntry("name",
+                    PropertyValue(PropertyValueKind.string, false, 0, 0, 0, "world"))];
+            }
+            assert(builder.upsertScriptDefinition(definition, error), error);
+            assert(builder.upsertResource(ResourceId(definition.resource), cast(const(ubyte)[]) code,
+                ResourceMetadata.init, error), error);
+        }
+
+        addScript("game", [ScriptApiSurface.domain, ScriptApiSurface.entity], `
+            function initialize() {
+                bluelava.entity_create(bluelava.domain_at(0));
+                return typeof bluelava.resource_bytes === "undefined" && bluelava.fixture_count() === 17;
+            }
+        `);
+        addScript("world", [ScriptApiSurface.core, ScriptApiSurface.entity, ScriptApiSurface.event,
+            ScriptApiSurface.system, ScriptApiSurface.resource], `
+            let observed = 0;
+            function onEntity(event) {
+                if (event.kind === "created") ++observed;
+            }
+            function tick(domain, delta) {
+                return typeof bluelava.system_register === "undefined" && delta > 0;
+            }
+            function initialize(domain) {
+                if (bluelava.script_config("name") !== "world") return false;
+                if (typeof bluelava.fixture_count !== "undefined") return false;
+                if (bluelava.resource_version("game://@resource:world.js") <= 0) return false;
+                try { bluelava.resource_bytes("game://@resource:game.js"); return false; }
+                catch (error) {}
+                bluelava.event_on("entity_lifecycle", "onEntity");
+                bluelava.system_register(domain, "test.script.parallel", "update", "tick",
+                    {parallel: true, workEstimate: 1048576});
+            }
+            function pause(domain) { bluelava.entity_create(domain); }
+            function resume(domain) { return observed > 0; }
+            function destroy(domain) { bluelava.entity_create(domain); }
+        `);
+        addScript("beacon", [ScriptApiSurface.entity], `
+            function initialize(domain, entity) {
+                return bluelava.entity_name(domain, entity) === "Beacon";
+            }
+        `);
+
+        ScriptDefinition wasm;
+        wasm.identifier = "wasm";
+        wasm.language = "webassembly";
+        wasm.compiled = true;
+        wasm.resource = "@resource:spawn.wasm";
+        wasm.requiredSurfaces = [ScriptApiSurface.entity, ScriptApiSurface.system];
+        ScriptSystemDefinition system;
+        system.descriptor.identifier = "test.script.wasm";
+        system.descriptor.displayName = system.descriptor.identifier;
+        system.descriptor.executionMode = SystemExecutionMode.parallel;
+        system.descriptor.workEstimate = 1_048_576;
+        system.entryPoint = "spawn";
+        wasm.systems = [system];
+        assert(builder.upsertScriptDefinition(wasm, error), error);
+        immutable(ubyte)[] artifact = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+            0x01, 0x7e, 0x01, 0x7e, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x02, 0x1a, 0x01,
+            0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76, 0x61, 0x0d, 0x65, 0x6e,
+            0x74, 0x69, 0x74, 0x79, 0x5f, 0x63, 0x72, 0x65, 0x61, 0x74, 0x65, 0x00,
+            0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x09, 0x01, 0x05, 0x73, 0x70, 0x61,
+            0x77, 0x6e, 0x00, 0x01, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x10,
+            0x00, 0x1a, 0x0b,
+        ];
+        assert(builder.upsertResource(ResourceId(wasm.resource), artifact, ResourceMetadata.init, error), error);
+
+        ScriptDefinition listener;
+        listener.identifier = "wasm.event";
+        listener.language = "webassembly";
+        listener.compiled = true;
+        listener.resource = "@resource:listener.wasm";
+        listener.requiredSurfaces = [ScriptApiSurface.event];
+        listener.entryPoints.initialize = "setup";
+        listener.entryPoints.resume = "verify";
+        assert(builder.upsertScriptDefinition(listener, error), error);
+        immutable(ubyte)[] eventArtifact = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1a, 0x04, 0x60,
+            0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x03, 0x7e, 0x7f, 0x7f,
+            0x01, 0x7e, 0x60, 0x03, 0x7e, 0x7e, 0x7e, 0x00, 0x60, 0x01, 0x7e, 0x00,
+            0x02, 0x35, 0x02, 0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76, 0x61,
+            0x0f, 0x65, 0x76, 0x65, 0x6e, 0x74, 0x5f, 0x6f, 0x6e, 0x5f, 0x68, 0x61,
+            0x6e, 0x64, 0x6c, 0x65, 0x00, 0x00, 0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c,
+            0x61, 0x76, 0x61, 0x0d, 0x65, 0x76, 0x65, 0x6e, 0x74, 0x5f, 0x69, 0x6e,
+            0x74, 0x65, 0x67, 0x65, 0x72, 0x00, 0x01, 0x03, 0x04, 0x03, 0x02, 0x03,
+            0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7e, 0x01, 0x42,
+            0x00, 0x0b, 0x07, 0x1c, 0x03, 0x05, 0x73, 0x65, 0x74, 0x75, 0x70, 0x00,
+            0x02, 0x07, 0x72, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x00, 0x03, 0x06,
+            0x76, 0x65, 0x72, 0x69, 0x66, 0x79, 0x00, 0x04, 0x0a, 0x26, 0x03, 0x0d,
+            0x00, 0x41, 0x00, 0x41, 0x10, 0x41, 0x20, 0x41, 0x07, 0x10, 0x00, 0x1a,
+            0x0b, 0x0c, 0x00, 0x20, 0x00, 0x41, 0x30, 0x41, 0x06, 0x10, 0x01, 0x24,
+            0x00, 0x0b, 0x09, 0x00, 0x23, 0x00, 0x50, 0x04, 0x40, 0x00, 0x0b, 0x0b,
+            0x0b, 0x2d, 0x03, 0x00, 0x41, 0x00, 0x0b, 0x10, 0x65, 0x6e, 0x74, 0x69,
+            0x74, 0x79, 0x5f, 0x6c, 0x69, 0x66, 0x65, 0x63, 0x79, 0x63, 0x6c, 0x65,
+            0x00, 0x41, 0x20, 0x0b, 0x07, 0x72, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65,
+            0x00, 0x41, 0x30, 0x0b, 0x06, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79,
+        ];
+        assert(builder.upsertResource(ResourceId(listener.resource), eventArtifact, ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    PlayerOptions options;
+    options.headless = true;
+    options.gamePath = location;
+    options.frames = 2;
+    assert(runPlayer(options, &registerScriptingTestProviders) == 0);
+
+    string error;
+    GameDatabase game;
+    assert(openGameDatabase(location, null, game, error), error);
+    auto context = createPlayerContext(options, null, &registerScriptingTestProviders);
+    scope (exit) context.destroy();
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+    GameplayScripting scripting;
+    assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+    Domain domain;
+    assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+    assert(domain.entities().count() == 2, format("entities %s scripts %s", domain.entities().count(), game.manifest.scripts));
+    assert(domain.start() == DomainStatus.success, scripting.error());
+    assert(domain.advanceManual(100) == 100);
+    assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+    assert(domain.pause() == DomainStatus.success, scripting.error());
+    assert(domain.advanceManual(100) == 0);
+    assert(domain.resume() == DomainStatus.success, scripting.error());
+    assert(domain.setStepMode(DomainStepMode.variable) == DomainStatus.success);
+    assert(domain.advanceRealTime(16_666_667) == 16_666_667);
+    assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+    assert(domain.stop() == DomainStatus.success, scripting.error());
+    assert(domain.entities().count() == 6);
+    assert(context.modules().deactivateModule(gameplayScriptingModuleIdentifier) == ModuleActivationStatus.success);
+}
+
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition, ScriptSystemDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.core.system : SystemExecutionMode, SystemPhase;
+
+    string location = testDatabaseLocation("sandboxed-gameplay");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        ScriptDefinition script;
+        script.identifier = "mod";
+        script.language = "javascript";
+        script.resource = "@resource:mod.js";
+        script.requiredSurfaces = [ScriptApiSurface.entity, ScriptApiSurface.domain, ScriptApiSurface.system];
+        script.entryPoints.initialize = "initialize";
+        ScriptSystemDefinition system;
+        system.descriptor.identifier = "sandboxed.spawn";
+        system.descriptor.displayName = system.descriptor.identifier;
+        system.descriptor.phase = SystemPhase.fixedUpdate;
+        system.descriptor.executionMode = SystemExecutionMode.parallel;
+        system.descriptor.workEstimate = 1_048_576;
+        system.entryPoint = "spawn";
+        script.systems = [system];
+        system.descriptor.identifier = "sandboxed.spawn.second";
+        system.descriptor.displayName = system.descriptor.identifier;
+        script.systems ~= system;
+        assert(builder.upsertScriptDefinition(script, error), error);
+        const string source = `
+            function initialize() {
+                return typeof bluelava.resource_bytes === "undefined";
+            }
+            function spawn(domain, delta) {
+                bluelava.entity_create(domain);
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(script.resource), cast(const(ubyte)[]) source,
+            ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    foreach (authorized; [false, true])
+    {
+        auto context = EngineContext.create();
+        scope (exit) context.destroy();
+        string error;
+        auto provider = WardrobeResourceProvider.open(location, WARDROBE_READ_ONLY, error);
+        assert(provider !is null, error);
+        assert(context.resources().add("mod", provider));
+        context.contentTrust().recordProviderOrigin("mod",
+            ContentOrigin(NativeModuleSource.communityModification, "local.mod", false));
+        if (authorized)
+        {
+            auto policy = ExecutionTrustPolicy.standard();
+            policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, "local.mod", true));
+            context.contentTrust().setPolicy(policy);
+        }
+
+        auto manifest = startupGameManifest();
+        manifest.startupInstances = null;
+        manifest.startupDomains[0].scripts = ["mod://@script:mod"];
+        assert(context.applyManifest(manifest) == ManifestStatus.success);
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "installed";
+        foreach (setting; ["language.javascript", "api.domain", "api.entity", "api.system"])
+        {
+            settings.entries ~= ConfigurationEntry("scripting." ~ setting,
+                PropertyValue(PropertyValueKind.boolean, true));
+        }
+        assert(context.configuration().applyLayer(settings) == ManifestStatus.success);
+
+        GameplayScripting scripting;
+        bool started = GameplayScripting.start(context, manifest, gameResourceProvider, scripting, error);
+        Domain domain;
+        assert(context.domains().lookup(manifest.startupDomains[0].identifier, domain));
+        assert(started, error);
+        DomainStatus domainStarted = domain.start();
+        if (authorized)
+        {
+            assert(domainStarted == DomainStatus.success, scripting.error());
+            assert(domain.advanceRealTime(16_666_667) == 1);
+            assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+            assert(domain.entities().count() == 2);
+            assert(domain.stop() == DomainStatus.success, scripting.error());
+        }
+        else
+        {
+            assert(domainStarted == DomainStatus.initializationFailed && scripting.error().indexOf("not authorized") >= 0,
+                scripting.error());
+            assert(domain.entities().count() == 0);
+        }
+    }
+}
+
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.modules.ui.api : UiCapability, UiControlKind, UiStatus;
+    import std.process : environment;
+
+    if (environment.get("BLUELAVA_TEST_WINDOWED", "") != "1")
+        return;
+
+    string location = testDatabaseLocation("windowed-gameplay");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = testGameManifest();
+        manifest.requiredCapabilities = [uiCapability];
+        manifest.scripts = ["@script:hud"];
+        assert(builder.upsertManifest(manifest, error), error);
+
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "hud";
+        foreach (key; ["scripting.language.javascript", "scripting.api.ui", "scripting.api.core"])
+            settings.entries ~= ConfigurationEntry(key, PropertyValue(PropertyValueKind.boolean, true));
+        assert(builder.upsertConfiguration(settings, error), error);
+
+        ScriptDefinition definition;
+        definition.identifier = "hud";
+        definition.language = "javascript";
+        definition.resource = "@resource:hud.js";
+        definition.requiredSurfaces = [ScriptApiSurface.ui, ScriptApiSurface.core];
+        definition.entryPoints.initialize = "initialize";
+        definition.entryPoints.update = "update";
+        assert(builder.upsertScriptDefinition(definition, error), error);
+        const string source = `
+            let timerRan = false;
+            function ready() { timerRan = true; }
+            function unexpected() { throw new Error("cancelled timer ran"); }
+            function initialize() {
+                let hud = bluelava.ui_create(0, "column", "script-hud", "");
+                bluelava.ui_create(hud, "label", "script-status", "Starting");
+                bluelava.timer_add(1, 0, "ready");
+                bluelava.timer_cancel(bluelava.timer_add(1, 0, "unexpected"));
+            }
+            function update() {
+                bluelava.ui_set_text(bluelava.ui_find("script-status"), "Running");
+                return timerRan;
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(definition.resource), cast(const(ubyte)[]) source,
+            ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    string error;
+    GameDatabase game;
+    assert(openGameDatabase(location, null, game, error), error);
+    PlayerOptions options;
+    options.gamePath = location;
+    options.width = 320;
+    options.height = 200;
+    auto context = createPlayerContext(options, game.manifest.title, &registerLinkedProviders);
+    assert(context !is null);
+    scope (exit) context.destroy();
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+
+    GameplayScripting scripting;
+    assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+    UiCapability ui = cast(UiCapability) context.modules().capabilityProvider(uiCapability);
+    UiControlKind kind;
+    assert(ui.controlKind(ui.findControl("script-status"), kind) == UiStatus.success);
+    assert(kind == UiControlKind.label);
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_event_loop_poll(context.eventLoop()) == SULFUR_STATUS_SUCCESS);
+    assert(context.tick() == SULFUR_STATUS_SUCCESS, scripting.error());
+    assert(scripting.finish(), scripting.error());
+    assert(!ui.findControl("script-status").isValid());
+}
+
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition, ScriptSystemDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.core.system : SystemExecutionMode, SystemPhase;
+    import std.file : read;
+    import std.process : environment;
+
+    string javaArtifact = environment.get("BLUELAVA_TEST_JAVA_ARTIFACT", "");
+    bool testPython = environment.get("BLUELAVA_TEST_PYTHON", "") == "1";
+    if (!testPython && javaArtifact.length == 0)
+    {
+        return;
+    }
+    string adapter = testPython ? "python" : "java";
+    string location = testDatabaseLocation(adapter ~ "-gameplay");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = startupGameManifest();
+        manifest.startupInstances = null;
+        manifest.startupDomains[0].scripts = ["@script:worker"];
+        assert(builder.upsertManifest(manifest, error), error);
+
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "worker";
+        foreach (key; ["scripting.language." ~ adapter, "scripting.api.entity", "scripting.api.system"])
+        {
+            settings.entries ~= ConfigurationEntry(key, PropertyValue(PropertyValueKind.boolean, true));
+        }
+        settings.entries ~= ConfigurationEntry("scripting.sandbox.memoryBytes",
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 1_610_612_736));
+        settings.entries ~= ConfigurationEntry("scripting.sandbox.startupCpuNanoseconds",
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 2_000_000_000));
+        settings.entries ~= ConfigurationEntry("scripting.sandbox.startupWallNanoseconds",
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 4_000_000_000));
+        settings.entries ~= ConfigurationEntry("scripting.sandbox.cpuBurstNanoseconds",
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 2_000_000_000));
+        assert(builder.upsertConfiguration(settings, error), error);
+
+        ScriptDefinition script;
+        script.identifier = "worker";
+        script.language = adapter;
+        script.resource = "@resource:worker";
+        script.compiled = !testPython;
+        script.requiredSurfaces = [ScriptApiSurface.entity, ScriptApiSurface.system];
+        ScriptSystemDefinition system;
+        system.descriptor.identifier = "test.worker.spawn";
+        system.descriptor.displayName = system.descriptor.identifier;
+        system.descriptor.phase = SystemPhase.fixedUpdate;
+        system.descriptor.executionMode = SystemExecutionMode.parallel;
+        system.descriptor.workEstimate = 1_048_576;
+        system.entryPoint = "spawn";
+        script.systems = [system];
+        system.descriptor.identifier = "test.worker.spawn.second";
+        system.descriptor.displayName = system.descriptor.identifier;
+        script.systems ~= system;
+        assert(builder.upsertScriptDefinition(script, error), error);
+        const string source = "import bluelava\ndef spawn(domain, delta):\n    bluelava.entity_create(domain)\n";
+        const(ubyte)[] program = testPython ? cast(const(ubyte)[]) source
+            : cast(const(ubyte)[]) read(javaArtifact);
+        assert(builder.upsertResource(ResourceId(script.resource), program, ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    string error;
+    PlayerOptions options;
+    options.headless = true;
+    options.gamePath = location;
+    GameDatabase game;
+    assert(openGameDatabase(location, null, game, error), error);
+    auto context = createPlayerContext(options);
+    scope (exit) context.destroy();
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+    GameplayScripting scripting;
+    assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+    Domain domain;
+    assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+    assert(domain.start() == DomainStatus.success, scripting.error());
+    assert(domain.advanceRealTime(16_666_667) == 1);
+    assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+    assert(domain.entities().count() == 2);
+}
+
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.modules.audio.api : AudioCapability, AudioStatus, PlaybackState, SoundHandle,
+        SoundSourceComponent, SoundState, audioCapability;
+    import bluelava.modules.compute.api;
+    import bluelava.modules.physics.api : ColliderComponent, PhysicsCapability, PhysicsState,
+        PhysicsStatus, RigidBodyComponent, physicsCapability;
+    import bluelava.modules.scene.entity_api : SceneInstanceComponent;
+    import bluelava.modules.shader.api : shaderCapability;
+    import bluelava.modules.shader.entity_api : ShaderMaterialComponent;
+    import std.file : read;
+
+    string location = testDatabaseLocation("gameplay-capabilities");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = startupGameManifest();
+        manifest.requiredCapabilities = [audioCapability, computeCapability, physicsCapability,
+            sceneCapability, shaderCapability];
+        assert(builder.upsertManifest(manifest, error), error);
+
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "capabilities";
+        foreach (key; ["language.javascript", "api.audio", "api.compute", "api.core", "api.physics", "api.scene", "api.shader"])
+        {
+            settings.entries ~= ConfigurationEntry("scripting." ~ key,
+                PropertyValue(PropertyValueKind.boolean, true));
+        }
+        assert(builder.upsertConfiguration(settings, error), error);
+
+        PrefabComponentTemplate resourceComponent(string type, string property, string resource)
+        {
+            PropertyValue value;
+            value.kind = PropertyValueKind.string;
+            value.stringValue = resource;
+            return PrefabComponentTemplate(type, [PrefabPropertyValue(property, value)]);
+        }
+        auto prefab = beaconPrefab();
+        prefab.entities[0].scripts = ["@script:capabilities"];
+        prefab.entities[0].components = [
+            resourceComponent(componentIdentifierOf!SceneInstanceComponent, "scene", "game://@resource:light.x3d"),
+            resourceComponent(componentIdentifierOf!SoundSourceComponent, "resource", "game://@resource:beep.wav"),
+            resourceComponent(componentIdentifierOf!ShaderMaterialComponent, "shader", "game://tint"),
+            PrefabComponentTemplate(componentIdentifierOf!RigidBodyComponent),
+            PrefabComponentTemplate(componentIdentifierOf!ColliderComponent),
+        ];
+        assert(builder.upsertPrefab(prefab, error), error);
+
+        const string scene = "<X3D profile='Interchange' version='4.0'><Scene>" ~
+            "<PointLight/><Shape><Box/></Shape></Scene></X3D>";
+        assert(builder.upsertResource(ResourceId("light.x3d"), cast(const(ubyte)[]) scene,
+            ResourceMetadata.init, error), error);
+        immutable(ubyte)[] wav = [
+            0x52, 0x49, 0x46, 0x46, 44, 0, 0, 0, 0x57, 0x41, 0x56, 0x45,
+            0x66, 0x6d, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+            0x80, 0xbb, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0,
+            0x64, 0x61, 0x74, 0x61, 8, 0, 0, 0, 0, 64, 0, 192, 0, 64, 0, 192,
+        ];
+        assert(builder.upsertResource(ResourceId("beep.wav"), wav, ResourceMetadata.init, error), error);
+
+        ShaderDefinition tint;
+        tint.identifier = "tint";
+        tint.kind = ShaderKind.geometry;
+        tint.stages = [ShaderStageProgram(ShaderStage.fragment, "game://@resource:tint.spv")];
+        tint.parameterBlockSize = 16;
+        tint.parameters = [ShaderParameter("color", ShaderParameterType.float32, 0, 4, [0, 1, 0, 1])];
+        assert(builder.upsertShaderDefinition(tint, error), error);
+        assert(builder.upsertResource(ResourceId("tint.spv"),
+            cast(const(ubyte)[]) read("modules/shader/tests/tint.frag.spv"), ResourceMetadata.init, error), error);
+
+        ShaderDefinition compute;
+        compute.identifier = "scale";
+        compute.kind = ShaderKind.compute;
+        compute.stages = [ShaderStageProgram(ShaderStage.compute, "game://@resource:scale.spv")];
+        compute.compute.localSize = [4, 1, 1];
+        compute.compute.bindings = [ShaderBinding(0, ShaderBindingKind.storageBuffer, ShaderBindingAccess.readWrite)];
+        compute.parameterBlockSize = 12;
+        compute.parameters = [ShaderParameter("count", ShaderParameterType.uint32, 0, 1, [1]),
+            ShaderParameter("scale", ShaderParameterType.float32, 4, 1, [1]),
+            ShaderParameter("offset", ShaderParameterType.float32, 8, 1, [0])];
+        assert(builder.upsertShaderDefinition(compute, error), error);
+        assert(builder.upsertResource(ResourceId("scale.spv"),
+            cast(const(ubyte)[]) read("modules/compute/tests/scale_offset.spv"), ResourceMetadata.init, error), error);
+
+        ScriptDefinition script;
+        script.identifier = "capabilities";
+        script.language = "javascript";
+        script.resource = "@resource:capabilities.js";
+        script.requiredSurfaces = [ScriptApiSurface.audio, ScriptApiSurface.compute, ScriptApiSurface.core,
+            ScriptApiSurface.physics,
+            ScriptApiSurface.scene, ScriptApiSurface.shader];
+        script.entryPoints.initialize = "initialize";
+        script.configuration = [ConfigurationEntry("workload",
+            PropertyValue(PropertyValueKind.signedInteger, false, 2))];
+        assert(builder.upsertScriptDefinition(script, error), error);
+        const string source = `
+            function initialize(domain, entity) {
+                bluelava.scene_set_light_color(domain, entity, 0.2, 0.3, 0.4);
+                bluelava.physics_impulse(domain, entity, 2, 0, 0, 0, 0, 0);
+                let sound = bluelava.audio_source(domain, entity);
+                bluelava.audio_play(sound);
+                bluelava.shader_set_parameter(domain, entity, "color", 1, 0.5, 0, 1);
+                let workload = Number(bluelava.script_config("workload"));
+                bluelava.compute_set_parameter_element(workload, "scale", 0, 3);
+                bluelava.compute_dispatch(workload);
+                bluelava.shader_set_parameter_element(domain, entity, "color", 1, 0.25);
+                return bluelava.shader_parameter(domain, entity, "color", 1) === 0.25;
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(script.resource), cast(const(ubyte)[]) source,
+            ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    string error;
+    PlayerOptions options;
+    options.headless = true;
+    options.gamePath = location;
+    GameDatabase game;
+    assert(openGameDatabase(location, null, game, error), error);
+    auto context = createPlayerContext(options, game.manifest.title, &registerHeadlessProviders);
+    scope (exit) context.destroy();
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+    Domain domain;
+    assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+    auto beacon = domain.entities().enumerate()[0].reference();
+
+    auto compute = cast(ComputeCapability) context.modules().capabilityProvider(computeCapability);
+    ComputeFailure computeFailure;
+    ComputeBufferHandle buffer;
+    float[1] values = [2];
+    ComputeBufferDescription bufferDefinition;
+    bufferDefinition.byteSize = values.sizeof;
+    assert(compute.createBuffer(bufferDefinition, buffer, computeFailure) == ComputeStatus.success,
+        computeFailure.describe());
+    assert(compute.writeBuffer(buffer, 0, cast(const(ubyte)[]) values[], computeFailure) == ComputeStatus.success,
+        computeFailure.describe());
+    ComputeWorkloadDescription workloadDefinition;
+    workloadDefinition.program = "game://scale";
+    workloadDefinition.bindings = [ComputeBufferBinding(0, buffer)];
+    ComputeWorkloadHandle workload;
+    assert(compute.createWorkload(workloadDefinition, workload, computeFailure) == ComputeStatus.success,
+        computeFailure.describe());
+    assert(workload.value == 2);
+
+    GameplayScripting scripting;
+    assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+    assert(domain.start() == DomainStatus.success, scripting.error());
+    auto physics = cast(PhysicsCapability) context.modules().capabilityProvider(physicsCapability);
+    PhysicsState body;
+    assert(physics.state(beacon, body) == PhysicsStatus.success);
+    assert(body.velocity.x > 0);
+    auto audio = cast(AudioCapability) context.modules().capabilityProvider(audioCapability);
+    SoundHandle sound;
+    SoundState state;
+    assert(audio.soundFor(beacon, sound) == AudioStatus.success);
+    assert(audio.state(sound, state) == AudioStatus.success && state.state == PlaybackState.playing);
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(compute.dispatchCount(workload) == 1);
+    assert(compute.readBuffer(buffer, 0, cast(ubyte[]) values[], computeFailure) == ComputeStatus.success,
+        computeFailure.describe());
+    assert(values[0] == 6);
 }

@@ -28,6 +28,7 @@ d_library(
     srcs = ["source/bluelava/modules/ui/sulfur_provider.d"],
     imports = ["source"],
     deps = [
+        ":ui_binding",
         ":ui_api",
         "//core:bluelava_core",
         "//modules/input:input_sulfur",

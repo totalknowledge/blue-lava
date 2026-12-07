@@ -35,6 +35,7 @@ d_library(
     srcs = ["source/bluelava/modules/scene/sulfur_provider.d"],
     imports = ["source"],
     deps = [
+        ":scene_script",
         ":scene_api",
         ":scene_entity_api",
         "//core:bluelava_core",

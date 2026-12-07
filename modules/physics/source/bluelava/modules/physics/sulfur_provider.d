@@ -3,6 +3,8 @@
 
 module bluelava.modules.physics.sulfur_provider;
 
+import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.physics.script : ScriptPhysicsApi, physicsScriptEvents;
 import bluelava.core.context : EngineContext;
 import bluelava.core.component_pool : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.domain : Domain;
@@ -189,7 +191,7 @@ private extern(C) sulfur_event_flow forwardEvent(PhysicsEventKind kind)(const(vo
     return SULFUR_EVENT_CONTINUE;
 }
 
-private final class SulfurPhysicsModule : EngineModule, ModuleLifecycle, DomainModule, PhysicsCapability
+private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability
 {
     private EngineContext engine;
     private sulfur_physics_context* native;
@@ -199,6 +201,11 @@ private final class SulfurPhysicsModule : EngineModule, ModuleLifecycle, DomainM
         private sulfur_event_subscription sceneDestroying;
 
     this(EngineContext engine) { this.engine = engine; }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        return ScriptBindings((new ScriptPhysicsApi(engine)).functions(), physicsScriptEvents());
+    }
 
     bool initializeModule()
     {

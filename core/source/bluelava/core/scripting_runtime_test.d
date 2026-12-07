@@ -349,7 +349,11 @@ unittest
             return attempt(function () { bluelava.component_get(domain, target, other, "value"); }) ===
                     "component_get: bluelava.test.scriptrt.other is not declared for reading by this system" &&
                 attempt(function () { bluelava.domain_pause(domain); }) ===
-                    "domain_pause: not available to parallel systems";
+                    "domain_pause: not available to parallel systems" &&
+                attempt(function () { bluelava.entity_deactivate(domain, target); }) ===
+                    "entity_deactivate: not available to parallel systems" &&
+                attempt(function () { bluelava.entity_create(Number(domain) + 1); }) ===
+                    "entity_create: parallel systems can only access their own domain";
         }
         function register(domain, options) {
             return attempt(function () {

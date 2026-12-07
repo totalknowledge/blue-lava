@@ -207,6 +207,31 @@ struct ExecutionTrustPolicy
         }
     }
 
+    bool permitsGameplayScripts(const ContentOrigin content, out string reason) const
+    {
+        if (content.source == NativeModuleSource.communityModification)
+            return permitsModScripts(content.origin, reason);
+
+        bool permitted;
+        final switch (content.source)
+        {
+        case NativeModuleSource.explicitArgument:
+            permitted = trustExplicitArguments;
+            break;
+        case NativeModuleSource.installedGame:
+            permitted = trustInstalledGame;
+            break;
+        case NativeModuleSource.officialExpansion:
+            permitted = trustVerifiedExpansions && content.integrityVerified;
+            break;
+        case NativeModuleSource.communityModification:
+            break;
+        }
+        if (!permitted)
+            reason = "gameplay scripts from '" ~ content.origin ~ "' are not trusted";
+        return permitted;
+    }
+
     /// Whether scripts from the public mod `modIdentifier` may run.
     bool permitsModScripts(string modIdentifier, out string reason) const
     {

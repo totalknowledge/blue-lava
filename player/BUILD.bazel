@@ -11,6 +11,7 @@ PLAYER_SRCS = [
 # The Player reads X3D scenes: Sulfur's generic scene loading discovers the linked X3D adapter.
 PLAYER_DEPS = [
     "//core:bluelava_core",
+    "//core:bluelava_scripting_runtime",
     "//integrations/wardrobe:bluelava_wardrobe",
     "//modules/graphics:graphics_api",
     "//modules/input:input_api",
@@ -50,7 +51,14 @@ HEADLESS_PROVIDER_DEPS = [
     "//modules/shader:shader_sulfur_offscreen",
 ]
 
+EMBED_ADAPTERS = [
+    "@sulfur_sdk//:sulfur_embed_javascript",
+    "@sulfur_sdk//:sulfur_embed_webassembly",
+]
+
 CORE_RUNFILES = [
+    adapter + "_runfiles" for adapter in EMBED_ADAPTERS
+] + [
     "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_scene_physics_runfiles",
     "@sulfur_sdk//:sulfur_scene_audio_runfiles",
@@ -84,7 +92,7 @@ d_binary(
     name = "bluelava-player",
     srcs = ["source/bluelava/player/main.d"] + CLIENT_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player"] + CLIENT_PROVIDER_DEPS,
+    deps = [":player"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
     data = PLAYER_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
@@ -93,7 +101,7 @@ d_binary(
     name = "bluelava-player-headless",
     srcs = ["source/bluelava/player/headless_main.d"] + HEADLESS_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player"] + HEADLESS_PROVIDER_DEPS,
+    deps = [":player"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS,
     data = HEADLESS_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
@@ -105,7 +113,11 @@ d_test(
     srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS +
            ["source/bluelava/player/player_test.d"],
     imports = ["source"],
-    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS,
-    data = PLAYER_RUNFILES + ["//:native_module_test.so"],
+    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
+    data = PLAYER_RUNFILES + [
+        "//:native_module_test.so",
+        "//modules/compute:scale_offset_spirv",
+        "//modules/shader:tint_spirv",
+    ],
     linkopts = PLAYER_LINKOPTS,
 )

@@ -10,7 +10,8 @@ import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainStatus;
 import bluelava.core.entity : Entity, EntityConfig, EntityStatus;
 import bluelava.core.entity_model : EntityOperationOutcome;
-import bluelava.core.manifest : ConfigurationSettingPolicy, ManifestStatus;
+import bluelava.core.manifest : ConfigurationEntry, ConfigurationSettingPolicy, ManifestStatus;
+import bluelava.core.system : SystemDescriptor, SystemStatus, validateSystemDescriptor;
 import bluelava.core.types : PropertyValue, PropertyValueKind, TypeDescriptor;
 import bluelava.sulfur.native;
 import std.conv : to;
@@ -47,6 +48,8 @@ enum ScriptApiSurface
     shader,
     physics,
     audio,
+    compute,
+    core,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
@@ -67,6 +70,16 @@ enum ScriptExecutionModeSelection
     sandboxed,
 }
 
+struct ScriptSandboxLimits
+{
+    ulong memoryBytes;
+    ulong startupCpuNanoseconds;
+    ulong startupWallNanoseconds;
+    ulong cpuBurstNanoseconds;
+}
+
+private enum scriptingSandboxSettingPrefix = "scripting.sandbox.";
+
 /// Language enable flags and Sulfur execution-policy inputs for one engine context.
 struct ScriptingConfig
 {
@@ -74,15 +87,19 @@ struct ScriptingConfig
     bool[ScriptApiSurface.max + 1] surfaces;
     sulfur_execution_profile profile = SULFUR_EXECUTION_ENGINE;
     ScriptExecutionModeSelection mode = ScriptExecutionModeSelection.profile;
+    size_t resourceGrantCount;
+    ScriptSandboxLimits sandboxLimits;
+    string[] grantedNamedSurfaces;
 
     bool languageEnabled(ScriptLanguage language) const
     {
         return languages[language];
     }
 
-    bool surfaceEnabled(ScriptApiSurface surface) const
+    bool surfaceEnabled(ScriptApiSurface surface, string namedSurface = null) const
     {
-        return surfaces[surface];
+        import std.algorithm.searching : canFind;
+        return namedSurface.length != 0 ? grantedNamedSurfaces.canFind(namedSurface) : surfaces[surface];
     }
 }
 
@@ -104,6 +121,9 @@ struct ScriptFunction
     ScriptSignature* signature;
     sulfur_embed_native_fn call;
     void* user;
+    ScriptSignature* portableSignature;
+    string namedSurface;
+    ScriptApiSurface[] additionalSurfaces;
 }
 
 struct ScriptEvent
@@ -112,6 +132,141 @@ struct ScriptEvent
     string name;
     const(sulfur_event_type)* type;
     sulfur_embed_event_convert_fn convert;
+    string namedSurface;
+}
+
+struct ScriptBindings
+{
+    ScriptFunction[] functions;
+    ScriptEvent[] events;
+    void delegate() cleanup;
+}
+
+interface ScriptBindingProvider
+{
+    ScriptBindings scriptBindings(const ScriptingConfig config);
+}
+
+struct ScriptEntryPoints
+{
+    string initialize;
+    string activate;
+    string update;
+    string pause;
+    string resume;
+    string deactivate;
+    string destroy;
+}
+
+struct ScriptSystemDefinition
+{
+    SystemDescriptor descriptor;
+    string entryPoint;
+}
+
+struct ScriptDefinition
+{
+    string identifier;
+    string resource;
+    string language;
+    bool compiled;
+    ScriptEntryPoints entryPoints;
+    ConfigurationEntry[] configuration;
+    ScriptApiSurface[] requiredSurfaces;
+    string[] requiredNamedSurfaces;
+    string[] resources;
+    ScriptSystemDefinition[] systems;
+}
+
+interface ScriptDefinitionProvider
+{
+    bool loadScriptDefinition(string identifier, out ScriptDefinition definition, out string error);
+}
+
+bool validateScriptDefinition(const ref ScriptDefinition definition, out string error)
+{
+    import bluelava.core.resource : validResourceReference;
+    import bluelava.core.types : validIdentifier;
+    import std.algorithm.searching : canFind;
+    import std.ascii : isAlphaNum;
+
+    if (!validIdentifier(definition.identifier) || definition.identifier.canFind('\0') ||
+        definition.language.length == 0 ||
+        !validResourceReference(definition.resource))
+    {
+        error = "a script identifier, adapter name and resource reference are required";
+        return false;
+    }
+    foreach (char character; definition.language)
+    {
+        if (!isAlphaNum(character) && character != '-' && character != '_')
+        {
+            error = "invalid Sulfur adapter name '" ~ definition.language ~ "'";
+            return false;
+        }
+    }
+    foreach (resource; definition.resources)
+    {
+        if (!validResourceReference(resource))
+        {
+            error = "invalid resource permission '" ~ resource ~ "'";
+            return false;
+        }
+    }
+    foreach (ref entry; definition.configuration)
+    {
+        if (!validIdentifier(entry.identifier) || entry.identifier.canFind('\0') ||
+            entry.value.kind == PropertyValueKind.unsupported)
+        {
+            error = "invalid script configuration entry '" ~ entry.identifier ~ "'";
+            return false;
+        }
+    }
+    foreach (surface; definition.requiredSurfaces)
+    {
+        if (surface > ScriptApiSurface.max)
+        {
+            error = "invalid required script API surface";
+            return false;
+        }
+    }
+    foreach (surface; definition.requiredNamedSurfaces)
+    {
+        if (surface.length == 0)
+        {
+            error = "empty required script API surface";
+            return false;
+        }
+        foreach (char character; surface)
+        {
+            if (!isAlphaNum(character) && character != '.' && character != '-' && character != '_')
+            {
+                error = "invalid required script API surface '" ~ surface ~ "'";
+                return false;
+            }
+        }
+    }
+    bool[string] systemIdentifiers;
+    foreach (ref system; definition.systems)
+    {
+        if (system.entryPoint.length == 0 || system.entryPoint.canFind('\0') ||
+            system.descriptor.owningModule.length != 0 || system.descriptor.identifier in systemIdentifiers ||
+            validateSystemDescriptor(system.descriptor) != SystemStatus.success)
+        {
+            error = "invalid gameplay system '" ~ system.descriptor.identifier ~ "'";
+            return false;
+        }
+        systemIdentifiers[system.descriptor.identifier] = true;
+    }
+    foreach (member; __traits(allMembers, ScriptEntryPoints))
+    {
+        if (__traits(getMember, definition.entryPoints, member).canFind('\0'))
+        {
+            error = "invalid script entry point '" ~ member ~ "'";
+            return false;
+        }
+    }
+    return true;
 }
 
 /// Sulfur execution policy with the grant storage it borrows.
@@ -156,6 +311,19 @@ ManifestStatus registerScriptingSettings(ConfigurationManager configuration)
         if (status != ManifestStatus.success)
         {
             return status;
+        }
+    }
+    foreach (member; __traits(allMembers, ScriptSandboxLimits))
+    {
+        ConfigurationSettingPolicy policy;
+        policy.identifier = scriptingSandboxSettingPrefix ~ member;
+        policy.displayName = policy.identifier;
+        policy.valueKind = PropertyValueKind.unsignedInteger;
+        policy.defaultValue.kind = PropertyValueKind.unsignedInteger;
+        ManifestStatus registered = configuration.registerEngineDefault(policy);
+        if (registered != ManifestStatus.success)
+        {
+            return registered;
         }
     }
     ManifestStatus status = configuration.registerEngineDefault(stringSetting(
@@ -204,6 +372,20 @@ ManifestStatus resolveScriptingConfig(const ConfigurationManager configuration,
         config.surfaces[__traits(getMember, ScriptApiSurface, surface)] = value.booleanValue;
     }
 
+    foreach (member; __traits(allMembers, ScriptSandboxLimits))
+    {
+        PropertyValue value;
+        if (!configuration.get(scriptingSandboxSettingPrefix ~ member, value))
+        {
+            return ManifestStatus.unknownSetting;
+        }
+        if (value.kind != PropertyValueKind.unsignedInteger)
+        {
+            return ManifestStatus.invalidSettingValue;
+        }
+        __traits(getMember, config.sandboxLimits, member) = value.unsignedValue;
+    }
+
     PropertyValue profileValue;
     if (!configuration.get(scriptingProfileSetting, profileValue))
     {
@@ -244,9 +426,10 @@ ManifestStatus resolveScriptingConfig(const ConfigurationManager configuration,
 /// configured profile, the configured mode, and one `SULFUR_EXECUTION_BINDING` grant per
 /// function of every enabled API surface. Sulfur enforces the grants when bindings register.
 sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
-    const ScriptFunction[] functions, out ScriptExecutionPolicy result)
+    const ScriptFunction[] functions, out ScriptExecutionPolicy result,
+    sulfur_execution_lifetime lifetime = SULFUR_EXECUTION_FINITE)
 {
-    sulfur_status status = sulfur_execution_policy_default(config.profile, &result.policy);
+    sulfur_status status = sulfur_execution_policy_default_with_lifetime(config.profile, lifetime, &result.policy);
     if (status != SULFUR_STATUS_SUCCESS)
     {
         return status;
@@ -268,13 +451,52 @@ sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
         break;
     }
 
+    if (result.policy.mode == SULFUR_EXECUTION_SANDBOXED &&
+        result.policy.lifetime == SULFUR_EXECUTION_PERSISTENT)
+    {
+        const limits = config.sandboxLimits;
+        if (limits.memoryBytes > size_t.max)
+        {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        if (limits.memoryBytes != 0)
+        {
+            result.policy.limits.memory_bytes = cast(size_t) limits.memoryBytes;
+        }
+        if (limits.startupCpuNanoseconds != 0)
+        {
+            result.policy.session.startup_cpu_ns = limits.startupCpuNanoseconds;
+        }
+        if (limits.startupWallNanoseconds != 0)
+        {
+            result.policy.session.startup_wall_ns = limits.startupWallNanoseconds;
+        }
+        if (limits.cpuBurstNanoseconds != 0)
+        {
+            result.policy.session.cpu_ns.burst = limits.cpuBurstNanoseconds;
+        }
+    }
+
     if (result.policy.grant_count != 0)
     {
         result.grants = result.policy.grants[0 .. result.policy.grant_count].dup;
     }
     foreach (ref const function_; functions)
     {
-        if (config.surfaceEnabled(function_.surface))
+        if (!config.surfaceEnabled(function_.surface, function_.namedSurface))
+        {
+            continue;
+        }
+        bool granted = true;
+        foreach (required; function_.additionalSurfaces)
+        {
+            if (!config.surfaceEnabled(required))
+            {
+                granted = false;
+                break;
+            }
+        }
+        if (granted)
         {
             sulfur_execution_grant grant;
             grant.access = SULFUR_EXECUTION_BINDING;
@@ -290,6 +512,13 @@ sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
         module_.access = SULFUR_EXECUTION_MODULE;
         module_.name = scriptBindingSpace;
         result.grants ~= module_;
+    }
+    foreach (index; 0 .. config.resourceGrantCount)
+    {
+        sulfur_execution_grant grant;
+        grant.access = SULFUR_EXECUTION_RESOURCE;
+        grant.identity = index + 1;
+        result.grants ~= grant;
     }
     result.policy.grants = result.grants.ptr;
     result.policy.grant_count = result.grants.length;
@@ -495,6 +724,7 @@ final class ScriptApi
 {
     private EngineContext engine;
     private bool accessDeclared;
+    private ulong parallelDomain;
     private string[] readableComponents;
     private string[] writableComponents;
 
@@ -506,10 +736,12 @@ final class ScriptApi
     /// API for the context of one parallel script system. Component functions accept only the
     /// declared types: reads need a read or write declaration, attach, remove and set need a
     /// write declaration. Domain pause, resume and time scale are refused.
-    this(EngineContext engineContext, const string[] readComponents, const string[] writeComponents)
+    this(EngineContext engineContext, const string[] readComponents, const string[] writeComponents,
+        ulong owningDomain = 0)
     {
         engine = engineContext;
         accessDeclared = true;
+        parallelDomain = owningDomain;
         readableComponents = readComponents.dup;
         writableComponents = writeComponents.dup;
     }
@@ -573,6 +805,30 @@ final class ScriptApi
             ScriptFunction(ScriptApiSurface.component, "component_has",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "componentHas", "component_has"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_get_integer",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(ScriptApi, "componentGetInteger", "component_get_integer"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_get_number",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING], SULFUR_EMBED_F64),
+                &scriptCallTrampoline!(ScriptApi, "componentGetNumber", "component_get_number"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_get_text",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING], SULFUR_EMBED_STRING),
+                &scriptCallTrampoline!(ScriptApi, "componentGetText", "component_get_text"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_set_integer",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptApi, "componentSet", "component_set_integer"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_set_number",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_F64]),
+                &scriptCallTrampoline!(ScriptApi, "componentSet", "component_set_number"), self),
+            ScriptFunction(ScriptApiSurface.component, "component_set_text",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_STRING]),
+                &scriptCallTrampoline!(ScriptApi, "componentSet", "component_set_text"), self),
             ScriptFunction(ScriptApiSurface.component, "component_get", null,
                 &scriptCallTrampoline!(ScriptApi, "componentGet", "component_get"), self),
             ScriptFunction(ScriptApiSurface.component, "component_set", null,
@@ -586,6 +842,11 @@ final class ScriptApi
         ulong domainId;
         if (!call.identifier(index, domainId))
         {
+            return false;
+        }
+        if (parallelDomain != 0 && domainId != parallelDomain)
+        {
+            call.fail(SULFUR_EMBED_ERROR_POLICY, "parallel systems can only access their own domain");
             return false;
         }
         if (engine is null || engine.isDestroyed())
@@ -832,7 +1093,8 @@ final class ScriptApi
     {
         Domain domain;
         ulong entityId;
-        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId) ||
+            !domainControlAllowed(call))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -843,7 +1105,8 @@ final class ScriptApi
     {
         Domain domain;
         ulong entityId;
-        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId))
+        if (!call.expectArguments(2) || !domainArgument(call, 0, domain) || !call.identifier(1, entityId) ||
+            !domainControlAllowed(call))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -972,6 +1235,69 @@ final class ScriptApi
         case PropertyValueKind.unsupported:
             return call.failRuntime("unsupported property kind");
         }
+    }
+
+    sulfur_status componentGetInteger(ref ScriptCall call)
+    {
+        sulfur_embed_value value;
+        auto read = call;
+        read.result = &value;
+        sulfur_status status = componentGet(read);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        if (value.kind == SULFUR_EMBED_BOOL)
+        {
+            return call.returnInteger(value.as.boolean ? 1 : 0);
+        }
+        long integer;
+        read.arguments = (&value)[0 .. 1];
+        if (!read.integer(0, integer))
+        {
+            return call.failRuntime("property is outside the signed integer range");
+        }
+        return call.returnInteger(integer);
+    }
+
+    sulfur_status componentGetNumber(ref ScriptCall call)
+    {
+        sulfur_embed_value value;
+        auto read = call;
+        read.result = &value;
+        sulfur_status status = componentGet(read);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        double number;
+        read.arguments = (&value)[0 .. 1];
+        if (!read.floating(0, number))
+        {
+            return call.failRuntime("property is not numeric");
+        }
+        if (call.result !is null)
+        {
+            *call.result = sulfur_embed_value.init;
+            call.result.kind = SULFUR_EMBED_F64;
+            call.result.as.f64 = number;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_status componentGetText(ref ScriptCall call)
+    {
+        if (call.result is null)
+        {
+            return componentGet(call);
+        }
+        sulfur_status status = componentGet(call);
+        if (status == SULFUR_STATUS_SUCCESS && call.result.kind != SULFUR_EMBED_STRING)
+        {
+            *call.result = sulfur_embed_value.init;
+            return call.failRuntime("property is not text");
+        }
+        return status;
     }
 
     sulfur_status componentSet(ref ScriptCall call)

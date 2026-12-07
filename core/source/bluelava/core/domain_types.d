@@ -67,6 +67,7 @@ struct DomainConfig
     uint maxFixedSteps = 64;
 
     DomainStepMode stepMode = DomainStepMode.variable;
+    string[] scripts;
 }
 
 /// Result of domain registry and lifecycle operations.

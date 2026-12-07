@@ -19,6 +19,7 @@
 #include <sulfur/embed.h>
 #include <sulfur/embed/binding.h>
 #include <sulfur/embed/runtime.h>
+#include <sulfur/embed/sandbox.h>
 #include <sulfur/cache.h>
 #include <sulfur/compute.h>
 #include <sulfur/physics.h>

@@ -7,6 +7,7 @@ import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceProv
     BuiltinResourceRoot, BuiltinResourceRootStatus, BuiltinResourceSearch, builtinBrandingIcon,
     builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot;
 import bluelava.core.context;
+import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options;
 import bluelava.core.native_modules : NativeLibrary;
@@ -323,9 +324,11 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
 /// Runs the game as its only authority in this process: starts the startup domains, lets the
 /// Sulfur Runtime advance them each tick, then stops them in reverse order and shuts the runtime
 /// down. Returns the process exit status.
-int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest)
+int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
+    GameplayScripting scripting = null)
 {
     Domain[] started;
+    scope (exit) cast(void) context.shutdown();
     scope (exit)
     {
         foreach_reverse (domain; started)
@@ -348,6 +351,8 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         {
             stderr.writeln("bluelava-player: unable to start the domain '", config.identifier, "': ",
                 startStatus.to!string, " ", domain.lastFailedModule(), ".");
+            if (scripting !is null && scripting.error().length != 0)
+                stderr.writeln("bluelava-player: ", scripting.error(), ".");
             return 1;
         }
         started ~= domain;
@@ -365,11 +370,12 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
     }
 
     sulfur_status status = context.run();
-    cast(void) context.shutdown();
     if (status != SULFUR_STATUS_SUCCESS)
     {
         stderr.writeln("bluelava-player: runtime stopped with ",
             sulfur_status_string(status).to!string, ".");
+        if (scripting !is null && scripting.error().length != 0)
+            stderr.writeln("bluelava-player: ", scripting.error(), ".");
         return 1;
     }
     foreach (domain; started)
@@ -381,7 +387,27 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
             return 1;
         }
     }
-    return 0;
+    bool stopped = true;
+    foreach_reverse (domain; started)
+    {
+        if (domain.state() == DomainLifecycleState.running || domain.state() == DomainLifecycleState.paused)
+        {
+            DomainStatus stopStatus = domain.stop();
+            if (stopStatus != DomainStatus.success)
+            {
+                stderr.writeln("bluelava-player: unable to stop the domain '", domain.identifier(),
+                    "': ", stopStatus.to!string, ".");
+                stopped = false;
+            }
+        }
+    }
+    if (scripting !is null)
+    {
+        stopped = scripting.finish() && stopped;
+        if (!stopped && scripting.error().length != 0)
+            stderr.writeln("bluelava-player: ", scripting.error(), ".");
+    }
+    return stopped ? 0 : 1;
 }
 
 int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProviders = null)
@@ -459,5 +485,17 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    return runLocalAuthority(context, options, game.manifest);
+    GameplayScripting scripting;
+    if (hasGame && !options.noScripts &&
+        !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error))
+    {
+        stderr.writeln("bluelava-player: ", error, ".");
+        return 1;
+    }
+    scope (exit)
+    {
+        if (scripting !is null)
+            cast(void) context.modules().deactivateModule(gameplayScriptingModuleIdentifier);
+    }
+    return runLocalAuthority(context, options, game.manifest, scripting);
 }

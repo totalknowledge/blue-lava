@@ -21,7 +21,7 @@ enum playerUsage = `Usage: bluelava-player [options]
                              Overrides the user preferences database. Repeat for more.
   --deny-mod ID              Refuse the native modules, scripts and shaders of public mod ID.
                              Overrides the user preferences database and --allow-mod.
-  --no-scripts               Disable scripts embedded in documents, such as X3D scenes.
+  --no-scripts               Disable gameplay and document scripts.
   --headless                 Run without window, input and UI capabilities.
   --frames N                 Stop after N runtime ticks.
   --title TEXT               Window title. Defaults to the game's title.

@@ -3,6 +3,8 @@
 
 module bluelava.modules.compute.sulfur_provider;
 
+import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.shader.script : ScriptShaderApi;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.domain_types : DomainLifecycleState;
@@ -183,7 +185,7 @@ private bool enableFeature(ref sulfur_compute_capabilities features, string name
 /// keeps buffers where they are processed and moves them when that changes. Due workloads run from
 /// one runtime hook, one synchronous `sulfur_compute_execute` each, in creation order. Blue Lava adds
 /// no queue, pipeline management or device logic; placement, transfers and synchronization are Sulfur's.
-final class SulfurComputeModule : EngineModule, ModuleLifecycle, ComputeCapability
+final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability
 {
     private static final class Buffer
     {
@@ -227,6 +229,12 @@ final class SulfurComputeModule : EngineModule, ModuleLifecycle, ComputeCapabili
     {
         this.context = context;
         this.loader = loader;
+    }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        auto api = new ScriptShaderApi(context, null, this, ScriptApiSurface.compute);
+        return ScriptBindings(api.functions() ~ api.parameterElementFunctions());
     }
 
     bool initializeModule()

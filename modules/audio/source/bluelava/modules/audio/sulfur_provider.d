@@ -3,6 +3,8 @@
 
 module bluelava.modules.audio.sulfur_provider;
 
+import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.audio.script : ScriptAudioApi, audioScriptEvents;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainLifecycleState;
@@ -133,7 +135,7 @@ private final class Voice
     }
 }
 
-private final class SulfurAudioModule : EngineModule, ModuleLifecycle, DomainModule, AudioCapability,
+private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
     SulfurSceneAudioAccess
 {
     private EngineContext engine;
@@ -149,6 +151,11 @@ private final class SulfurAudioModule : EngineModule, ModuleLifecycle, DomainMod
         private sulfur_event_subscription sceneDestroying;
 
     this(EngineContext engine) { this.engine = engine; }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        return ScriptBindings((new ScriptAudioApi(engine)).functions(), audioScriptEvents());
+    }
 
     bool initializeModule()
     {

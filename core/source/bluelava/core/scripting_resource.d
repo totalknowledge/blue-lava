@@ -14,10 +14,18 @@ import std.conv : to;
 final class ScriptResourceApi
 {
     private ResourceCache cache;
+    private string[] grantedResources;
+    private sulfur_execution_policy* policy;
 
-    this(ResourceCache resourceCache)
+    this(ResourceCache resourceCache, const string[] resources = null)
     {
         cache = resourceCache;
+        grantedResources = resources.dup;
+    }
+
+    package void setPolicy(sulfur_execution_policy* policy)
+    {
+        this.policy = policy;
     }
 
     ScriptFunction[] functions()
@@ -38,6 +46,21 @@ final class ScriptResourceApi
         string identifier;
         if (!call.expectArguments(1) || !call.text(0, identifier))
         {
+            return false;
+        }
+        size_t identity;
+        foreach (index, allowed; grantedResources)
+        {
+            if (allowed == identifier)
+            {
+                identity = index + 1;
+                break;
+            }
+        }
+        if (identity == 0 || !sulfur_execution_policy_allows(policy, SULFUR_EXECUTION_RESOURCE,
+            null, identity))
+        {
+            call.fail(SULFUR_EMBED_ERROR_POLICY, "resource '" ~ identifier ~ "' is not granted");
             return false;
         }
         if (cache is null)
@@ -62,6 +85,7 @@ final class ScriptResourceApi
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        scope (exit) handle.release();
         const(ubyte)[] bytes = handle.bytes();
         sulfur_embed_value borrowed;
         borrowed.kind = SULFUR_EMBED_BYTES;
@@ -83,6 +107,7 @@ final class ScriptResourceApi
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        scope (exit) handle.release();
         return call.returnInteger(cast(long) handle.resourceVersion());
     }
 }

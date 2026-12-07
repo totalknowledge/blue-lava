@@ -3,6 +3,9 @@
 
 module bluelava.modules.ui.sulfur_provider;
 
+import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.ui.script : ScriptUiApi;
+import bluelava.modules.ui.binding : UiBindings;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
@@ -58,7 +61,7 @@ interface SulfurUiAccess
 /// Builds described controls as Sulfur panes and controls inside the window's default pane
 /// (AD-24). Sulfur lays them out, draws them, moves focus and dispatches their input; this module
 /// only keeps the handle mapping and forwards Sulfur's control events to listeners.
-final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCapability
+final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, SulfurUiAccess, UiCapability
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -81,6 +84,16 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
     this(EngineContext context)
     {
         this.context = context;
+    }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        import bluelava.core.scripting : ScriptApiSurface;
+        if (!config.surfaceEnabled(ScriptApiSurface.ui))
+            return ScriptBindings.init;
+        auto bindings = new UiBindings(context, this);
+        auto api = new ScriptUiApi(context, this, bindings);
+        return ScriptBindings(api.functions(), null, &api.release);
     }
 
     bool initializeModule()
@@ -394,7 +407,7 @@ final class SulfurUiModule : EngineModule, ModuleLifecycle, SulfurUiAccess, UiCa
         {
             case UiControlKind.column:
             case UiControlKind.row:
-                status = sulfur_pane_create_detached(&control.pane);
+                status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
                 if (status == SULFUR_STATUS_SUCCESS)
                 {
                     sulfur_pane_layout layout;

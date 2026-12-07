@@ -125,7 +125,11 @@ Sulfur owns the generic resource cache. Blue Lava consumes it and keeps game-spe
 
 ### AD-10. Scripting is split between Sulfur and Core
 
-Sulfur owns the language runtimes, adapter registration, execution contexts and permissions. Core exposes the `bluelava` script API as one language-neutral binding table. WebAssembly is enabled by default. JavaScript, Python and Java are configurable. See `docs/scripting.md`. The runtime targets are tagged `manual` until the Sulfur Embed targets are acquired.
+Sulfur owns language runtimes, binding marshalling, script contexts, sandbox workers and execution limits. Core coordinates game, domain and entity script lifetimes through the existing Runtime, DomainModule and SystemManager. Activated providers expose their bindings through `ScriptBindingProvider`. The Player selects capabilities and starts the Core scripting module after applying game configuration.
+
+Wardrobe stores structured definitions in the `script` drawer. Manifests, domains and prefab entities reference those definitions. The program bytes remain in ordinary resources and load through the context's resource cache. Core checks definition and program origins and grants the intersection of the script's required surfaces and the game's permissions. Public mods run in Sulfur sandbox workers after explicit authorization.
+
+Both Player builds link WebAssembly and JavaScript. Core selects the adapter through Sulfur using the stored language name. See `docs/scripting.md` for authoring and adapter requirements.
 
 ### AD-11. Installed game content is a read-only Wardrobe database
 
@@ -230,10 +234,10 @@ Decided by the project owner on 2026-12-05. `bluelava.core.trust` holds the type
   - Authorizations never go into distributed game content.
 - **Embedded document scripts:** ECMAScript in X3D and other scene formats. Enabled by default and always run inside Sulfur's worker sandbox, under the `sulfur_execution_policy` Blue Lava passes.
   - They can be enabled or disabled per document origin, or for every origin (`everyOrigin`, `"*"`), through records in the same drawer.
-  - `--no-scripts` disables them regardless of stored settings.
+  - `--no-scripts` disables document and gameplay scripts regardless of stored settings.
 - **Precedence:** a decision for a specific origin beats one for every origin. Later decisions for the same tier, kind and origin replace earlier ones, so command-line decisions applied after stored ones win. `--module` paths are trusted because the user named them.
 - **Player construction:** `playerTrustPolicy` (Player) builds the policy in this order: `ExecutionTrustPolicy.standard()`, then the `--user-config` authorizations, then `--allow-mod`, `--deny-mod` and `--no-scripts`.
-- **Current consumers:** native module loading, shader and compute programs, and scene document scripts use the context's execution trust policy.
+- **Current consumers:** native module loading, shader and compute programs, scene document scripts and gameplay scripts use the context's execution trust policy.
 - **Scripting decisions:** mod scripts and document scripts still go through the existing scripting architecture (AD-10). PD-1 to PD-3 are unchanged.
 - **Per-document scripts:** Scene assets retain scripts so each instance can use the current policy when Sulfur checks a composed document or external script. The callback checks both origins, using stable `provider://path` identities backed by registered content origins. Community providers also require mod script authorization, and official expansions require verified integrity. The runtime uses the SDK's sandbox worker and honors `--no-scripts`.
 - **Expansion verification** (decided by the project owner on 2026-12-05): Ed25519 signatures over a SHA-256 manifest, with the public key embedded in the Player and installer. Expansions stay untrusted whenever signature verification is not implemented or fails.
@@ -341,7 +345,7 @@ Script API calls that answer yes or no return the integer 1 or 0, so every langu
 
 A script system registers as serial by default and then runs in the `ScriptRuntime` context on the Runtime owner thread. A system registered with `parallel` declares the components it reads, writes and excludes, and the scheduler plans it into parallel waves like a native system. Each parallel system gets its own Sulfur Embed context, which Core creates with the runtime's adapter and policy and the Player or Server fills through a `ScriptContextLoader`. That context exposes only the domain, entity and component functions, limited to the declared components, so every parallel system costs one interpreter. Core hands the context to the worker thread before the system runs.
 
-Core opens each parallel system's context with `sulfur_embed_context_open` and moves it between threads with Sulfur's thread handoff (`sulfur_embed_context_release_thread` and `acquire_thread`). `parallel` needs an adapter with multiple, concurrent contexts and thread handoff: WebAssembly, JavaScript and Python have them. Java stays serial, because Sulfur allows one Java VM per process.
+Core opens each in-process parallel system's context with `sulfur_embed_context_open` and moves it between threads with Sulfur's thread handoff (`sulfur_embed_context_release_thread` and `acquire_thread`). The selected adapter must advertise multiple, concurrent contexts and thread handoff. Each sandboxed parallel system uses its own Sulfur worker and the same scheduler wave and component access declarations.
 
 ### PD-4. Development and bundled modes, and the resource root lookup order
 
@@ -381,7 +385,7 @@ Proposed by Claude for milestone 11 "Game-defined UI" (2026-12-05); awaiting the
 - Buttons drive gameplay by writing component state rather than by calling script callbacks, so no-code content can wire a menu without a script. Systems, native or scripted, react to the state.
 - Not decided or not done yet:
   - How installed game content stores interface descriptions. The likely shape is structured Wardrobe records beside prefabs (`@ui:<identifier>`, AD-13) that the Player builds after `applyManifest`, but nothing reads or writes them yet.
-  - The Player creates neither `UiBindings` nor `ScriptUiApi`, because it runs no scripts yet. When it does, it creates both after activating `bluelava.ui` and destroys them before the provider is deactivated.
+  - The active UI provider supplies `UiBindings` and `ScriptUiApi` for each authorized script. The script owns its bindings and created controls.
   - Text entry, lists, images and modals are not described yet. Text entry also needs a Sulfur control.
   - The SDK in `external/sulfur` predates Sulfur's radio button, switch and selection group controls; re-acquiring it makes them available to describe.
 
@@ -428,7 +432,7 @@ Proposed by Claude for "Entity and scene association" (2026-12-05); the owner an
 - Not decided or not done yet:
   - Whether an entity's own instance can take a convention other than its domain's.
   - Changing the `bluelava.scene.host` relationship takes effect when the node is bound or placed again (name, scene or structure change, or the component re-attached), because Core reports no relationship changes.
-  - The Player does not yet create `ScriptSceneApi` or enable the scene surface for a game; which manifest setting does is PD-1's open question.
+  - The active Scene provider supplies `ScriptSceneApi` when the game and script grant `scripting.api.scene`.
   - A presentation component (PD-8's open question on which entity owns a presentation).
   - Prefab instantiation is covered by the same component events but has no scene-specific test yet.
 
@@ -478,7 +482,7 @@ Proposed and implemented by Claude on 2026-12-06 for "Retool Blue Lava for Sulfu
 ## Open questions
 
 - Linked providers. The Player links the Sulfur providers statically and registers them in `player/source/bluelava/player/providers.d`. Since AD-16, a different library can supply a capability as a native module without relinking the Player, subject to the native module trust policy. Whether the Sulfur providers themselves should also ship as native modules, which would need a C ABI wrapper around D modules, is still open.
-- Scripting and Wardrobe as modules. Both are optional today through separate Bazel targets, but neither is activated through capabilities yet.
+- Wardrobe remains independently selectable through its Bazel target. Gameplay scripting is a Core module enabled by the game host.
 
 ## Player Foundation milestone scopes
 

@@ -85,3 +85,23 @@ unittest
     ContentOrigin origin;
     assert(trust.providerOrigin("mod", origin) && origin.origin == "example.mod");
 }
+
+unittest
+{
+    auto policy = ExecutionTrustPolicy.standard();
+    string reason;
+    assert(policy.permitsGameplayScripts(
+        ContentOrigin(NativeModuleSource.installedGame, "installed", false), reason));
+    assert(!policy.permitsGameplayScripts(
+        ContentOrigin(NativeModuleSource.officialExpansion, "expansion", false), reason));
+    assert(reason.length != 0);
+    assert(policy.permitsGameplayScripts(
+        ContentOrigin(NativeModuleSource.officialExpansion, "expansion", true), reason));
+
+    auto source = ContentOrigin(NativeModuleSource.communityModification, "public.mod", false);
+    assert(!policy.permitsGameplayScripts(source, reason));
+    policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, "public.mod", true));
+    assert(policy.permitsGameplayScripts(source, reason));
+    policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, "public.mod", false));
+    assert(!policy.permitsGameplayScripts(source, reason));
+}

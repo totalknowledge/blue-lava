@@ -122,6 +122,7 @@ d_library(
     imports = ["source"],
     deps = [
         ":bluelava_core",
+        ":bluelava_scripting_resource",
         "@sulfur_sdk//:sulfur_embed",
     ],
 )
@@ -135,6 +136,7 @@ d_test(
     imports = ["source"],
     deps = [
         ":bluelava_core",
+        ":bluelava_scripting_resource",
         "@sulfur_sdk//:sulfur_embed",
         "@sulfur_sdk//:sulfur_embed_javascript",
         "@sulfur_sdk//:sulfur_embed_webassembly",

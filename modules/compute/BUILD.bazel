@@ -14,6 +14,7 @@ d_library(
     srcs = ["source/bluelava/modules/compute/sulfur_provider.d"],
     imports = ["source"],
     deps = [
+        "//modules/shader:shader_script",
         ":compute_api",
         "//core:bluelava_core",
         "//modules/shader:shader_resource",

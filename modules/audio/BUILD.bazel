@@ -10,6 +10,7 @@ d_library(
 )
 
 AUDIO_DEPS = [
+    ":audio_script",
     ":audio_api",
     ":audio_events",
     "//core:bluelava_core",

@@ -3,6 +3,8 @@
 
 module bluelava.modules.scene.sulfur_provider;
 
+import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.scene.script : ScriptSceneApi;
 import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
@@ -267,7 +269,7 @@ private string describeConvention(SceneConvention convention)
 /// Entities are associated with instances through `SceneInstanceComponent` and `SceneNodeComponent`,
 /// followed through Core's component lifecycle events. Component edits are applied in the prepare
 /// phase, before evaluation.
-final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, SulfurSceneAccess, SulfurSceneDocumentAccess,
+final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, SceneCapability, SulfurSceneAccess, SulfurSceneDocumentAccess,
     SceneEntityAssociation
 {
     private static final class Instance
@@ -421,6 +423,11 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         this.context = context;
         this.loader = loader;
         this.scriptWorker = scriptWorker;
+    }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        return ScriptBindings((new ScriptSceneApi(context, this)).functions());
     }
 
     bool initializeModule()

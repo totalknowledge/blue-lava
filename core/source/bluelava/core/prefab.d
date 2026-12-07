@@ -489,6 +489,7 @@ final class PrefabRegistry
             cfg.description = entSpec.description;
             cfg.definitionIdentifier = merged.identifier;
             cfg.tags = entSpec.tags.dup;
+            cfg.scripts = entSpec.scripts.dup;
             if (auto extraTags = entSpec.localId in options.additionalTags)
             {
                 foreach (tag; *extraTags) { cfg.tags ~= tag; }

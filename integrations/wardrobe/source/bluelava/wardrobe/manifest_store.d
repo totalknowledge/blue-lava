@@ -4,6 +4,9 @@
 module bluelava.wardrobe.manifest_store;
 
 import bluelava.core.domain : DomainConfig, DomainStepMode;
+import bluelava.core.scripting : ScriptDefinition, ScriptApiSurface, ScriptEntryPoints,
+    ScriptSystemDefinition, validateScriptDefinition;
+import bluelava.core.system : SystemExecutionMode, SystemPhase;
 import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
     GameManifest, StartupPrefabInstance;
@@ -226,6 +229,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
             BsonEntry("timeScale", BsonValue.fromDouble(dom.timeScale)),
             BsonEntry("fixedDeltaNanoseconds", BsonValue.fromInt64(cast(long) dom.fixedDeltaNanoseconds)),
             BsonEntry("updateIntervalNanoseconds", BsonValue.fromInt64(cast(long) dom.updateIntervalNanoseconds)),
+            BsonEntry("scripts", encodeStringList(dom.scripts)),
             BsonEntry("stepMode", BsonValue.fromInt32(cast(int) dom.stepMode)),
         ]);
     }
@@ -281,13 +285,14 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("dependencyRequirements", BsonValue.fromArray(depsArray)),
         BsonEntry("requiredCapabilities", encodeStringList(manifest.requiredCapabilities)),
         BsonEntry("optionalCapabilities", encodeStringList(manifest.optionalCapabilities)),
+        BsonEntry("scripts", encodeStringList(manifest.scripts)),
         BsonEntry("startupDomains", BsonValue.fromArray(domainsArray)),
         BsonEntry("startupInstances", BsonValue.fromArray(instancesArray)),
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
     ]);
 }
 
-package void decodeGameManifestRecord(const BsonValue record, out GameManifest manifest)
+package bool decodeGameManifestRecord(const BsonValue record, out GameManifest manifest, out string error)
 {
     manifest = GameManifest.init;
     manifest.identifier = bsonStr(record, "identifier");
@@ -352,12 +357,21 @@ package void decodeGameManifestRecord(const BsonValue record, out GameManifest m
         }
     }
 
+    if (!decodeScriptReferences(record, manifest.scripts, error))
+    {
+        return false;
+    }
     if (record.tryGet("startupDomains", field) && field.kind == BsonKind.array)
     {
         foreach (item; field.arrayValues)
         {
             DomainConfig dom;
             dom.identifier = bsonStr(item, "identifier");
+            if (!decodeScriptReferences(item, dom.scripts, error))
+            {
+                error = "startup domain '" ~ dom.identifier ~ "': " ~ error;
+                return false;
+            }
             dom.name = bsonStr(item, "name");
             dom.description = bsonStr(item, "description");
             dom.timeScale = bsonFloat(item, "timeScale", 1.0);
@@ -411,6 +425,7 @@ package void decodeGameManifestRecord(const BsonValue record, out GameManifest m
             manifest.settings ~= setting;
         }
     }
+    return true;
 }
 
 package BsonValue encodeConfigurationRecord(string pointer, const ConfigurationLayer layer)
@@ -583,6 +598,7 @@ package bool encodePrefabRecord(string pointer, const ref Prefab prefab, out Bso
             BsonEntry("name", BsonValue.fromString(entity.name)),
             BsonEntry("description", BsonValue.fromString(entity.description)),
             BsonEntry("tags", encodeStringList(entity.tags)),
+            BsonEntry("scripts", encodeStringList(entity.scripts)),
             BsonEntry("activation", BsonValue.fromInt32(cast(int) entity.activation)),
             BsonEntry("components", BsonValue.fromArray(componentsArray)),
             BsonEntry("relationships", BsonValue.fromArray(relationshipsArray)),
@@ -633,6 +649,11 @@ package bool decodePrefabRecord(const BsonValue record, out Prefab prefab, out s
         entity.activation = cast(PrefabActivation) activation;
 
         BsonValue field;
+        if (!decodeScriptReferences(entityDoc, entity.scripts, error))
+        {
+            error = "prefab entity '" ~ entity.localId ~ "': " ~ error;
+            return false;
+        }
         if (entityDoc.tryGet("tags", field))
         {
             entity.tags = decodeStringList(field);
@@ -909,4 +930,267 @@ private bool unsignedField(const BsonValue doc, string key, ref uint value)
         return false;
     value = cast(uint) number;
     return true;
+}
+
+
+private bool decodeScriptReferences(const BsonValue record, out string[] references, out string error)
+{
+    BsonValue field;
+    if (!record.tryGet("scripts", field))
+    {
+        return true;
+    }
+    references = decodeStringList(field);
+    if (field.kind != BsonKind.array || references.length != field.arrayValues.length)
+    {
+        error = "scripts must be an array of definition references";
+        return false;
+    }
+    return true;
+}
+
+package BsonValue encodeScriptRecord(string pointer, const ref ScriptDefinition script)
+{
+    import std.conv : to;
+    BsonValue entryPoints = BsonValue.makeDocument();
+    foreach (member; __traits(allMembers, ScriptEntryPoints))
+    {
+        string entryPoint = __traits(getMember, script.entryPoints, member);
+        if (entryPoint.length != 0)
+        {
+            entryPoints.set(member, BsonValue.fromString(entryPoint));
+        }
+    }
+
+    BsonValue configuration = BsonValue.makeDocument();
+    foreach (ref entry; script.configuration)
+        configuration.set(entry.identifier, encodePropertyValue(entry.value));
+
+    string[] surfaces;
+    foreach (surface; script.requiredSurfaces)
+        surfaces ~= surface.to!string;
+    surfaces ~= script.requiredNamedSurfaces;
+    BsonValue[] systems;
+    foreach (ref system; script.systems)
+    {
+        const auto descriptor = system.descriptor;
+        BsonValue authored = BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(descriptor.identifier)),
+            BsonEntry("entryPoint", BsonValue.fromString(system.entryPoint)),
+        ]);
+        if (descriptor.displayName != descriptor.identifier)
+        {
+            authored.set("displayName", BsonValue.fromString(descriptor.displayName));
+        }
+        if (descriptor.phase != SystemPhase.update)
+        {
+            authored.set("phase", BsonValue.fromString(descriptor.phase.to!string));
+        }
+        if (descriptor.executionMode == SystemExecutionMode.parallel)
+        {
+            authored.set("parallel", BsonValue.fromBool(true));
+        }
+        if (descriptor.readComponents.length != 0)
+        {
+            authored.set("read", encodeStringList(descriptor.readComponents));
+        }
+        if (descriptor.writeComponents.length != 0)
+        {
+            authored.set("write", encodeStringList(descriptor.writeComponents));
+        }
+        if (descriptor.excludedComponents.length != 0)
+        {
+            authored.set("exclude", encodeStringList(descriptor.excludedComponents));
+        }
+        if (descriptor.requiredSystems.length != 0)
+        {
+            authored.set("requiredSystems", encodeStringList(descriptor.requiredSystems));
+        }
+        if (descriptor.runAfter.length != 0)
+        {
+            authored.set("runAfter", encodeStringList(descriptor.runAfter));
+        }
+        if (descriptor.runBefore.length != 0)
+        {
+            authored.set("runBefore", encodeStringList(descriptor.runBefore));
+        }
+        if (descriptor.priority != 0)
+        {
+            authored.set("priority", BsonValue.fromInt32(descriptor.priority));
+        }
+        if (descriptor.workEstimate != 1)
+        {
+            authored.set("workEstimate", BsonValue.fromDouble(descriptor.workEstimate));
+        }
+        if (!descriptor.enabled)
+        {
+            authored.set("enabled", BsonValue.fromBool(false));
+        }
+        systems ~= authored;
+    }
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("identifier", BsonValue.fromString(script.identifier)),
+        BsonEntry("resource", BsonValue.fromString(script.resource)),
+        BsonEntry("language", BsonValue.fromString(script.language)),
+        BsonEntry("compiled", BsonValue.fromBool(script.compiled)),
+        BsonEntry("entryPoints", entryPoints),
+        BsonEntry("configuration", configuration),
+        BsonEntry("requiredSurfaces", encodeStringList(surfaces)),
+        BsonEntry("resources", encodeStringList(script.resources)),
+        BsonEntry("systems", BsonValue.fromArray(systems)),
+    ]);
+}
+
+package bool decodeScriptRecord(const ref BsonValue record, out ScriptDefinition script, out string error)
+{
+    script.identifier = bsonStr(record, "identifier");
+    script.resource = bsonStr(record, "resource");
+    script.language = bsonStr(record, "language");
+
+    BsonValue field;
+    if (record.tryGet("compiled", field))
+    {
+        if (field.kind != BsonKind.boolean)
+        {
+            error = "compiled must be a boolean";
+            return false;
+        }
+        script.compiled = field.boolValue;
+    }
+    if (record.tryGet("entryPoints", field))
+    {
+        if (field.kind != BsonKind.document)
+        {
+            error = "entryPoints must be a document";
+            return false;
+        }
+        foreach (ref entry; field.entries)
+        {
+            bool known;
+            foreach (member; __traits(allMembers, ScriptEntryPoints))
+            {
+                if (entry.key == member && entry.value.kind == BsonKind.stringValue)
+                {
+                    __traits(getMember, script.entryPoints, member) = entry.value.textValue;
+                    known = true;
+                    break;
+                }
+            }
+            if (!known)
+            {
+                error = "invalid script entry point '" ~ entry.key ~ "'";
+                return false;
+            }
+        }
+    }
+    if (record.tryGet("configuration", field))
+    {
+        if (field.kind != BsonKind.document)
+        {
+            error = "configuration must be a document";
+            return false;
+        }
+        foreach (ref entry; field.entries)
+            script.configuration ~= ConfigurationEntry(entry.key, decodePropertyValue(entry.value));
+    }
+    if (record.tryGet("requiredSurfaces", field))
+    {
+        string[] names = decodeStringList(field);
+        if (field.kind != BsonKind.array || names.length != field.arrayValues.length)
+        {
+            error = "requiredSurfaces must be an array of surface names";
+            return false;
+        }
+        foreach (name; names)
+        {
+            bool known;
+            foreach (member; __traits(allMembers, ScriptApiSurface))
+            {
+                if (name == member)
+                {
+                    script.requiredSurfaces ~= __traits(getMember, ScriptApiSurface, member);
+                    known = true;
+                    break;
+                }
+            }
+            if (!known)
+            {
+                script.requiredNamedSurfaces ~= name;
+            }
+        }
+    }
+    if (record.tryGet("resources", field))
+    {
+        script.resources = decodeStringList(field);
+        if (field.kind != BsonKind.array || script.resources.length != field.arrayValues.length)
+        {
+            error = "resources must be an array of resource references";
+            return false;
+        }
+    }
+    if (record.tryGet("systems", field))
+    {
+        if (field.kind != BsonKind.array)
+        {
+            error = "systems must be an array";
+            return false;
+        }
+        foreach (ref item; field.arrayValues)
+        {
+            if (item.kind != BsonKind.document)
+            {
+                error = "system entries must be documents";
+                return false;
+            }
+            ScriptSystemDefinition system;
+            system.descriptor.identifier = bsonStr(item, "identifier");
+            system.descriptor.displayName = bsonStr(item, "displayName", system.descriptor.identifier);
+            system.entryPoint = bsonStr(item, "entryPoint");
+            try
+            {
+                import std.conv : to;
+                system.descriptor.phase = to!SystemPhase(bsonStr(item, "phase", "update"));
+            }
+            catch (Exception)
+            {
+                error = "unknown phase for '" ~ system.descriptor.identifier ~ "'";
+                return false;
+            }
+            long priority = bsonInt(item, "priority");
+            if (priority < int.min || priority > int.max)
+            {
+                error = "invalid priority for '" ~ system.descriptor.identifier ~ "'";
+                return false;
+            }
+            system.descriptor.priority = cast(int) priority;
+            system.descriptor.workEstimate = bsonFloat(item, "workEstimate", 1);
+            system.descriptor.enabled = bsonBool(item, "enabled", true);
+            system.descriptor.executionMode = bsonBool(item, "parallel")
+                ? SystemExecutionMode.parallel : SystemExecutionMode.serial;
+            BsonValue data;
+            foreach (name; ["read", "write", "exclude", "requiredSystems", "runAfter", "runBefore"])
+            {
+                if (!item.tryGet(name, data))
+                    continue;
+                string[] components = decodeStringList(data);
+                if (data.kind != BsonKind.array || components.length != data.arrayValues.length)
+                {
+                    error = "system field '" ~ name ~ "' must be an array of component names";
+                    return false;
+                }
+                switch (name)
+                {
+                case "read": system.descriptor.readComponents = components; break;
+                case "write": system.descriptor.writeComponents = components; break;
+                case "exclude": system.descriptor.excludedComponents = components; break;
+                case "requiredSystems": system.descriptor.requiredSystems = components; break;
+                case "runAfter": system.descriptor.runAfter = components; break;
+                default: system.descriptor.runBefore = components; break;
+                }
+            }
+            script.systems ~= system;
+        }
+    }
+    return validateScriptDefinition(script, error);
 }

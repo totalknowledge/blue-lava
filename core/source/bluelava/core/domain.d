@@ -47,6 +47,7 @@ final class Domain
         owner = owningContext;
         moduleRegistry = modules;
         configuration = config;
+        configuration.scripts = config.scripts.dup;
         stableIdentifier = stableId;
         contextIdentifier = owningContextId;
         nativeRuntime = runtime;
@@ -73,7 +74,14 @@ final class Domain
     string identifier() const { return configuration.identifier; }
     string name() const { return configuration.name; }
     string description() const { return configuration.description; }
-    DomainConfig config() const { return configuration; }
+    DomainConfig config() const
+    {
+        auto copy = configuration;
+        return DomainConfig(copy.identifier, copy.name, copy.description, copy.timeScale,
+            copy.fixedDeltaNanoseconds, copy.updateIntervalNanoseconds, copy.maxElapsedNanoseconds,
+            copy.maxFixedSteps, copy.stepMode, copy.scripts.dup);
+    }
+    DomainStepMode stepMode() const { return configuration.stepMode; }
     ulong id() const { return stableIdentifier; }
     ulong contextId() const { return contextIdentifier; }
     DomainLifecycleState state() const { return lifecycleState; }

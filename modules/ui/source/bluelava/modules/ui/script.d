@@ -25,6 +25,7 @@ final class ScriptUiApi
     private EngineContext engine;
     private UiCapability ui;
     private UiBindings bindings;
+    private UiControlHandle[] ownedControls;
 
     this(EngineContext engine, UiCapability capability, UiBindings uiBindings)
     {
@@ -33,12 +34,23 @@ final class ScriptUiApi
         bindings = uiBindings;
     }
 
+    void release()
+    {
+        bindings.destroy();
+        foreach_reverse (control; ownedControls)
+            ui.destroyControl(control);
+        ownedControls = null;
+    }
+
     ScriptFunction[] functions()
     {
         void* self = cast(void*) this;
         return [
             ScriptFunction(ScriptApiSurface.ui, "ui_create", null,
-                &scriptCallTrampoline!(ScriptUiApi, "create", "ui_create"), self),
+                &scriptCallTrampoline!(ScriptUiApi, "create", "ui_create"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_F64, SULFUR_EMBED_F64, SULFUR_EMBED_F64],
+                    SULFUR_EMBED_I64)),
             ScriptFunction(ScriptApiSurface.ui, "ui_destroy",
                 new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptUiApi, "destroy", "ui_destroy"), self),
@@ -58,10 +70,14 @@ final class ScriptUiApi
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptUiApi, "setVisible", "ui_set_visible"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_bind", null,
-                &scriptCallTrampoline!(ScriptUiApi, "bind", "ui_bind"), self),
+                &scriptCallTrampoline!(ScriptUiApi, "bind", "ui_bind"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_I64,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                null, [ScriptApiSurface.component]),
             ScriptFunction(ScriptApiSurface.ui, "ui_unbind",
                 new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
-                &scriptCallTrampoline!(ScriptUiApi, "unbind", "ui_unbind"), self),
+                &scriptCallTrampoline!(ScriptUiApi, "unbind", "ui_unbind"), self,
+                null, null, [ScriptApiSurface.component]),
         ];
     }
 
@@ -96,6 +112,7 @@ final class ScriptUiApi
         if (ui.createControl(UiControlHandle(cast(ulong) parent), description, control, failure) !=
             UiStatus.success)
             return call.failRuntime(failure.describe());
+        ownedControls ~= control;
         return call.returnInteger(cast(long) control.value);
     }
 

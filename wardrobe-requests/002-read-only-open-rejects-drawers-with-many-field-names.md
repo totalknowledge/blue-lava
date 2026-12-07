@@ -30,3 +30,11 @@ A database that a read-write handle wrote and checkpointed opens read-only, what
 ## Impact on Blue Lava
 
 Installed game databases are opened read-only. Any drawer whose records grow by a few field names, such as shader definitions, prefabs, manifests or game-specific records, would stop opening for play. Blue Lava's current shader records fit, so nothing fails today, but the limit constrains every future schema change. Blue Lava does not work around it by renaming or packing fields.
+
+
+## Gameplay scripting verification
+
+A Wardrobe test game with four script definitions reproduced the same failure in the
+`script` drawer when a system descriptor wrote every optional field, including defaults.
+The gameplay schema omits default values on write. Authored records with many distinct
+optional properties or configuration keys still need the underlying Wardrobe fix.

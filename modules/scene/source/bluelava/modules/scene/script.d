@@ -34,7 +34,9 @@ final class ScriptSceneApi
         void* self = cast(void*) this;
         return [
             ScriptFunction(ScriptApiSurface.scene, "scene_play_animation", null,
-                &scriptCallTrampoline!(ScriptSceneApi, "playAnimation", "scene_play_animation"), self),
+                &scriptCallTrampoline!(ScriptSceneApi, "playAnimation", "scene_play_animation"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_I64])),
             ScriptFunction(ScriptApiSurface.scene, "scene_stop_animation",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptSceneApi, "stopAnimation", "scene_stop_animation"), self),
