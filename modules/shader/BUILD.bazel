@@ -7,7 +7,10 @@ d_library(
     name = "shader_api",
     srcs = ["source/bluelava/modules/shader/api.d"],
     imports = ["source"],
-    deps = ["//core:bluelava_core"],
+    deps = [
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_api",
+    ],
 )
 
 # Shader programs read through Core's resource providers, subject to the context's content trust,
@@ -30,6 +33,7 @@ d_library(
     deps = [
         ":shader_api",
         "//core:bluelava_core",
+        "//modules/graphics:graphics_api",
     ],
 )
 
@@ -43,6 +47,7 @@ d_library(
         ":shader_entity_api",
         "//core:bluelava_core",
         "//modules/compute:compute_api",
+        "@sulfur_sdk//:sulfur_embed",
     ],
 )
 
@@ -54,6 +59,7 @@ d_library(
     deps = [
         ":shader_api",
         "//core:bluelava_core",
+        "//modules/graphics:graphics_api",
         "//modules/scene:scene_api",
     ],
 )
@@ -71,6 +77,7 @@ d_library(
         "//core:bluelava_core",
         "//modules/graphics:graphics_sulfur",
         "//modules/scene:scene_entity_api",
+        "@sulfur_sdk//:sulfur_format_image",
     ],
 )
 
@@ -87,6 +94,7 @@ d_library(
         "//core:bluelava_core",
         "//modules/graphics:graphics_sulfur_offscreen",
         "//modules/scene:scene_entity_api",
+        "@sulfur_sdk//:sulfur_format_image",
     ],
 )
 
@@ -104,6 +112,19 @@ d_library(
         "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
 ) for name in ["tint", "swap"]]
 
+[genrule(
+    name = name + "_buffer_spirv",
+    srcs = ["tests/" + name + ".frag"],
+    outs = ["tests/" + name + "_buffer.frag.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+        "-DBOUND_BUFFER $(location tests/" + name + ".frag) -o $@ && " +
+        "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+) for name in ["tint", "swap"]]
+
 # Definitions, trust, programs and entity associations; the provider tests create Sulfur shaders on an
 # offscreen Vulkan device, without a display, and draw scenes with them through scene presentation.
 d_test(
@@ -118,7 +139,10 @@ d_test(
     ],
     data = [
         ":swap_spirv",
+        ":swap_buffer_spirv",
         ":tint_spirv",
+        ":tint_buffer_spirv",
+        "//modules/compute:scale_offset_spirv",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],

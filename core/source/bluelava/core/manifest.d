@@ -50,6 +50,8 @@ enum ManifestStatus
     invalidSettingValue,
     invalidStartupInstance,
     startupInstantiationFailed,
+    invalidInputDefinition,
+    invalidStartupInterface,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -93,6 +95,16 @@ struct StartupPrefabInstance
     string prefabIdentifier;
 }
 
+/// Declarative UI interface instantiated at startup when a UI capability is active.
+struct StartupUiInterface
+{
+    string interfaceIdentifier;
+    string domainIdentifier;
+    string instanceIdentifier;
+    bool visible = true;
+    bool enabled = true;
+}
+
 /// Declarative game or simulation manifest independent of storage transport.
 struct GameManifest
 {
@@ -115,6 +127,8 @@ struct GameManifest
     StartupPrefabInstance[] startupInstances;
     ConfigurationSettingPolicy[] settings;
     string[] scripts;
+    string[] inputDefinitions;
+    StartupUiInterface[] startupInterfaces;
 }
 
 public bool isDistributableScope(ConfigurationScope scopeLevel)
@@ -295,6 +309,36 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
             (instance.domainIdentifier in seenDomains) is null)
         {
             return ManifestStatus.invalidStartupInstance;
+        }
+    }
+
+    foreach (inputDef; manifest.inputDefinitions)
+    {
+        if (inputDef.length == 0)
+        {
+            return ManifestStatus.invalidInputDefinition;
+        }
+    }
+
+    bool[string] seenUiInstances;
+    foreach (uiDef; manifest.startupInterfaces)
+    {
+        if (uiDef.interfaceIdentifier.length == 0)
+        {
+            return ManifestStatus.invalidStartupInterface;
+        }
+        if (uiDef.domainIdentifier.length != 0 &&
+            (uiDef.domainIdentifier in seenDomains) is null)
+        {
+            return ManifestStatus.invalidStartupInterface;
+        }
+        if (uiDef.instanceIdentifier.length != 0)
+        {
+            if ((uiDef.instanceIdentifier in seenUiInstances) !is null)
+            {
+                return ManifestStatus.invalidStartupInterface;
+            }
+            seenUiInstances[uiDef.instanceIdentifier] = true;
         }
     }
 

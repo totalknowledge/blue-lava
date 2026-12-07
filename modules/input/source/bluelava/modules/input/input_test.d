@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.modules.input.input_test;
+
+import bluelava.core.context;
+import bluelava.core.domain;
+import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope;
+import bluelava.core.modules;
+import bluelava.core.resource;
+import bluelava.core.scripting;
+import bluelava.core.scripting_runtime : ScriptRuntime;
+import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemPhase, SystemStatus;
+import bluelava.core.trust : ContentOrigin, NativeModuleSource;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
+import bluelava.modules.input.api;
+import bluelava.modules.input.engine : inputAllowRebindingSetting;
+import bluelava.modules.input.events;
+import bluelava.modules.input.script;
+import bluelava.modules.input.sulfur_provider;
+import bluelava.sulfur.native;
+import std.math : abs;
+
+private final class RecordingListener : InputListener
+{
+    InputActionState[] actions;
+    InputDeviceEvent[] devices;
+
+    void onInputAction(const InputActionState state) { actions ~= state; }
+    void onInputDevice(const InputDeviceEvent event) { devices ~= event; }
+}
+
+private final class InMemoryInputProvider : ResourceProvider, InputDefinitionProvider
+{
+    InputDefinitionDocument[string] docs;
+
+    bool exists(ResourceId id) { return (id.value in docs) !is null; }
+    ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+    OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+    void release(ResourceId id) {}
+    void destroy() { docs.clear(); }
+
+    bool inputDefinitionExists(string id) { return (id in docs) !is null; }
+    bool loadInputDefinition(string id, out InputDefinitionDocument def, out string error)
+    {
+        if (auto found = id in docs)
+        {
+            def = *found;
+            return true;
+        }
+        error = "not found";
+        return false;
+    }
+    bool listInputDefinitions(out string[] ids, out string error)
+    {
+        ids = docs.keys.dup;
+        return true;
+    }
+}
+
+private final class InMemoryPrefStore : InputUserPreferenceStore
+{
+    InputUserPreferences[string] saved;
+
+    bool loadInputUserPreferences(string gameId, out InputUserPreferences prefs, out string error)
+    {
+        if (auto found = gameId in saved)
+        {
+            prefs = *found;
+            return true;
+        }
+        prefs.gameIdentifier = gameId;
+        return true;
+    }
+
+    bool saveInputUserPreferences(const InputUserPreferences prefs, out string error)
+    {
+        InputUserPreferences copy;
+        copy.gameIdentifier = prefs.gameIdentifier;
+        foreach (ref ov; prefs.overrides)
+        {
+            InputBindingOverride o;
+            o.bindingIdentifier = ov.bindingIdentifier;
+            o.action = ov.action;
+            o.context = ov.context;
+            o.removed = ov.removed;
+            o.binding.identifier = ov.binding.identifier;
+            o.binding.action = ov.binding.action;
+            o.binding.context = ov.binding.context;
+            o.binding.kind = ov.binding.kind;
+            o.binding.primary = ov.binding.primary;
+            o.binding.chordControls = ov.binding.chordControls.dup;
+            copy.overrides ~= o;
+        }
+        saved[prefs.gameIdentifier] = copy;
+        return true;
+    }
+}
+
+private InputCapability activateHeadlessInput(out EngineContext context)
+{
+    EngineConfig cfg;
+    cfg.mode = EngineExecutionMode.manual;
+    context = EngineContext.create(cfg);
+    assert(context !is null);
+    context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    assert(context.modules().registerDescriptor(sulfurInputModuleDescriptor(context)) ==
+        ModuleRegistrationStatus.success);
+    assert(context.modules().activateCapabilities([inputCapability]) == ModuleActivationStatus.success);
+    auto cap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+    assert(cap !is null);
+    return cap;
+}
+
+// 1. Device discovery across classifications, virtual devices, control state, focus, contacts, and events
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    auto listener = new RecordingListener();
+    input.addListener(listener);
+
+    InputDeviceInfo kbInfo;
+    kbInfo.classification = InputDeviceClassification.keyboard;
+    kbInfo.name = "Test Keyboard";
+    kbInfo.persistentId = "kb-main-01";
+    kbInfo.virtualDevice = true;
+    InputControlInfo[] kbControls = [
+        InputControlInfo(0, InputControlKind.key, 0, 57, 57, "key.space", 0, 1),
+        InputControlInfo(1, InputControlKind.key, 0, 17, 17, "key.w", 0, 1),
+        InputControlInfo(2, InputControlKind.key, 0, 31, 31, "key.s", 0, 1),
+        InputControlInfo(3, InputControlKind.key, 0, 30, 30, "key.a", 0, 1),
+        InputControlInfo(4, InputControlKind.key, 0, 32, 32, "key.d", 0, 1),
+        InputControlInfo(5, InputControlKind.key, 0, 1, 1, "key.escape", 0, 1),
+    ];
+    InputDeviceHandle kb;
+    assert(input.registerVirtualDevice(kbInfo, kbControls, kb) == InputStatus.success);
+    assert(kb.isValid());
+
+    InputDeviceInfo padInfo;
+    padInfo.classification = InputDeviceClassification.controller;
+    padInfo.name = "Test Gamepad";
+    padInfo.persistentId = "pad-p1";
+    padInfo.virtualDevice = true;
+    padInfo.feedbackCapabilities = InputFeedbackCapability.rumble;
+    InputControlInfo[] padControls = [
+        InputControlInfo(0, InputControlKind.button, 0, 304, 304, "controller.south", 0, 1),
+        InputControlInfo(1, InputControlKind.absoluteAxis, 0, 0, 0, "controller.left_x", -1, 1),
+        InputControlInfo(2, InputControlKind.trigger, 0, 5, 5, "controller.right_trigger", 0, 1),
+        InputControlInfo(3, InputControlKind.hat, 0, 0, 0, "hat.0", 0, 8),
+    ];
+    InputDeviceHandle pad;
+    assert(input.registerVirtualDevice(padInfo, padControls, pad) == InputStatus.success);
+
+    InputDeviceInfo tabletInfo;
+    tabletInfo.classification = InputDeviceClassification.tablet;
+    tabletInfo.name = "Stylus";
+    tabletInfo.persistentId = "tablet-01";
+    tabletInfo.virtualDevice = true;
+    InputDeviceHandle tablet;
+    assert(input.registerVirtualDevice(tabletInfo,
+        [InputControlInfo(0, InputControlKind.pressure, 0, 0, 0, "tablet.pressure", 0, 1)],
+        tablet) == InputStatus.success);
+
+    InputDeviceInfo a11yInfo;
+    a11yInfo.classification = InputDeviceClassification.accessibility;
+    a11yInfo.name = "Switch Board";
+    a11yInfo.virtualDevice = true;
+    InputDeviceHandle a11y;
+    assert(input.registerVirtualDevice(a11yInfo,
+        [InputControlInfo(0, InputControlKind.switchControl, 0, 1, 1, "switch.1", 0, 1)],
+        a11y) == InputStatus.success);
+
+    assert(input.devices().length == 4);
+    InputDeviceInfo queried;
+    assert(input.deviceInfo(pad, queried));
+    assert(queried.classification == InputDeviceClassification.controller);
+    assert(queried.persistentId == "pad-p1");
+    assert(queried.feedbackCapabilities == InputFeedbackCapability.rumble);
+    assert(input.deviceControls(pad).length == 4);
+    assert(input.deviceControls(pad)[0].logicalName == "controller.south");
+
+    assert(input.injectFocusEvent(kb, true, 10) == InputStatus.success);
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 20) ==
+        InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+
+    bool focused;
+    assert(input.deviceFocus(kb, focused) && focused);
+    double val;
+    assert(input.controlState(kb, 0, val) && val == 1.0);
+    assert(listener.devices.length >= 4);
+
+    assert(input.unregisterVirtualDevice(a11y) == InputStatus.success);
+    assert(input.devices().length == 3);
+}
+
+// 2. Multi-binding determinism (keyboard + controller), composite 2D WASD, dead zones, scaling,
+//    chords, contexts with priority/consumption/blocking, and safe deactivation reconciliation
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "core-input";
+    doc.contexts = [
+        InputContextDefinition("gameplay", "Gameplay", "", 10, true, false, true, false),
+        InputContextDefinition("menu", "Menu", "", 50, true, true, false, false),
+        InputContextDefinition("system", "System", "", 100, false, false, true, true),
+    ];
+    doc.actions = [
+        InputActionDefinition("jump", "Jump", "", InputActionValueKind.digital, "gameplay"),
+        InputActionDefinition("move", "Move", "", InputActionValueKind.vector2, "gameplay"),
+        InputActionDefinition("throttle", "Throttle", "", InputActionValueKind.scalar, "gameplay"),
+        InputActionDefinition("menu_confirm", "Confirm", "", InputActionValueKind.digital, "menu"),
+        InputActionDefinition("screenshot", "Screenshot", "", InputActionValueKind.digital, "system", true, true),
+        InputActionDefinition("dash_chord", "Dash", "", InputActionValueKind.digital, "gameplay"),
+    ];
+
+    InputBindingDefinition jumpKb;
+    jumpKb.identifier = "jump.kb";
+    jumpKb.action = "jump";
+    jumpKb.context = "gameplay";
+    jumpKb.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+
+    InputBindingDefinition jumpPad;
+    jumpPad.identifier = "jump.pad";
+    jumpPad.action = "jump";
+    jumpPad.context = "gameplay";
+    jumpPad.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.button, "controller.south");
+
+    InputBindingDefinition moveWasd;
+    moveWasd.identifier = "move.wasd";
+    moveWasd.action = "move";
+    moveWasd.context = "gameplay";
+    moveWasd.kind = InputBindingKind.composite2D;
+    moveWasd.up = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.w");
+    moveWasd.down = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.s");
+    moveWasd.left = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    moveWasd.right = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.d");
+
+    InputBindingDefinition throttleTrigger;
+    throttleTrigger.identifier = "throttle.rt";
+    throttleTrigger.action = "throttle";
+    throttleTrigger.context = "gameplay";
+    throttleTrigger.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.trigger, "controller.right_trigger");
+    throttleTrigger.deadZone = 0.2;
+    throttleTrigger.scale = 2.0;
+
+    InputBindingDefinition menuConfirm;
+    menuConfirm.identifier = "menu.confirm";
+    menuConfirm.action = "menu_confirm";
+    menuConfirm.context = "menu";
+    menuConfirm.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+
+    InputBindingDefinition screenshotBind;
+    screenshotBind.identifier = "sys.shot";
+    screenshotBind.action = "screenshot";
+    screenshotBind.context = "system";
+    screenshotBind.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.f12");
+
+    InputBindingDefinition chordBind;
+    chordBind.identifier = "dash.chord";
+    chordBind.action = "dash_chord";
+    chordBind.context = "gameplay";
+    chordBind.kind = InputBindingKind.chord;
+    chordBind.chordControls = [
+        InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.w"),
+        InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space"),
+    ];
+
+    doc.bindings = [jumpKb, jumpPad, moveWasd, throttleTrigger, menuConfirm, screenshotBind, chordBind];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    // Register virtual keyboard & controller
+    InputDeviceHandle kb, pad;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard, InputConnectionKind.virtualDevice, "KB"),
+        [
+            InputControlInfo(0, InputControlKind.key, 0, 57, 57, "key.space", 0, 1),
+            InputControlInfo(1, InputControlKind.key, 0, 17, 17, "key.w", 0, 1),
+            InputControlInfo(2, InputControlKind.key, 0, 32, 32, "key.d", 0, 1),
+            InputControlInfo(3, InputControlKind.key, 0, 88, 88, "key.f12", 0, 1),
+        ], kb) == InputStatus.success);
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.controller, InputConnectionKind.virtualDevice, "Pad"),
+        [
+            InputControlInfo(0, InputControlKind.button, 0, 304, 304, "controller.south", 0, 1),
+            InputControlInfo(1, InputControlKind.trigger, 0, 5, 5, "controller.right_trigger", 0, 1),
+        ], pad) == InputStatus.success);
+
+    // Multi-binding determinism: press Space AND controller.south, then release Space -> jump stays active!
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 100) == InputStatus.success);
+    assert(input.injectControlEvent(pad, 0, InputControlEventKind.buttonPressed, 1.0, 0, 0, 0, 0, 110) == InputStatus.success);
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyReleased, 0.0, 0, 0, 0, 0, 120) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    InputActionState st;
+    assert(input.actionState("jump", st));
+    assert(st.active, "releasing one binding must not deactivate action held by another");
+    // Now release controller.south -> jump releases cleanly
+    assert(input.injectControlEvent(pad, 0, InputControlEventKind.buttonReleased, 0.0, 0, 0, 0, 0, 130) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("jump", st) && !st.active && st.released);
+
+    // Composite 2D WASD diagonal normalization (W + D => ~(0.7071, 0.7071))
+    assert(input.injectControlEvent(kb, 1, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 200) == InputStatus.success);
+    assert(input.injectControlEvent(kb, 2, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 210) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("move", st));
+    assert(st.active && abs(st.current.x - 0.70710678) < 0.01 && abs(st.current.y - 0.70710678) < 0.01);
+
+    // Dead zone + scale on analog trigger
+    assert(input.injectControlEvent(pad, 1, InputControlEventKind.absoluteChanged, 0.1, 0, 0, 0, 0, 220) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("throttle", st) && !st.active && st.current.scalar == 0.0);
+    assert(input.injectControlEvent(pad, 1, InputControlEventKind.absoluteChanged, 0.6, 0, 0, 0, 0, 230) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("throttle", st) && st.active && abs(st.current.scalar - 1.0) < 0.01);
+
+    // Deactivating context cancels held actions immediately (never stuck held!)
+    assert(input.deactivateContext("gameplay") == InputStatus.success);
+    assert(input.actionState("move", st) && !st.active && st.cancelled);
+    assert(input.activateContext("gameplay") == InputStatus.success);
+
+    // Priority & lower-context blocking: activate "menu" (priority 50, blocksLowerContexts=true)
+    assert(input.activateContext("menu") == InputStatus.success);
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 300) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("menu_confirm", st) && st.active);
+    assert(input.actionState("jump", st) && !st.active);
+
+    // Global action still activates even during text entry & modal blocking
+    input.setTextEntryActive(true);
+    input.setModalBlockingActive(true);
+    assert(input.injectControlEvent(kb, 3, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 310) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("screenshot", st) && st.active);
+}
+
+// 3. Domain stepping transition preservation (fixed, variable, manual) + rebinding, conflicts, preferences
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputFailure failure;
+    assert(input.registerContext(InputContextDefinition("play", "Play", "", 0, true, false, true, false), failure) == InputStatus.success);
+    assert(input.registerAction(InputActionDefinition("fire", "Fire", "", InputActionValueKind.digital, "play"), failure) == InputStatus.success);
+    InputBindingDefinition b;
+    b.identifier = "fire.kb";
+    b.action = "fire";
+    b.context = "play";
+    b.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+    assert(input.registerBinding(b, failure) == InputStatus.success);
+
+    // Register a fixed-step domain (fixedDelta = 20ms) and a manual-step domain
+    Domain fixedDom, manualDom;
+    DomainConfig fCfg;
+    fCfg.identifier = "sim.fixed";
+    fCfg.name = "Fixed";
+    fCfg.description = "Fixed step";
+    fCfg.stepMode = DomainStepMode.fixed;
+    fCfg.fixedDeltaNanoseconds = 20_000_000;
+    assert(context.domains().create(fCfg, fixedDom) == DomainStatus.success);
+
+    DomainConfig mCfg;
+    mCfg.identifier = "sim.manual";
+    mCfg.name = "Manual";
+    mCfg.description = "Manual step";
+    mCfg.stepMode = DomainStepMode.manual;
+    assert(context.domains().create(mCfg, manualDom) == DomainStatus.success);
+
+    size_t fixedPressedObservations = 0;
+    size_t fixedHeldObservations = 0;
+    SystemDescriptor sysDesc;
+    sysDesc.identifier = "input.reader";
+    sysDesc.displayName = "Input Reader";
+    sysDesc.phase = SystemPhase.fixedUpdate;
+    assert(fixedDom.systems().register(sysDesc, (ref SystemExecutionContext execCtx) {
+        InputActionState st;
+        assert(input.domainActionState(execCtx.domain.id(), "fire", st));
+        if (st.pressed) ++fixedPressedObservations;
+        if (st.held) ++fixedHeldObservations;
+        return true;
+    }) == SystemStatus.success);
+
+    assert(fixedDom.start() == DomainStatus.success);
+    assert(manualDom.start() == DomainStatus.success);
+
+    InputDeviceHandle kb;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard, InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 57, 57, "key.space", 0, 1)], kb) == InputStatus.success);
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 100) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+
+    // Advance fixed domain by 5ms (0 fixed steps): pressed MUST stay preserved!
+    assert(fixedDom.advanceRealTime(5_000_000) == 0);
+    assert(fixedPressedObservations == 0);
+    // Advance by 40ms (2 fixed steps): step 1 observes pressed=true, step 2 observes pressed=false, held=true!
+    assert(fixedDom.advanceRealTime(40_000_000) == 2);
+    assert(fixedPressedObservations == 1);
+    assert(fixedHeldObservations >= 1);
+
+    // Manual domain still has its own independent latched pressed transition until advanceManual runs!
+    InputActionState manState;
+    assert(input.domainActionState(manualDom.id(), "fire", manState) && manState.pressed);
+    assert(manualDom.advanceManual(16_000_000) == 16_000_000);
+    assert(input.domainActionState(manualDom.id(), "fire", manState) && !manState.pressed && manState.held);
+
+    // Rebinding, conflict detection, preference persistence, and restore defaults
+    InputBindingDefinition b2 = b;
+    b2.identifier = "alt.kb";
+    assert(input.registerBinding(b2, failure) == InputStatus.success);
+    assert(input.detectBindingConflicts("play").length == 1);
+
+    auto store = new InMemoryPrefStore();
+    input.setUserPreferenceStore(store, "test-game");
+    InputBindingOverride ov;
+    ov.bindingIdentifier = "fire.kb";
+    ov.action = "fire";
+    ov.context = "play";
+    ov.binding = b;
+    ov.binding.primary.control = "key.enter";
+    assert(input.setBindingOverride(ov, failure) == InputStatus.success);
+    assert(input.detectBindingConflicts("play").length == 0);
+    assert(input.saveUserPreferences(failure) == InputStatus.success);
+    assert("test-game" in store.saved && store.saved["test-game"].overrides.length == 1);
+
+    assert(input.restoreDefaultBindings("fire") == InputStatus.success);
+    assert(input.detectBindingConflicts("play").length == 1);
+
+    // Disabling rebinding in ConfigurationManager blocks rebinding
+    ConfigurationLayer lockLayer;
+    lockLayer.scopeLevel = ConfigurationScope.gameDeveloper;
+    lockLayer.sourceIdentifier = "lock";
+    lockLayer.entries = [ConfigurationEntry(inputAllowRebindingSetting, PropertyValue(PropertyValueKind.boolean, false))];
+    assert(context.configuration().applyLayer(lockLayer, ModuleExecutionEnvironment.headless) == ManifestStatus.success);
+    assert(input.setBindingOverride(ov, failure) == InputStatus.unauthorized);
+
+    // Untrusted community mod input definitions are rejected by ContentTrust
+    auto modProv = new InMemoryInputProvider();
+    InputDefinitionDocument modDoc;
+    modDoc.identifier = "mod_input";
+    modDoc.actions = [InputActionDefinition("cheat", "Cheat")];
+    modProv.docs["mod_input"] = modDoc;
+    assert(context.resources().add("mod_a", modProv));
+    context.contentTrust().recordProviderOrigin("mod_a",
+        ContentOrigin(NativeModuleSource.communityModification, "mod_a", false));
+    assert(input.loadDefinitionResource("mod_a://@input:mod_input", failure) == InputStatus.unauthorized);
+}
+
+// 4. Gameplay Scripting Integration (JavaScript): discovery, queries, event subscription, policy enforcement
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputFailure failure;
+    assert(input.registerContext(InputContextDefinition("game", "Game", "", 10, true, false, true, false), failure) == InputStatus.success);
+    assert(input.registerAction(InputActionDefinition("jump", "Jump", "", InputActionValueKind.digital, "game"), failure) == InputStatus.success);
+    InputBindingDefinition b;
+    b.identifier = "jump.kb";
+    b.action = "jump";
+    b.context = "game";
+    b.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+    assert(input.registerBinding(b, failure) == InputStatus.success);
+
+    ScriptingConfig cfg;
+    cfg.languages[ScriptLanguage.javascript] = true;
+    cfg.surfaces[ScriptApiSurface.input] = true;
+    cfg.surfaces[ScriptApiSurface.event] = true;
+
+    auto bindingProvider = cast(ScriptBindingProvider) context.modules().activeModule(sulfurInputModuleIdentifier);
+    assert(bindingProvider !is null);
+    auto offered = bindingProvider.scriptBindings(cfg);
+
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diag;
+    assert(ScriptRuntime.create(context, cfg, "javascript", sulfur_embed_config.init,
+        offered.functions, runtime, diag, offered.events) == SULFUR_STATUS_SUCCESS);
+    scope (exit) runtime.destroy();
+
+    const string js = `
+        let receivedAction = "";
+        let receivedActive = 0;
+        function onAction(ev) {
+            receivedAction = ev.action;
+            receivedActive = ev.active;
+        }
+        function setup() {
+            bluelava.event_on("input_action", "onAction");
+            return bluelava.input_action_count();
+        }
+        function check() {
+            return receivedAction === "jump" && receivedActive === 1 && bluelava.input_action_active("jump") === 1 ? 1 : 0;
+        }
+    `;
+    static sulfur_status evalJs(sulfur_embed_context* ctx, string source, string filename)
+    {
+        import std.string : toStringz;
+        sulfur_embed_request req;
+        req.operation = SULFUR_EMBED_EVALUATE;
+        req.as.evaluate.source = source.ptr;
+        req.as.evaluate.size = source.length;
+        req.as.evaluate.filename = filename.toStringz;
+        return sulfur_embed_execute(ctx, &req, null);
+    }
+    static sulfur_status callJs(sulfur_embed_context* ctx, string name, out sulfur_embed_value res)
+    {
+        import std.string : toStringz;
+        sulfur_embed_request req;
+        req.operation = SULFUR_EMBED_CALL;
+        req.as.call.name = name.toStringz;
+        return sulfur_embed_execute(ctx, &req, &res);
+    }
+
+    assert(evalJs(runtime.context(), js, "input_script.js") == SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value res;
+    assert(callJs(runtime.context(), "setup", res) == SULFUR_STATUS_SUCCESS);
+    assert(res.kind == SULFUR_EMBED_I64 && res.as.i64 == 1);
+
+    assert(input.triggerAction("jump", InputActionValue.makeDigital(true)) == InputStatus.success);
+    assert(callJs(runtime.context(), "check", res) == SULFUR_STATUS_SUCCESS);
+    assert(res.kind == SULFUR_EMBED_I64 && res.as.i64 == 1);
+
+    // Untrusted/mod script cannot rebind or hijack another input owner
+    ScriptingConfig modCfg = cfg;
+    modCfg.profile = SULFUR_EXECUTION_GAME_MOD;
+    auto modOffered = bindingProvider.scriptBindings(modCfg);
+    bool checkedRebindPolicy = false;
+    foreach (fn; modOffered.functions)
+    {
+        if (fn.name == "input_rebind")
+        {
+            sulfur_embed_value[4] args;
+            string[4] strs = ["jump.kb", "keyboard", "key", "key.enter"];
+            foreach (i, s; strs)
+            {
+                args[i].kind = SULFUR_EMBED_STRING;
+                args[i].as.string.data = s.ptr;
+                args[i].as.string.size = s.length;
+            }
+            sulfur_embed_value outVal;
+            sulfur_embed_diagnostic modDiag;
+            assert(fn.call(null, null, args.ptr, args.length, &outVal, &modDiag, fn.user) != SULFUR_STATUS_SUCCESS);
+            assert(modDiag.kind == SULFUR_EMBED_ERROR_POLICY);
+            checkedRebindPolicy = true;
+        }
+    }
+    assert(checkedRebindPolicy);
+}

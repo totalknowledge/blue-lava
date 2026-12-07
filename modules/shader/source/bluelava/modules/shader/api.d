@@ -4,9 +4,48 @@
 module bluelava.modules.shader.api;
 
 public import bluelava.core.shader_model;
+import bluelava.modules.graphics.api : GraphicsBufferHandle, GraphicsTextureHandle;
 import std.conv : to;
 
 enum shaderCapability = "bluelava.shader";
+
+struct GraphicsShaderHandle
+{
+    ulong value;
+}
+
+struct GraphicsShaderImage
+{
+    uint binding;
+    ShaderBindingAccess access = ShaderBindingAccess.read;
+    bool writable;
+}
+
+struct GraphicsShaderBufferBinding
+{
+    uint binding;
+    GraphicsBufferHandle buffer;
+    ulong offset, size;
+}
+
+struct GraphicsShaderTextureBinding
+{
+    uint binding;
+    GraphicsTextureHandle texture;
+}
+
+interface GraphicsShaderWorkloads
+{
+    ShaderStatus createGraphicsCompute(string identifier, const(GraphicsShaderImage)[] images,
+        out GraphicsShaderHandle workload, out ShaderFailure failure);
+    ShaderStatus setGraphicsComputeParameter(GraphicsShaderHandle workload, string name, const(double)[] values,
+        out ShaderFailure failure);
+    ShaderStatus dispatchGraphicsCompute(GraphicsShaderHandle workload, uint[3] workgroups,
+        const(GraphicsShaderBufferBinding)[] buffers, const(GraphicsShaderTextureBinding)[] textures,
+        out ShaderFailure failure);
+    ShaderStatus waitGraphicsCompute(GraphicsShaderHandle workload, out ShaderFailure failure);
+    bool destroyGraphicsCompute(GraphicsShaderHandle workload);
+}
 
 enum ShaderStatus
 {

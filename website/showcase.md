@@ -12,7 +12,7 @@ This scene uses a camera, directional lights, materials, and primitive geometry.
 
 ## Offscreen scene presentation
 
-Blue Lava loads a synthetic scene through the generic Scene Document API, presents it to an offscreen Vulkan target, changes cameras, and checks the pixels it renders. The test also exercises pointer input against a resized presentation.
+Blue Lava loads a synthetic scene through the generic Scene Document API, presents it to an offscreen Vulkan target, changes cameras, and checks the pixels it renders. The test also exercises pointer input against a resized presentation and verifies the rendered result after replacing the scene mesh's vertex and index buffers.
 
 <figure class="showcase-capture"><img src="assets/offscreen-scene.webp" width="480" height="480" alt="Red box on a blue field, rendered by the offscreen Scene integration test."></figure>
 
@@ -24,12 +24,20 @@ bazel test //modules/scene:scene_presentation_sulfur_test
 
 ## GPU compute
 
-The compute test loads a synthetic SPIR-V program and verifies that its dispatch scales and offsets the input buffer as expected. It uses the Compute provider without a window.
+The Compute tests load a synthetic SPIR-V program, run a dependent asynchronous batch, and check the shared buffer after completion. The same test target checks a scheduled Math array operation in a headless context.
 
 [Compute integration test](https://github.com/totalknowledge/blue-lava/blob/main/modules/compute/source/bluelava/modules/compute/sulfur_provider_test.d)
 
 ```bash
 bazel test //modules/compute:compute_sulfur_test
+```
+
+The offscreen shader test renders an entity from a storage buffer and a post-processing pass
+from a default uniform buffer resource. It then changes the bindings and dispatches a Graphics
+compute shader into the same storage buffer. Pixel readback verifies both changes.
+
+```bash
+bazel test //modules/shader:shader_test
 ```
 
 ## Game content and prefabs

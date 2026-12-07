@@ -29,6 +29,8 @@ struct SceneInstanceComponent
     @Editable
     @Property("scene")
     string scene;
+    @Editable SceneAxis rightAxis, upAxis, frontAxis;
+    @Editable double unitMeters = 0;
 }
 
 /// Represents an entity by the authored node named `node` in the scene instance of its host. The

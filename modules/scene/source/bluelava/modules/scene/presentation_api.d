@@ -3,7 +3,9 @@
 
 module bluelava.modules.scene.presentation_api;
 
-import bluelava.modules.graphics.api : GraphicsHandle, OffscreenTargetDescription, PaneDescription;
+import bluelava.core.entity_model : EntityReference;
+import bluelava.modules.graphics.api : GraphicsDrawBufferBinding, GraphicsGeometryBuffers, GraphicsHandle, GraphicsTextureHandle, GraphicsTopology,
+    OffscreenTargetDescription, PaneDescription;
 import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
 
 enum scenePresentationCapability = "bluelava.scene.presentation";
@@ -45,6 +47,9 @@ struct ScenePresentationHandle
         return value != 0;
     }
 }
+
+alias SceneMeshTopology = GraphicsTopology;
+alias SceneMeshBuffers = GraphicsGeometryBuffers;
 
 enum ScenePresentationStatus
 {
@@ -110,6 +115,21 @@ interface ScenePresentationCapability
     /// Views the presentation through another camera occurrence, or `boundViewpoint`.
     ScenePresentationStatus selectCamera(ScenePresentationHandle presentation, SceneNode camera,
         out ScenePresentationFailure failure);
+
+    ScenePresentationStatus setPostProcessParameter(ScenePresentationHandle presentation, size_t pass,
+        string name, const(double)[] values, out ScenePresentationFailure failure);
+
+    ScenePresentationStatus setPostProcessTexture(ScenePresentationHandle presentation, size_t pass,
+        uint slot, GraphicsTextureHandle texture, out ScenePresentationFailure failure);
+
+    ScenePresentationStatus setPostProcessBuffers(ScenePresentationHandle presentation, size_t pass,
+        const(GraphicsDrawBufferBinding)[] buffers, out ScenePresentationFailure failure);
+
+    ScenePresentationStatus setEntityShaderBuffers(ScenePresentationHandle presentation, EntityReference entity,
+        const(GraphicsDrawBufferBinding)[] buffers, out ScenePresentationFailure failure);
+
+    ScenePresentationStatus replaceMeshBuffers(ScenePresentationHandle presentation, uint mesh,
+        SceneMeshBuffers buffers, out ScenePresentationFailure failure);
 
     /// Releases the presentation's renderer and destroys its surface. Refused while a graphics
     /// renderer is running.

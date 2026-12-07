@@ -1,4 +1,4 @@
-load("@rules_d//d:defs.bzl", "d_library")
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,13 +9,85 @@ d_library(
 )
 
 d_library(
-    name = "input_sulfur",
-    srcs = ["source/bluelava/modules/input/sulfur_provider.d"],
+    name = "input_events",
+    srcs = ["source/bluelava/modules/input/events.d"],
     imports = ["source"],
     deps = [
         ":input_api",
         "//core:bluelava_core",
+    ],
+)
+
+d_library(
+    name = "input_engine",
+    srcs = ["source/bluelava/modules/input/engine.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_events",
+        "//core:bluelava_core",
+    ],
+)
+
+d_library(
+    name = "input_script",
+    srcs = ["source/bluelava/modules/input/script.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_events",
+        "//core:bluelava_scripting_runtime",
+    ],
+)
+
+d_library(
+    name = "input_sulfur",
+    srcs = ["source/bluelava/modules/input/sulfur_provider.d"],
+    imports = ["source"],
+    versions = ["BlueLavaInputWindow"],
+    deps = [
+        ":input_api",
+        ":input_engine",
+        ":input_events",
+        ":input_script",
+        "//core:bluelava_core",
         "//modules/window:window_sulfur",
         "@sulfur_sdk//:sulfur_window",
     ],
+)
+
+d_library(
+    name = "input_sulfur_headless",
+    srcs = ["source/bluelava/modules/input/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_engine",
+        ":input_events",
+        ":input_script",
+        "//core:bluelava_core",
+        "@sulfur_sdk//:sulfur_core",
+    ],
+)
+
+d_test(
+    name = "input_test",
+    srcs = ["source/bluelava/modules/input/input_test.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_engine",
+        ":input_events",
+        ":input_script",
+        ":input_sulfur_headless",
+        "//core:bluelava_core",
+        "//core:bluelava_scripting_runtime",
+        "@sulfur_sdk//:sulfur_embed_javascript",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_core_runfiles",
+        "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

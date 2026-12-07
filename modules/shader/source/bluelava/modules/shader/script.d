@@ -45,6 +45,9 @@ final class ScriptShaderApi
                 ScriptFunction(ScriptApiSurface.shader, "shader_set_parameter", null,
                     &scriptCallTrampoline!(ScriptShaderApi, "setShaderParameter", "shader_set_parameter"), self,
                     new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64])),
+                ScriptFunction(ScriptApiSurface.shader, "shader_set_parameters",
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_ARRAY]),
+                    &scriptCallTrampoline!(ScriptShaderApi, "setShaderParameter", "shader_set_parameters"), self),
                 ScriptFunction(ScriptApiSurface.shader, "shader_parameter", null,
                     &scriptCallTrampoline!(ScriptShaderApi, "shaderParameter", "shader_parameter"), self,
                     new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_STRING,
@@ -55,16 +58,74 @@ final class ScriptShaderApi
                 ScriptFunction(computeSurface, "compute_set_parameter", null,
                     &scriptCallTrampoline!(ScriptShaderApi, "setComputeParameter", "compute_set_parameter"), self,
                     new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64])),
+                ScriptFunction(computeSurface, "compute_set_parameters",
+                    new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_ARRAY]),
+                    &scriptCallTrampoline!(ScriptShaderApi, "setComputeParameter", "compute_set_parameters"), self),
                 ScriptFunction(computeSurface, "compute_parameter", null,
                     &scriptCallTrampoline!(ScriptShaderApi, "computeParameter", "compute_parameter"), self,
                     new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_I64],
                         SULFUR_EMBED_F64)),
             ];
         if (compute !is null && computeSurface == ScriptApiSurface.compute)
+        {
             offered ~= ScriptFunction(computeSurface, "compute_dispatch",
                 new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptShaderApi, "dispatchCompute", "compute_dispatch"), self);
+            if (cast(MathCapability) compute !is null)
+                offered ~= ScriptFunction(computeSurface, "math_array",
+                    new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_ARRAY, SULFUR_EMBED_ARRAY], SULFUR_EMBED_ARRAY),
+                    &scriptCallTrampoline!(ScriptShaderApi, "mathArray", "math_array"), self);
+        }
         return offered;
+    }
+
+    sulfur_status mathArray(ref ScriptCall call)
+    {
+        string name;
+        if (!call.expectArguments(3) || !call.text(0, name))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        MathArrayOperation operation;
+        switch (name)
+        {
+            case "add": operation = MathArrayOperation.add; break;
+            case "subtract": operation = MathArrayOperation.subtract; break;
+            case "multiply": operation = MathArrayOperation.multiply; break;
+            case "divide": operation = MathArrayOperation.divide; break;
+            default: return call.failRuntime("unknown Math operation");
+        }
+        double[][] inputs;
+        foreach (ref argument; call.arguments[1 .. 3])
+        {
+            if (argument.kind != SULFUR_EMBED_ARRAY || argument.as.array.items is null)
+                return call.failRuntime("expected two numeric arrays");
+            auto array = argument.as.array;
+            auto values = new double[array.count];
+            foreach (index, ref value; array.items[0 .. array.count])
+                if (sulfur_embed_value_to_f64(cast(sulfur_embed_value*) &value, &values[index]) != SULFUR_STATUS_SUCCESS)
+                    return call.failRuntime("expected two numeric arrays");
+            inputs ~= values;
+        }
+        auto math = cast(MathCapability) compute;
+        MathWorkloadHandle workload;
+        ComputeFailure failure;
+        if (math.submitArrayOperation(operation, inputs[0], inputs[1], workload, failure) != ComputeStatus.success)
+            return call.failRuntime(failure.describe());
+        double[] values;
+        if (math.waitArrayOperation(workload, values, failure) != ComputeStatus.success)
+            return call.failRuntime(failure.describe());
+        if (call.result is null)
+            return SULFUR_STATUS_SUCCESS;
+        auto items = new sulfur_embed_value[values.length];
+        foreach (index, value; values)
+        {
+            items[index].kind = SULFUR_EMBED_F64;
+            items[index].as.f64 = value;
+        }
+        sulfur_embed_value result;
+        result.kind = SULFUR_EMBED_ARRAY;
+        result.as.array.items = items.ptr;
+        result.as.array.count = items.length;
+        return sulfur_embed_value_retain(&result, call.result);
     }
 
     ScriptFunction[] parameterElementFunctions()
@@ -254,6 +315,19 @@ final class ScriptShaderApi
 
     private static bool numbers(ref ScriptCall call, size_t first, out double[] values)
     {
+        if (call.arguments.length == first + 1 && call.arguments[first].kind == SULFUR_EMBED_ARRAY)
+        {
+            auto array = call.arguments[first].as.array;
+            if (array.count > 16 || (array.count != 0 && array.items is null))
+                return false;
+            values = new double[array.count];
+            foreach (index, ref value; array.items[0 .. array.count])
+            {
+                if (sulfur_embed_value_to_f64(cast(sulfur_embed_value*) &value, &values[index]) != SULFUR_STATUS_SUCCESS)
+                    return false;
+            }
+            return true;
+        }
         values = new double[call.arguments.length - first];
         foreach (index; first .. call.arguments.length)
             if (!call.floating(index, values[index - first]))

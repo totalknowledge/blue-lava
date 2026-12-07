@@ -1342,6 +1342,14 @@ unittest
                 let workload = Number(bluelava.script_config("workload"));
                 bluelava.compute_set_parameter_element(workload, "scale", 0, 3);
                 bluelava.compute_dispatch(workload);
+                const values = bluelava.math_array("multiply", [2, 3], [4, 5]);
+                if (values[0] !== 8 || values[1] !== 15)
+                    throw new Error("unexpected Math output");
+                const bodyState = bluelava.physics_body_state(domain, entity);
+                bluelava.physics_restore_body_state(domain, entity, bodyState);
+                const near = bluelava.physics_overlap_collider(domain, entity, 0, 0, 0, 0, 0, 0, 1);
+                if (near.length !== 1 || Number(near[0]) !== Number(entity))
+                    throw new Error("unexpected collider query result");
                 bluelava.shader_set_parameter_element(domain, entity, "color", 1, 0.25);
                 return bluelava.shader_parameter(domain, entity, "color", 1) === 0.25;
             }
@@ -1401,4 +1409,989 @@ unittest
     assert(compute.readBuffer(buffer, 0, cast(ubyte[]) values[], computeFailure) == ComputeStatus.success,
         computeFailure.describe());
     assert(values[0] == 6);
+}
+
+@Component("bluelava.test.demo_hero")
+private struct DemoHeroComponent
+{
+    @Property("score") int score = 100;
+    @Property("volume") double volume = 0.75;
+}
+
+private final class DemoHeroTypeModule : EngineModule
+{
+}
+
+import bluelava.core.scripting : ScriptBindingProvider;
+import bluelava.modules.ui.api : UiCapability;
+import bluelava.modules.ui.manager : UiManagerAccess;
+
+/// Library-neutral in-memory `UiCapability` provider used in headless end-to-end Player tests
+/// to exercise `UiInterfaceManager`, `UiBindings`, `ScriptUiApi`, `GameplayScripting`, and
+/// UI-to-Input coordination without requiring a Wayland display server.
+private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, ScriptBindingProvider,
+    UiManagerAccess, UiCapability
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+    import bluelava.modules.input.api : InputCapability, inputCapability;
+    import bluelava.modules.ui.api;
+    import bluelava.modules.ui.binding : UiBindings;
+    import bluelava.modules.ui.manager : UiInterfaceManager, UiManagerAccess;
+    import bluelava.modules.ui.script : ScriptUiApi, uiScriptEvents;
+
+    private static struct Ctrl
+    {
+        UiControlKind kind;
+        string identifier;
+        string text;
+        double value = 0;
+        bool enabled = true;
+        bool visible = true;
+        bool selected;
+        bool open;
+        bool modalBlocking;
+        UiProgressConfig progress;
+        UiDropdownItem[] dropdownItems;
+        ulong selectedDropdownId;
+        UiCollectionItem[] collectionItems;
+        ulong[] selectedCollectionIds;
+        string filterQuery;
+        UiControlHandle[] tabPanes;
+        UiControlHandle selectedTabPane;
+        double scrollX = 0;
+        double scrollY = 0;
+        size_t selAnchor;
+        size_t selCaret;
+        UiControlHandle[] children;
+    }
+
+    private EngineContext ctx;
+    private UiInterfaceManager mgr;
+    private Ctrl[ulong] ctrls;
+    private UiControlHandle[string] byId;
+    private ulong nextId = 1;
+    private UiSelectionGroupDescription[ulong] groups;
+    private UiSelectionGroupHandle[string] groupById;
+    private UiControlHandle[][ulong] groupMembers;
+    private UiControlHandle[ulong] groupSelected;
+    private ulong nextGroup = 1;
+    private UiControlListener[] listeners;
+    private UiEventListener[] eventListeners;
+    private UiControlHandle focused;
+    private size_t openBlockingModals;
+    UiTheme activeTheme = UiTheme.dark;
+
+    this(EngineContext context) { this.ctx = context; }
+
+    bool initializeModule()
+    {
+        mgr = new UiInterfaceManager(ctx, this);
+        return true;
+    }
+
+    bool startModule() { return true; }
+    bool executeModule(ulong deltaNanoseconds) { return true; }
+
+    void shutdownModule()
+    {
+        if (mgr !is null)
+        {
+            mgr.destroy();
+            mgr = null;
+        }
+        ctrls.clear();
+        byId.clear();
+        listeners = null;
+        eventListeners = null;
+    }
+
+    void destroyModule() { shutdownModule(); }
+
+    UiInterfaceManager uiManager() { return mgr; }
+
+    ScriptBindings scriptBindings(const ScriptingConfig config)
+    {
+        if (!config.surfaceEnabled(ScriptApiSurface.ui))
+            return ScriptBindings.init;
+        auto bindings = new UiBindings(ctx, this);
+        auto api = new ScriptUiApi(ctx, this, bindings, mgr);
+        return ScriptBindings(api.functions(), uiScriptEvents(), &api.release);
+    }
+
+    void emitTyped(UiEvent ev)
+    {
+        if (auto c = ev.control.value in ctrls)
+        {
+            if (ev.controlIdentifier.length == 0)
+                ev.controlIdentifier = c.identifier;
+            if (ev.kind == UiEventKind.focusGained && c.kind == UiControlKind.textField)
+            {
+                focused = ev.control;
+                if (auto inp = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability))
+                    inp.setTextEntryActive(true);
+            }
+            else if (ev.kind == UiEventKind.focusLost && c.kind == UiControlKind.textField)
+            {
+                if (auto inp = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability))
+                    inp.setTextEntryActive(false);
+            }
+        }
+        foreach (l; eventListeners.dup)
+            l.onUiEvent(ev);
+    }
+
+    void userActivate(UiControlHandle handle)
+    {
+        foreach (l; listeners.dup)
+            l.controlChanged(handle, UiControlChangeKind.activated, 0);
+        UiEvent ev;
+        ev.kind = UiEventKind.activated;
+        ev.control = handle;
+        emitTyped(ev);
+    }
+
+    void userChangeValue(UiControlHandle handle, double val)
+    {
+        if (auto c = handle.value in ctrls)
+            c.value = val;
+        foreach (l; listeners.dup)
+            l.controlChanged(handle, UiControlChangeKind.valueChanged, val);
+        UiEvent ev;
+        ev.kind = UiEventKind.sliderValueCommitted;
+        ev.control = handle;
+        ev.value = val;
+        emitTyped(ev);
+    }
+
+    UiStatus createControl(UiControlHandle parent, const UiControlDescription d,
+        out UiControlHandle handle, out UiFailure failure)
+    {
+        if (validateUiDescription(d, failure) != UiStatus.success)
+            return failure.status;
+        if (d.identifier.length != 0 && (d.identifier in byId) !is null)
+        {
+            failure = UiFailure(UiStatus.duplicateIdentifier, d.identifier, "duplicate");
+            return failure.status;
+        }
+        handle = UiControlHandle(nextId++);
+        Ctrl c;
+        c.kind = d.kind;
+        c.identifier = d.identifier;
+        c.text = d.text;
+        c.value = d.value;
+        c.enabled = d.enabled;
+        c.visible = d.visible;
+        c.selected = d.selected;
+        c.progress = d.progress;
+        c.modalBlocking = d.modal.blocking;
+        foreach (item; d.dropdownItems) c.dropdownItems ~= item;
+        foreach (item; d.collectionItems)
+        {
+            UiCollectionItem copy;
+            copy.id = item.id;
+            copy.parentId = item.parentId;
+            copy.value = item.value;
+            copy.text = item.text;
+            copy.flags = item.flags;
+            c.collectionItems ~= copy;
+        }
+        ctrls[handle.value] = c;
+        if (d.identifier.length != 0)
+            byId[d.identifier] = handle;
+        if (parent.isValid())
+        {
+            if (auto p = parent.value in ctrls)
+                p.children ~= handle;
+        }
+        foreach (child; d.children)
+        {
+            UiControlHandle ch;
+            if (createControl(handle, child, ch, failure) != UiStatus.success)
+                return failure.status;
+        }
+        return UiStatus.success;
+    }
+
+    bool destroyControl(UiControlHandle control)
+    {
+        auto c = control.value in ctrls;
+        if (c is null) return false;
+        if (c.kind == UiControlKind.modal && c.open && c.modalBlocking && openBlockingModals > 0)
+        {
+            --openBlockingModals;
+            if (auto inp = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability))
+                inp.setModalBlockingActive(openBlockingModals > 0);
+        }
+        foreach (ch; c.children.dup)
+            destroyControl(ch);
+        if (c.identifier.length != 0)
+            byId.remove(c.identifier);
+        ctrls.remove(control.value);
+        return true;
+    }
+
+    UiControlHandle findControl(string id) { auto p = id in byId; return p ? *p : UiControlHandle.init; }
+    UiStatus controlKind(UiControlHandle h, out UiControlKind k) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; k = c.kind; return UiStatus.success; }
+    UiStatus setText(UiControlHandle h, string t) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.text = t; return UiStatus.success; }
+    UiStatus text(UiControlHandle h, out string t) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; t = c.text; return UiStatus.success; }
+    UiStatus setValue(UiControlHandle h, double v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.value = v; return UiStatus.success; }
+    UiStatus value(UiControlHandle h, out double v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; v = c.value; return UiStatus.success; }
+    UiStatus setEnabled(UiControlHandle h, bool e) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.enabled = e; return UiStatus.success; }
+    UiStatus setVisible(UiControlHandle h, bool v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.visible = v; return UiStatus.success; }
+    void addListener(UiControlListener l) { listeners ~= l; }
+    void removeListener(UiControlListener l)
+    {
+        import std.algorithm.mutation : remove;
+        listeners = listeners.remove!(x => x is l);
+    }
+    void addEventListener(UiEventListener l) { eventListeners ~= l; }
+    void removeEventListener(UiEventListener l)
+    {
+        import std.algorithm.mutation : remove;
+        eventListeners = eventListeners.remove!(x => x is l);
+    }
+    UiStatus setTheme(UiTheme t) { activeTheme = t; return UiStatus.success; }
+    UiStatus setAnimationsEnabled(bool) { return UiStatus.success; }
+    UiStatus setSelected(UiControlHandle h, bool s) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selected = s; return UiStatus.success; }
+    UiStatus isSelected(UiControlHandle h, out bool s) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; s = c.selected; return UiStatus.success; }
+    UiStatus focusControl(UiControlHandle h)
+    {
+        if (focused.isValid() && focused != h)
+        {
+            UiEvent lost;
+            lost.kind = UiEventKind.focusLost;
+            lost.control = focused;
+            emitTyped(lost);
+        }
+        focused = h;
+        UiEvent gained;
+        gained.kind = UiEventKind.focusGained;
+        gained.control = h;
+        emitTyped(gained);
+        return UiStatus.success;
+    }
+    UiStatus focusedControl(out UiControlHandle h) { h = focused; return UiStatus.success; }
+    UiStatus setStyle(UiControlHandle h, const UiStyle) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
+    UiStatus setAccessibility(UiControlHandle h, string, string) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
+    UiStatus getAccessibility(UiControlHandle h, out UiAccessibilityInfo) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
+
+    UiStatus createSelectionGroup(const UiSelectionGroupDescription d, out UiSelectionGroupHandle h, out UiFailure)
+    {
+        h = UiSelectionGroupHandle(nextGroup++);
+        groups[h.value] = d;
+        if (d.identifier.length != 0) groupById[d.identifier] = h;
+        return UiStatus.success;
+    }
+    bool destroySelectionGroup(UiSelectionGroupHandle h) { return groups.remove(h.value); }
+    UiSelectionGroupHandle findSelectionGroup(string id) { auto p = id in groupById; return p ? *p : UiSelectionGroupHandle.init; }
+    UiStatus addToSelectionGroup(UiSelectionGroupHandle g, UiControlHandle c) { groupMembers[g.value] ~= c; return UiStatus.success; }
+    UiStatus removeFromSelectionGroup(UiSelectionGroupHandle, UiControlHandle) { return UiStatus.success; }
+    UiStatus selectInGroup(UiSelectionGroupHandle g, UiControlHandle c) { groupSelected[g.value] = c; return UiStatus.success; }
+    UiStatus clearSelectionGroup(UiSelectionGroupHandle g) { groupSelected.remove(g.value); return UiStatus.success; }
+    UiControlHandle groupSelectedControl(UiSelectionGroupHandle g) { auto p = g.value in groupSelected; return p ? *p : UiControlHandle.init; }
+    UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle g) { auto s = groupSelectedControl(g); return s.isValid() ? [s] : null; }
+
+    UiStatus setTextSelection(UiControlHandle h, size_t a, size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selAnchor = a; c.selCaret = b; return UiStatus.success; }
+    UiStatus getTextSelection(UiControlHandle h, out size_t a, out size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; a = c.selAnchor; b = c.selCaret; return UiStatus.success; }
+
+    UiStatus setDropdownItems(UiControlHandle h, const UiDropdownItem[] items)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        c.dropdownItems = null;
+        foreach (it; items) c.dropdownItems ~= it;
+        return UiStatus.success;
+    }
+    UiStatus setDropdownItemChecked(UiControlHandle, ulong, bool) { return UiStatus.success; }
+    UiStatus selectDropdownItem(UiControlHandle h, ulong id) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selectedDropdownId = id; return UiStatus.success; }
+    UiStatus dropdownSelection(UiControlHandle h, out UiDropdownChoice ch)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        ch.itemId = c.selectedDropdownId;
+        foreach (it; c.dropdownItems) if (it.id == ch.itemId) ch.label = it.label;
+        return UiStatus.success;
+    }
+    UiStatus openDropdown(UiControlHandle h) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.open = true; return UiStatus.success; }
+    UiStatus closeDropdown(UiControlHandle h) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.open = false; return UiStatus.success; }
+    bool isDropdownOpen(UiControlHandle h) { auto c = h.value in ctrls; return c ? c.open : false; }
+    UiStatus setDropdownQuery(UiControlHandle h, string q) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.filterQuery = q; return UiStatus.success; }
+    UiStatus dropdownQuery(UiControlHandle h, out string q) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; q = c.filterQuery; return UiStatus.success; }
+    UiStatus supplyDropdownItems(UiControlHandle h, ulong, const UiDropdownItem[] items) { return setDropdownItems(h, items); }
+
+    UiStatus openModal(UiControlHandle h)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        if (!c.open)
+        {
+            c.open = true;
+            if (c.modalBlocking)
+            {
+                ++openBlockingModals;
+                if (auto inp = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability))
+                    inp.setModalBlockingActive(true);
+            }
+            UiEvent ev;
+            ev.kind = UiEventKind.modalOpened;
+            ev.control = h;
+            emitTyped(ev);
+        }
+        return UiStatus.success;
+    }
+    UiStatus closeModal(UiControlHandle h, UiModalCloseReason reason = UiModalCloseReason.programmatic)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        if (c.open)
+        {
+            c.open = false;
+            if (c.modalBlocking && openBlockingModals > 0)
+            {
+                --openBlockingModals;
+                if (auto inp = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability))
+                    inp.setModalBlockingActive(openBlockingModals > 0);
+            }
+            UiEvent ev;
+            ev.kind = UiEventKind.modalClosed;
+            ev.control = h;
+            ev.closeReason = reason;
+            emitTyped(ev);
+        }
+        return UiStatus.success;
+    }
+    bool isModalOpen(UiControlHandle h) { auto c = h.value in ctrls; return c ? c.open : false; }
+    UiStatus addModalAction(UiControlHandle h, const UiModalActionDescription) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
+
+    UiStatus insertCollectionItem(UiControlHandle h, const UiCollectionItem item)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        UiCollectionItem copy;
+        copy.id = item.id; copy.parentId = item.parentId; copy.value = item.value;
+        copy.text = item.text; copy.flags = item.flags;
+        c.collectionItems ~= copy;
+        return UiStatus.success;
+    }
+    UiStatus updateCollectionItem(UiControlHandle h, const UiCollectionItem item)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        foreach (ref existing; c.collectionItems) if (existing.id == item.id) { existing.text = item.text; return UiStatus.success; }
+        return UiStatus.controlNotFound;
+    }
+    UiStatus removeCollectionItem(UiControlHandle h, ulong id)
+    {
+        import std.algorithm.mutation : remove;
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        c.collectionItems = c.collectionItems.remove!(x => x.id == id);
+        return UiStatus.success;
+    }
+    UiStatus moveCollectionItem(UiControlHandle, ulong, ulong, ulong) { return UiStatus.success; }
+    UiStatus selectCollectionItem(UiControlHandle h, ulong id, bool sel)
+    {
+        import std.algorithm.searching : canFind;
+        import std.algorithm.mutation : remove;
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        if (sel && !c.selectedCollectionIds.canFind(id)) c.selectedCollectionIds ~= id;
+        if (!sel) c.selectedCollectionIds = c.selectedCollectionIds.remove!(x => x == id);
+        return UiStatus.success;
+    }
+    bool isCollectionItemSelected(UiControlHandle h, ulong id)
+    {
+        import std.algorithm.searching : canFind;
+        auto c = h.value in ctrls; return c ? c.selectedCollectionIds.canFind(id) : false;
+    }
+    ulong[] collectionSelectedItems(UiControlHandle h) { auto c = h.value in ctrls; return c ? c.selectedCollectionIds.dup : null; }
+    UiStatus expandCollectionItem(UiControlHandle, ulong, bool) { return UiStatus.success; }
+    UiStatus expandAllCollectionItems(UiControlHandle, bool) { return UiStatus.success; }
+    UiStatus scrollCollectionToItem(UiControlHandle, ulong) { return UiStatus.success; }
+    UiStatus filterCollection(UiControlHandle h, string q) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.filterQuery = q; return UiStatus.success; }
+    UiStatus sortCollection(UiControlHandle, bool) { return UiStatus.success; }
+    size_t collectionVisibleCount(UiControlHandle h)
+    {
+        import std.string : indexOf, toLower;
+        auto c = h.value in ctrls; if (!c) return 0;
+        if (c.filterQuery.length == 0) return c.collectionItems.length;
+        size_t count;
+        string needle = c.filterQuery.toLower();
+        foreach (ref it; c.collectionItems)
+            if (it.text.toLower().indexOf(needle) >= 0) ++count;
+        return count;
+    }
+
+    UiStatus insertTab(UiControlHandle h, UiControlHandle pane, size_t, const UiTabItemConfig)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        c.tabPanes ~= pane;
+        if (!c.selectedTabPane.isValid()) c.selectedTabPane = pane;
+        return UiStatus.success;
+    }
+    UiStatus removeTab(UiControlHandle h, UiControlHandle pane)
+    {
+        import std.algorithm.mutation : remove;
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        c.tabPanes = c.tabPanes.remove!(x => x == pane);
+        return UiStatus.success;
+    }
+    UiStatus moveTab(UiControlHandle, UiControlHandle, size_t) { return UiStatus.success; }
+    UiStatus selectTab(UiControlHandle h, UiControlHandle pane) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selectedTabPane = pane; return UiStatus.success; }
+    UiControlHandle selectedTab(UiControlHandle h) { auto c = h.value in ctrls; return c ? c.selectedTabPane : UiControlHandle.init; }
+    UiStatus resizeSplitter(UiControlHandle, double) { return UiStatus.success; }
+    UiStatus collapseSplitter(UiControlHandle, bool) { return UiStatus.success; }
+    UiStatus restoreSplitter(UiControlHandle) { return UiStatus.success; }
+    UiStatus resetSplitter(UiControlHandle) { return UiStatus.success; }
+    UiStatus setPaneScroll(UiControlHandle h, double x, double y) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.scrollX = x; c.scrollY = y; return UiStatus.success; }
+    UiStatus getPaneScroll(UiControlHandle h, out double x, out double y, out double mx, out double my)
+    {
+        auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound;
+        x = c.scrollX; y = c.scrollY; mx = 500; my = 500; return UiStatus.success;
+    }
+    UiStatus configureProgress(UiControlHandle h, const UiProgressConfig cfg) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.progress = cfg; return UiStatus.success; }
+    UiStatus progressConfig(UiControlHandle h, out UiProgressConfig cfg) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; cfg = c.progress; return UiStatus.success; }
+}
+
+// End-to-End Milestone 10 + 11 Verification (Section 22):
+// A complete Wardrobe-stored game exercising game-defined input definitions, keyboard + controller
+// bindings, multiple contexts, runtime rebinding persisted in a separate --user-config Wardrobe
+// database, UI consumption (text focus + blocking modal) with global actions, declarative startup
+// UI + dynamically loaded Wardrobe UI spanning all control families, component + preference
+// bindings, UI-generated gameplay actions, JavaScript script subscriptions to input_action and
+// ui_event, domain destruction cleanup, AND headless execution of the same game without Input/UI.
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+    import bluelava.modules.input.api;
+    import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
+    import bluelava.modules.ui.api;
+    import bluelava.modules.ui.manager : UiInterfaceManager, UiManagerAccess;
+
+    string gameLocation = testDatabaseLocation("e2e-input-ui-game");
+    string userConfigLocation = testDatabaseLocation("e2e-input-ui-user");
+    mkdirRecurse(userConfigLocation);
+    scope (exit) rmdirRecurse(gameLocation);
+    scope (exit) rmdirRecurse(userConfigLocation);
+
+    // Initialize an empty user-config Wardrobe database
+    writeGameDatabase(userConfigLocation, (WardrobeResourceProvider userBuilder) {
+        // Empty user preferences DB ready for runtime persistence
+    });
+
+    // Build the read-only game Wardrobe database containing manifest, input definitions,
+    // two UI definitions (startup HUD + dynamic settings modal), prefab, and JS gameplay script.
+    writeGameDatabase(gameLocation, (WardrobeResourceProvider builder) {
+        string err;
+        GameManifest manifest = startupGameManifest();
+        manifest.identifier = "bluelava.demo.input_ui";
+        manifest.title = "Input & UI Complete Verification";
+        manifest.optionalCapabilities = [inputCapability, uiCapability];
+        manifest.inputDefinitions = ["game://@input:controls"];
+
+        StartupUiInterface hudStartup;
+        hudStartup.interfaceIdentifier = "game://@ui:hud";
+        hudStartup.instanceIdentifier = "hud";
+        hudStartup.domainIdentifier = manifest.startupDomains[0].identifier;
+        manifest.startupInterfaces = [hudStartup];
+
+        ConfigurationSettingPolicy volPolicy;
+        volPolicy.identifier = "audio.masterVolume";
+        volPolicy.displayName = "Master Volume";
+        volPolicy.valueKind = PropertyValueKind.floatingPoint;
+        volPolicy.hasDefault = true;
+        volPolicy.defaultValue = PropertyValue(PropertyValueKind.floatingPoint, false, 0, 0, 0.75);
+        volPolicy.hasMinimum = true;
+        volPolicy.minimum = 0.0;
+        volPolicy.hasMaximum = true;
+        volPolicy.maximum = 1.0;
+        volPolicy.overridableScopes = [ConfigurationScope.userPreferences, ConfigurationScope.runtimeState];
+        manifest.settings = [volPolicy];
+        assert(builder.upsertManifest(manifest, err), err);
+
+        ConfigurationLayer scriptSettings;
+        scriptSettings.sourceIdentifier = "demo_scripting";
+        foreach (key; ["language.javascript", "api.core", "api.component", "api.event", "api.input", "api.ui"])
+            scriptSettings.entries ~= ConfigurationEntry("scripting." ~ key,
+                PropertyValue(PropertyValueKind.boolean, true));
+        assert(builder.upsertConfiguration(scriptSettings, err), err);
+
+        // Input definition: keyboard + controller bindings, multiple contexts, global action
+        InputDefinitionDocument inputDoc;
+        inputDoc.identifier = "controls";
+        inputDoc.origin = "game";
+
+        InputContextDefinition gameplayCtx;
+        gameplayCtx.identifier = "gameplay";
+        gameplayCtx.priority = 10;
+        gameplayCtx.consumesMatchedInputs = true;
+        gameplayCtx.activeByDefault = true;
+
+        InputContextDefinition menuCtx;
+        menuCtx.identifier = "menu";
+        menuCtx.priority = 50;
+        menuCtx.blocksLowerContexts = true;
+
+        InputContextDefinition globalCtx;
+        globalCtx.identifier = "global";
+        globalCtx.priority = 100;
+        globalCtx.globalContext = true;
+        globalCtx.activeByDefault = true;
+        inputDoc.contexts = [gameplayCtx, menuCtx, globalCtx];
+
+        InputActionDefinition moveAct;
+        moveAct.identifier = "move";
+        moveAct.valueKind = InputActionValueKind.vector2;
+        InputActionDefinition fireAct;
+        fireAct.identifier = "fire";
+        fireAct.valueKind = InputActionValueKind.digital;
+        InputActionDefinition pauseAct;
+        pauseAct.identifier = "pause";
+        pauseAct.valueKind = InputActionValueKind.digital;
+        pauseAct.globalAction = true;
+        pauseAct.allowDuringTextInput = true;
+        inputDoc.actions = [moveAct, fireAct, pauseAct];
+
+        InputBindingDefinition wasd;
+        wasd.identifier = "move_wasd";
+        wasd.action = "move";
+        wasd.context = "gameplay";
+        wasd.kind = InputBindingKind.composite2D;
+        wasd.up = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.w");
+        wasd.down = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.s");
+        wasd.left = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+        wasd.right = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.d");
+
+        InputBindingDefinition stickX;
+        stickX.identifier = "move_stick_x";
+        stickX.action = "move";
+        stickX.context = "gameplay";
+        stickX.kind = InputBindingKind.control;
+        stickX.targetAxis = InputBindingAxis.x;
+        stickX.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.absoluteAxis, "controller.left_x");
+        stickX.deadZone = 0.15;
+
+        InputBindingDefinition fireKey;
+        fireKey.identifier = "fire_key";
+        fireKey.action = "fire";
+        fireKey.context = "gameplay";
+        fireKey.kind = InputBindingKind.control;
+        fireKey.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+
+        InputBindingDefinition firePad;
+        firePad.identifier = "fire_pad";
+        firePad.action = "fire";
+        firePad.context = "gameplay";
+        firePad.kind = InputBindingKind.control;
+        firePad.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.button, "controller.south");
+
+        InputBindingDefinition pauseKey;
+        pauseKey.identifier = "pause_esc";
+        pauseKey.action = "pause";
+        pauseKey.context = "global";
+        pauseKey.kind = InputBindingKind.control;
+        pauseKey.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.escape");
+        inputDoc.bindings = [wasd, stickX, fireKey, firePad, pauseKey];
+        assert(builder.upsertInputDefinition(inputDoc, err), err);
+
+        // Startup UI definition (@ui:hud) spanning control families + bindings + actions
+        UiControlDescription scoreLbl;
+        scoreLbl.kind = UiControlKind.label;
+        scoreLbl.identifier = "score_lbl";
+        scoreLbl.text = "0";
+
+        UiControlDescription fireBtn;
+        fireBtn.kind = UiControlKind.button;
+        fireBtn.identifier = "fire_btn";
+        fireBtn.text = "Fire";
+
+        UiControlDescription triChk;
+        triChk.kind = UiControlKind.checkbox;
+        triChk.identifier = "all_chk";
+        triChk.value = 1;
+
+        UiControlDescription radA;
+        radA.kind = UiControlKind.radioButton;
+        radA.identifier = "mode_sim";
+        radA.selectionGroup = "mode_grp";
+
+        UiControlDescription sw;
+        sw.kind = UiControlKind.toggleSwitch;
+        sw.identifier = "assist_sw";
+        sw.value = 1;
+
+        UiControlDescription volSlider;
+        volSlider.kind = UiControlKind.slider;
+        volSlider.identifier = "vol_slider";
+        volSlider.minimum = 0.0;
+        volSlider.maximum = 1.0;
+        volSlider.step = 0.05;
+        volSlider.value = 0.75;
+
+        UiControlDescription chatInput;
+        chatInput.kind = UiControlKind.textField;
+        chatInput.identifier = "chat_input";
+
+        UiControlDescription searchDd;
+        searchDd.kind = UiControlKind.dropdown;
+        searchDd.identifier = "item_dd";
+
+        UiControlDescription invTree;
+        invTree.kind = UiControlKind.collection;
+        invTree.identifier = "inv_tree";
+        invTree.collection.tree = true;
+        UiCollectionItem rItem;
+        rItem.id = 1;
+        rItem.text = "Primary Gear";
+        invTree.collectionItems = [rItem];
+
+        UiControlDescription prog;
+        prog.kind = UiControlKind.progress;
+        prog.identifier = "load_prog";
+
+        UiControlDescription tabs;
+        tabs.kind = UiControlKind.tabs;
+        tabs.identifier = "hud_tabs";
+
+        UiControlDescription split;
+        split.kind = UiControlKind.splitter;
+        split.identifier = "hud_split";
+
+        UiControlDescription scroll;
+        scroll.kind = UiControlKind.scrollbar;
+        scroll.identifier = "hud_scroll";
+
+        UiControlDescription dlg;
+        dlg.kind = UiControlKind.modal;
+        dlg.identifier = "settings_dlg";
+        dlg.modal.variant = UiModalVariant.dialog;
+        dlg.modal.title = "Settings";
+        dlg.modal.blocking = true;
+        UiModalActionDescription okAct;
+        okAct.id = 1;
+        okAct.label = "OK";
+        okAct.defaultAction = true;
+        dlg.modalActions = [okAct];
+
+        UiDefinition hudUi;
+        hudUi.identifier = "hud";
+        hudUi.theme = "dark";
+        hudUi.domainIdentifier = manifest.startupDomains[0].identifier;
+        hudUi.root.kind = UiControlKind.column;
+        hudUi.root.identifier = "hud_root";
+        hudUi.root.children = [scoreLbl, fireBtn, triChk, radA, sw, volSlider,
+            chatInput, searchDd, invTree, prog, tabs, split, scroll, dlg];
+
+        UiSelectionGroupDescription modeGrp;
+        modeGrp.identifier = "mode_grp";
+        modeGrp.policy = UiSelectionPolicy.required;
+        hudUi.selectionGroups = [modeGrp];
+
+        UiDefinitionBinding scoreBind;
+        scoreBind.controlIdentifier = "score_lbl";
+        scoreBind.targetKind = UiDefinitionBindingTargetKind.componentProperty;
+        scoreBind.domainIdentifier = manifest.startupDomains[0].identifier;
+        scoreBind.entityName = "Beacon";
+        scoreBind.componentType = componentIdentifierOf!DemoHeroComponent;
+        scoreBind.property = "score";
+        scoreBind.direction = UiDefinitionBindingDirection.display;
+
+        UiDefinitionBinding volBind;
+        volBind.controlIdentifier = "vol_slider";
+        volBind.targetKind = UiDefinitionBindingTargetKind.userPreference;
+        volBind.settingIdentifier = "audio.masterVolume";
+        volBind.direction = UiDefinitionBindingDirection.both;
+        hudUi.bindings = [scoreBind, volBind];
+
+        UiDefinitionAction uiFireAct;
+        uiFireAct.controlIdentifier = "fire_btn";
+        uiFireAct.triggerEvent = UiEventKind.activated;
+        uiFireAct.actionIdentifier = "fire";
+        hudUi.actions = [uiFireAct];
+        assert(builder.upsertUiDefinition(hudUi, err), err);
+
+        // Prefab with DemoHeroComponent + JavaScript gameplay script
+        auto prefab = beaconPrefab();
+        prefab.entities[0].name = "Beacon";
+        prefab.entities[0].scripts = ["@script:demo"];
+        prefab.entities[0].components = [
+            PrefabComponentTemplate(componentIdentifierOf!DemoHeroComponent),
+        ];
+        assert(builder.upsertPrefab(prefab, err), err);
+
+        ScriptDefinition script;
+        script.identifier = "demo";
+        script.language = "javascript";
+        script.resource = "@resource:demo.js";
+        script.requiredSurfaces = [ScriptApiSurface.core, ScriptApiSurface.component,
+            ScriptApiSurface.event, ScriptApiSurface.input, ScriptApiSurface.ui];
+        script.entryPoints.initialize = "initialize";
+        assert(builder.upsertScriptDefinition(script, err), err);
+
+        const string jsSource = `
+            let heroEntity = 0;
+            let heroDomain = 0;
+            let fireCount = 0;
+            let pauseCount = 0;
+            let uiEventsSeen = 0;
+            function onInputAction(ev) {
+                if (ev.action === "fire" && ev.pressed) {
+                    fireCount += 1;
+                    bluelava.component_set_integer(heroDomain, heroEntity, "bluelava.test.demo_hero", "score", 100 + fireCount * 10);
+                }
+                if (ev.action === "pause" && ev.pressed) {
+                    pauseCount += 1;
+                    let lbl = bluelava.ui_find("hud/score_lbl");
+                    if (lbl > 0) bluelava.ui_set_text(lbl, "PAUSED:" + pauseCount);
+                }
+            }
+            function onUiEvent(ev) {
+                uiEventsSeen += 1;
+            }
+            function initialize(domain, entity) {
+                heroDomain = domain;
+                heroEntity = entity;
+                bluelava.event_on("input_action", onInputAction);
+                bluelava.event_on("ui_event", onUiEvent);
+                // Dynamically load a second independent instance of @ui:hud from Wardrobe!
+                let settingsInst = bluelava.ui_load_interface("game://@ui:hud", "bluelava.test.player.world", "settings_inst");
+                if (settingsInst <= 0) return false;
+                let dlg = bluelava.ui_find("settings_inst/settings_dlg");
+                if (dlg <= 0) return false;
+                // Exercise collection insert + filter and progress update from JS
+                let tree = bluelava.ui_find("hud/inv_tree");
+                bluelava.ui_collection_insert(tree, 2, 1, "Plasma Torch", 0);
+                bluelava.ui_collection_filter(tree, "plasma");
+                let prog = bluelava.ui_find("hud/load_prog");
+                bluelava.ui_progress_configure(prog, "spinner", "active", 75.0);
+                // Rebind fire_key from key.space to key.f via scripting API!
+                bluelava.input_rebind("fire_key", "keyboard", "key", "key.f");
+                return true;
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(script.resource), cast(const(ubyte)[]) jsSource,
+            ResourceMetadata.init, err), err);
+    });
+
+    // Pass 1: Full Input (SulfurInputModule) + UI (DemoUiProviderModule) + JS scripting + --user-config
+    {
+        string err;
+        PlayerOptions options;
+        options.headless = true;
+        options.gamePath = gameLocation;
+        options.userConfigPath = userConfigLocation;
+
+        GameDatabase game;
+        assert(openGameDatabase(gameLocation, null, game, err), err);
+        EngineContext context = createPlayerContext(options, game.manifest.title,
+            (EngineContext ctx, const PlayerOptions, WindowRequest) {
+                ModuleDescriptor typeMod;
+                typeMod.identifier = "bluelava.test.demo_hero_types";
+                typeMod.displayName = "Demo Hero Types";
+                typeMod.description = "Demo hero component type";
+                typeMod.semanticVersion = ModuleVersion(1, 0, 0);
+                typeMod.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+                typeMod.executionEnvironments = [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.client];
+                typeMod.instanceFactory = () => cast(EngineModule) new DemoHeroTypeModule();
+                assert(ctx.modules().registerDescriptor(typeMod) == ModuleRegistrationStatus.success);
+                assert(ctx.modules().activateModule(typeMod.identifier) == ModuleActivationStatus.success);
+                assert(ctx.types().register!DemoHeroComponent(typeMod.identifier) == TypeRegistrationStatus.success);
+
+                assert(ctx.modules().registerDescriptor(sulfurInputModuleDescriptor(ctx)) == ModuleRegistrationStatus.success);
+
+                ModuleDescriptor uiDesc;
+                uiDesc.identifier = "bluelava.ui.demo";
+                uiDesc.displayName = "Demo UI";
+                uiDesc.description = "Library-neutral in-memory UI test provider";
+                uiDesc.semanticVersion = ModuleVersion(1, 0, 0);
+                uiDesc.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+                uiDesc.providedCapabilities = [uiCapability];
+                uiDesc.executionEnvironments = [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.client];
+                uiDesc.instanceFactory = () => cast(EngineModule) new DemoUiProviderModule(ctx);
+                assert(ctx.modules().registerDescriptor(uiDesc) == ModuleRegistrationStatus.success);
+                return ModuleRegistrationStatus.success;
+            });
+        scope (exit) context.destroy();
+
+        assert(adoptGameDatabase(context, game, err), err);
+        assert(applyGame(context, options, game, err), err);
+
+        auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+        auto demoUi = cast(DemoUiProviderModule) context.modules().capabilityProvider(uiCapability);
+        assert(inputCap !is null && demoUi !is null);
+
+        // Startup UI instantiated from Wardrobe BEFORE scripts start!
+        auto scoreLbl = demoUi.findControl("hud/score_lbl");
+        auto fireBtn = demoUi.findControl("hud/fire_btn");
+        auto chatInput = demoUi.findControl("hud/chat_input");
+        auto volSlider = demoUi.findControl("hud/vol_slider");
+        auto invTree = demoUi.findControl("hud/inv_tree");
+        assert(scoreLbl.isValid() && fireBtn.isValid() && chatInput.isValid() && volSlider.isValid());
+
+        // Start real JS gameplay scripts!
+        GameplayScripting scripting;
+        assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, err), err);
+        scope (exit) cast(void) context.modules().deactivateModule(gameplayScriptingModuleIdentifier);
+
+        Domain domain;
+        assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+        assert(domain.start() == DomainStatus.success, scripting.error());
+
+        // Script dynamically loaded @ui:settings, inserted & filtered collection, reconfigured progress, and rebound fire_key -> key.f!
+        auto settingsDlg = demoUi.findControl("settings_inst/settings_dlg");
+        assert(settingsDlg.isValid());
+        assert(demoUi.collectionVisibleCount(invTree) == 1);
+
+        // Component binding synchronizes initial DemoHeroComponent.score (100) to HUD label!
+        demoUi.uiManager().uiBindings().synchronize();
+        string scoreText;
+        assert(demoUi.text(scoreLbl, scoreText) == UiStatus.success && scoreText == "100");
+
+        // Register virtual Keyboard + Controller via real Sulfur Input!
+        InputDeviceInfo kbdInfo;
+        kbdInfo.name = "Demo Keyboard";
+        kbdInfo.classification = InputDeviceClassification.keyboard;
+        kbdInfo.persistentId = "kbd-demo";
+        InputControlInfo[] kbdControls = [
+            InputControlInfo(0, InputControlKind.key, 1, canonicalControlCode("key.space"), 0, "key.space"),
+            InputControlInfo(1, InputControlKind.key, 1, canonicalControlCode("key.f"), 0, "key.f"),
+            InputControlInfo(2, InputControlKind.key, 1, canonicalControlCode("key.escape"), 0, "key.escape"),
+        ];
+        InputDeviceHandle kbd;
+        InputFailure inFail;
+        assert(inputCap.registerVirtualDevice(kbdInfo, kbdControls, kbd) == InputStatus.success);
+
+        InputDeviceInfo padInfo;
+        padInfo.name = "Demo Controller";
+        padInfo.classification = InputDeviceClassification.controller;
+        padInfo.persistentId = "pad-demo";
+        InputControlInfo[] padControls = [
+            InputControlInfo(0, InputControlKind.button, 1, canonicalControlCode("controller.south"), 0, "controller.south"),
+        ];
+        InputDeviceHandle pad;
+        assert(inputCap.registerVirtualDevice(padInfo, padControls, pad) == InputStatus.success);
+
+        // Keyboard rebound key.f (control index 1) activates "fire" and increments DemoHeroComponent.score via JS onInputAction!
+        assert(inputCap.injectControlEvent(kbd, 1, InputControlEventKind.keyPressed, 1.0) == InputStatus.success);
+        assert(inputCap.injectControlEvent(kbd, 1, InputControlEventKind.keyReleased, 0.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+
+        // Controller button (control index 0) ALSO activates "fire"!
+        assert(inputCap.injectControlEvent(pad, 0, InputControlEventKind.buttonPressed, 1.0) == InputStatus.success);
+        assert(inputCap.injectControlEvent(pad, 0, InputControlEventKind.buttonReleased, 0.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+
+        // UI button fires gameplay action "fire" AND delivers ui_event!
+        demoUi.userActivate(fireBtn);
+
+        // Sync UI bindings -> score should now be 100 + 3*10 = 130!
+        demoUi.uiManager().uiBindings().synchronize();
+        assert(demoUi.text(scoreLbl, scoreText) == UiStatus.success && scoreText == "130", scoreText);
+
+        // UI userPreference slider updates audio.masterVolume!
+        demoUi.userChangeValue(volSlider, 0.45);
+        PropertyValue volNow;
+        assert(context.configuration().get("audio.masterVolume", volNow) && volNow.floatingValue == 0.45);
+
+        // Text field focus + blocking modal suppress gameplay bindings while keeping global "pause" active!
+        assert(demoUi.focusControl(chatInput) == UiStatus.success);
+        assert(inputCap.isTextEntryActive());
+        assert(inputCap.injectControlEvent(kbd, 1, InputControlEventKind.keyPressed, 1.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+        InputActionState fireSt;
+        assert(inputCap.actionState("fire", fireSt) && !fireSt.active);
+
+        // Global action "pause" (key.escape = control index 2) STILL fires during text entry!
+        assert(inputCap.injectControlEvent(kbd, 2, InputControlEventKind.keyPressed, 1.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+        assert(demoUi.text(scoreLbl, scoreText) == UiStatus.success && scoreText == "PAUSED:1", scoreText);
+
+        // Open blocking modal -> suppresses gameplay too
+        assert(demoUi.openModal(settingsDlg) == UiStatus.success);
+        assert(inputCap.isModalBlockingActive());
+        assert(demoUi.closeModal(settingsDlg, UiModalCloseReason.escape) == UiStatus.success);
+        assert(!inputCap.isModalBlockingActive());
+
+        // Persist user rebinding override to separate --user-config Wardrobe DB!
+        assert(inputCap.saveUserPreferences(inFail) == InputStatus.success, inFail.describe());
+
+        // Destroying the domain automatically cleans up all associated UI interfaces!
+        assert(domain.destroy() == DomainStatus.success);
+        assert(demoUi.uiManager().listInterfaces().length == 0);
+    }
+
+    // Pass 2: Re-open the SAME read-only game DB + --user-config DB and verify persisted rebinding (key.f)!
+    {
+        string err;
+        PlayerOptions options;
+        options.headless = true;
+        options.gamePath = gameLocation;
+        options.userConfigPath = userConfigLocation;
+
+        GameDatabase game;
+        assert(openGameDatabase(gameLocation, null, game, err), err);
+        EngineContext context = createPlayerContext(options, game.manifest.title,
+            (EngineContext ctx, const PlayerOptions, WindowRequest) {
+                ModuleDescriptor typeMod;
+                typeMod.identifier = "bluelava.test.demo_hero_types";
+                typeMod.displayName = "Demo Hero Types";
+                typeMod.description = "Demo hero component type";
+                typeMod.semanticVersion = ModuleVersion(1, 0, 0);
+                typeMod.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+                typeMod.executionEnvironments = [ModuleExecutionEnvironment.headless];
+                typeMod.instanceFactory = () => cast(EngineModule) new DemoHeroTypeModule();
+                assert(ctx.modules().registerDescriptor(typeMod) == ModuleRegistrationStatus.success);
+                assert(ctx.modules().activateModule(typeMod.identifier) == ModuleActivationStatus.success);
+                assert(ctx.types().register!DemoHeroComponent(typeMod.identifier) == TypeRegistrationStatus.success);
+                return ctx.modules().registerDescriptor(sulfurInputModuleDescriptor(ctx));
+            });
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, err), err);
+        assert(applyGame(context, options, game, err), err);
+
+        auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+        assert(inputCap !is null);
+        InputDeviceInfo kbdInfo;
+        kbdInfo.name = "Demo Keyboard";
+        kbdInfo.classification = InputDeviceClassification.keyboard;
+        InputControlInfo[] kbdControls = [
+            InputControlInfo(0, InputControlKind.key, 1, canonicalControlCode("key.space"), 0, "key.space"),
+            InputControlInfo(1, InputControlKind.key, 1, canonicalControlCode("key.f"), 0, "key.f"),
+        ];
+        InputDeviceHandle kbd;
+        assert(inputCap.registerVirtualDevice(kbdInfo, kbdControls, kbd) == InputStatus.success);
+
+        // Old default key.space (index 0) no longer fires; persisted rebound key.f (index 1) DOES fire!
+        assert(inputCap.injectControlEvent(kbd, 0, InputControlEventKind.keyPressed, 1.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+        InputActionState st;
+        assert(inputCap.actionState("fire", st) && !st.active);
+
+        assert(inputCap.injectControlEvent(kbd, 1, InputControlEventKind.keyPressed, 1.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+        assert(inputCap.actionState("fire", st) && st.active);
+    }
+
+    // Pass 3: Headless execution of the EXACT SAME game DB via registerHeadlessProviders (NO Input, NO UI)!
+    {
+        string err;
+        PlayerOptions options;
+        options.headless = true;
+        options.gamePath = gameLocation;
+        GameDatabase game;
+        assert(openGameDatabase(gameLocation, null, game, err), err);
+        EngineContext context = createPlayerContext(options, game.manifest.title,
+            (EngineContext ctx, const PlayerOptions opts, WindowRequest win) {
+                ModuleDescriptor typeMod;
+                typeMod.identifier = "bluelava.test.demo_hero_types";
+                typeMod.displayName = "Demo Hero Types";
+                typeMod.description = "Demo hero component type";
+                typeMod.semanticVersion = ModuleVersion(1, 0, 0);
+                typeMod.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+                typeMod.executionEnvironments = [ModuleExecutionEnvironment.headless];
+                typeMod.instanceFactory = () => cast(EngineModule) new DemoHeroTypeModule();
+                assert(ctx.modules().registerDescriptor(typeMod) == ModuleRegistrationStatus.success);
+                assert(ctx.modules().activateModule(typeMod.identifier) == ModuleActivationStatus.success);
+                assert(ctx.types().register!DemoHeroComponent(typeMod.identifier) == TypeRegistrationStatus.success);
+                return registerHeadlessProviders(ctx, opts, win);
+            });
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, err), err);
+        assert(applyGame(context, options, game, err), err);
+        assert(context.modules().capabilityProvider(inputCapability) is null);
+        assert(context.modules().capabilityProvider(uiCapability) is null);
+    }
 }

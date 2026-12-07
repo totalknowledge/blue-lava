@@ -264,6 +264,14 @@ unittest
         sulfur_scene_document_pointer_phase.SULFUR_SCENE_DOCUMENT_POINTER_RELEASE, captured) == SULFUR_STATUS_SUCCESS);
     assert(!captured);
     assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    foreach (attempt; 0 .. 10)
+    {
+        if (sulfur_scene_instance_get_asset(access.nativeInstance(first)).mesh_count > 1 &&
+            sulfur_scene_instance_get_asset(access.nativeInstance(second)).mesh_count > 1)
+            break;
+        assert(sulfur_event_loop_wait_timeout(context.eventLoop(), 100_000_000) == SULFUR_STATUS_SUCCESS);
+        assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    }
     assert(sulfur_scene_instance_get_asset(access.nativeInstance(first)).mesh_count > 1);
     assert(sulfur_scene_instance_get_asset(access.nativeInstance(second)).mesh_count > 1);
     assert(domain.elapsedSimulationNanoseconds() == 1_500_000_000);
@@ -330,6 +338,13 @@ unittest
     size_t voices;
     assert(sulfur_audio_renderer_element_count(audio.renderer, &voices) == SULFUR_STATUS_SUCCESS);
     assert(voices == 1);
+    SceneFailure failure;
+    assert(scene.setDocumentAudioEnabled(instance, false, failure) == SceneStatus.success, failure.describe());
+    assert(audio.released && audio.renderer is null);
+    assert(scene.setDocumentAudioEnabled(instance, true, failure) == SceneStatus.success, failure.describe());
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_renderer_element_count(audio.renderer, &voices) == SULFUR_STATUS_SUCCESS);
+    assert(voices == 1);
     assert(scene.destroyInstance(instance));
     assert(audio.released);
 }
@@ -379,6 +394,10 @@ unittest
     assert(access.nativeInstance(first) is null);
     assert(scene.instances(domainIdentifier) == [second]);
     assert(acquiredScenes(context) == 1);
+    assert(context.resourceCache().invalidate("memory://scenes/triangle.gltf") == SULFUR_STATUS_SUCCESS);
+    auto reloaded = instantiate(scene, "memory://scenes/composite.x3d");
+    assert(sulfur_scene_instance_get_source_asset(access.nativeInstance(reloaded)) !=
+        sulfur_scene_instance_get_source_asset(access.nativeInstance(second)));
 }
 
 // An OBJ scene resource loads with its material library resolved beside it through the resource
@@ -533,9 +552,21 @@ unittest
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf", zUpCentimeters, instance,
         failure) == SceneStatus.success, failure.describe());
     converted = access.nativeInstance(instance);
+    sulfur_mat4d root;
+    assert(sulfur_scene_instance_get_root_f64(converted, &root) == SULFUR_STATUS_SUCCESS);
+    assert(root == sulfur_transform_translation_f64(sulfur_vec3d(0, 0, 0)));
+    auto placement = sulfur_transform_translation_f64(sulfur_vec3d(3, 5, 7));
+    assert(sulfur_scene_instance_set_root_f64(converted, placement) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_scene_instance_update_at(converted, 0) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_get_root_f64(converted, &root) == SULFUR_STATUS_SUCCESS);
+    assert(root == placement);
     assert(sulfur_scene_instance_get_world_f64(converted, 0, &world, &geometryWorld) == SULFUR_STATUS_SUCCESS);
     assert(world.m[4 * 2 + 1] > 99.99 && world.m[4 * 2 + 1] < 100.01);
+    assert(scene.setInstanceConvention(instance, SceneConvention.init, failure) ==
+        SceneStatus.success, failure.describe());
+    assert(access.nativeInstance(instance) is converted);
+    assert(sulfur_scene_instance_get_root_f64(converted, &root) == SULFUR_STATUS_SUCCESS);
+    assert(root == placement);
     assert(scene.createInstance(domainIdentifier, "memory://scenes/triangle.gltf",
         SceneConvention(SceneAxes(SceneAxis.positiveX, SceneAxis.positiveX, SceneAxis.positiveZ)), instance,
         failure) == SceneStatus.invalidConvention);

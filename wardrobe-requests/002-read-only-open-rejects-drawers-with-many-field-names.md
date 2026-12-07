@@ -38,3 +38,19 @@ A Wardrobe test game with four script definitions reproduced the same failure in
 `script` drawer when a system descriptor wrote every optional field, including defaults.
 The gameplay schema omits default values on write. Authored records with many distinct
 optional properties or configuration keys still need the underlying Wardrobe fix.
+
+## Input and UI verification
+
+An end-to-end Wardrobe game with two rich records in the `ui` drawer (`@ui:hud` and
+`@ui:settings`) reproduced the same read-only open error (`Drawer 'ui' has data inconsistent
+with its primary index`) even after omitting all default-valued fields on write. Single rich
+`ui` records and multi-instance instantiation of one stored UI definition open read-only
+cleanly, while multi-record `ui` drawers with diverse control schemas remain constrained by
+this upstream Wardrobe defect.
+
+## Draw shader buffer declarations
+
+Adding a `drawBuffers` declaration with a `defaultResource` to a shader in the two-record
+fixture also reproduced the read-only `shader` drawer error with the installed Wardrobe SDK.
+The new declaration round-trips through a read-write handle. The existing read-only test
+covers shader records without the optional declaration.

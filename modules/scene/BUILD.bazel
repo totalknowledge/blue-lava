@@ -68,6 +68,7 @@ d_library(
     imports = ["source"],
     deps = [
         ":scene_api",
+        "//core:bluelava_core",
         "//modules/graphics:graphics_api",
     ],
 )
@@ -77,12 +78,14 @@ d_library(
     name = "scene_presentation_sulfur",
     srcs = ["source/bluelava/modules/scene/presentation_sulfur_provider.d"],
     imports = ["source"],
+    versions = ["BlueLavaScenePaneInput"],
     deps = [
         ":scene_presentation_api",
         ":scene_sulfur",
         "//core:bluelava_core",
         "//modules/graphics:graphics_sulfur",
         "//modules/shader:shader_sulfur_api",
+        "@sulfur_sdk//:sulfur_window",
     ],
 )
 

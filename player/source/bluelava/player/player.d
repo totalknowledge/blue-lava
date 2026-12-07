@@ -8,6 +8,10 @@ import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceProv
     builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot;
 import bluelava.core.context;
 import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+import bluelava.modules.input.api : InputCapability, InputFailure, InputStatus,
+    InputUserPreferences, inputCapability;
+import bluelava.modules.ui.api : UiCapability, UiFailure, UiInterfaceHandle, UiStatus, uiCapability;
+import bluelava.modules.ui.manager : UiInstantiateOptions, UiInterfaceManager, UiManagerAccess;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options;
 import bluelava.core.native_modules : NativeLibrary;
@@ -15,7 +19,7 @@ import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorizati
     NativeModuleCandidate, NativeModuleSource, TrustTier;
 import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
 import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
-import bluelava.wardrobe.native : WARDROBE_READ_ONLY;
+import bluelava.wardrobe.native : WARDROBE_READ_ONLY, WARDROBE_READ_WRITE;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import std.conv : to;
 import std.stdio : stderr;
@@ -182,6 +186,25 @@ bool adoptGameDatabase(EngineContext context, GameDatabase game, out string erro
     return true;
 }
 
+private bool openUserConfigDatabase(string path, out WardrobeResourceProvider provider,
+    out bool writable, out string error)
+{
+    import std.file : exists;
+    writable = false;
+    if (exists(path))
+    {
+        string rwError;
+        provider = WardrobeResourceProvider.open(path, WARDROBE_READ_WRITE, rwError);
+        if (provider !is null)
+        {
+            writable = true;
+            return true;
+        }
+    }
+    provider = WardrobeResourceProvider.open(path, WARDROBE_READ_ONLY, error);
+    return provider !is null;
+}
+
 /// Builds the Player's execution trust policy. It starts from `ExecutionTrustPolicy.standard()`
 /// (first-party content and `--module` paths trusted, public mods refused, embedded document
 /// scripts enabled and sandboxed), applies the authorizations stored in the `--user-config`
@@ -191,9 +214,9 @@ bool playerTrustPolicy(const PlayerOptions options, out ExecutionTrustPolicy pol
     policy = ExecutionTrustPolicy.standard();
     if (options.userConfigPath.length != 0)
     {
-        WardrobeResourceProvider preferences = WardrobeResourceProvider.open(options.userConfigPath,
-            WARDROBE_READ_ONLY, error);
-        if (preferences is null)
+        WardrobeResourceProvider preferences;
+        bool ignoredWritable;
+        if (!openUserConfigDatabase(options.userConfigPath, preferences, ignoredWritable, error))
         {
             error = "unable to open the user configuration '" ~ options.userConfigPath ~ "': " ~ error;
             return false;
@@ -299,9 +322,9 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
 
     if (options.userConfigPath.length != 0)
     {
-        WardrobeResourceProvider preferences = WardrobeResourceProvider.open(options.userConfigPath,
-            WARDROBE_READ_ONLY, error);
-        if (preferences is null)
+        WardrobeResourceProvider preferences;
+        bool ignoredWritable;
+        if (!openUserConfigDatabase(options.userConfigPath, preferences, ignoredWritable, error))
         {
             error = "unable to open the user configuration '" ~ options.userConfigPath ~ "': " ~ error;
             return false;
@@ -317,6 +340,102 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         if (context.modules().capabilityProvider(capability) is null)
             stderr.writeln("bluelava-player: optional capability '", capability,
                 "' is not available in this environment.");
+    }
+
+    if (!applyGameInputDefinitions(context, options, game, error))
+        return false;
+    if (!applyGameStartupInterfaces(context, game, error))
+        return false;
+    return true;
+}
+
+/// Loads game-defined input definitions and user-specific binding overrides before gameplay
+/// scripts start. Headless runs without an active input capability skip cleanly.
+bool applyGameInputDefinitions(EngineContext context, const PlayerOptions options,
+    GameDatabase game, out string error)
+{
+    auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+    if (inputCap is null)
+        return true;
+
+    foreach (defId; game.manifest.inputDefinitions)
+    {
+        InputFailure failure;
+        if (inputCap.loadDefinitionResource(defId, failure) != InputStatus.success)
+        {
+            error = "unable to load input definition '" ~ defId ~ "': " ~ failure.describe() ~ ".";
+            return false;
+        }
+    }
+
+    if (options.userConfigPath.length != 0)
+    {
+        WardrobeResourceProvider preferences;
+        bool writable;
+        if (!openUserConfigDatabase(options.userConfigPath, preferences, writable, error))
+        {
+            error = "unable to open user input preferences '" ~ options.userConfigPath ~ "': " ~ error;
+            return false;
+        }
+        bool adopted = false;
+        scope (exit)
+        {
+            if (!adopted)
+                preferences.destroy();
+        }
+        InputUserPreferences userPrefs;
+        if (!preferences.loadInputUserPreferences(game.manifest.identifier, userPrefs, error))
+        {
+            error = "unable to read user input preferences from '" ~ options.userConfigPath ~ "': " ~ error;
+            return false;
+        }
+        if (userPrefs.overrides.length != 0)
+        {
+            InputFailure failure;
+            if (inputCap.applyUserPreferences(userPrefs, failure) != InputStatus.success)
+            {
+                error = "unable to apply user input preferences: " ~ failure.describe() ~ ".";
+                return false;
+            }
+        }
+        if (writable && context.resources().add("user-config", preferences))
+        {
+            adopted = true;
+            inputCap.setUserPreferenceStore(preferences, game.manifest.identifier);
+        }
+    }
+    return true;
+}
+
+/// Applies configured UI preferences and instantiates manifest startup interfaces before gameplay
+/// scripts start. Headless runs without an active UI capability skip cleanly.
+bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out string error)
+{
+    auto uiProvider = context.modules().capabilityProvider(uiCapability);
+    if (uiProvider is null)
+        return true;
+
+    auto access = cast(UiManagerAccess) uiProvider;
+    UiInterfaceManager manager = access !is null ? access.uiManager() : null;
+    if (manager is null)
+        return true;
+
+    manager.applyConfiguredPreferences();
+    foreach (uiDef; game.manifest.startupInterfaces)
+    {
+        UiInstantiateOptions opts;
+        opts.domainIdentifier = uiDef.domainIdentifier;
+        opts.instanceIdentifier = uiDef.instanceIdentifier;
+        opts.visible = uiDef.visible;
+        opts.enabled = uiDef.enabled;
+        UiInterfaceHandle handle;
+        UiFailure failure;
+        if (manager.instantiateResource(uiDef.interfaceIdentifier, opts, handle, failure) != UiStatus.success)
+        {
+            error = "unable to instantiate startup UI '" ~ uiDef.interfaceIdentifier ~ "': " ~
+                failure.describe() ~ ".";
+            return false;
+        }
     }
     return true;
 }

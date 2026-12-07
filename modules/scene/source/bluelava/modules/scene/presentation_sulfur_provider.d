@@ -4,6 +4,7 @@
 module bluelava.modules.scene.presentation_sulfur_provider;
 
 import bluelava.core.context : EngineContext;
+import bluelava.core.entity_model : EntityReference;
 import bluelava.core.module_descriptors;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
@@ -61,6 +62,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         bool prepared;
         bool cameraChanged;
         bool inputActive;
+        version (BlueLavaScenePaneInput)
+            SulfurSceneDocumentAccess documentInput;
         ulong revision;
         ulong materialRevision;
         ulong lightingRevision;
@@ -69,6 +72,9 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         bool postProcessAcquired;
         SulfurGraphicsShaderHandle[] postProcess;
         sulfur_graphics_shader_inputs[] postProcessInputs;
+        ShaderParameterBlock[] postProcessParameters;
+        GraphicsTextureHandle[4][] postProcessTextures;
+        sulfur_graphics_shader*[] postProcessVariants;
         sulfur_graphics_target*[2] intermediates;
         uint intermediateWidth;
         uint intermediateHeight;
@@ -78,6 +84,16 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         OccurrenceSection[] appliedSections;
         SulfurGraphicsShaderHandle[string] sceneShaders;
         bool[string] refusedSceneShaders;
+        sulfur_graphics_texture*[ulong] sceneTextures;
+        BoundEntityShader[EntityReference] sceneVariants;
+        bool sceneVariantsChanged;
+        sulfur_graphics_shader*[] retiredVariants;
+    }
+
+    private static struct BoundEntityShader
+    {
+        string definition;
+        sulfur_graphics_shader* native;
     }
 
     private static struct OccurrenceSection
@@ -281,6 +297,163 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         return false;
     }
 
+    ScenePresentationStatus setPostProcessParameter(ScenePresentationHandle handle, size_t pass,
+        string name, const(double)[] values, out ScenePresentationFailure failure)
+    {
+        auto presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        if (pass >= presentation.description.postProcessShaders.length)
+            return fail(failure, ScenePresentationStatus.failed, "post-processing pass is out of range");
+        if (!acquirePostProcess(presentation))
+            return fail(failure, ScenePresentationStatus.failed, "could not acquire the post-processing chain");
+        ShaderFailure problem;
+        auto shader = presentation.postProcess[pass].definition();
+        if (presentation.postProcessParameters[pass].set(*shader, name, values, problem) != ShaderStatus.success)
+            return fail(failure, ScenePresentationStatus.failed, problem.describe());
+        applyShaderParameters(presentation.postProcessParameters[pass], presentation.postProcessInputs[pass]);
+        if (!graphics.invalidate(presentation.surface))
+            return fail(failure, ScenePresentationStatus.failed, "could not invalidate the surface");
+        return ScenePresentationStatus.success;
+    }
+
+    ScenePresentationStatus replaceMeshBuffers(ScenePresentationHandle handle, uint mesh,
+        SceneMeshBuffers buffers, out ScenePresentationFailure failure)
+    {
+        auto presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        sulfur_graphics_geometry_buffers native;
+        if (!graphicsAccess.describeGeometryBuffers(buffers, native))
+            return fail(failure, ScenePresentationStatus.failed, "invalid mesh buffer description");
+        if (native.indirect !is null)
+            return fail(failure, ScenePresentationStatus.unsupported, "Sulfur scene meshes do not accept indirect draws");
+        if (!graphics.invalidate(presentation.surface))
+            return fail(failure, ScenePresentationStatus.failed, "could not invalidate the surface");
+        auto target = graphicsAccess.nativeTarget(presentation.surface);
+        auto status = target is null ? SULFUR_STATUS_SUCCESS : sulfur_graphics_target_wait(target);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_graphics_scene_renderer_set_mesh_buffers(presentation.renderer, mesh, &native);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ScenePresentationStatus.failed, statusText(status));
+        presentation.prepared = false;
+        return ScenePresentationStatus.success;
+    }
+
+    ScenePresentationStatus setPostProcessTexture(ScenePresentationHandle handle, size_t pass, uint slot,
+        GraphicsTextureHandle texture, out ScenePresentationFailure failure)
+    {
+        auto presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        if (pass >= presentation.description.postProcessShaders.length || slot == 0)
+            return fail(failure, ScenePresentationStatus.failed, "post-processing texture slot is out of range");
+        if (!acquirePostProcess(presentation))
+            return fail(failure, ScenePresentationStatus.failed, "could not acquire the post-processing chain");
+        auto shader = &presentation.postProcess[pass];
+        if (slot >= shader.definition().textureCount())
+            return fail(failure, ScenePresentationStatus.failed, "the shader does not declare this texture slot");
+        if (!graphics.invalidate(presentation.surface))
+            return fail(failure, ScenePresentationStatus.failed, "could not invalidate the surface");
+        sulfur_graphics_texture* native;
+        if (texture.value != 0)
+        {
+            native = graphicsAccess.retainTexture(texture);
+            if (native is null)
+                return fail(failure, ScenePresentationStatus.failed, "graphics texture handle is unavailable");
+        }
+        else
+        {
+            sulfur_graphics_shader_inputs defaults;
+            shader.applyDefaultTextures(defaults);
+            native = defaults.textures[slot].texture;
+        }
+        graphicsAccess.releaseTexture(presentation.postProcessTextures[pass][slot]);
+        presentation.postProcessTextures[pass][slot] = texture;
+        presentation.postProcessInputs[pass].textures[slot].texture = native;
+        return ScenePresentationStatus.success;
+    }
+
+    ScenePresentationStatus setPostProcessBuffers(ScenePresentationHandle handle, size_t pass,
+        const(GraphicsDrawBufferBinding)[] buffers, out ScenePresentationFailure failure)
+    {
+        auto presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        if (pass >= presentation.description.postProcessShaders.length)
+            return fail(failure, ScenePresentationStatus.failed, "post-processing pass is out of range");
+        if (!acquirePostProcess(presentation))
+            return fail(failure, ScenePresentationStatus.failed, "could not acquire the post-processing chain");
+        if (!graphics.invalidate(presentation.surface))
+            return fail(failure, ScenePresentationStatus.failed, "could not invalidate the surface");
+        sulfur_graphics_shader* variant;
+        if (!createVariant(presentation.postProcess[pass], buffers, variant, failure))
+            return failure.status;
+        auto old = presentation.postProcessVariants[pass];
+        if (old !is null)
+            presentation.retiredVariants ~= old;
+        presentation.postProcessVariants[pass] = variant;
+        return ScenePresentationStatus.success;
+    }
+
+    ScenePresentationStatus setEntityShaderBuffers(ScenePresentationHandle handle, EntityReference entity,
+        const(GraphicsDrawBufferBinding)[] buffers, out ScenePresentationFailure failure)
+    {
+        auto presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        auto shaders = shaderAccess();
+        if (shaders is null)
+            return fail(failure, ScenePresentationStatus.unsupported, "no active shader provider");
+        foreach (binding; shaders.sceneShaderBindings(presentation.instance))
+        {
+            if (binding.entity != entity)
+                continue;
+            if (!graphics.invalidate(presentation.surface))
+                return fail(failure, ScenePresentationStatus.failed, "could not invalidate the surface");
+            SulfurGraphicsShaderHandle base;
+            ShaderFailure problem;
+            if (shaders.acquireGraphicsShader(binding.shader, base, problem) != ShaderStatus.success)
+                return fail(failure, ScenePresentationStatus.failed, problem.describe());
+            scope (exit) base.release();
+            sulfur_graphics_shader* variant;
+            if (!createVariant(base, buffers, variant, failure))
+                return failure.status;
+            if (auto old = entity in presentation.sceneVariants)
+                presentation.retiredVariants ~= old.native;
+            if (variant is null)
+                presentation.sceneVariants.remove(entity);
+            else
+                presentation.sceneVariants[entity] = BoundEntityShader(binding.shader, variant);
+            presentation.sceneVariantsChanged = true;
+            return ScenePresentationStatus.success;
+        }
+        return fail(failure, ScenePresentationStatus.failed, "no geometry shader is associated with this entity");
+    }
+
+    private bool createVariant(ref SulfurGraphicsShaderHandle base, const(GraphicsDrawBufferBinding)[] buffers,
+        out sulfur_graphics_shader* variant, out ScenePresentationFailure failure)
+    {
+        if (buffers.length == 0)
+        {
+            if (base.native() !is null)
+                return true;
+            fail(failure, ScenePresentationStatus.failed, "the shader has required buffers without defaults");
+            return false;
+        }
+        auto shaders = shaderAccess();
+        if (shaders is null)
+        {
+            fail(failure, ScenePresentationStatus.unsupported, "no active shader provider");
+            return false;
+        }
+        ShaderFailure problem;
+        if (shaders.createBoundGraphicsShader(base, buffers, variant, problem) == ShaderStatus.success)
+            return true;
+        fail(failure, ScenePresentationStatus.failed, problem.describe());
+        return false;
+    }
+
     private ScenePresentationStatus present(SceneInstanceHandle instance, ScenePresentationDescription description,
         GraphicsHandle delegate(GraphicsRenderer) createSurface, out ScenePresentationHandle handle,
         out GraphicsHandle surface, out ScenePresentationFailure failure)
@@ -311,10 +484,54 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             return fail(failure, ScenePresentationStatus.surfaceUnavailable,
                 "the graphics provider created no " ~ (graphics.windowed() ? "surface" : "surface without a window"));
         }
+        version (BlueLavaScenePaneInput)
+        {
+            auto pane = graphicsAccess.nativePane(presentation.surface);
+            if (pane !is null && documentInput !is null)
+            {
+                presentation.documentInput = documentInput;
+                status = sulfur_pane_set_input_handler(pane, &routeDocumentInput, cast(void*) presentation);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    graphics.destroy(presentation.surface);
+                    destroyRenderer(presentation);
+                    return fail(failure, ScenePresentationStatus.failed, statusText(status));
+                }
+            }
+        }
         presentations ~= presentation;
         handle = presentation.handle;
         surface = presentation.surface;
         return ScenePresentationStatus.success;
+    }
+
+    version (BlueLavaScenePaneInput)
+    {
+        private static extern(C) sulfur_status routeDocumentInput(sulfur_pane* pane,
+            const(sulfur_input_event)* event, sulfur_layout_rect bounds, sulfur_pane_input_result* result, void* user)
+        {
+            try
+            {
+                auto presentation = cast(Presentation) user;
+                if (presentation.description.camera != boundViewpoint)
+                    return SULFUR_STATUS_SUCCESS;
+                auto viewport = sulfur_scene_viewport(bounds.x, bounds.y, bounds.width, bounds.height);
+                auto status = presentation.documentInput.forwardDocumentInput(presentation.instance, viewport,
+                    event, result.consumed, result.capture);
+                if (status == SULFUR_STATUS_SUCCESS)
+                {
+                    if (event.kind == sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED && !event.focused)
+                        presentation.inputActive = false;
+                    else
+                        presentation.inputActive |= result.consumed || result.capture;
+                }
+                return status;
+            }
+            catch (Exception)
+            {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
     }
 
     /// Why `camera` cannot view `instance`, or null when it can.
@@ -387,8 +604,26 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         bool held = presentation.postProcess.length != 0 || presentation.sceneShaders.length != 0;
         foreach (ref shader; presentation.postProcess)
             shader.release();
+        foreach (variant; presentation.postProcessVariants)
+            if (variant !is null)
+                presentation.retiredVariants ~= variant;
+        presentation.postProcessVariants = null;
+        foreach (variant; presentation.sceneVariants.byValue)
+            presentation.retiredVariants ~= variant.native;
+        presentation.sceneVariants = null;
+        collectVariants(presentation);
+        if (presentation.retiredVariants.length != 0)
+            stderr.writeln(sulfurScenePresentationModuleIdentifier, ": could not release buffered shader variants");
         presentation.postProcess = null;
         presentation.postProcessInputs = null;
+        presentation.postProcessParameters = null;
+        foreach (ref textures; presentation.postProcessTextures)
+            foreach (handle; textures)
+                graphicsAccess.releaseTexture(handle);
+        presentation.postProcessTextures = null;
+        foreach (id; presentation.sceneTextures.byKey)
+            graphicsAccess.releaseTexture(GraphicsTextureHandle(id));
+        presentation.sceneTextures = null;
         foreach (ref shader; presentation.sceneShaders.byValue)
             shader.release();
         presentation.sceneShaders = null;
@@ -401,6 +636,18 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
     private bool surfaceExists(GraphicsHandle surface)
     {
         return graphicsAccess.nativePane(surface) !is null || graphicsAccess.nativeTarget(surface) !is null;
+    }
+
+    private static void collectVariants(Presentation presentation)
+    {
+        size_t remaining;
+        foreach (shader; presentation.retiredVariants)
+        {
+            auto status = sulfur_graphics_shader_destroy(shader);
+            if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST)
+                presentation.retiredVariants[remaining++] = shader;
+        }
+        presentation.retiredVariants.length = remaining;
     }
 
     private static void destroyRenderer(Presentation presentation)
@@ -446,6 +693,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         status = applySceneShaders(presentation);
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
+        collectVariants(presentation);
         presentation.prepared = true;
         presentation.cameraChanged = false;
         presentation.revision = revision;
@@ -556,12 +804,28 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             }
             sulfur_graphics_shader_inputs inputs = presentation.postProcessInputs[index];
             inputs.textures[0].texture = frameTexture;
+            auto variant = presentation.postProcessVariants[index];
+            auto program = variant is null ? shader.native() : variant;
+            if (program is null)
+            {
+                recordDrawFailure(SULFUR_STATUS_INVALID_ARGUMENT, "the post-processing shader has unbound buffers");
+                return;
+            }
+            foreach (ref binding; shader.definition().textures)
+            {
+                if (inputs.textures[binding.slot].texture is null)
+                {
+                    recordDrawFailure(SULFUR_STATUS_INVALID_ARGUMENT,
+                        "post-processing texture '" ~ binding.name ~ "' is unbound");
+                    return;
+                }
+            }
             bool last = index + 1 == presentation.postProcess.length;
             sulfur_graphics_target* destination = last ? target : presentation.intermediates[(index + 1) % 2];
             if (!last)
                 status = sulfur_graphics_begin(destination, width, height, 1);
             if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_graphics_draw_post_process(destination, shader.native(), &inputs);
+                status = sulfur_graphics_draw_post_process(destination, program, &inputs);
             if (!last)
             {
                 ended = sulfur_graphics_end(destination);
@@ -597,20 +861,22 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
                 problem = failure.describe();
             else if (shader.definition().kind != ShaderKind.postProcess)
                 problem = "shader '" ~ identifier ~ "' is not a post-processing shader";
-            else if (shader.definition().textures.length != 1)
-                problem = "shader '" ~ identifier ~ "' samples textures beyond the processed frame, which " ~
-                    "post-processing does not bind yet";
+            sulfur_graphics_shader_inputs inputs;
+            if (problem.length == 0)
+                shader.applyDefaultTextures(inputs);
             if (problem.length != 0)
             {
                 shader.release();
                 recordDrawFailure(SULFUR_STATUS_INVALID_ARGUMENT, problem);
                 return false;
             }
-            sulfur_graphics_shader_inputs inputs;
             ShaderParameterBlock defaults = ShaderParameterBlock(*shader.definition());
             applyShaderParameters(defaults, inputs);
             presentation.postProcess ~= shader;
+            presentation.postProcessVariants ~= cast(sulfur_graphics_shader*) null;
             presentation.postProcessInputs ~= inputs;
+            presentation.postProcessParameters ~= defaults;
+            presentation.postProcessTextures ~= (GraphicsTextureHandle[4]).init;
         }
         return true;
     }
@@ -624,7 +890,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         SceneShaderBinding[] bindings = shaders is null ? null : shaders.sceneShaderBindings(presentation.instance);
         sulfur_scene_instance* instance = presentation.nativeInstance;
         ulong structure = sulfur_scene_instance_structure_revision(instance);
-        if (bindings == presentation.appliedBindings && structure == presentation.appliedStructureRevision)
+        if (bindings == presentation.appliedBindings && structure == presentation.appliedStructureRevision &&
+            !presentation.sceneVariantsChanged)
             return SULFUR_STATUS_SUCCESS;
 
         // ImportC drops const from Sulfur's parameters; the asset is only read.
@@ -643,6 +910,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
 
         sulfur_graphics_shader_material[OccurrenceSection] desired;
         bool[string] used;
+        bool[ulong] usedTextures;
+        bool[EntityReference] usedVariants;
         foreach (ref binding; ordered)
         {
             SulfurGraphicsShaderHandle* shader = binding.shader in presentation.sceneShaders;
@@ -655,9 +924,10 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
                 string problem;
                 if (shaders.acquireGraphicsShader(binding.shader, acquired, failure) != ShaderStatus.success)
                     problem = failure.describe();
-                else if (acquired.definition().textures.length != 0)
-                    problem = "shader '" ~ binding.shader ~ "' samples textures, which scene shader bindings " ~
-                        "do not bind yet";
+                else if (acquired.definition().kind != ShaderKind.geometry)
+                {
+                    problem = "the entity's shader is not a geometry shader";
+                }
                 if (problem.length != 0)
                 {
                     acquired.release();
@@ -672,8 +942,53 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             used[binding.shader] = true;
             sulfur_graphics_shader_material material;
             material.shader = shader.native();
+            if (auto variant = binding.entity in presentation.sceneVariants)
+                if (variant.definition == binding.shader)
+                {
+                    material.shader = variant.native;
+                    usedVariants[binding.entity] = true;
+                }
+            if (material.shader is null)
+            {
+                stderr.writeln(sulfurScenePresentationModuleIdentifier, ": warning: entity ",
+                    binding.entity.entityIdentifier, ": shader buffers are unbound.");
+                continue;
+            }
             material.color = sulfur_graphics_color(1, 1, 1, 1);
+            shader.applyDefaultTextures(material.inputs);
             material.inputs.parameters = binding.parameters;
+            bool allBound = true;
+            foreach (ref texture; shader.definition().textures)
+            {
+                auto handle = binding.textures[texture.slot];
+                if (handle.value != 0)
+                {
+                    auto retained = handle.value in presentation.sceneTextures;
+                    if (retained is null)
+                    {
+                        auto native = graphicsAccess.retainTexture(handle);
+                        if (native !is null)
+                        {
+                            presentation.sceneTextures[handle.value] = native;
+                            retained = handle.value in presentation.sceneTextures;
+                        }
+                    }
+                    if (retained !is null)
+                    {
+                        usedTextures[handle.value] = true;
+                        material.inputs.textures[texture.slot].texture = *retained;
+                    }
+                }
+                if (material.inputs.textures[texture.slot].texture is null)
+                {
+                    stderr.writeln(sulfurScenePresentationModuleIdentifier, ": warning: entity ",
+                        binding.entity.entityIdentifier, ": texture '", texture.name, "' is unbound.");
+                    allBound = false;
+                    break;
+                }
+            }
+            if (!allBound)
+                continue;
             foreach (uint occurrence; 0 .. asset.node_count)
             {
                 uint mesh = uint.max;
@@ -717,9 +1032,24 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
                 presentation.sceneShaders.remove(identifier);
             }
         }
+        foreach (id; presentation.sceneTextures.keys)
+        {
+            if (id !in usedTextures)
+            {
+                graphicsAccess.releaseTexture(GraphicsTextureHandle(id));
+                presentation.sceneTextures.remove(id);
+            }
+        }
+        foreach (entity; presentation.sceneVariants.keys)
+            if (entity !in usedVariants)
+            {
+                presentation.retiredVariants ~= presentation.sceneVariants[entity].native;
+                presentation.sceneVariants.remove(entity);
+            }
         presentation.appliedSections = applied;
         presentation.appliedBindings = bindings;
         presentation.appliedStructureRevision = structure;
+        presentation.sceneVariantsChanged = false;
         cast(void) graphics.invalidate(presentation.surface);
         return SULFUR_STATUS_SUCCESS;
     }

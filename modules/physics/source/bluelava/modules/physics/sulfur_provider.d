@@ -15,7 +15,7 @@ import bluelava.core.types : PropertyValue, PropertyValueKind, TypeRegistrationS
 import bluelava.modules.physics.api;
 public import bluelava.modules.physics.events;
 import bluelava.sulfur.native;
-import std.json : JSONType, parseJSON;
+import std.json : JSONType, JSONValue, parseJSON;
 import std.stdio : stderr;
 import std.string : fromStringz;
 
@@ -83,9 +83,10 @@ private bool succeeded(sulfur_status status)
     return false;
 }
 
-private bool shapeOf(ColliderComponent collider, out sulfur_physics_shape native)
+private bool shapeOf(ColliderComponent collider, scope const(JSONValue)* data, out sulfur_physics_shape native)
 {
-    native.local = nativePose(PhysicsPose.init);
+    native.local = nativePose(PhysicsPose(PhysicsVector(collider.x, collider.y, collider.z),
+        collider.rotationX, collider.rotationY, collider.rotationZ, collider.rotationW));
     switch (collider.shape)
     {
         case PhysicsShape.sphere:
@@ -110,6 +111,44 @@ private bool shapeOf(ColliderComponent collider, out sulfur_physics_shape native
             native.plane.normal = sulfur_vec3d(collider.normalX, collider.normalY, collider.normalZ);
             native.plane.offset = collider.planeOffset;
             break;
+        case PhysicsShape.convexHull, PhysicsShape.triangleMesh:
+            if (data is null)
+                return false;
+            auto vertexData = "vertices" in data.object;
+            if (vertexData is null || vertexData.array.length > uint.max)
+                return false;
+            auto vertices = new sulfur_vec3d[vertexData.array.length];
+            foreach (index, ref vertex; vertexData.array)
+            {
+                auto coordinates = vertex.array;
+                if (coordinates.length != 3)
+                    return false;
+                vertices[index] = sulfur_vec3d(number(coordinates[0]), number(coordinates[1]), number(coordinates[2]));
+            }
+            if (collider.shape == PhysicsShape.convexHull)
+            {
+                native.kind = SULFUR_PHYSICS_CONVEX_HULL;
+                native.hull.vertices = vertices.ptr;
+                native.hull.vertex_count = cast(uint) vertices.length;
+                break;
+            }
+            auto indexData = "indices" in data.object;
+            if (indexData is null || indexData.array.length > uint.max)
+                return false;
+            auto indices = new uint[indexData.array.length];
+            foreach (index, ref value; indexData.array)
+            {
+                auto vertex = value.integer;
+                if (vertex < 0 || cast(ulong) vertex >= vertices.length)
+                    return false;
+                indices[index] = cast(uint) vertex;
+            }
+            native.kind = SULFUR_PHYSICS_TRIANGLE_MESH;
+            native.mesh.vertices = vertices.ptr;
+            native.mesh.vertex_count = cast(uint) vertices.length;
+            native.mesh.indices = indices.ptr;
+            native.mesh.index_count = cast(uint) indices.length;
+            break;
         default: return false;
     }
     return true;
@@ -125,6 +164,7 @@ private struct Body
     version (BlueLavaPhysicsScene)
     {
         SceneInstanceHandle scene;
+        SceneInstanceHandle authoredScene;
         uint occurrence;
         string authority;
     }
@@ -142,6 +182,7 @@ private final class World
     EngineContext engine;
     Domain domain;
     sulfur_physics_world* native;
+    double secondsPerUnit;
     Body[ulong] bodies;
     EntityReference[sulfur_physics_body] entities;
     Joint[ulong] joints;
@@ -189,6 +230,48 @@ private extern(C) sulfur_event_flow forwardEvent(PhysicsEventKind kind)(const(vo
 {
     (cast(World) user).publish(kind, *cast(const(sulfur_physics_event)*) payload);
     return SULFUR_EVENT_CONTINUE;
+}
+
+version (BlueLavaPhysicsScene)
+{
+    private struct AuthoredBodyImport
+    {
+        sulfur_physics_world* world;
+        sulfur_physics_world_config config;
+        string collectionName;
+        string bodyName;
+        bool matchingCollection;
+        bool matchingUnits;
+        bool found;
+        sulfur_physics_motion motion;
+        sulfur_physics_body body;
+    }
+
+    private extern(C) sulfur_status visitCollection(void* user,
+        const(sulfur_scene_document_physics_collection)* collection)
+    {
+        auto request = cast(AuthoredBodyImport*) user;
+        request.matchingCollection = request.collectionName.length == 0 ||
+            (collection.name !is null && request.collectionName == fromStringz(collection.name));
+        request.matchingUnits = collection.axes == request.config.axes &&
+            collection.meters_per_unit == request.config.meters_per_unit &&
+            collection.kilograms_per_unit == request.config.kilograms_per_unit &&
+            request.config.seconds_per_unit == 1;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private extern(C) sulfur_status visitBody(void* user, const(char)* name,
+        const(sulfur_physics_body_desc)* description)
+    {
+        auto request = cast(AuthoredBodyImport*) user;
+        if (!request.matchingCollection || name is null || request.bodyName != fromStringz(name))
+            return SULFUR_STATUS_SUCCESS;
+        if (request.found || !request.matchingUnits)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        request.found = true;
+        request.motion = description.motion;
+        return sulfur_physics_body_add(request.world, cast(sulfur_physics_body_desc*) description, &request.body);
+    }
 }
 
 private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability
@@ -262,18 +345,19 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             auto type = event.typeIdentifier();
             if (type == componentIdentifierOf!RigidBodyComponent || type == componentIdentifierOf!ColliderComponent)
                 provider.detachEntity(event.contextIdentifier, event.domainIdentifier,
-                    event.entityIdentifier, event.entityGeneration);
+                    event.entityIdentifier, event.entityGeneration, type == componentIdentifierOf!ColliderComponent);
         }
         return SULFUR_EVENT_CONTINUE;
     }
 
-    private void detachEntity(ulong context, ulong domain, ulong id, uint generation)
+    private void detachEntity(ulong context, ulong domain, ulong id, uint generation, bool colliderOnly = false)
     {
         auto world = worldFor(domain);
         if (world is null || world.domain.contextId() != context)
             return;
         auto body = id in world.bodies;
-        if (body !is null && body.entity.generation == generation)
+        if (body !is null && body.entity.generation == generation &&
+            (!colliderOnly || body.definition.authoredBody.length == 0))
             cast(void) removeBody(world, id);
     }
 
@@ -336,7 +420,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                 return false;
             *field = cast(uint) option.unsignedValue;
         }
-        return config.seconds_per_unit == 1;
+        return true;
     }
 
     bool initializeDomain(void* handle)
@@ -353,6 +437,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         }
         if (!succeeded(sulfur_physics_world_create(native, &config, &world.native)))
             return false;
+        world.secondsPerUnit = config.seconds_per_unit;
         auto events = sulfur_physics_world_events(world.native);
         sulfur_event_subscription subscription;
         if (!succeeded(sulfur_event_on(events, sulfur_physics_collision_event_type(), 0,
@@ -404,12 +489,14 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         double seconds = delta / 1_000_000_000.0;
         version (BlueLavaPhysicsScene)
         {
-            if (world.bridge !is null && !succeeded(sulfur_scene_physics_pull(world.bridge,
-                domain.elapsedSimulationNanoseconds() / 1_000_000_000.0, seconds)))
+            auto scene = cast(SulfurSceneAccess) engine.modules().capabilityProvider(sceneCapability);
+            if (world.bridge !is null && !succeeded(sulfur_scene_physics_pull_evaluated(world.bridge,
+                domain.elapsedSimulationNanoseconds() / 1_000_000_000.0, seconds / world.secondsPerUnit,
+                scene is null ? null : &evaluateDocument, cast(void*) scene)))
                 return false;
         }
         world.eventStatus = SULFUR_STATUS_SUCCESS;
-        if (!succeeded(sulfur_physics_world_step(world.native, seconds, null)) ||
+        if (!succeeded(sulfur_physics_world_step_seconds(world.native, seconds, null)) ||
             !succeeded(world.eventStatus))
             return false;
         version (BlueLavaPhysicsScene)
@@ -451,12 +538,14 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     private bool synchronize(World world)
     {
         auto components = world.domain.components();
-        auto active = components.queryEntities([componentIdentifierOf!RigidBodyComponent,
-            componentIdentifierOf!ColliderComponent]);
+        auto active = components.queryEntities([componentIdentifierOf!RigidBodyComponent]);
         bool[ulong] present;
         foreach (entity; active)
         {
             auto reference = entity.reference();
+            auto definition = components.get!RigidBodyComponent(reference);
+            if (definition.authoredBody.length == 0 && !components.has!ColliderComponent(reference))
+                continue;
             present[reference.entityIdentifier] = true;
             if (!synchronizeBody(world, reference))
                 return false;
@@ -469,7 +558,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             if (id !in present && !removeJoint(world, id))
                 return false;
         foreach (entity; active)
-            if (!synchronizeJoint(world, entity))
+            if (entity.id() in world.bodies && !synchronizeJoint(world, entity))
                 return false;
         return true;
     }
@@ -481,10 +570,65 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         return readDefinition(engine, resource, value);
     }
 
+    private bool readCollider(ref ColliderComponent collider, out sulfur_physics_shape[] shapes)
+    {
+        if (collider.resource.length == 0)
+        {
+            if (collider.shape == PhysicsShape.convexHull || collider.shape == PhysicsShape.triangleMesh)
+                return true;
+            sulfur_physics_shape shape;
+            if (!shapeOf(collider, null, shape))
+                return false;
+            shapes = [shape];
+            return true;
+        }
+        import bluelava.core.resource_cache : ResourceHandle;
+        ResourceHandle resource;
+        if (!succeeded(engine.resourceCache().acquireBytes(collider.resource, resource)))
+            return false;
+        try
+        {
+            auto data = parseJSON(cast(const(char)[]) resource.bytes());
+            if (!readFields(data, collider))
+                return false;
+            if (auto compound = "shapes" in data.object)
+            {
+                if (compound.array.length == 0 || compound.array.length > uint.max)
+                    return false;
+                foreach (ref authored; compound.array)
+                {
+                    ColliderComponent member;
+                    sulfur_physics_shape shape;
+                    if (!readFields(authored, member) || !shapeOf(member, &authored, shape))
+                        return false;
+                    shapes ~= shape;
+                }
+                return true;
+            }
+            sulfur_physics_shape shape;
+            if (!shapeOf(collider, &data, shape))
+                return false;
+            shapes = [shape];
+            return true;
+        }
+        catch (Exception error)
+        {
+            stderr.writeln(sulfurPhysicsModuleIdentifier, ": ", collider.resource, ": ", error.msg);
+            return false;
+        }
+    }
+
     private bool synchronizeBody(World world, EntityReference entity)
     {
         auto manager = world.domain.components();
         auto definition = *manager.get!RigidBodyComponent(entity);
+        version (BlueLavaPhysicsScene)
+        {
+            if (definition.authoredBody.length != 0)
+                return synchronizeAuthoredBody(world, entity, definition);
+        }
+        else if (definition.authoredBody.length != 0)
+            return succeeded(SULFUR_STATUS_UNSUPPORTED);
         auto collider = *manager.get!ColliderComponent(entity);
         PhysicalMaterialComponent material;
         auto materialComponent = manager.get!PhysicalMaterialComponent(entity);
@@ -492,8 +636,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             material = *materialComponent;
         auto id = entity.entityIdentifier;
         auto current = id in world.bodies;
-        if (current !is null && (current.entity != entity || current.definition != definition ||
-            current.collider != collider || current.material != material))
+        if (current !is null && (current.entity != entity || current.definition.authoredBody.length != 0))
         {
             if (!removeBody(world, id))
                 return false;
@@ -503,11 +646,9 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         {
             auto sourceShape = collider;
             auto sourceMaterial = material;
-            if (!acquireDefinition(collider.resource, sourceShape) ||
+            sulfur_physics_shape[] shapes;
+            if (!readCollider(sourceShape, shapes) ||
                 !acquireDefinition(material.resource, sourceMaterial))
-                return false;
-            sulfur_physics_shape shape;
-            if (!shapeOf(sourceShape, shape))
                 return false;
             auto nativeDefinition = sulfur_physics_body_defaults(cast(sulfur_physics_motion) definition.motion);
             nativeDefinition.pose = nativePose(PhysicsPose(PhysicsVector(definition.x, definition.y, definition.z),
@@ -515,10 +656,11 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             nativeDefinition.linear_velocity = sulfur_vec3d(definition.velocityX, definition.velocityY, definition.velocityZ);
             nativeDefinition.angular_velocity = sulfur_vec3d(definition.angularX, definition.angularY, definition.angularZ);
             nativeDefinition.mass = definition.mass;
+            nativeDefinition.inertia = sulfur_vec3d(definition.inertiaX, definition.inertiaY, definition.inertiaZ);
             nativeDefinition.continuous = definition.continuous;
             nativeDefinition.allow_sleep = definition.allowSleep;
-            nativeDefinition.shapes = &shape;
-            nativeDefinition.shape_count = 1;
+            nativeDefinition.shapes = shapes.ptr;
+            nativeDefinition.shape_count = cast(uint) shapes.length;
             nativeDefinition.layers = collider.layers;
             nativeDefinition.mask = collider.mask;
             nativeDefinition.trigger = collider.trigger;
@@ -529,16 +671,140 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             created.definition = definition;
             created.collider = collider;
             created.material = material;
-            if (!succeeded(sulfur_physics_body_add(world.native, &nativeDefinition, &created.native)))
+            auto status = shapes.length != 0
+                ? sulfur_physics_body_add(world.native, &nativeDefinition, &created.native)
+                : addSceneBody(world, entity, sourceShape.shape, nativeDefinition, created.native);
+            if (!succeeded(status))
                 return false;
             world.bodies[id] = created;
             world.entities[created.native] = entity;
             current = id in world.bodies;
         }
+        else if (!updateBody(world, *current, definition, collider, material))
+            return false;
         version (BlueLavaPhysicsScene)
             return synchronizeScene(world, *current);
         else
             return true;
+    }
+
+    private bool updateBody(World world, ref Body body, RigidBodyComponent definition,
+        ColliderComponent collider, PhysicalMaterialComponent material)
+    {
+        auto before = body.definition;
+        if (before == definition && body.collider == collider && body.material == material)
+            return true;
+        if (before.continuous != definition.continuous || before.allowSleep != definition.allowSleep)
+            return succeeded(SULFUR_STATUS_UNSUPPORTED);
+
+        if (before.motion == PhysicsMotion.dynamicBody && definition.motion != PhysicsMotion.dynamicBody)
+        {
+            if (!succeeded(sulfur_physics_body_set_motion(world.native, body.native,
+                cast(sulfur_physics_motion) definition.motion)))
+                return false;
+            body.definition.motion = definition.motion;
+        }
+        if (body.collider != collider)
+        {
+            auto source = collider;
+            sulfur_physics_shape[] shapes;
+            if (!readCollider(source, shapes))
+                return false;
+            auto oldShape = body.collider;
+            oldShape.layers = collider.layers;
+            oldShape.mask = collider.mask;
+            oldShape.trigger = collider.trigger;
+            if (oldShape != collider)
+            {
+                if (shapes.length == 0)
+                    return succeeded(SULFUR_STATUS_UNSUPPORTED);
+                if (!succeeded(sulfur_physics_body_set_shapes(world.native, body.native, shapes.ptr,
+                    cast(uint) shapes.length)))
+                    return false;
+            }
+            if (!succeeded(sulfur_physics_body_set_collision(world.native, body.native,
+                source.layers, source.mask, source.trigger)))
+                return false;
+            body.collider = collider;
+        }
+        if (body.definition.motion != definition.motion)
+        {
+            if (!succeeded(sulfur_physics_body_set_motion(world.native, body.native,
+                cast(sulfur_physics_motion) definition.motion)))
+                return false;
+            body.definition.motion = definition.motion;
+        }
+        if (before.mass != definition.mass || before.inertiaX != definition.inertiaX ||
+            before.inertiaY != definition.inertiaY || before.inertiaZ != definition.inertiaZ)
+        {
+            if (!succeeded(sulfur_physics_body_set_mass(world.native, body.native, definition.mass,
+                sulfur_vec3d(definition.inertiaX, definition.inertiaY, definition.inertiaZ))))
+                return false;
+            body.definition.mass = definition.mass;
+            body.definition.inertiaX = definition.inertiaX;
+            body.definition.inertiaY = definition.inertiaY;
+            body.definition.inertiaZ = definition.inertiaZ;
+        }
+        if (body.material != material)
+        {
+            auto source = material;
+            if (!acquireDefinition(material.resource, source) ||
+                !succeeded(sulfur_physics_body_set_material(world.native, body.native,
+                    sulfur_physics_material(source.friction, source.restitution, source.linearDamping,
+                        source.angularDamping))))
+                return false;
+            body.material = material;
+        }
+        auto previousPose = PhysicsPose(PhysicsVector(before.x, before.y, before.z), before.rotationX,
+            before.rotationY, before.rotationZ, before.rotationW);
+        auto updatedPose = PhysicsPose(PhysicsVector(definition.x, definition.y, definition.z), definition.rotationX,
+            definition.rotationY, definition.rotationZ, definition.rotationW);
+        if (previousPose != updatedPose &&
+            !succeeded(sulfur_physics_body_set_pose(world.native, body.native, nativePose(updatedPose))))
+            return false;
+        body.definition.x = definition.x;
+        body.definition.y = definition.y;
+        body.definition.z = definition.z;
+        body.definition.rotationX = definition.rotationX;
+        body.definition.rotationY = definition.rotationY;
+        body.definition.rotationZ = definition.rotationZ;
+        body.definition.rotationW = definition.rotationW;
+
+        auto linear = sulfur_vec3d(definition.velocityX, definition.velocityY, definition.velocityZ);
+        auto angular = sulfur_vec3d(definition.angularX, definition.angularY, definition.angularZ);
+        if ((linear != sulfur_vec3d(before.velocityX, before.velocityY, before.velocityZ) ||
+            angular != sulfur_vec3d(before.angularX, before.angularY, before.angularZ)) &&
+            !succeeded(sulfur_physics_body_set_velocity(world.native, body.native, linear, angular)))
+            return false;
+        body.definition = definition;
+        return true;
+    }
+
+    private sulfur_status addSceneBody(World world, EntityReference entity, PhysicsShape shape,
+        ref sulfur_physics_body_desc description, out sulfur_physics_body body)
+    {
+        version (BlueLavaPhysicsScene)
+        {
+            auto provider = engine.modules().capabilityProvider(sceneCapability);
+            auto associations = cast(SceneEntityAssociation) provider;
+            auto scenes = cast(SulfurSceneAccess) provider;
+            SceneInstanceHandle scene;
+            SceneNode node;
+            if (scenes is null || associations is null || !associations.entityNode(entity, scene, node))
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (world.bridge is null)
+            {
+                auto status = sulfur_scene_physics_create(world.native, &world.bridge);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+            }
+            auto geometry = shape == PhysicsShape.convexHull ? SULFUR_SCENE_PHYSICS_MESH_HULL :
+                SULFUR_SCENE_PHYSICS_MESH_TRIANGLES;
+            return sulfur_scene_physics_body_add(world.bridge, scenes.nativeInstance(scene), node.value,
+                &description, geometry, &body);
+        }
+        else
+            return SULFUR_STATUS_UNSUPPORTED;
     }
 
     private bool synchronizeJoint(World world, Entity entity)
@@ -583,6 +849,81 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
 
     version (BlueLavaPhysicsScene)
     {
+        private bool synchronizeAuthoredBody(World world, EntityReference entity, RigidBodyComponent definition)
+        {
+            auto provider = engine.modules().capabilityProvider(sceneCapability);
+            auto associations = cast(SceneEntityAssociation) provider;
+            auto sceneAccess = cast(SulfurSceneAccess) provider;
+            if (associations is null || sceneAccess is null)
+                return succeeded(SULFUR_STATUS_UNSUPPORTED);
+            SceneNode node;
+            SceneInstanceHandle scene;
+            if (!associations.entityNode(entity, scene, node))
+                scene = associations.entityInstance(entity);
+            auto id = entity.entityIdentifier;
+            auto current = id in world.bodies;
+            if (!scene.isValid())
+                return removeBody(world, id);
+            if (current !is null && current.entity == entity && current.authoredScene == scene &&
+                current.definition.authoredBody == definition.authoredBody &&
+                current.definition.authoredCollection == definition.authoredCollection)
+                return synchronizeScene(world, *current);
+
+            AuthoredBodyImport request;
+            request.world = world.native;
+            request.collectionName = definition.authoredCollection;
+            request.bodyName = definition.authoredBody;
+            if (!succeeded(sulfur_physics_world_get_config(world.native, &request.config)))
+                return false;
+            auto visitor = sulfur_scene_document_physics_visitor(&visitCollection, &visitBody, &request);
+            sulfur_scene_document_diagnostic diagnostic;
+            auto status = sceneAccess.visitDocumentPhysics(scene, visitor, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS || !request.found || !removeBody(world, id))
+            {
+                if (request.body != 0)
+                    cast(void) sulfur_physics_body_remove(world.native, request.body);
+                if (status != SULFUR_STATUS_SUCCESS || !request.found)
+                {
+                    stderr.writeln(sulfurPhysicsModuleIdentifier, ": could not import authored body ",
+                        definition.authoredBody, " from collection ", definition.authoredCollection);
+                    if (status != SULFUR_STATUS_SUCCESS)
+                    {
+                        if (diagnostic.subject[0] != 0)
+                            stderr.writeln(fromStringz(diagnostic.subject.ptr), ": ", fromStringz(diagnostic.reason.ptr));
+                        cast(void) succeeded(status);
+                    }
+                }
+                return false;
+            }
+            Body created;
+            created.entity = entity;
+            created.native = request.body;
+            created.definition = definition;
+            created.definition.motion = cast(PhysicsMotion) request.motion;
+            created.authoredScene = scene;
+            if (!synchronizeScene(world, created))
+            {
+                cast(void) sulfur_physics_body_remove(world.native, request.body);
+                return false;
+            }
+            world.bodies[id] = created;
+            world.entities[request.body] = entity;
+            return true;
+        }
+
+        private extern(C) static sulfur_status evaluateDocument(void* user, sulfur_scene_instance* instance,
+            double seconds)
+        {
+            try
+            {
+                return (cast(SulfurSceneAccess) user).evaluateDocument(instance, seconds);
+            }
+            catch (Exception)
+            {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+
         private extern(C) static sulfur_event_flow beforeSceneDestroyed(const(void)* payload, void* user)
         {
             auto event = cast(const(SceneInstanceDestroyingEvent)*) payload;
@@ -591,12 +932,20 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             {
                 if (world.domain.contextId() != event.contextIdentifier)
                     continue;
-                foreach (ref body; world.bodies)
+                foreach (id; world.bodies.keys)
+                {
+                    auto body = id in world.bodies;
+                    if (body.authoredScene == event.instance)
+                    {
+                        cast(void) module_.removeBody(world, id);
+                        continue;
+                    }
                     if (body.scene == event.instance)
                     {
                         cast(void) sulfur_scene_physics_unbind(world.bridge, body.native);
                         body.scene = SceneInstanceHandle.init;
                     }
+                }
             }
             return SULFUR_EVENT_CONTINUE;
         }
@@ -610,9 +959,13 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             SceneInstanceHandle scene;
             string authority;
             auto transform = world.domain.components().get!SceneTransformComponent(body.entity);
-            if (transform !is null && associations !is null && sceneAccess !is null &&
-                associations.entityNode(body.entity, scene, node))
+            if (transform !is null && associations !is null && sceneAccess !is null)
             {
+                if (!associations.entityNode(body.entity, scene, node))
+                {
+                    scene = associations.entityInstance(body.entity);
+                    node = SceneNode(uint.max);
+                }
                 if (transform.authority == physicsAuthority && body.definition.motion != PhysicsMotion.kinematicBody)
                     authority = physicsAuthority;
                 else if (body.definition.motion == PhysicsMotion.kinematicBody &&
@@ -635,14 +988,12 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             auto instance = sceneAccess.nativeInstance(scene);
             if (instance is null)
                 return true;
-            if (!sceneAccess.usesAuthoredConvention(scene))
-            {
-                stderr.writeln(sulfurPhysicsModuleIdentifier, ": scene physics requires the authored scene convention");
-                return false;
-            }
-            if (!succeeded(sulfur_scene_physics_bind(world.bridge, instance, node.value,
-                body.native, authority == physicsAuthority ? SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE :
-                    SULFUR_SCENE_PHYSICS_OCCURRENCE_DRIVES_KINEMATIC)))
+            auto nativeAuthority = authority == physicsAuthority ? SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE :
+                SULFUR_SCENE_PHYSICS_OCCURRENCE_DRIVES_KINEMATIC;
+            auto status = node.value == uint.max
+                ? sulfur_scene_physics_bind_instance(world.bridge, instance, body.native, nativeAuthority)
+                : sulfur_scene_physics_bind(world.bridge, instance, node.value, body.native, nativeAuthority);
+            if (!succeeded(status))
                 return false;
             body.scene = scene;
             body.occurrence = node.value;
@@ -659,8 +1010,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         Entity live;
         if (!world.domain.entities().lookup(entity.entityIdentifier, live) ||
             live.reference() != entity || live.state() != EntityLifecycleState.active ||
-            !world.domain.components().has!RigidBodyComponent(entity) ||
-            !world.domain.components().has!ColliderComponent(entity))
+            !world.domain.components().has!RigidBodyComponent(entity))
             return null;
         auto body = entity.entityIdentifier in world.bodies;
         return body is null || body.entity != entity ? null : body;
@@ -689,6 +1039,23 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             statusOf(sulfur_physics_body_set_pose(world.native, body.native, nativePose(pose)));
     }
 
+    PhysicsStatus restoreState(EntityReference entity, PhysicsState state)
+    {
+        World world;
+        auto body = resolve(entity, world);
+        if (body is null)
+            return PhysicsStatus.notFound;
+        if (body.definition.motion != state.motion)
+            return PhysicsStatus.invalid;
+        auto status = sulfur_physics_body_set_pose(world.native, body.native, nativePose(state.pose));
+        if (status == SULFUR_STATUS_SUCCESS && state.motion != PhysicsMotion.staticBody)
+            status = sulfur_physics_body_set_velocity(world.native, body.native, nativeVector(state.velocity),
+                nativeVector(state.angularVelocity));
+        if (status == SULFUR_STATUS_SUCCESS && state.motion == PhysicsMotion.dynamicBody && state.sleeping)
+            status = sulfur_physics_body_set_sleeping(world.native, body.native, true);
+        return statusOf(status);
+    }
+
     PhysicsStatus setVelocity(EntityReference entity, PhysicsVector linear, PhysicsVector angular)
     {
         World world;
@@ -714,7 +1081,8 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         version (BlueLavaPhysicsScene)
             if (body.scene.isValid() && body.authority != physicsAuthority)
                 return PhysicsStatus.invalid;
-        return statusOf(sulfur_physics_body_set_kinematic_target(world.native, body.native, nativePose(target), duration));
+        return statusOf(sulfur_physics_body_set_kinematic_target(world.native, body.native, nativePose(target),
+            duration / world.secondsPerUnit));
     }
 
     PhysicsStatus applyForce(EntityReference entity, PhysicsVector force, PhysicsVector point)
@@ -739,6 +1107,14 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         auto body = resolve(entity, world);
         return body is null ? PhysicsStatus.notFound : statusOf(sulfur_physics_body_add_torque(
             world.native, body.native, nativeVector(torque)));
+    }
+
+    PhysicsStatus applyAngularImpulse(EntityReference entity, PhysicsVector impulse)
+    {
+        World world;
+        auto body = resolve(entity, world);
+        return body is null ? PhysicsStatus.notFound : statusOf(sulfur_physics_body_add_angular_impulse(
+            world.native, body.native, nativeVector(impulse)));
     }
 
     PhysicsStatus setGravity(ulong domain, PhysicsVector gravity)
@@ -787,19 +1163,57 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         if (world is null)
             return PhysicsStatus.notFound;
         sulfur_physics_query_filter filter;
-        sulfur_physics_shape shape;
-        if (!queryFilter(world, query, filter) || !acquireDefinition(collider.resource, collider) ||
-            !shapeOf(collider, shape))
+        sulfur_physics_shape[] shapes;
+        if (!queryFilter(world, query, filter) || !readCollider(collider, shapes) || shapes.length == 0)
             return PhysicsStatus.invalid;
         auto hits = new sulfur_physics_body[world.bodies.length];
-        size_t count;
-        auto status = sulfur_physics_world_overlap(world.native, &shape, nativePose(position), &filter,
-            hits.ptr, hits.length, &count);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return statusOf(status);
-        foreach (hit; hits[0 .. count])
-            if (auto entity = hit in world.entities)
-                entities ~= *entity;
+        bool[sulfur_physics_body] seen;
+        EntityReference[] matches;
+        foreach (ref shape; shapes)
+        {
+            size_t count;
+            auto status = sulfur_physics_world_overlap(world.native, &shape, nativePose(position), &filter,
+                hits.ptr, hits.length, &count);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return statusOf(status);
+            foreach (hit; hits[0 .. count])
+            {
+                if (hit in seen)
+                    continue;
+                if (auto entity = hit in world.entities)
+                {
+                    seen[hit] = true;
+                    matches ~= *entity;
+                }
+            }
+        }
+        entities = matches;
+        return PhysicsStatus.success;
+    }
+
+    PhysicsStatus sweep(ulong domain, ColliderComponent collider, PhysicsPose position, PhysicsVector displacement,
+        PhysicsQuery query, out PhysicsHit result)
+    {
+        auto world = worldFor(domain);
+        if (world is null)
+            return PhysicsStatus.notFound;
+        sulfur_physics_query_filter filter;
+        sulfur_physics_shape[] shapes;
+        if (!queryFilter(world, query, filter) || !readCollider(collider, shapes) || shapes.length == 0)
+            return PhysicsStatus.invalid;
+        PhysicsHit nearest;
+        foreach (ref shape; shapes)
+        {
+            sulfur_physics_hit hit;
+            auto status = sulfur_physics_world_sweep(world.native, &shape, nativePose(position),
+                nativeVector(displacement), &filter, &hit);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return statusOf(status);
+            if (auto entity = hit.body in world.entities)
+                if (!nearest.entity.isValid() || hit.fraction < nearest.fraction)
+                    nearest = PhysicsHit(*entity, hit.shape, vector(hit.point), vector(hit.normal), hit.fraction);
+        }
+        result = nearest;
         return PhysicsStatus.success;
     }
 }
@@ -807,38 +1221,51 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
 private bool readDefinition(T)(EngineContext engine, string resource, ref T value)
 {
     import bluelava.core.resource_cache : ResourceHandle;
-    import std.traits : FieldNameTuple;
     ResourceHandle handle;
     if (!succeeded(engine.resourceCache().acquireBytes(resource, handle)))
         return false;
     try
     {
-        auto data = parseJSON(cast(const(char)[]) handle.bytes());
-        foreach (field; FieldNameTuple!T)
-        {
-            static if (field != "resource")
-            {
-                auto fieldValue = field in data.object;
-                if (fieldValue is null)
-                    continue;
-                alias Field = typeof(__traits(getMember, value, field));
-                static if (is(Field == enum))
-                {
-                    auto index = fieldValue.integer;
-                    if (index < Field.min || index > Field.max)
-                        return false;
-                    __traits(getMember, value, field) = cast(Field) index;
-                }
-                else static if (is(Field == double))
-                    __traits(getMember, value, field) = fieldValue.type == JSONType.integer
-                        ? cast(double) fieldValue.integer : fieldValue.floating;
-            }
-        }
-        return true;
+        return readFields(parseJSON(cast(const(char)[]) handle.bytes()), value);
     }
     catch (Exception error)
     {
         stderr.writeln(sulfurPhysicsModuleIdentifier, ": ", resource, ": ", error.msg);
         return false;
     }
+}
+
+private double number(const ref JSONValue value)
+{
+    return value.type == JSONType.integer ? cast(double) value.integer : value.floating;
+}
+
+private bool readFields(T)(const JSONValue data, ref T value)
+{
+    import std.traits : FieldNameTuple;
+
+    foreach (field; FieldNameTuple!T)
+    {
+        static if (field != "resource")
+        {
+            auto fieldValue = field in data.object;
+            if (fieldValue is null)
+                continue;
+            alias Field = typeof(__traits(getMember, value, field));
+            static if (is(Field == enum))
+            {
+                auto index = fieldValue.integer;
+                if (index < Field.min || index > Field.max)
+                    return false;
+                __traits(getMember, value, field) = cast(Field) index;
+            }
+            else static if (is(Field == double))
+                __traits(getMember, value, field) = number(*fieldValue);
+            else static if (is(Field == bool))
+                __traits(getMember, value, field) = fieldValue.boolean;
+            else static if (is(Field == ulong))
+                __traits(getMember, value, field) = fieldValue.uinteger;
+        }
+    }
+    return true;
 }

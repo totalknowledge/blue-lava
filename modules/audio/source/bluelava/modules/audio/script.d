@@ -40,6 +40,12 @@ final class ScriptAudioApi
             ScriptFunction(ScriptApiSurface.audio, "audio_gain",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
                 &scriptCallTrampoline!(ScriptAudioApi, "gain", "audio_gain"), self),
+            ScriptFunction(ScriptApiSurface.audio, "audio_group",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
+                &scriptCallTrampoline!(ScriptAudioApi, "group", "audio_group"), self),
+            ScriptFunction(ScriptApiSurface.audio, "audio_group_gain",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64]),
+                &scriptCallTrampoline!(ScriptAudioApi, "groupGain", "audio_group_gain"), self),
             ScriptFunction(ScriptApiSurface.audio, "audio_looping",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptAudioApi, "looping", "audio_looping"), self),
@@ -102,6 +108,35 @@ final class ScriptAudioApi
         auto audio = provider();
         return audio is null ? call.failRuntime("audio is unavailable") :
             result(call, audio.setListenerEntity(entity.reference()));
+    }
+
+    sulfur_status group(ref ScriptCall call)
+    {
+        SoundHandle handle;
+        string name;
+        if (!call.expectArguments(2) || !call.identifier(0, handle.value) || !call.text(1, name))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto audio = provider();
+        return audio is null ? call.failRuntime("audio is unavailable") : result(call, audio.setGroup(handle, name));
+    }
+
+    sulfur_status groupGain(ref ScriptCall call)
+    {
+        ulong domainId;
+        string name;
+        double gain;
+        if (!call.expectArguments(3) || !call.identifier(0, domainId) || !call.text(1, name) ||
+            !call.floating(2, gain))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto audio = provider();
+        if (audio is null)
+            return call.failRuntime("audio is unavailable");
+        foreach (domain; engine.domains().enumerate())
+        {
+            if (domain.id() == domainId)
+                return result(call, audio.setGroupGain(domain.identifier(), name, cast(float) gain));
+        }
+        return call.failRuntime("unknown domain");
     }
 
     sulfur_status playback(string operation)(ref ScriptCall call)

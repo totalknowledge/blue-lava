@@ -185,7 +185,7 @@ private bool enableFeature(ref sulfur_compute_capabilities features, string name
 /// keeps buffers where they are processed and moves them when that changes. Due workloads run from
 /// one runtime hook, one synchronous `sulfur_compute_execute` each, in creation order. Blue Lava adds
 /// no queue, pipeline management or device logic; placement, transfers and synchronization are Sulfur's.
-final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability
+final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability, MathCapability
 {
     private static final class Buffer
     {
@@ -208,6 +208,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         Domain domain;
         bool requested;
         ulong dispatches;
+        size_t executions;
 
         ComputeProgram compiled()
         {
@@ -215,10 +216,28 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         }
     }
 
+    private static final class Execution
+    {
+        sulfur_compute_execution* native;
+        sulfur_compute_batch batch;
+        sulfur_compute_stage[] stages;
+        Workload[] workloads;
+    }
+
+    private static final class MathWorkload
+    {
+        sulfur_scheduler_native_job* native;
+        const(double)[] left, right;
+        double[] values;
+        MathArrayOperation operation;
+    }
+
     private EngineContext context;
     private ComputeProgramLoader loader;
     private Buffer[] buffers;
     private Workload[] workloads;
+    private Execution[ulong] executions;
+    private MathWorkload[ulong] mathWorkloads;
     private ulong nextHandle = 1;
     private sulfur_runtime_hook dispatchHook;
     private bool dispatchHookAdded;
@@ -282,6 +301,19 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         {
             cast(void) context.unregisterEvent(domainSubscription);
             domainSubscribed = false;
+        }
+        foreach (workload; mathWorkloads)
+        {
+            sulfur_scheduler_native_job_cancel(workload.native);
+            cast(void) sulfur_scheduler_native_job_join(workload.native, null);
+            sulfur_scheduler_native_job_release(workload.native);
+        }
+        mathWorkloads = null;
+        foreach (id; executions.keys)
+        {
+            auto status = finishExecution(id);
+            if (status != SULFUR_STATUS_SUCCESS)
+                stderr.writeln(sulfurComputeModuleIdentifier, ": completing submitted batch: ", statusText(status));
         }
         foreach_reverse (workload; workloads)
             release(workload);
@@ -402,6 +434,122 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         return ComputeStatus.success;
     }
 
+    ComputeStatus submitBatch(const(ComputeWorkloadHandle)[] handles, out ComputeExecutionHandle handle,
+        out ComputeFailure failure)
+    {
+        if (handles.length == 0 || handles.length > uint.max)
+            return fail(failure, ComputeStatus.invalidDescription, "the batch needs at least one workload");
+        auto execution = new Execution;
+        execution.stages.length = handles.length;
+        execution.workloads.length = handles.length;
+        foreach (index, workloadHandle; handles)
+        {
+            auto workload = findWorkload(workloadHandle);
+            if (workload is null)
+                return fail(failure, ComputeStatus.workloadNotFound, "no workload " ~ to!string(workloadHandle.value));
+            if (workload.domain !is null && workload.domain.state() != DomainLifecycleState.running)
+                return fail(failure, ComputeStatus.invalidDescription, "the workload's domain is not running");
+            execution.workloads[index] = workload;
+            execution.stages[index].pipeline = workload.compiled().pipeline;
+            execution.stages[index].dispatch = dispatchDescription(workload);
+            if (index != 0)
+                execution.stages[index].dependencies = SULFUR_COMPUTE_DEPENDENCY_ALL;
+        }
+        execution.batch.stages = execution.stages.ptr;
+        execution.batch.stage_count = cast(uint) execution.stages.length;
+        const status = sulfur_compute_submit_batch(&execution.batch, &execution.native);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ComputeStatus.failed, "submitting the batch: " ~ statusText(status));
+        foreach (workload; execution.workloads)
+            ++workload.executions;
+        handle = ComputeExecutionHandle(nextHandle++);
+        executions[handle.value] = execution;
+        return ComputeStatus.success;
+    }
+
+    ComputeStatus waitExecution(ComputeExecutionHandle handle, out ComputeFailure failure)
+    {
+        if (handle.value !in executions)
+            return fail(failure, ComputeStatus.workloadNotFound, "no submitted batch " ~ to!string(handle.value));
+        const status = finishExecution(handle.value);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ComputeStatus.failed, "waiting for the batch: " ~ statusText(status));
+        return ComputeStatus.success;
+    }
+
+    ComputeStatus submitArrayOperation(MathArrayOperation operation, const(double)[] left, const(double)[] right,
+        out MathWorkloadHandle handle, out ComputeFailure failure)
+    {
+        if (operation < MathArrayOperation.min || operation > MathArrayOperation.max ||
+            left.length == 0 || left.length != right.length)
+            return fail(failure, ComputeStatus.invalidDescription, "the operation needs inputs of equal nonzero length");
+        auto workload = new MathWorkload;
+        workload.operation = operation;
+        workload.left = left.idup;
+        workload.right = right.idup;
+        workload.values.length = left.length;
+        auto status = sulfur_scheduler_submit_native(&evaluateArrayOperation, cast(void*) workload, null,
+            &workload.native);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ComputeStatus.failed, "submitting the math workload: " ~ statusText(status));
+        handle = MathWorkloadHandle(nextHandle++);
+        mathWorkloads[handle.value] = workload;
+        return ComputeStatus.success;
+    }
+
+    ComputeStatus waitArrayOperation(MathWorkloadHandle handle, out double[] values, out ComputeFailure failure)
+    {
+        auto found = handle.value in mathWorkloads;
+        if (found is null)
+            return fail(failure, ComputeStatus.workloadNotFound, "no math workload " ~ to!string(handle.value));
+        auto workload = *found;
+        sulfur_scheduler_native_result result;
+        auto status = sulfur_scheduler_native_job_join(workload.native, &result);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ComputeStatus.failed, "waiting for the math workload: " ~ statusText(status));
+        sulfur_scheduler_native_job_release(workload.native);
+        mathWorkloads.remove(handle.value);
+        if (result.status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ComputeStatus.failed, "executing the math workload: " ~ statusText(result.status));
+        values = workload.values;
+        return ComputeStatus.success;
+    }
+
+    private static extern(C) sulfur_status evaluateArrayOperation(const(sulfur_scheduler_native_job)* job, void* user)
+    {
+        auto workload = cast(MathWorkload) user;
+        sulfur_math_context* math;
+        auto status = sulfur_math_context_create(&math);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        scope (exit) sulfur_math_context_destroy(math);
+        auto left = workload.left.ptr;
+        auto right = workload.right.ptr;
+        auto values = workload.values.ptr;
+        auto count = workload.values.length;
+        final switch (workload.operation)
+        {
+            case MathArrayOperation.add: return sulfur_array_add_f64(math, left, right, values, count);
+            case MathArrayOperation.subtract: return sulfur_array_sub_f64(math, left, right, values, count);
+            case MathArrayOperation.multiply: return sulfur_array_mul_f64(math, left, right, values, count);
+            case MathArrayOperation.divide: return sulfur_array_div_f64(math, left, right, values, count);
+        }
+    }
+
+    private sulfur_status finishExecution(ulong id)
+    {
+        auto execution = executions[id];
+        auto status = sulfur_compute_execution_destroy(execution.native);
+        foreach (workload; execution.workloads)
+        {
+            --workload.executions;
+            if (status == SULFUR_STATUS_SUCCESS)
+                ++workload.dispatches;
+        }
+        executions.remove(id);
+        return status;
+    }
+
     ComputeStatus setParameter(ComputeWorkloadHandle handle, string name, const(double)[] values,
         out ComputeFailure failure)
     {
@@ -435,6 +583,8 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         {
             if (workload.handle != handle)
                 continue;
+            if (workload.executions != 0)
+                return false;
             release(workload);
             workloads = workloads[0 .. index] ~ workloads[index + 1 .. $];
             return true;
@@ -544,6 +694,19 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
 
     private void releaseDomain(ulong domainIdentifier)
     {
+        foreach (id; executions.keys)
+        {
+            foreach (workload; executions[id].workloads)
+            {
+                if (workload.domain !is null && workload.domain.id() == domainIdentifier)
+                {
+                    auto status = finishExecution(id);
+                    if (status != SULFUR_STATUS_SUCCESS)
+                        stderr.writeln(sulfurComputeModuleIdentifier, ": completing submitted batch: ", statusText(status));
+                    break;
+                }
+            }
+        }
         Workload[] kept;
         foreach (workload; workloads)
         {
@@ -557,9 +720,22 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
 
     private bool due(Workload workload)
     {
-        if (workload.domain !is null && workload.domain.state() != DomainLifecycleState.running)
+        if (workload.executions != 0 ||
+            (workload.domain !is null && workload.domain.state() != DomainLifecycleState.running))
             return false;
         return workload.schedule == ComputeSchedule.everyTick || workload.requested;
+    }
+
+    private static sulfur_compute_dispatch dispatchDescription(Workload workload)
+    {
+        const(ubyte)[] pushConstants = workload.parameters.bytes();
+        sulfur_compute_dispatch dispatch;
+        dispatch.bindings = workload.bindings.ptr;
+        dispatch.binding_count = cast(uint) workload.bindings.length;
+        dispatch.push_constants = pushConstants.ptr;
+        dispatch.push_constant_size = cast(uint) pushConstants.length;
+        dispatch.workgroups = workload.workgroups;
+        return dispatch;
     }
 
     /// Runs every due workload, in creation order. Each execution is synchronous, so each workload
@@ -570,13 +746,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         {
             if (!due(workload))
                 continue;
-            const(ubyte)[] pushConstants = workload.parameters.bytes();
-            sulfur_compute_dispatch dispatch;
-            dispatch.bindings = workload.bindings.ptr;
-            dispatch.binding_count = cast(uint) workload.bindings.length;
-            dispatch.push_constants = pushConstants.ptr;
-            dispatch.push_constant_size = cast(uint) pushConstants.length;
-            dispatch.workgroups = workload.workgroups;
+            auto dispatch = dispatchDescription(workload);
             sulfur_status status = sulfur_compute_execute(workload.compiled().pipeline, &dispatch, null);
             if (status != SULFUR_STATUS_SUCCESS)
             {
@@ -666,7 +836,7 @@ ModuleDescriptor sulfurComputeModuleDescriptor(EngineContext context)
     descriptor.displayName = "Sulfur Compute";
     descriptor.description = "Compute programs and buffers placed and run by Sulfur Compute from the engine's runtime.";
     descriptor.semanticVersion = ModuleVersion(0, 3, 0);
-    descriptor.providedCapabilities = [computeCapability];
+    descriptor.providedCapabilities = [computeCapability, mathCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.server,
         ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.designer];
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurComputeModule(context, loader);

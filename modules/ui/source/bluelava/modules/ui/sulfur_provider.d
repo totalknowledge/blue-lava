@@ -3,65 +3,112 @@
 
 module bluelava.modules.ui.sulfur_provider;
 
-import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
-import bluelava.modules.ui.script : ScriptUiApi;
-import bluelava.modules.ui.binding : UiBindings;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
+import bluelava.core.resource_cache : ResourceHandle;
+import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.modules.input.api : InputCapability, inputCapability;
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api;
+import bluelava.modules.ui.binding : UiBindings;
+import bluelava.modules.ui.manager : UiInterfaceManager, UiManagerAccess;
+import bluelava.modules.ui.script : ScriptUiApi, uiScriptEvents;
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
 import std.algorithm.mutation : remove;
-import std.algorithm.searching : countUntil;
+import std.algorithm.searching : canFind, countUntil;
 import std.conv : to;
-import std.string : toStringz;
+import std.string : fromStringz, indexOf, toLower, toStringz;
 
 enum sulfurUiModuleIdentifier = "bluelava.ui.sulfur";
 
 /// Sulfur UI context identifier this module creates; Sulfur stamps it on its UI events.
 private enum ulong sulfurUiContextIdentifier = 1;
 
-/// A control built from a description: the Sulfur pane of a container, or the Sulfur control,
-/// and its place in the described tree.
-private struct SulfurControl
-{
-    UiControlKind kind;
-    string identifier;
-    UiControlHandle parent;
-    UiControlHandle[] children;
-    sulfur_pane* pane;
-    sulfur_ui_control* label;
-    sulfur_ui_button* button;
-    sulfur_ui_checkbox* checkbox;
-    sulfur_ui_slider* slider;
-    ulong nativeIdentifier;
-    /// The icon artwork, kept while the control shows it.
-    sulfur_visual* icon;
-
-    sulfur_ui_control* nativeControl()
-    {
-        if (label !is null)
-            return label;
-        if (button !is null)
-            return sulfur_ui_button_control(button);
-        if (checkbox !is null)
-            return sulfur_ui_checkbox_control(checkbox);
-        if (slider !is null)
-            return sulfur_ui_slider_control(slider);
-        return null;
-    }
-}
-
 interface SulfurUiAccess
 {
     sulfur_ui_context* nativeUi();
 }
 
-/// Builds described controls as Sulfur panes and controls inside the window's default pane
-/// (AD-24). Sulfur lays them out, draws them, moves focus and dispatches their input; this module
-/// only keeps the handle mapping and forwards Sulfur's control events to listeners.
-final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, SulfurUiAccess, UiCapability
+private struct SulfurSelectionGroup
+{
+    UiSelectionGroupHandle handle;
+    string identifier;
+    UiSelectionPolicy policy;
+    bool multiple;
+    sulfur_ui_selection_group* native;
+    ulong nativeId;
+    UiControlHandle[] members;
+}
+
+private struct CollectionViewState
+{
+    string filterQuery;
+    bool hasFilter;
+    bool hasSort;
+    bool sortAscending = true;
+}
+
+/// A control built from a description: the Sulfur pane or control handle and its owned assets.
+private struct SulfurControl
+{
+    UiControlKind kind;
+    string identifier;
+    string cachedText;
+    UiControlHandle parent;
+    UiControlHandle[] children;
+
+    sulfur_pane* pane;
+    sulfur_ui_control* label;
+    sulfur_ui_button* button;
+    sulfur_ui_checkbox* checkbox;
+    sulfur_ui_radio_button* radioButton;
+    sulfur_ui_switch* toggleSwitch;
+    sulfur_ui_slider* slider;
+    sulfur_ui_text_field* textField;
+    sulfur_ui_dropdown* dropdown;
+    sulfur_ui_modal* modal;
+    sulfur_ui_collection* collection;
+    sulfur_ui_progress* progress;
+    sulfur_ui_tabs* tabs;
+    sulfur_ui_splitter* splitter;
+    sulfur_ui_scrollbar* scrollbar;
+
+    ulong nativeIdentifier;
+    ulong nativeModalId;
+    ulong nativePaneId;
+    bool modalBlocking;
+
+    sulfur_visual* icon;
+    sulfur_svg*[] ownedSvgs;
+    sulfur_graphics_texture*[] ownedTextures;
+    ulong[] collectionItemIds;
+    UiControlHandle[] ownedContentPanes;
+    CollectionViewState* viewState;
+    UiSelectionGroupHandle multiGroup;
+
+    sulfur_ui_control* nativeControl()
+    {
+        if (label !is null) return label;
+        if (button !is null) return sulfur_ui_button_control(button);
+        if (checkbox !is null) return sulfur_ui_checkbox_control(checkbox);
+        if (radioButton !is null) return sulfur_ui_radio_button_control(radioButton);
+        if (toggleSwitch !is null) return sulfur_ui_switch_control(toggleSwitch);
+        if (slider !is null) return sulfur_ui_slider_control(slider);
+        if (textField !is null) return sulfur_ui_text_field_control(textField);
+        if (dropdown !is null) return sulfur_ui_dropdown_control(dropdown);
+        if (collection !is null) return sulfur_ui_collection_control(collection);
+        if (progress !is null) return sulfur_ui_progress_control(progress);
+        if (splitter !is null) return sulfur_ui_splitter_control(splitter);
+        if (scrollbar !is null) return sulfur_ui_scrollbar_control(scrollbar);
+        return null;
+    }
+}
+
+/// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
+/// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
+final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
+    SulfurUiAccess, UiManagerAccess, UiCapability
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -73,27 +120,46 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private sulfur_pane* defaultPane;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
-    private sulfur_event_subscription[3] controlSubscriptions;
+    private sulfur_event_subscription[11] controlSubscriptions;
     private size_t controlSubscriptionCount;
+
     private SulfurControl[ulong] controls;
     private UiControlHandle[ulong] controlsByNativeIdentifier;
+    private UiControlHandle[ulong] controlsByModalId;
+    private UiControlHandle[ulong] controlsByPaneId;
     private UiControlHandle[string] controlsByIdentifier;
     private ulong nextControl = 1;
+
+    private SulfurSelectionGroup[ulong] groups;
+    private UiSelectionGroupHandle[ulong] groupsByNativeId;
+    private UiSelectionGroupHandle[string] groupsByIdentifier;
+    private ulong nextGroup = 1;
+
     private UiControlListener[] listeners;
+    private UiEventListener[] eventListeners;
+    private UiInterfaceManager managerInstance;
+    private size_t openBlockingModals;
 
     this(EngineContext context)
     {
         this.context = context;
     }
 
+    UiInterfaceManager uiManager()
+    {
+        if (managerInstance is null && ui !is null)
+            managerInstance = new UiInterfaceManager(context, this);
+        return managerInstance;
+    }
+
     ScriptBindings scriptBindings(const ScriptingConfig config)
     {
-        import bluelava.core.scripting : ScriptApiSurface;
         if (!config.surfaceEnabled(ScriptApiSurface.ui))
             return ScriptBindings.init;
+        auto mgr = uiManager();
         auto bindings = new UiBindings(context, this);
-        auto api = new ScriptUiApi(context, this, bindings);
-        return ScriptBindings(api.functions(), null, &api.release);
+        auto api = new ScriptUiApi(context, this, bindings, mgr);
+        return ScriptBindings(api.functions(), uiScriptEvents(), &api.release);
     }
 
     bool initializeModule()
@@ -133,32 +199,58 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         windowSubscribed = true;
-        const(sulfur_event_type)*[3] controlEventTypes = [&sulfur_ui_event_type,
-            &sulfur_ui_checkbox_event_type, &sulfur_ui_slider_event_type];
-        sulfur_event_handler_fn[3] controlHandlers = [&receiveActivation, &receiveCheckbox, &receiveSlider];
-        foreach (index, eventType; controlEventTypes)
+
+        const(sulfur_event_type)*[11] eventTypes = [
+            &sulfur_ui_event_type,
+            &sulfur_ui_checkbox_event_type,
+            &sulfur_ui_switch_event_type,
+            &sulfur_ui_slider_event_type,
+            &sulfur_ui_selection_event_type,
+            &sulfur_ui_dropdown_event_type,
+            &sulfur_ui_modal_event_type,
+            &sulfur_ui_modal_result_event_type,
+            &sulfur_ui_pane_event_type,
+            &sulfur_ui_collection_event_type,
+            &sulfur_ui_progress_event_type,
+        ];
+        sulfur_event_handler_fn[11] handlers = [
+            &receiveUiEvent,
+            &receiveCheckboxEvent,
+            &receiveSwitchEvent,
+            &receiveSliderEvent,
+            &receiveSelectionEvent,
+            &receiveDropdownEvent,
+            &receiveModalEvent,
+            &receiveModalResultEvent,
+            &receivePaneEvent,
+            &receiveCollectionEvent,
+            &receiveProgressEvent,
+        ];
+        foreach (index, eventType; eventTypes)
         {
-            if (context.registerEvent(eventType, 0, controlHandlers[index], cast(void*) this,
+            if (context.registerEvent(eventType, 0, handlers[index], cast(void*) this,
                 &controlSubscriptions[controlSubscriptionCount]) != SULFUR_STATUS_SUCCESS)
                 return false;
             ++controlSubscriptionCount;
         }
         frameRendererHandle = windowAccess.addFrameRenderer(&render);
-        return frameRendererHandle != 0;
-    }
+        if (frameRendererHandle == 0)
+            return false;
 
-    bool startModule()
-    {
+        managerInstance = new UiInterfaceManager(context, this);
         return true;
     }
 
-    bool executeModule(ulong deltaNanoseconds)
-    {
-        return true;
-    }
+    bool startModule() { return true; }
+    bool executeModule(ulong deltaNanoseconds) { return true; }
 
     void shutdownModule()
     {
+        if (managerInstance !is null)
+        {
+            managerInstance.destroy();
+            managerInstance = null;
+        }
         if (frameRendererHandle != 0)
         {
             windowAccess.removeFrameRenderer(frameRendererHandle);
@@ -174,7 +266,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         controlSubscriptionCount = 0;
         foreach (handle; topLevelControls())
             destroyControl(handle);
+        ulong[] remainingGroups = groups.keys.dup;
+        foreach (gid; remainingGroups)
+            destroySelectionGroup(UiSelectionGroupHandle(gid));
         listeners = null;
+        eventListeners = null;
+        openBlockingModals = 0;
+        updateInputCoordination(false, false);
         if (ui !is null)
         {
             sulfur_ui_context_destroy(ui);
@@ -184,14 +282,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         defaultPane = null;
     }
 
-    void destroyModule()
-    {
-    }
+    void destroyModule() {}
 
-    sulfur_ui_context* nativeUi()
-    {
-        return ui;
-    }
+    sulfur_ui_context* nativeUi() { return ui; }
+
+    // -------------------------------------------------------------------------
+    // Core control lifecycle
+    // -------------------------------------------------------------------------
 
     UiStatus createControl(UiControlHandle parent, const UiControlDescription description,
         out UiControlHandle control, out UiFailure failure)
@@ -208,13 +305,26 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (parent.isValid())
         {
             SulfurControl* container = parent.value in controls;
-            if (container is null || container.pane is null)
+            if (container is null)
             {
                 failure = UiFailure(UiStatus.controlNotFound, description.identifier,
-                    "the parent is not a live row or column");
+                    "the parent control does not exist");
                 return failure.status;
             }
-            parentPane = container.pane;
+            if (container.pane !is null)
+                parentPane = container.pane;
+            else if (container.modal !is null)
+            {
+                sulfur_pane* modalPane;
+                if (sulfur_ui_modal_get_pane(container.modal, &modalPane) == SULFUR_STATUS_SUCCESS && modalPane !is null)
+                    parentPane = modalPane;
+            }
+            else
+            {
+                failure = UiFailure(UiStatus.controlNotFound, description.identifier,
+                    "the parent is not a container");
+                return failure.status;
+            }
         }
         status = refuseTaken(description, failure);
         if (status != UiStatus.success)
@@ -232,6 +342,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return false;
         foreach (child; found.children.dup)
             destroyControl(child);
+        foreach (contentPane; found.ownedContentPanes.dup)
+            destroyControl(contentPane);
         if (found.parent.isValid())
         {
             SulfurControl* parent = found.parent.value in controls;
@@ -246,14 +358,34 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             controlsByIdentifier.remove(found.identifier);
         if (found.nativeIdentifier != 0)
             controlsByNativeIdentifier.remove(found.nativeIdentifier);
-        if (found.label !is null)
-            sulfur_ui_label_destroy(found.label);
-        sulfur_ui_button_destroy(found.button);
-        sulfur_ui_checkbox_destroy(found.checkbox);
-        sulfur_ui_slider_destroy(found.slider);
-        sulfur_pane_destroy(found.pane);
-        if (found.icon !is null)
-            sulfur_visual_destroy(found.icon);
+        if (found.nativeModalId != 0)
+            controlsByModalId.remove(found.nativeModalId);
+        if (found.nativePaneId != 0)
+            controlsByPaneId.remove(found.nativePaneId);
+        if (found.modal !is null && found.modalBlocking && sulfur_ui_modal_is_open(found.modal))
+        {
+            if (openBlockingModals > 0) --openBlockingModals;
+            updateInputModalBlocking();
+        }
+
+        if (found.tabs !is null) sulfur_ui_tabs_destroy(found.tabs);
+        if (found.splitter !is null) sulfur_ui_splitter_destroy(found.splitter);
+        if (found.scrollbar !is null) sulfur_ui_scrollbar_destroy(found.scrollbar);
+        if (found.label !is null) sulfur_ui_label_destroy(found.label);
+        if (found.button !is null) sulfur_ui_button_destroy(found.button);
+        if (found.checkbox !is null) sulfur_ui_checkbox_destroy(found.checkbox);
+        if (found.radioButton !is null) sulfur_ui_radio_button_destroy(found.radioButton);
+        if (found.toggleSwitch !is null) sulfur_ui_switch_destroy(found.toggleSwitch);
+        if (found.slider !is null) sulfur_ui_slider_destroy(found.slider);
+        if (found.textField !is null) sulfur_ui_text_field_destroy(found.textField);
+        if (found.dropdown !is null) sulfur_ui_dropdown_destroy(found.dropdown);
+        if (found.modal !is null) sulfur_ui_modal_destroy(found.modal);
+        if (found.collection !is null) sulfur_ui_collection_destroy(found.collection);
+        if (found.progress !is null) sulfur_ui_progress_destroy(found.progress);
+        if (found.pane !is null) sulfur_pane_destroy(found.pane);
+        if (found.icon !is null) sulfur_visual_destroy(found.icon);
+        foreach (svg; found.ownedSvgs)
+            if (svg !is null) sulfur_svg_destroy(svg);
         controls.remove(control.value);
         return true;
     }
@@ -273,18 +405,60 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return UiStatus.success;
     }
 
+    // -------------------------------------------------------------------------
+    // Common properties, theme, animations, focus, styles, accessibility
+    // -------------------------------------------------------------------------
+
+    UiStatus setTheme(UiTheme theme)
+    {
+        if (ui is null) return UiStatus.unavailable;
+        return result(sulfur_ui_set_theme(ui, theme == UiTheme.light ? SULFUR_UI_THEME_LIGHT : SULFUR_UI_THEME_DARK));
+    }
+
+    UiStatus setAnimationsEnabled(bool enabled)
+    {
+        if (ui is null) return UiStatus.unavailable;
+        return result(sulfur_ui_set_animations_enabled(ui, enabled));
+    }
+
     UiStatus setText(UiControlHandle control, string text)
     {
         SulfurControl* found = control.value in controls;
         if (found is null)
             return UiStatus.controlNotFound;
+        found.cachedText = text;
         if (found.label !is null)
             return result(sulfur_ui_control_set_text(found.label, text.toStringz));
         if (found.button !is null)
             return result(sulfur_ui_button_set_text(found.button, text.toStringz));
         if (found.checkbox !is null)
             return result(sulfur_ui_checkbox_set_text(found.checkbox, text.toStringz));
+        if (found.textField !is null)
+            return result(sulfur_ui_text_field_set_text(found.textField, text.toStringz));
+        if (found.nativeControl() !is null)
+            return result(sulfur_ui_control_set_text(found.nativeControl(), text.toStringz));
         return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus text(UiControlHandle control, out string outText)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.textField !is null)
+        {
+            const(char)* ptr = sulfur_ui_text_field_text(found.textField);
+            outText = ptr !is null ? ptr.fromStringz.idup : "";
+            return UiStatus.success;
+        }
+        if (found.dropdown !is null)
+        {
+            const(char)* q = sulfur_ui_dropdown_get_query(found.dropdown);
+            outText = q !is null ? q.fromStringz.idup : found.cachedText;
+            return UiStatus.success;
+        }
+        outText = found.cachedText;
+        return UiStatus.success;
     }
 
     UiStatus setValue(UiControlHandle control, double value)
@@ -295,23 +469,60 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.slider !is null)
             return result(sulfur_ui_slider_set_value(found.slider, value, false));
         if (found.checkbox !is null)
-            return result(sulfur_ui_checkbox_set_value(found.checkbox,
-                value != 0 ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED, false));
+        {
+            sulfur_ui_checkbox_value cbVal = value == 2
+                ? SULFUR_UI_CHECKBOX_INDETERMINATE
+                : (value != 0 ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED);
+            return result(sulfur_ui_checkbox_set_value(found.checkbox, cbVal, false));
+        }
+        if (found.toggleSwitch !is null)
+            return result(sulfur_ui_switch_set_value(found.toggleSwitch, value != 0, false));
+        if (found.radioButton !is null)
+            return result(sulfur_ui_radio_button_set_selected(found.radioButton, value != 0, false));
+        if (found.progress !is null)
+            return result(sulfur_ui_progress_set_value(found.progress, value));
+        if (found.button !is null)
+            return result(sulfur_ui_button_set_selected(found.button, value != 0));
         return UiStatus.unsupportedOperation;
     }
 
-    UiStatus value(UiControlHandle control, out double value)
+    UiStatus value(UiControlHandle control, out double outVal)
     {
         SulfurControl* found = control.value in controls;
         if (found is null)
             return UiStatus.controlNotFound;
         if (found.slider !is null)
-            return result(sulfur_ui_slider_get_value(found.slider, &value));
+            return result(sulfur_ui_slider_get_value(found.slider, &outVal));
         if (found.checkbox !is null)
         {
             sulfur_ui_checkbox_value checked;
             sulfur_status status = sulfur_ui_checkbox_get_value(found.checkbox, &checked);
-            value = checked == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0;
+            outVal = checked == SULFUR_UI_CHECKBOX_INDETERMINATE ? 2 :
+                (checked == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0);
+            return result(status);
+        }
+        if (found.toggleSwitch !is null)
+        {
+            outVal = sulfur_ui_switch_get_value(found.toggleSwitch) ? 1 : 0;
+            return UiStatus.success;
+        }
+        if (found.radioButton !is null)
+        {
+            outVal = sulfur_ui_radio_button_is_selected(found.radioButton) ? 1 : 0;
+            return UiStatus.success;
+        }
+        if (found.progress !is null)
+        {
+            sulfur_ui_progress_config cfg;
+            sulfur_status st = sulfur_ui_progress_get_config(found.progress, &cfg);
+            outVal = cfg.value;
+            return result(st);
+        }
+        if (found.button !is null)
+        {
+            sulfur_ui_button_state st;
+            sulfur_status status = sulfur_ui_button_get_state(found.button, &st);
+            outVal = st.selected ? 1 : 0;
             return result(status);
         }
         return UiStatus.unsupportedOperation;
@@ -322,7 +533,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl* found = control.value in controls;
         if (found is null)
             return UiStatus.controlNotFound;
-        if (found.pane !is null)
+        if (found.pane !is null && found.nativeControl() is null)
         {
             foreach (child; found.children)
             {
@@ -332,7 +543,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             }
             return UiStatus.success;
         }
-        return result(sulfur_ui_control_set_enabled(found.nativeControl(), enabled));
+        if (found.nativeControl() !is null)
+            return result(sulfur_ui_control_set_enabled(found.nativeControl(), enabled));
+        return UiStatus.success;
     }
 
     UiStatus setVisible(UiControlHandle control, bool visible)
@@ -340,10 +553,805 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl* found = control.value in controls;
         if (found is null)
             return UiStatus.controlNotFound;
-        if (found.pane !is null)
+        if (found.modal !is null)
+            return visible ? openModal(control) : closeModal(control, UiModalCloseReason.programmatic);
+        if (found.pane !is null && found.nativeControl() is null)
             return result(sulfur_pane_set_visible(found.pane, visible));
-        return result(sulfur_ui_control_set_visible(found.nativeControl(), visible));
+        if (found.nativeControl() !is null)
+            return result(sulfur_ui_control_set_visible(found.nativeControl(), visible));
+        return UiStatus.unsupportedOperation;
     }
+
+    UiStatus setSelected(UiControlHandle control, bool selected)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.button !is null)
+            return result(sulfur_ui_button_set_selected(found.button, selected));
+        if (found.radioButton !is null)
+            return result(sulfur_ui_radio_button_set_selected(found.radioButton, selected, false));
+        if (found.checkbox !is null)
+            return result(sulfur_ui_checkbox_set_value(found.checkbox,
+                selected ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED, false));
+        if (found.toggleSwitch !is null)
+            return result(sulfur_ui_switch_set_value(found.toggleSwitch, selected, false));
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus isSelected(UiControlHandle control, out bool selected)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.button !is null)
+        {
+            sulfur_ui_button_state st;
+            auto status = sulfur_ui_button_get_state(found.button, &st);
+            selected = st.selected;
+            return result(status);
+        }
+        if (found.radioButton !is null)
+        {
+            selected = sulfur_ui_radio_button_is_selected(found.radioButton);
+            return UiStatus.success;
+        }
+        if (found.toggleSwitch !is null)
+        {
+            selected = sulfur_ui_switch_get_value(found.toggleSwitch);
+            return UiStatus.success;
+        }
+        if (found.checkbox !is null)
+        {
+            sulfur_ui_checkbox_value val;
+            auto status = sulfur_ui_checkbox_get_value(found.checkbox, &val);
+            selected = val == SULFUR_UI_CHECKBOX_CHECKED;
+            return result(status);
+        }
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus focusControl(UiControlHandle control)
+    {
+        if (ui is null) return UiStatus.unavailable;
+        if (!control.isValid())
+            return result(sulfur_ui_focus_control(ui, null, false));
+        SulfurControl* found = control.value in controls;
+        if (found is null || found.nativeControl() is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_focus_control(ui, found.nativeControl(), true));
+    }
+
+    UiStatus focusedControl(out UiControlHandle control)
+    {
+        control = UiControlHandle.init;
+        if (ui is null) return UiStatus.unavailable;
+        sulfur_ui_control* focused;
+        auto st = sulfur_ui_get_focus(ui, &focused);
+        if (st != SULFUR_STATUS_SUCCESS)
+            return result(st);
+        if (focused !is null)
+        {
+            if (auto found = sulfur_ui_control_id(focused) in controlsByNativeIdentifier)
+                control = *found;
+        }
+        return UiStatus.success;
+    }
+
+    UiStatus setStyle(UiControlHandle control, const UiStyle style)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null || found.nativeControl() is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_style nativeStyle = toNativeStyle(style);
+        return result(sulfur_ui_control_set_style(found.nativeControl(), &nativeStyle));
+    }
+
+    UiStatus setAccessibility(UiControlHandle control, string name, string description)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null || found.nativeControl() is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_control_set_accessibility(found.nativeControl(),
+            name.length != 0 ? name.toStringz : null,
+            description.length != 0 ? description.toStringz : null));
+    }
+
+    UiStatus getAccessibility(UiControlHandle control, out UiAccessibilityInfo info)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null || found.nativeControl() is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_accessibility raw;
+        auto st = sulfur_ui_control_get_accessibility(found.nativeControl(), &raw);
+        if (st != SULFUR_STATUS_SUCCESS)
+            return result(st);
+        info.role = toAccessibilityRole(raw.role);
+        info.name = raw.name !is null ? raw.name.fromStringz.idup : "";
+        info.description = raw.description !is null ? raw.description.fromStringz.idup : "";
+        info.bounds = UiRect(raw.bounds.x, raw.bounds.y, raw.bounds.width, raw.bounds.height);
+        info.enabled = raw.enabled;
+        info.visible = raw.visible;
+        info.focused = raw.focused;
+        info.selected = raw.selected;
+        info.mixed = raw.mixed;
+        info.canActivate = raw.can_activate;
+        info.hasNumericValue = raw.has_numeric_value;
+        info.minimumValue = raw.minimum_value;
+        info.maximumValue = raw.maximum_value;
+        info.currentValue = raw.current_value;
+        info.stepSize = raw.step_size;
+        info.vertical = raw.vertical;
+        info.groupId = raw.group_id;
+        info.positionInGroup = raw.position_in_group;
+        info.groupSize = raw.group_size;
+        return UiStatus.success;
+    }
+
+    // -------------------------------------------------------------------------
+    // Selection groups
+    // -------------------------------------------------------------------------
+
+    UiStatus createSelectionGroup(const UiSelectionGroupDescription description,
+        out UiSelectionGroupHandle group, out UiFailure failure)
+    {
+        if (ui is null)
+        {
+            failure = UiFailure(UiStatus.unavailable, description.identifier, "UI module is not active");
+            return failure.status;
+        }
+        if (description.identifier.length != 0 && (description.identifier in groupsByIdentifier) !is null)
+        {
+            failure = UiFailure(UiStatus.duplicateIdentifier, description.identifier,
+                "selection group identifier already exists");
+            return failure.status;
+        }
+        SulfurSelectionGroup created;
+        created.handle = UiSelectionGroupHandle(nextGroup++);
+        created.identifier = description.identifier;
+        created.policy = description.policy;
+        created.multiple = description.multiple;
+        if (!description.multiple)
+        {
+            if (sulfur_ui_selection_group_create(ui, &created.native) != SULFUR_STATUS_SUCCESS)
+            {
+                failure = UiFailure(UiStatus.failed, description.identifier, "failed to create selection group");
+                return failure.status;
+            }
+            cast(void) sulfur_ui_selection_group_set_policy(created.native,
+                description.policy == UiSelectionPolicy.optional
+                    ? SULFUR_UI_SELECTION_OPTIONAL : SULFUR_UI_SELECTION_REQUIRED);
+            cast(void) sulfur_ui_selection_group_set_navigation(created.native,
+                toNativeSelectionArrows(description.navigationArrows), description.wrapNavigation);
+            created.nativeId = sulfur_ui_selection_group_id(created.native);
+            groupsByNativeId[created.nativeId] = created.handle;
+        }
+        groups[created.handle.value] = created;
+        if (created.identifier.length != 0)
+            groupsByIdentifier[created.identifier] = created.handle;
+        group = created.handle;
+        return UiStatus.success;
+    }
+
+    bool destroySelectionGroup(UiSelectionGroupHandle group)
+    {
+        auto found = group.value in groups;
+        if (found is null)
+            return false;
+        if (found.identifier.length != 0)
+            groupsByIdentifier.remove(found.identifier);
+        if (found.nativeId != 0)
+            groupsByNativeId.remove(found.nativeId);
+        if (found.native !is null)
+            sulfur_ui_selection_group_destroy(found.native);
+        groups.remove(group.value);
+        return true;
+    }
+
+    UiSelectionGroupHandle findSelectionGroup(string identifier)
+    {
+        auto found = identifier in groupsByIdentifier;
+        return found is null ? UiSelectionGroupHandle.init : *found;
+    }
+
+    UiStatus addToSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto grp = group.value in groups;
+        auto ctrl = control.value in controls;
+        if (grp is null || ctrl is null)
+            return UiStatus.controlNotFound;
+        if (!grp.members.canFind(control))
+            grp.members ~= control;
+        if (grp.multiple)
+        {
+            ctrl.multiGroup = group;
+            if (ctrl.button !is null)
+                cast(void) sulfur_ui_button_set_toggle(ctrl.button, true);
+            return UiStatus.success;
+        }
+        if (ctrl.radioButton !is null)
+            return result(sulfur_ui_radio_button_set_group(ctrl.radioButton, grp.native));
+        if (ctrl.button !is null)
+            return result(sulfur_ui_button_set_group(ctrl.button, grp.native));
+        if (ctrl.nativeControl() !is null)
+            return result(sulfur_ui_selection_group_add(grp.native, ctrl.nativeControl()));
+        return UiStatus.unsupportedOperation;
+    }
+
+    UiStatus removeFromSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto grp = group.value in groups;
+        auto ctrl = control.value in controls;
+        if (grp is null || ctrl is null)
+            return UiStatus.controlNotFound;
+        ptrdiff_t idx = grp.members.countUntil(control);
+        if (idx >= 0)
+            grp.members = grp.members.remove(idx);
+        if (grp.multiple)
+        {
+            ctrl.multiGroup = UiSelectionGroupHandle.init;
+            return UiStatus.success;
+        }
+        return result(sulfur_ui_selection_group_remove(grp.native, ctrl.nativeIdentifier));
+    }
+
+    UiStatus selectInGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto grp = group.value in groups;
+        auto ctrl = control.value in controls;
+        if (grp is null || ctrl is null)
+            return UiStatus.controlNotFound;
+        if (grp.multiple)
+            return setSelected(control, true);
+        return result(sulfur_ui_selection_group_select(grp.native, ctrl.nativeIdentifier, false));
+    }
+
+    UiStatus clearSelectionGroup(UiSelectionGroupHandle group)
+    {
+        auto grp = group.value in groups;
+        if (grp is null)
+            return UiStatus.controlNotFound;
+        if (grp.multiple)
+        {
+            foreach (m; grp.members)
+                cast(void) setSelected(m, false);
+            return UiStatus.success;
+        }
+        return result(sulfur_ui_selection_group_clear(grp.native, false));
+    }
+
+    UiControlHandle groupSelectedControl(UiSelectionGroupHandle group)
+    {
+        auto grp = group.value in groups;
+        if (grp is null)
+            return UiControlHandle.init;
+        if (grp.multiple)
+        {
+            foreach (m; grp.members)
+            {
+                bool sel;
+                if (isSelected(m, sel) == UiStatus.success && sel)
+                    return m;
+            }
+            return UiControlHandle.init;
+        }
+        ulong memberId = sulfur_ui_selection_group_selected(grp.native);
+        if (auto found = memberId in controlsByNativeIdentifier)
+            return *found;
+        return UiControlHandle.init;
+    }
+
+    UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle group)
+    {
+        auto grp = group.value in groups;
+        if (grp is null)
+            return null;
+        if (!grp.multiple)
+        {
+            auto single = groupSelectedControl(group);
+            return single.isValid() ? [single] : null;
+        }
+        UiControlHandle[] list;
+        foreach (m; grp.members)
+        {
+            bool sel;
+            if (isSelected(m, sel) == UiStatus.success && sel)
+                list ~= m;
+        }
+        return list;
+    }
+
+    // -------------------------------------------------------------------------
+    // Text field operations
+    // -------------------------------------------------------------------------
+
+    UiStatus setTextSelection(UiControlHandle control, size_t anchor, size_t caret)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_text_field_set_selection(found.textField, anchor, caret));
+    }
+
+    UiStatus getTextSelection(UiControlHandle control, out size_t anchor, out size_t caret)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_text_field_get_selection(found.textField, &anchor, &caret));
+    }
+
+    // -------------------------------------------------------------------------
+    // Dropdown operations
+    // -------------------------------------------------------------------------
+
+    UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] items)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_dropdown_item[] nativeItems = buildDropdownItems(*found, items);
+        return result(sulfur_ui_dropdown_set_items(found.dropdown,
+            nativeItems.length != 0 ? nativeItems.ptr : null, nativeItems.length));
+    }
+
+    UiStatus setDropdownItemChecked(UiControlHandle control, ulong itemId, bool checked)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_dropdown_set_item_checked(found.dropdown, itemId, checked));
+    }
+
+    UiStatus selectDropdownItem(UiControlHandle control, ulong itemId)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_dropdown_select(found.dropdown, itemId, false));
+    }
+
+    UiStatus dropdownSelection(UiControlHandle control, out UiDropdownChoice choice)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_dropdown_choice raw;
+        auto st = sulfur_ui_dropdown_get_selection(found.dropdown, &raw);
+        if (st != SULFUR_STATUS_SUCCESS)
+            return result(st);
+        choice.itemId = raw.item_id;
+        choice.value = raw.value;
+        choice.label = raw.label !is null ? raw.label.fromStringz.idup : "";
+        choice.custom = raw.custom;
+        return UiStatus.success;
+    }
+
+    UiStatus openDropdown(UiControlHandle control)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_dropdown_open(found.dropdown));
+    }
+
+    UiStatus closeDropdown(UiControlHandle control)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_dropdown_close(found.dropdown));
+    }
+
+    bool isDropdownOpen(UiControlHandle control)
+    {
+        auto found = control.value in controls;
+        return found !is null && found.dropdown !is null && sulfur_ui_dropdown_is_open(found.dropdown);
+    }
+
+    UiStatus setDropdownQuery(UiControlHandle control, string query)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_dropdown_set_query(found.dropdown, query.toStringz));
+    }
+
+    UiStatus dropdownQuery(UiControlHandle control, out string query)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        const(char)* raw = sulfur_ui_dropdown_get_query(found.dropdown);
+        query = raw !is null ? raw.fromStringz.idup : "";
+        return UiStatus.success;
+    }
+
+    UiStatus supplyDropdownItems(UiControlHandle control, ulong requestId, const UiDropdownItem[] items)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.dropdown is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_dropdown_item[] nativeItems = buildDropdownItems(*found, items);
+        return result(sulfur_ui_dropdown_supply(found.dropdown, requestId,
+            nativeItems.length != 0 ? nativeItems.ptr : null, nativeItems.length));
+    }
+
+    // -------------------------------------------------------------------------
+    // Modal operations
+    // -------------------------------------------------------------------------
+
+    UiStatus openModal(UiControlHandle modal)
+    {
+        auto found = modal.value in controls;
+        if (found is null || found.modal is null)
+            return UiStatus.controlNotFound;
+        bool wasOpen = sulfur_ui_modal_is_open(found.modal);
+        auto st = sulfur_ui_modal_open(found.modal);
+        if (st == SULFUR_STATUS_SUCCESS && !wasOpen && found.modalBlocking)
+        {
+            ++openBlockingModals;
+            updateInputModalBlocking();
+        }
+        return result(st);
+    }
+
+    UiStatus closeModal(UiControlHandle modal, UiModalCloseReason reason = UiModalCloseReason.programmatic)
+    {
+        auto found = modal.value in controls;
+        if (found is null || found.modal is null)
+            return UiStatus.controlNotFound;
+        bool wasOpen = sulfur_ui_modal_is_open(found.modal);
+        auto st = sulfur_ui_modal_close(found.modal, toNativeCloseReason(reason));
+        if (st == SULFUR_STATUS_SUCCESS && wasOpen && found.modalBlocking)
+        {
+            if (openBlockingModals > 0) --openBlockingModals;
+            updateInputModalBlocking();
+        }
+        return result(st);
+    }
+
+    bool isModalOpen(UiControlHandle modal)
+    {
+        auto found = modal.value in controls;
+        return found !is null && found.modal !is null && sulfur_ui_modal_is_open(found.modal);
+    }
+
+    UiStatus addModalAction(UiControlHandle modal, const UiModalActionDescription action)
+    {
+        auto found = modal.value in controls;
+        if (found is null || found.modal is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_control* ctrl;
+        return result(sulfur_ui_modal_add_action(found.modal, action.id, action.label.toStringz,
+            action.defaultAction, action.cancel, action.closes, &ctrl));
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection operations
+    // -------------------------------------------------------------------------
+
+    UiStatus insertCollectionItem(UiControlHandle collection, const UiCollectionItem item)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_collection_item nativeItem = buildCollectionItem(*found, item);
+        auto st = sulfur_ui_collection_insert(found.collection, &nativeItem);
+        if (st == SULFUR_STATUS_SUCCESS && !found.collectionItemIds.canFind(item.id))
+            found.collectionItemIds ~= item.id;
+        return result(st);
+    }
+
+    UiStatus updateCollectionItem(UiControlHandle collection, const UiCollectionItem item)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_collection_item nativeItem = buildCollectionItem(*found, item);
+        return result(sulfur_ui_collection_update(found.collection, &nativeItem));
+    }
+
+    UiStatus removeCollectionItem(UiControlHandle collection, ulong itemId)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        auto st = sulfur_ui_collection_remove(found.collection, itemId);
+        if (st == SULFUR_STATUS_SUCCESS)
+        {
+            ptrdiff_t idx = found.collectionItemIds.countUntil(itemId);
+            if (idx >= 0)
+                found.collectionItemIds = found.collectionItemIds.remove(idx);
+        }
+        return result(st);
+    }
+
+    UiStatus moveCollectionItem(UiControlHandle collection, ulong itemId, ulong parentId, ulong beforeId)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_collection_move(found.collection, itemId, parentId, beforeId));
+    }
+
+    UiStatus selectCollectionItem(UiControlHandle collection, ulong itemId, bool selected)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_collection_select(found.collection, itemId, selected));
+    }
+
+    bool isCollectionItemSelected(UiControlHandle collection, ulong itemId)
+    {
+        auto found = collection.value in controls;
+        return found !is null && found.collection !is null &&
+            sulfur_ui_collection_is_selected(found.collection, itemId);
+    }
+
+    ulong[] collectionSelectedItems(UiControlHandle collection)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return null;
+        ulong[] selected;
+        foreach (id; found.collectionItemIds)
+            if (sulfur_ui_collection_is_selected(found.collection, id))
+                selected ~= id;
+        return selected;
+    }
+
+    UiStatus expandCollectionItem(UiControlHandle collection, ulong itemId, bool expanded)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_collection_expand(found.collection, itemId, expanded));
+    }
+
+    UiStatus expandAllCollectionItems(UiControlHandle collection, bool expanded)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_collection_expand_all(found.collection, expanded));
+    }
+
+    UiStatus scrollCollectionToItem(UiControlHandle collection, ulong itemId)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_collection_scroll_to(found.collection, itemId));
+    }
+
+    UiStatus filterCollection(UiControlHandle collection, string query)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        if (found.viewState is null)
+            found.viewState = new CollectionViewState();
+        found.viewState.filterQuery = toLower(query);
+        found.viewState.hasFilter = query.length != 0;
+        return applyCollectionView(*found);
+    }
+
+    UiStatus sortCollection(UiControlHandle collection, bool ascending)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return UiStatus.controlNotFound;
+        if (found.viewState is null)
+            found.viewState = new CollectionViewState();
+        found.viewState.hasSort = true;
+        found.viewState.sortAscending = ascending;
+        return applyCollectionView(*found);
+    }
+
+    size_t collectionVisibleCount(UiControlHandle collection)
+    {
+        auto found = collection.value in controls;
+        if (found is null || found.collection is null)
+            return 0;
+        return sulfur_ui_collection_visible_count(found.collection);
+    }
+
+    private UiStatus applyCollectionView(ref SulfurControl ctrl)
+    {
+        sulfur_ui_collection_filter_fn filterFn = ctrl.viewState.hasFilter ? &collectionFilterCallback : null;
+        sulfur_ui_collection_compare_fn compareFn = ctrl.viewState.hasSort ? &collectionCompareCallback : null;
+        return result(sulfur_ui_collection_set_view(ctrl.collection, filterFn, compareFn,
+            cast(void*) ctrl.viewState));
+    }
+
+    private static extern(C) bool collectionFilterCallback(const(sulfur_ui_collection_item)* item, void* user)
+    {
+        try
+        {
+            auto state = cast(CollectionViewState*) user;
+            if (state is null || !state.hasFilter)
+                return true;
+            if (item is null || item.text is null)
+                return false;
+            return toLower(item.text.fromStringz).indexOf(state.filterQuery) >= 0;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    private static extern(C) int collectionCompareCallback(const(sulfur_ui_collection_item)* left,
+        const(sulfur_ui_collection_item)* right, void* user)
+    {
+        try
+        {
+            auto state = cast(CollectionViewState*) user;
+            string a = left !is null && left.text !is null ? left.text.fromStringz.idup : "";
+            string b = right !is null && right.text !is null ? right.text.fromStringz.idup : "";
+            int cmp = a < b ? -1 : (a > b ? 1 : 0);
+            return (state !is null && !state.sortAscending) ? -cmp : cmp;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Pane decorations (Tabs, Splitters, Scrollbars) & Scrolling
+    // -------------------------------------------------------------------------
+
+    UiStatus insertTab(UiControlHandle tabsControl, UiControlHandle childPane, size_t position,
+        const UiTabItemConfig config)
+    {
+        auto tabs = tabsControl.value in controls;
+        auto pane = childPane.value in controls;
+        if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_tab_config nativeCfg;
+        nativeCfg.label = config.label.toStringz;
+        nativeCfg.icon = loadOwnedSvg(*tabs, config.icon);
+        nativeCfg.disabled = config.disabled;
+        nativeCfg.closable = config.closable;
+        return result(sulfur_ui_tabs_insert(tabs.tabs, pane.pane, position, &nativeCfg));
+    }
+
+    UiStatus removeTab(UiControlHandle tabsControl, UiControlHandle childPane)
+    {
+        auto tabs = tabsControl.value in controls;
+        auto pane = childPane.value in controls;
+        if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_tabs_remove(tabs.tabs, sulfur_pane_id(pane.pane)));
+    }
+
+    UiStatus moveTab(UiControlHandle tabsControl, UiControlHandle childPane, size_t position)
+    {
+        auto tabs = tabsControl.value in controls;
+        auto pane = childPane.value in controls;
+        if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_tabs_move(tabs.tabs, sulfur_pane_id(pane.pane), position));
+    }
+
+    UiStatus selectTab(UiControlHandle tabsControl, UiControlHandle childPane)
+    {
+        auto tabs = tabsControl.value in controls;
+        auto pane = childPane.value in controls;
+        if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_tabs_select(tabs.tabs, sulfur_pane_id(pane.pane)));
+    }
+
+    UiControlHandle selectedTab(UiControlHandle tabsControl)
+    {
+        auto tabs = tabsControl.value in controls;
+        if (tabs is null || tabs.tabs is null)
+            return UiControlHandle.init;
+        ulong paneId = sulfur_ui_tabs_selected(tabs.tabs);
+        if (auto found = paneId in controlsByPaneId)
+            return *found;
+        return UiControlHandle.init;
+    }
+
+    UiStatus resizeSplitter(UiControlHandle splitterControl, double firstSize)
+    {
+        auto found = splitterControl.value in controls;
+        if (found is null || found.splitter is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_splitter_resize(found.splitter, firstSize));
+    }
+
+    UiStatus collapseSplitter(UiControlHandle splitterControl, bool first)
+    {
+        auto found = splitterControl.value in controls;
+        if (found is null || found.splitter is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_splitter_collapse(found.splitter, first));
+    }
+
+    UiStatus restoreSplitter(UiControlHandle splitterControl)
+    {
+        auto found = splitterControl.value in controls;
+        if (found is null || found.splitter is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_splitter_restore(found.splitter));
+    }
+
+    UiStatus resetSplitter(UiControlHandle splitterControl)
+    {
+        auto found = splitterControl.value in controls;
+        if (found is null || found.splitter is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_ui_splitter_reset(found.splitter));
+    }
+
+    UiStatus setPaneScroll(UiControlHandle paneControl, double x, double y)
+    {
+        auto found = paneControl.value in controls;
+        if (found is null || found.pane is null)
+            return UiStatus.controlNotFound;
+        return result(sulfur_pane_set_scroll(found.pane, x, y));
+    }
+
+    UiStatus getPaneScroll(UiControlHandle paneControl, out double x, out double y,
+        out double maxX, out double maxY)
+    {
+        auto found = paneControl.value in controls;
+        if (found is null || found.pane is null)
+            return UiStatus.controlNotFound;
+        sulfur_pane_scroll scroll;
+        auto st = sulfur_pane_get_scroll(found.pane, &scroll);
+        x = scroll.x;
+        y = scroll.y;
+        maxX = scroll.max_x;
+        maxY = scroll.max_y;
+        return result(st);
+    }
+
+    // -------------------------------------------------------------------------
+    // Progress operations
+    // -------------------------------------------------------------------------
+
+    UiStatus configureProgress(UiControlHandle progressControl, const UiProgressConfig config)
+    {
+        auto found = progressControl.value in controls;
+        if (found is null || found.progress is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_progress_config nativeCfg = toNativeProgressConfig(config);
+        return result(sulfur_ui_progress_configure(found.progress, &nativeCfg));
+    }
+
+    UiStatus progressConfig(UiControlHandle progressControl, out UiProgressConfig config)
+    {
+        auto found = progressControl.value in controls;
+        if (found is null || found.progress is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_progress_config raw;
+        auto st = sulfur_ui_progress_get_config(found.progress, &raw);
+        if (st != SULFUR_STATUS_SUCCESS)
+            return result(st);
+        config.mode = cast(UiProgressMode) raw.mode;
+        config.state = cast(UiProgressState) raw.state;
+        config.label = cast(UiProgressLabel) raw.label;
+        config.minimum = raw.minimum;
+        config.maximum = raw.maximum;
+        config.value = raw.value;
+        config.thickness = raw.thickness;
+        config.transitionNanoseconds = raw.transition_ns;
+        config.periodNanoseconds = raw.period_ns;
+        config.vertical = raw.vertical;
+        config.reversed = raw.reversed;
+        config.running = raw.running;
+        return UiStatus.success;
+    }
+
+    // -------------------------------------------------------------------------
+    // Listeners
+    // -------------------------------------------------------------------------
 
     void addListener(UiControlListener listener)
     {
@@ -357,6 +1365,23 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (index >= 0)
             listeners = listeners.remove(index);
     }
+
+    void addEventListener(UiEventListener listener)
+    {
+        if (listener !is null && eventListeners.countUntil(listener) < 0)
+            eventListeners ~= listener;
+    }
+
+    void removeEventListener(UiEventListener listener)
+    {
+        ptrdiff_t index = eventListeners.countUntil(listener);
+        if (index >= 0)
+            eventListeners = eventListeners.remove(index);
+    }
+
+    // -------------------------------------------------------------------------
+    // Control tree builder
+    // -------------------------------------------------------------------------
 
     private UiControlHandle[] topLevelControls()
     {
@@ -383,11 +1408,27 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (status != UiStatus.success)
                 return status;
         }
+        foreach (child; description.modalHeader)
+        {
+            UiStatus status = refuseTaken(child, failure);
+            if (status != UiStatus.success)
+                return status;
+        }
+        foreach (child; description.modalBody)
+        {
+            UiStatus status = refuseTaken(child, failure);
+            if (status != UiStatus.success)
+                return status;
+        }
+        foreach (child; description.modalFooter)
+        {
+            UiStatus status = refuseTaken(child, failure);
+            if (status != UiStatus.success)
+                return status;
+        }
         return UiStatus.success;
     }
 
-    /// Builds one described control in `parentPane`, then its children. A failure destroys
-    /// whatever this call built.
     private UiStatus build(UiControlHandle parent, sulfur_pane* parentPane,
         const UiControlDescription description, out UiControlHandle handle, out UiFailure failure)
     {
@@ -400,84 +1441,323 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl control;
         control.kind = description.kind;
         control.identifier = description.identifier;
+        control.cachedText = description.text;
         control.parent = parent;
         sulfur_layout_item item = layoutItem(description.placement);
-        sulfur_status status;
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+
         final switch (description.kind)
         {
-            case UiControlKind.column:
-            case UiControlKind.row:
-                status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
-                if (status == SULFUR_STATUS_SUCCESS)
+        case UiControlKind.column:
+        case UiControlKind.row:
+        case UiControlKind.pane:
+            status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_pane_layout layout = buildPaneLayout(description);
+                status = sulfur_pane_set_layout(control.pane, &layout);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.hasPaneAppearance)
+            {
+                sulfur_pane_appearance app;
+                app.background = toNativeColor(description.paneAppearance.background);
+                app.border = toNativeColor(description.paneAppearance.border);
+                app.radius = description.paneAppearance.radius;
+                app.opacity = description.paneAppearance.opacity;
+                status = sulfur_pane_set_appearance(control.pane, &app);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.connectedButtons)
+                status = sulfur_ui_pane_set_buttons_connected(control.pane, true);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_pane_insert_pane(parentPane, control.pane,
+                    sulfur_pane_child_count(parentPane), &item);
+            if (status == SULFUR_STATUS_SUCCESS && !description.visible)
+                status = sulfur_pane_set_visible(control.pane, false);
+            if (status == SULFUR_STATUS_SUCCESS && description.isCard)
+            {
+                sulfur_ui_modal_appearance cardApp = toNativeModalAppearance(description.modal.appearance);
+                status = sulfur_ui_card_configure(control.pane, null, null, null,
+                    description.modal.hasAppearance ? &cardApp : null);
+            }
+            if (control.pane !is null)
+                control.nativePaneId = sulfur_pane_id(control.pane);
+            break;
+
+        case UiControlKind.tabs:
+            status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_pane_layout layout = buildPaneLayout(description);
+                status = sulfur_pane_set_layout(control.pane, &layout);
+            }
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_pane_insert_pane(parentPane, control.pane,
+                    sulfur_pane_child_count(parentPane), &item);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_ui_tabs_config cfg;
+                cfg.edge = cast(sulfur_ui_pane_edge) description.tabs.edge;
+                cfg.strip_size = description.tabs.stripSize;
+                cfg.tab_length = description.tabs.tabLength;
+                cfg.alignment = cast(sulfur_ui_alignment) description.tabs.alignment;
+                cfg.drag_reorder = description.tabs.dragReorder;
+                status = sulfur_ui_tabs_create(ui, control.pane, &cfg, &control.tabs);
+            }
+            if (control.pane !is null)
+                control.nativePaneId = sulfur_pane_id(control.pane);
+            break;
+
+        case UiControlKind.splitter:
+            auto firstHandle = findControl(description.splitterFirst);
+            auto secondHandle = findControl(description.splitterSecond);
+            auto firstCtrl = firstHandle.value in controls;
+            auto secondCtrl = secondHandle.value in controls;
+            if (firstCtrl is null || secondCtrl is null || firstCtrl.pane is null || secondCtrl.pane is null)
+            {
+                return refuse(UiStatus.controlNotFound,
+                    "splitter requires live pane identifiers in splitterFirst and splitterSecond");
+            }
+            sulfur_ui_splitter_config sCfg;
+            sCfg.thickness = description.splitter.thickness;
+            sCfg.hit_size = description.splitter.hitSize;
+            sCfg.keyboard_step = description.splitter.keyboardStep;
+            sCfg.preview = description.splitter.preview;
+            sCfg.fixed = description.splitter.fixed;
+            sCfg.collapsible = description.splitter.collapsible;
+            sCfg.resettable = description.splitter.resettable;
+            status = sulfur_ui_splitter_create(ui, firstCtrl.pane, secondCtrl.pane, &sCfg, &control.splitter);
+            break;
+
+        case UiControlKind.scrollbar:
+            sulfur_pane* targetPane = parentPane;
+            if (description.scrollbarTarget.length != 0)
+            {
+                auto targetHandle = findControl(description.scrollbarTarget);
+                auto targetCtrl = targetHandle.value in controls;
+                if (targetCtrl is null || targetCtrl.pane is null)
+                    return refuse(UiStatus.controlNotFound, "scrollbar target pane not found");
+                targetPane = targetCtrl.pane;
+            }
+            sulfur_ui_scrollbar_config sbCfg;
+            sbCfg.visibility = cast(sulfur_ui_scrollbar_visibility) description.scrollbar.visibility;
+            sbCfg.thickness = description.scrollbar.thickness;
+            sbCfg.minimum_thumb = description.scrollbar.minimumThumb;
+            sbCfg.thumb_inset = description.scrollbar.thumbInset;
+            sbCfg.step = description.scrollbar.step;
+            sbCfg.overlay = description.scrollbar.overlay;
+            sbCfg.buttons = description.scrollbar.buttons;
+            status = sulfur_ui_scrollbar_create(ui, targetPane, description.scrollbarVertical,
+                &sbCfg, &control.scrollbar);
+            break;
+
+        case UiControlKind.label:
+            status = sulfur_ui_label_create(ui, &control.label);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_control_set_text(control.label, description.text.toStringz);
+            break;
+
+        case UiControlKind.button:
+            status = sulfur_ui_button_create(ui, &control.button);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_button_set_text(control.button, description.text.toStringz);
+            if (status == SULFUR_STATUS_SUCCESS && description.toggle)
+                status = sulfur_ui_button_set_toggle(control.button, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.defaultAction)
+                status = sulfur_ui_button_set_default(control.button, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.selected)
+                status = sulfur_ui_button_set_selected(control.button, true);
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (description.repeatDelayNanoseconds != 0 || description.repeatIntervalNanoseconds != 0))
+                status = sulfur_ui_button_set_repeat(control.button,
+                    description.repeatDelayNanoseconds, description.repeatIntervalNanoseconds);
+            break;
+
+        case UiControlKind.checkbox:
+            status = sulfur_ui_checkbox_create(ui, &control.checkbox);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_checkbox_set_text(control.checkbox, description.text.toStringz);
+            if (status == SULFUR_STATUS_SUCCESS && description.threeState)
+                status = sulfur_ui_checkbox_set_three_state(control.checkbox, true);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_ui_checkbox_value initVal = description.checkboxState != UiCheckboxState.unchecked
+                    ? cast(sulfur_ui_checkbox_value) description.checkboxState
+                    : (description.value == 2 ? SULFUR_UI_CHECKBOX_INDETERMINATE
+                        : (description.value != 0 ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED));
+                status = sulfur_ui_checkbox_set_value(control.checkbox, initVal, false);
+            }
+            break;
+
+        case UiControlKind.radioButton:
+            status = sulfur_ui_radio_button_create(ui, &control.radioButton);
+            if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
+                status = sulfur_ui_control_set_text(sulfur_ui_radio_button_control(control.radioButton),
+                    description.text.toStringz);
+            if (status == SULFUR_STATUS_SUCCESS && (description.selected || description.value != 0))
+                status = sulfur_ui_radio_button_set_selected(control.radioButton, true, false);
+            break;
+
+        case UiControlKind.toggleSwitch:
+            status = sulfur_ui_switch_create(ui, &control.toggleSwitch);
+            if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
+                status = sulfur_ui_control_set_text(sulfur_ui_switch_control(control.toggleSwitch),
+                    description.text.toStringz);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_switch_set_value(control.toggleSwitch,
+                    description.selected || description.value != 0, false);
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (description.trackTextOff.length != 0 || description.trackTextOn.length != 0))
+                status = sulfur_ui_switch_set_track_text(control.toggleSwitch,
+                    description.trackTextOff.toStringz, description.trackTextOn.toStringz);
+            if (status == SULFUR_STATUS_SUCCESS && description.transitionNanoseconds != 0)
+                status = sulfur_ui_switch_set_transition_duration(control.toggleSwitch,
+                    description.transitionNanoseconds);
+            break;
+
+        case UiControlKind.slider:
+            status = sulfur_ui_slider_create(ui, &control.slider);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_range(control.slider, description.minimum, description.maximum);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_step(control.slider, description.step);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_orientation(control.slider,
+                    description.sliderOrientation == UiSliderOrientation.vertical
+                        ? SULFUR_UI_SLIDER_VERTICAL : SULFUR_UI_SLIDER_HORIZONTAL);
+            if (status == SULFUR_STATUS_SUCCESS && description.reversed)
+                status = sulfur_ui_slider_set_reversed(control.slider, true);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_update_mode(control.slider,
+                    description.sliderUpdateMode == UiSliderUpdateMode.commitOnRelease
+                        ? SULFUR_UI_SLIDER_COMMIT_ON_RELEASE : SULFUR_UI_SLIDER_LIVE);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_track_click(control.slider,
+                    description.sliderTrackClick == UiSliderTrackClick.page
+                        ? SULFUR_UI_SLIDER_TRACK_PAGE : SULFUR_UI_SLIDER_TRACK_JUMP);
+            if (status == SULFUR_STATUS_SUCCESS && description.keyboardIncrement > 0)
+                status = sulfur_ui_slider_set_keyboard_increment(control.slider, description.keyboardIncrement);
+            if (status == SULFUR_STATUS_SUCCESS && description.pageIncrement > 0)
+                status = sulfur_ui_slider_set_page_increment(control.slider, description.pageIncrement);
+            if (status == SULFUR_STATUS_SUCCESS && description.wheelIncrement > 0)
+                status = sulfur_ui_slider_set_wheel_increment(control.slider, description.wheelIncrement);
+            if (status == SULFUR_STATUS_SUCCESS && description.tickCount > 0)
+                status = sulfur_ui_slider_set_ticks(control.slider, description.tickCount, description.tickLabels);
+            if (status == SULFUR_STATUS_SUCCESS && description.showValueDisplay)
+                status = sulfur_ui_slider_set_value_display(control.slider, true);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_slider_set_value(control.slider, description.value, false);
+            break;
+
+        case UiControlKind.textField:
+            status = sulfur_ui_text_field_create(ui, &control.textField);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_ui_text_field_config tfCfg;
+                tfCfg.multiline = description.textField.multiline;
+                tfCfg.read_only = description.textField.readOnly;
+                tfCfg.insert_tab = description.textField.insertTab;
+                tfCfg.min_lines = description.textField.minLines;
+                tfCfg.max_lines = description.textField.maxLines;
+                tfCfg.max_characters = description.textField.maxCharacters;
+                tfCfg.line_height = description.textField.lineHeight;
+                tfCfg.wrap = cast(sulfur_ui_text_wrap) description.textField.wrap;
+                tfCfg.placeholder = description.textField.placeholder.length != 0
+                    ? description.textField.placeholder.toStringz : null;
+                status = sulfur_ui_text_field_configure(control.textField, &tfCfg);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
+                status = sulfur_ui_text_field_set_text(control.textField, description.text.toStringz);
+            break;
+
+        case UiControlKind.dropdown:
+            status = sulfur_ui_dropdown_create(ui, cast(sulfur_ui_dropdown_kind) description.dropdownKind,
+                description.text.toStringz, &control.dropdown);
+            if (status == SULFUR_STATUS_SUCCESS && description.allowEmptySelection)
+                status = sulfur_ui_dropdown_set_allow_empty(control.dropdown, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.allowCustomValue)
+                status = sulfur_ui_dropdown_set_allow_custom(control.dropdown, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.asyncItems)
+                status = sulfur_ui_dropdown_set_async(control.dropdown, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.popupMaxHeight > 0)
+                status = sulfur_ui_dropdown_set_popup_height(control.dropdown, description.popupMaxHeight);
+            if (status == SULFUR_STATUS_SUCCESS && description.dropdownItems.length != 0)
+            {
+                auto nativeItems = buildDropdownItems(control, description.dropdownItems);
+                status = sulfur_ui_dropdown_set_items(control.dropdown, nativeItems.ptr, nativeItems.length);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.selectedItemId != 0)
+                status = sulfur_ui_dropdown_select(control.dropdown, description.selectedItemId, false);
+            break;
+
+        case UiControlKind.modal:
+            status = sulfur_ui_modal_create(ui, &control.modal);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                control.nativeModalId = sulfur_ui_modal_id(control.modal);
+                control.modalBlocking = description.modal.blocking && !description.modal.passive;
+                status = configureModal(control, description);
+            }
+            break;
+
+        case UiControlKind.collection:
+            sulfur_ui_collection_config colCfg;
+            colCfg.tree = description.collection.tree;
+            colCfg.horizontal = description.collection.horizontal;
+            colCfg.multiple = description.collection.multiple;
+            colCfg.allow_empty = description.collection.allowEmpty;
+            colCfg.alternating = description.collection.alternating;
+            colCfg.separators = description.collection.separators;
+            colCfg.connectors = description.collection.connectors;
+            colCfg.drag_reorder = description.collection.dragReorder;
+            colCfg.item_extent = description.collection.itemExtent;
+            colCfg.spacing = description.collection.spacing;
+            colCfg.indentation = description.collection.indentation;
+            colCfg.activation = cast(sulfur_ui_collection_activation) description.collection.activation;
+            colCfg.empty_text = description.collection.emptyText.length != 0
+                ? description.collection.emptyText.toStringz : null;
+            colCfg.branch_icon = loadOwnedSvg(control, description.collection.branchIcon);
+            colCfg.leaf_icon = loadOwnedSvg(control, description.collection.leafIcon);
+            status = sulfur_ui_collection_create(ui, &colCfg, &control.collection);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                foreach (ref cItem; description.collectionItems)
                 {
-                    sulfur_pane_layout layout;
-                    layout.mode = description.kind == UiControlKind.row ? SULFUR_PANE_LAYOUT_ROW
-                        : SULFUR_PANE_LAYOUT_COLUMN;
-                    layout.gap = description.gap;
-                    layout.padding = sulfur_layout_insets_uniform(description.padding);
-                    status = sulfur_pane_set_layout(control.pane, &layout);
+                    auto nativeItem = buildCollectionItem(control, cItem);
+                    status = sulfur_ui_collection_insert(control.collection, &nativeItem);
+                    if (status != SULFUR_STATUS_SUCCESS)
+                        break;
+                    control.collectionItemIds ~= cItem.id;
                 }
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_pane_insert_pane(parentPane, control.pane,
-                        sulfur_pane_child_count(parentPane), &item);
-                if (status == SULFUR_STATUS_SUCCESS && !description.visible)
-                    status = sulfur_pane_set_visible(control.pane, false);
-                break;
-            case UiControlKind.label:
-                status = sulfur_ui_label_create(ui, &control.label);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_control_set_text(control.label, description.text.toStringz);
-                break;
-            case UiControlKind.button:
-                status = sulfur_ui_button_create(ui, &control.button);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_button_set_text(control.button, description.text.toStringz);
-                break;
-            case UiControlKind.checkbox:
-                status = sulfur_ui_checkbox_create(ui, &control.checkbox);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_checkbox_set_text(control.checkbox, description.text.toStringz);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_checkbox_set_value(control.checkbox, description.value != 0
-                        ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED, false);
-                break;
-            case UiControlKind.slider:
-                status = sulfur_ui_slider_create(ui, &control.slider);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_slider_set_range(control.slider, description.minimum, description.maximum);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_slider_set_step(control.slider, description.step);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_slider_set_value(control.slider, description.value, false);
-                break;
+            }
+            break;
+
+        case UiControlKind.progress:
+            status = sulfur_ui_progress_create(ui, &control.progress);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                UiProgressConfig pCfg = description.progress;
+                if (description.value != 0 && pCfg.value == 0)
+                    pCfg.value = description.value;
+                auto nativeCfg = toNativeProgressConfig(pCfg);
+                status = sulfur_ui_progress_configure(control.progress, &nativeCfg);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
+                status = sulfur_ui_control_set_text(sulfur_ui_progress_control(control.progress),
+                    description.text.toStringz);
+            break;
         }
+
+        // Apply shared common properties to native control
         sulfur_ui_control* native = control.nativeControl();
         if (native !is null)
         {
+            const bool alreadyPlaced = description.kind == UiControlKind.splitter ||
+                description.kind == UiControlKind.scrollbar;
+            if (status == SULFUR_STATUS_SUCCESS && !alreadyPlaced)
+                status = sulfur_pane_insert_control(parentPane, native,
+                    sulfur_pane_child_count(parentPane), &item);
             if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_pane_insert_control(parentPane, native, sulfur_pane_child_count(parentPane), &item);
-            if (status == SULFUR_STATUS_SUCCESS && !description.enabled)
-                status = sulfur_ui_control_set_enabled(native, false);
-            if (status == SULFUR_STATUS_SUCCESS && !description.visible)
-                status = sulfur_ui_control_set_visible(native, false);
-            if (status == SULFUR_STATUS_SUCCESS && description.identifier.length != 0)
-                status = sulfur_ui_control_set_accessibility(native, description.identifier.toStringz, null);
-            // Artwork is read through the context's resource providers; Sulfur decodes raster or SVG.
-            if (status == SULFUR_STATUS_SUCCESS && description.icon.length != 0)
-            {
-                status = sulfur_visual_load(context.resources().nativeLocation(description.icon).toStringz,
-                    &control.icon);
-                if (status == SULFUR_STATUS_SUCCESS)
-                    status = sulfur_ui_control_set_icon(native, control.icon, 0, 0);
-            }
-            if (status == SULFUR_STATUS_SUCCESS && description.skin.length != 0)
-            {
-                sulfur_ui_artwork artwork;
-                artwork.layer = SULFUR_UI_ARTWORK_BACKGROUND;
-                artwork.sizing = SULFUR_UI_SKIN_STRETCH;
-                status = sulfur_ui_control_set_skin_file(native, &artwork,
-                    context.resources().nativeLocation(description.skin).toStringz);
-            }
+                status = applyCommonProperties(control, native, description);
             control.nativeIdentifier = sulfur_ui_control_id(native);
         }
 
@@ -487,6 +1767,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             controlsByIdentifier[control.identifier] = handle;
         if (control.nativeIdentifier != 0)
             controlsByNativeIdentifier[control.nativeIdentifier] = handle;
+        if (control.nativeModalId != 0)
+            controlsByModalId[control.nativeModalId] = handle;
+        if (control.nativePaneId != 0)
+            controlsByPaneId[control.nativePaneId] = handle;
+
         if (status != SULFUR_STATUS_SUCCESS)
         {
             destroyControl(handle);
@@ -494,21 +1779,407 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return refuse(UiStatus.failed, to!string(status));
         }
 
-        foreach (childDescription; description.children)
+        // Attach to selection group if declared
+        if (description.selectionGroup.length != 0)
         {
-            UiControlHandle child;
-            UiStatus childStatus = build(handle, control.pane, childDescription, child, failure);
-            if (childStatus != UiStatus.success)
-            {
-                destroyControl(handle);
-                handle = UiControlHandle.init;
-                return childStatus;
-            }
-            controls[handle.value].children ~= child;
+            auto grpHandle = findSelectionGroup(description.selectionGroup);
+            if (grpHandle.isValid())
+                cast(void) addToSelectionGroup(grpHandle, handle);
         }
-        if (!description.enabled && control.pane !is null)
-            cast(void) setEnabled(handle, false);
+
+        // Build child controls (or modal region controls / tab panes)
+        if (description.kind == UiControlKind.modal)
+        {
+            sulfur_pane* headerPane, bodyPane, footerPane, rootModalPane;
+            cast(void) sulfur_ui_modal_get_regions(control.modal, &headerPane, &bodyPane, &footerPane);
+            cast(void) sulfur_ui_modal_get_pane(control.modal, &rootModalPane);
+            foreach (childDesc; description.modalHeader)
+            {
+                UiControlHandle child;
+                auto st = build(handle, headerPane !is null ? headerPane : rootModalPane, childDesc, child, failure);
+                if (st != UiStatus.success) { destroyControl(handle); handle = UiControlHandle.init; return st; }
+                controls[handle.value].children ~= child;
+            }
+            foreach (childDesc; description.modalBody)
+            {
+                UiControlHandle child;
+                auto st = build(handle, bodyPane !is null ? bodyPane : rootModalPane, childDesc, child, failure);
+                if (st != UiStatus.success) { destroyControl(handle); handle = UiControlHandle.init; return st; }
+                controls[handle.value].children ~= child;
+            }
+            foreach (childDesc; description.modalFooter)
+            {
+                UiControlHandle child;
+                auto st = build(handle, footerPane !is null ? footerPane : rootModalPane, childDesc, child, failure);
+                if (st != UiStatus.success) { destroyControl(handle); handle = UiControlHandle.init; return st; }
+                controls[handle.value].children ~= child;
+            }
+            foreach (childDesc; description.children)
+            {
+                UiControlHandle child;
+                auto st = build(handle, bodyPane !is null ? bodyPane : rootModalPane, childDesc, child, failure);
+                if (st != UiStatus.success) { destroyControl(handle); handle = UiControlHandle.init; return st; }
+                controls[handle.value].children ~= child;
+            }
+            if (description.modal.openInitially)
+                cast(void) openModal(handle);
+        }
+        else if (description.kind == UiControlKind.tabs)
+        {
+            foreach (idx, childDesc; description.children)
+            {
+                UiControlHandle child;
+                auto st = build(handle, control.pane, childDesc, child, failure);
+                if (st != UiStatus.success) { destroyControl(handle); handle = UiControlHandle.init; return st; }
+                controls[handle.value].children ~= child;
+                UiTabItemConfig tabCfg;
+                if (idx < description.tabItems.length)
+                    tabCfg = description.tabItems[idx];
+                else
+                    tabCfg.label = childDesc.text.length != 0 ? childDesc.text : childDesc.identifier;
+                cast(void) insertTab(handle, child, idx, tabCfg);
+            }
+        }
+        else
+        {
+            foreach (childDesc; description.children)
+            {
+                UiControlHandle child;
+                UiStatus childStatus = build(handle, control.pane, childDesc, child, failure);
+                if (childStatus != UiStatus.success)
+                {
+                    destroyControl(handle);
+                    handle = UiControlHandle.init;
+                    return childStatus;
+                }
+                controls[handle.value].children ~= child;
+            }
+            if (!description.enabled && control.pane !is null)
+                cast(void) setEnabled(handle, false);
+        }
+
         return UiStatus.success;
+    }
+
+    private sulfur_status applyCommonProperties(ref SulfurControl control, sulfur_ui_control* native,
+        const UiControlDescription description)
+    {
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (!description.enabled)
+            status = sulfur_ui_control_set_enabled(native, false);
+        if (status == SULFUR_STATUS_SUCCESS && !description.visible)
+            status = sulfur_ui_control_set_visible(native, false);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasFocusable)
+            status = sulfur_ui_control_set_focusable(native, description.focusable);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasAcceptsInput)
+            status = sulfur_ui_control_set_accepts_input(native, description.acceptsInput);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasHitTestable)
+            status = sulfur_ui_control_set_hit_testable(native, description.hitTestable);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasNavigationOrder)
+            status = sulfur_ui_control_set_navigation_order(native, description.navigationOrder);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasStackingOrder)
+            status = sulfur_ui_control_set_stacking(native, description.stackingOrder);
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (description.minWidth > 0 || description.minHeight > 0 ||
+                description.maxWidth > 0 || description.maxHeight > 0))
+            status = sulfur_ui_control_set_size_limits(native,
+                description.minWidth, description.minHeight,
+                description.maxWidth, description.maxHeight);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasPaddingInsets)
+            status = sulfur_ui_control_set_padding(native, toNativeInsets(description.paddingInsets));
+        if (status == SULFUR_STATUS_SUCCESS && description.hasMarginInsets)
+            status = sulfur_ui_control_set_margin(native, toNativeInsets(description.marginInsets));
+        if (status == SULFUR_STATUS_SUCCESS && description.hasBorder)
+            status = sulfur_ui_control_set_layout_border(native, toNativeInsets(description.borderInsets),
+                toNativeColor(description.borderColor));
+        if (status == SULFUR_STATUS_SUCCESS && description.hasContentLayout)
+            status = sulfur_ui_control_set_content_layout(native,
+                cast(sulfur_ui_content_layout) description.contentLayout);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasContentAlignment)
+            status = sulfur_ui_control_set_alignment(native,
+                cast(sulfur_ui_alignment) description.contentHorizontal,
+                cast(sulfur_ui_alignment) description.contentVertical);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasIndicatorPlacement)
+            status = sulfur_ui_control_set_indicator_placement(native,
+                cast(sulfur_ui_indicator_placement) description.indicatorPlacement);
+        if (status == SULFUR_STATUS_SUCCESS && description.hasStyle)
+        {
+            auto nativeStyle = toNativeStyle(description.style);
+            status = sulfur_ui_control_set_style(native, &nativeStyle);
+        }
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (description.accessibilityName.length != 0 ||
+                description.accessibilityDescription.length != 0 ||
+                description.identifier.length != 0))
+        {
+            string a11yName = description.accessibilityName.length != 0
+                ? description.accessibilityName : description.identifier;
+            status = sulfur_ui_control_set_accessibility(native,
+                a11yName.length != 0 ? a11yName.toStringz : null,
+                description.accessibilityDescription.length != 0
+                    ? description.accessibilityDescription.toStringz : null);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && description.hitShape != UiHitShape.rectangle)
+        {
+            if (description.hitShape == UiHitShape.svgAlpha && description.hitSvg.length != 0)
+            {
+                sulfur_svg* hitDoc = loadOwnedSvg(control, description.hitSvg);
+                if (hitDoc !is null)
+                    status = sulfur_ui_control_set_hit_svg(native, hitDoc,
+                        description.hitSvgElement.length != 0 ? description.hitSvgElement.toStringz : null,
+                        description.hitSvgAlphaThreshold);
+            }
+            else
+            {
+                status = sulfur_ui_control_set_hit_shape(native,
+                    cast(sulfur_ui_hit_shape) description.hitShape, description.hitRadius);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && description.icon.length != 0)
+        {
+            status = sulfur_visual_load(context.resources().nativeLocation(description.icon).toStringz,
+                &control.icon);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_control_set_icon(native, control.icon,
+                    description.iconWidth, description.iconHeight);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && description.image.length != 0)
+        {
+            ResourceHandle bytes;
+            if (context.resourceCache() !is null &&
+                context.resourceCache().acquireBytes(description.image, bytes) == SULFUR_STATUS_SUCCESS)
+            {
+                scope (exit) bytes.release();
+                sulfur_image* decoded;
+                if (sulfur_image_decode_memory(bytes.bytes().ptr, bytes.bytes().length, 0, 0, &decoded) ==
+                    SULFUR_STATUS_SUCCESS)
+                {
+                    scope (exit) sulfur_image_destroy(decoded);
+                    status = sulfur_ui_control_set_image_data(native, decoded);
+                }
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && description.skin.length != 0)
+        {
+            sulfur_ui_artwork artwork;
+            artwork.layer = SULFUR_UI_ARTWORK_BACKGROUND;
+            artwork.sizing = SULFUR_UI_SKIN_STRETCH;
+            status = sulfur_ui_control_set_skin_file(native, &artwork,
+                context.resources().nativeLocation(description.skin).toStringz);
+        }
+        foreach (ref sk; description.skins)
+        {
+            if (status != SULFUR_STATUS_SUCCESS)
+                break;
+            if (sk.resource.length == 0)
+                continue;
+            sulfur_ui_artwork art;
+            art.layer = cast(sulfur_ui_artwork_layer) sk.layer;
+            art.selected = sk.selected;
+            art.appearance = cast(sulfur_ui_artwork_appearance) sk.appearance;
+            art.element_id = sk.elementId.length != 0 ? sk.elementId.toStringz : null;
+            art.sizing = cast(sulfur_ui_skin_sizing) sk.sizing;
+            art.nine_slice = toNativeInsets(sk.nineSlice);
+            status = sulfur_ui_control_set_skin_file(native, &art,
+                context.resources().nativeLocation(sk.resource).toStringz);
+        }
+        return status;
+    }
+
+    private sulfur_status configureModal(ref SulfurControl control, const UiControlDescription desc)
+    {
+        const m = desc.modal;
+        sulfur_ui_modal_variant_config vCfg;
+        vCfg.variant = cast(sulfur_ui_modal_variant) m.variant;
+        vCfg.tone = cast(sulfur_ui_modal_tone) m.tone;
+        vCfg.activation = m.activation;
+        vCfg.title = m.title.length != 0 ? m.title.toStringz : (desc.text.length != 0 ? desc.text.toStringz : null);
+        vCfg.text = m.text.length != 0 ? m.text.toStringz : null;
+        vCfg.icon = loadOwnedSvg(control, m.icon);
+        vCfg.open_delay_ns = m.openDelayNanoseconds;
+        vCfg.close_delay_ns = m.closeDelayNanoseconds;
+        vCfg.timeout_ns = m.timeoutNanoseconds;
+        vCfg.animation_ns = m.animationNanoseconds;
+        vCfg.blocking = m.blocking;
+        vCfg.acquire_focus = m.acquireFocus;
+        vCfg.dim_background = m.dimBackground;
+        vCfg.outside_press = m.outsidePress;
+        vCfg.follow_pointer = m.followPointer;
+        vCfg.anchor_indicator = m.anchorIndicator;
+        vCfg.pause_on_hover = m.pauseOnHover;
+        vCfg.stack_notifications = m.stackNotifications;
+        vCfg.close_button = m.closeButton;
+        vCfg.draggable = m.draggable;
+        vCfg.resizable = m.resizable;
+        auto status = sulfur_ui_modal_configure(control.modal, &vCfg);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        cast(void) sulfur_ui_modal_set_blocking(control.modal, m.blocking);
+        cast(void) sulfur_ui_modal_set_passive(control.modal, m.passive);
+        cast(void) sulfur_ui_modal_set_content_size(control.modal, m.contentSized);
+        if (desc.minWidth > 0 || desc.minHeight > 0 || desc.maxWidth > 0 || desc.maxHeight > 0)
+            cast(void) sulfur_ui_modal_set_size_limits(control.modal,
+                desc.minWidth, desc.minHeight, desc.maxWidth, desc.maxHeight);
+        if (m.hasAppearance)
+        {
+            auto app = toNativeModalAppearance(m.appearance);
+            cast(void) sulfur_ui_modal_set_appearance(control.modal, &app);
+        }
+        if (m.hasDismissal)
+        {
+            sulfur_ui_modal_dismissal dis;
+            dis.outside_press = m.dismissal.outsidePress;
+            dis.escape = m.dismissal.escape;
+            dis.controller_cancel = m.dismissal.controllerCancel;
+            dis.owner_destruction = m.dismissal.ownerDestruction;
+            dis.window_lost_focus = m.dismissal.windowLostFocus;
+            dis.consume_outside_press = m.dismissal.consumeOutsidePress;
+            dis.click_through = m.dismissal.clickThrough;
+            cast(void) sulfur_ui_modal_set_dismissal(control.modal, dis);
+        }
+        if (m.hasBoundaryBehavior)
+        {
+            sulfur_ui_modal_boundary_behavior bb;
+            bb.flip = m.boundaryBehavior.flip;
+            bb.shift = m.boundaryBehavior.shift;
+            bb.restrict_dimensions = m.boundaryBehavior.restrictDimensions;
+            bb.allow_overflow = m.boundaryBehavior.allowOverflow;
+            cast(void) sulfur_ui_modal_set_boundary_behavior(control.modal, bb);
+        }
+        if (m.svgSkin.length != 0)
+        {
+            cast(void) sulfur_ui_modal_set_svg_file(control.modal,
+                context.resources().nativeLocation(m.svgSkin).toStringz,
+                cast(sulfur_ui_skin_sizing) m.svgSizing, toNativeInsets(m.svgNineSlice));
+        }
+        final switch (m.position)
+        {
+        case UiModalPosition.centered:
+            cast(void) sulfur_ui_modal_set_centered(control.modal);
+            break;
+        case UiModalPosition.explicitPosition:
+            cast(void) sulfur_ui_modal_set_explicit_position(control.modal, m.positionX, m.positionY);
+            break;
+        case UiModalPosition.pointer:
+            cast(void) sulfur_ui_modal_set_pointer_position(control.modal, m.offsetX, m.offsetY);
+            break;
+        case UiModalPosition.anchored:
+            if (desc.modalAnchorControl.length != 0)
+            {
+                auto anchorH = findControl(desc.modalAnchorControl);
+                if (auto anchorCtrl = anchorH.value in controls)
+                {
+                    if (anchorCtrl.nativeControl() !is null)
+                        cast(void) sulfur_ui_modal_set_anchor(control.modal, anchorCtrl.nativeControl(),
+                            cast(sulfur_ui_modal_side) m.anchorSide,
+                            cast(sulfur_ui_modal_alignment) m.anchorAlignment,
+                            m.anchorSpacing, m.offsetX, m.offsetY);
+                }
+            }
+            else if (desc.modalAnchorPane.length != 0)
+            {
+                auto anchorH = findControl(desc.modalAnchorPane);
+                if (auto anchorCtrl = anchorH.value in controls)
+                {
+                    if (anchorCtrl.pane !is null)
+                        cast(void) sulfur_ui_modal_set_anchor_pane(control.modal, anchorCtrl.pane,
+                            cast(sulfur_ui_modal_side) m.anchorSide,
+                            cast(sulfur_ui_modal_alignment) m.anchorAlignment, m.anchorSpacing);
+                }
+            }
+            break;
+        }
+        foreach (ref act; desc.modalActions)
+        {
+            sulfur_ui_control* actCtrl;
+            status = sulfur_ui_modal_add_action(control.modal, act.id, act.label.toStringz,
+                act.defaultAction, act.cancel, act.closes, &actCtrl);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private sulfur_ui_dropdown_item[] buildDropdownItems(ref SulfurControl control,
+        const UiDropdownItem[] items)
+    {
+        sulfur_ui_dropdown_item[] native;
+        native.length = items.length;
+        foreach (i, ref item; items)
+        {
+            native[i].id = item.id;
+            native[i].parent_id = item.parentId;
+            native[i].value = item.value;
+            native[i].label = item.label.toStringz;
+            native[i].shortcut = item.shortcut.length != 0 ? item.shortcut.toStringz : null;
+            native[i].icon = loadOwnedSvg(control, item.icon);
+            native[i].flags = item.flags;
+        }
+        return native;
+    }
+
+    private sulfur_ui_collection_item buildCollectionItem(ref SulfurControl control,
+        const UiCollectionItem item)
+    {
+        sulfur_ui_collection_item native;
+        native.id = item.id;
+        native.parent_id = item.parentId;
+        native.value = item.value;
+        native.text = item.text.toStringz;
+        native.icon = loadOwnedSvg(control, item.icon);
+        native.extent = item.extent;
+        native.flags = item.flags;
+        return native;
+    }
+
+    private sulfur_svg* loadOwnedSvg(ref SulfurControl control, string resourceId)
+    {
+        if (resourceId.length == 0 || context is null || context.resourceCache() is null)
+            return null;
+        ResourceHandle bytes;
+        if (context.resourceCache().acquireBytes(resourceId, bytes) != SULFUR_STATUS_SUCCESS)
+            return null;
+        scope (exit) bytes.release();
+        sulfur_svg* doc;
+        if (sulfur_svg_load_memory(bytes.bytes().ptr, bytes.bytes().length, &doc) != SULFUR_STATUS_SUCCESS)
+            return null;
+        control.ownedSvgs ~= doc;
+        return doc;
+    }
+
+    // -------------------------------------------------------------------------
+    // Native struct conversion helpers
+    // -------------------------------------------------------------------------
+
+    private static sulfur_pane_layout buildPaneLayout(const UiControlDescription description)
+    {
+        sulfur_pane_layout layout;
+        if (description.kind == UiControlKind.row)
+            layout.mode = SULFUR_PANE_LAYOUT_ROW;
+        else if (description.kind == UiControlKind.column)
+            layout.mode = SULFUR_PANE_LAYOUT_COLUMN;
+        else
+            layout.mode = SULFUR_PANE_LAYOUT_ABSOLUTE;
+        layout.gap = description.gap;
+        layout.line_gap = description.lineGap;
+        layout.wrap = description.wrap;
+        layout.overflow = cast(sulfur_layout_overflow) description.overflow;
+        layout.horizontal = toNativeHorizontal(description.paneHorizontal);
+        layout.vertical = toNativeVertical(description.paneVertical);
+        layout.padding = description.hasPaddingInsets
+            ? toNativeInsets(description.paddingInsets)
+            : sulfur_layout_insets_uniform(description.padding);
+        if (description.hasMarginInsets)
+            layout.margin = toNativeInsets(description.marginInsets);
+        if (description.hasBorder)
+            layout.border = toNativeInsets(description.borderInsets);
+        layout.min_width = description.minWidth;
+        layout.min_height = description.minHeight;
+        layout.max_width = description.maxWidth;
+        layout.max_height = description.maxHeight;
+        layout.preferred_width = description.preferredWidth;
+        layout.preferred_height = description.preferredHeight;
+        return layout;
     }
 
     private static sulfur_layout_item layoutItem(const UiPlacement placement)
@@ -530,26 +2201,152 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         sulfur_layout_item item;
         item.width = size(placement.width);
         item.height = size(placement.height);
+        item.shrink = placement.shrink;
         item.absolute = placement.absolute;
+        item.reserve_hidden = placement.reserveHidden;
         item.x = placement.x;
         item.y = placement.y;
         item.align_horizontal = placement.alignHorizontal;
-        final switch (placement.horizontal)
-        {
-            case UiAlignment.start: item.horizontal = SULFUR_LAYOUT_LEFT; break;
-            case UiAlignment.center: item.horizontal = SULFUR_LAYOUT_CENTER; break;
-            case UiAlignment.end: item.horizontal = SULFUR_LAYOUT_RIGHT; break;
-            case UiAlignment.stretch: item.horizontal = SULFUR_LAYOUT_STRETCH_X; break;
-        }
+        item.horizontal = toNativeHorizontal(placement.horizontal);
         item.align_vertical = placement.alignVertical;
-        final switch (placement.vertical)
-        {
-            case UiAlignment.start: item.vertical = SULFUR_LAYOUT_TOP; break;
-            case UiAlignment.center: item.vertical = SULFUR_LAYOUT_MIDDLE; break;
-            case UiAlignment.end: item.vertical = SULFUR_LAYOUT_BOTTOM; break;
-            case UiAlignment.stretch: item.vertical = SULFUR_LAYOUT_STRETCH_Y; break;
-        }
+        item.vertical = toNativeVertical(placement.vertical);
         return item;
+    }
+
+    private static sulfur_layout_horizontal toNativeHorizontal(UiAlignment align_)
+    {
+        final switch (align_)
+        {
+            case UiAlignment.start: return SULFUR_LAYOUT_LEFT;
+            case UiAlignment.center: return SULFUR_LAYOUT_CENTER;
+            case UiAlignment.end: return SULFUR_LAYOUT_RIGHT;
+            case UiAlignment.stretch: return SULFUR_LAYOUT_STRETCH_X;
+        }
+    }
+
+    private static sulfur_layout_vertical toNativeVertical(UiAlignment align_)
+    {
+        final switch (align_)
+        {
+            case UiAlignment.start: return SULFUR_LAYOUT_TOP;
+            case UiAlignment.center: return SULFUR_LAYOUT_MIDDLE;
+            case UiAlignment.end: return SULFUR_LAYOUT_BOTTOM;
+            case UiAlignment.stretch: return SULFUR_LAYOUT_STRETCH_Y;
+        }
+    }
+
+    private static sulfur_graphics_color toNativeColor(const UiColor c)
+    {
+        return sulfur_graphics_color(c.r, c.g, c.b, c.a);
+    }
+
+    private static sulfur_ui_insets toNativeInsets(const UiInsets i)
+    {
+        return sulfur_ui_insets(i.left, i.top, i.right, i.bottom);
+    }
+
+    private static sulfur_ui_style toNativeStyle(const UiStyle style)
+    {
+        sulfur_ui_style native;
+        sulfur_ui_style_init(&native, cast(sulfur_ui_style_variant) style.variant);
+        foreach (ref st; style.states)
+        {
+            if (cast(size_t) st.state >= SULFUR_UI_VISUAL_STATE_COUNT)
+                continue;
+            auto slot = &native.states[cast(size_t) st.state];
+            slot.fields = st.fields;
+            slot.values.background = toNativeColor(st.background);
+            slot.values.border = toNativeColor(st.border);
+            slot.values.text = toNativeColor(st.text);
+            slot.values.image_tint = toNativeColor(st.imageTint);
+            slot.values.focus = toNativeColor(st.focus);
+            slot.values.radius = st.radius;
+            slot.values.opacity = st.opacity;
+            slot.values.font_size = st.fontSize;
+            slot.values.padding_x = st.paddingX;
+            slot.values.padding_y = st.paddingY;
+            slot.values.gap = st.gap;
+            slot.values.min_width = st.minWidth;
+            slot.values.min_height = st.minHeight;
+            slot.values.focus_width = st.focusWidth;
+        }
+        return native;
+    }
+
+    private static sulfur_ui_modal_appearance toNativeModalAppearance(const UiModalAppearance a)
+    {
+        sulfur_ui_modal_appearance native;
+        native.background = toNativeColor(a.background);
+        native.border = toNativeColor(a.border);
+        native.border_thickness = a.borderThickness;
+        native.corner_radius = a.cornerRadius;
+        native.padding = toNativeInsets(a.padding);
+        native.shadow = a.shadow;
+        native.dim_background = a.dimBackground;
+        native.dim_color = toNativeColor(a.dimColor);
+        return native;
+    }
+
+    private static sulfur_ui_progress_config toNativeProgressConfig(const UiProgressConfig p)
+    {
+        sulfur_ui_progress_config native;
+        native.mode = cast(sulfur_ui_progress_mode) p.mode;
+        native.state = cast(sulfur_ui_progress_state) p.state;
+        native.label = cast(sulfur_ui_progress_label) p.label;
+        native.minimum = p.minimum;
+        native.maximum = p.maximum;
+        native.value = p.value;
+        native.thickness = p.thickness;
+        native.transition_ns = p.transitionNanoseconds;
+        native.period_ns = p.periodNanoseconds;
+        native.vertical = p.vertical;
+        native.reversed = p.reversed;
+        native.running = p.running;
+        return native;
+    }
+
+    private static sulfur_ui_selection_arrows toNativeSelectionArrows(UiSelectionArrows a)
+    {
+        final switch (a)
+        {
+            case UiSelectionArrows.none: return SULFUR_UI_SELECTION_ARROWS_NONE;
+            case UiSelectionArrows.horizontal: return SULFUR_UI_SELECTION_ARROWS_HORIZONTAL;
+            case UiSelectionArrows.vertical: return SULFUR_UI_SELECTION_ARROWS_VERTICAL;
+            case UiSelectionArrows.both: return SULFUR_UI_SELECTION_ARROWS_BOTH;
+        }
+    }
+
+    private static sulfur_ui_modal_close_reason toNativeCloseReason(UiModalCloseReason r)
+    {
+        return cast(sulfur_ui_modal_close_reason) r;
+    }
+
+    private static UiAccessibilityRole toAccessibilityRole(sulfur_ui_role r)
+    {
+        switch (r)
+        {
+        case SULFUR_UI_ROLE_BUTTON: return UiAccessibilityRole.button;
+        case SULFUR_UI_ROLE_CHECKBOX: return UiAccessibilityRole.checkbox;
+        case SULFUR_UI_ROLE_SLIDER: return UiAccessibilityRole.slider;
+        case SULFUR_UI_ROLE_RADIO_BUTTON: return UiAccessibilityRole.radioButton;
+        case SULFUR_UI_ROLE_SWITCH: return UiAccessibilityRole.toggleSwitch;
+        case SULFUR_UI_ROLE_MENU_BUTTON: return UiAccessibilityRole.menuButton;
+        case SULFUR_UI_ROLE_MENU_ITEM: return UiAccessibilityRole.menuItem;
+        case SULFUR_UI_ROLE_COMBOBOX: return UiAccessibilityRole.combobox;
+        case SULFUR_UI_ROLE_OPTION: return UiAccessibilityRole.option;
+        case SULFUR_UI_ROLE_SEPARATOR: return UiAccessibilityRole.separator;
+        case SULFUR_UI_ROLE_TAB: return UiAccessibilityRole.tab;
+        case SULFUR_UI_ROLE_SPLITTER: return UiAccessibilityRole.splitter;
+        case SULFUR_UI_ROLE_SCROLLBAR: return UiAccessibilityRole.scrollbar;
+        case SULFUR_UI_ROLE_TEXT_FIELD: return UiAccessibilityRole.textField;
+        case SULFUR_UI_ROLE_LIST: return UiAccessibilityRole.list;
+        case SULFUR_UI_ROLE_LIST_ITEM: return UiAccessibilityRole.listItem;
+        case SULFUR_UI_ROLE_TREE: return UiAccessibilityRole.tree;
+        case SULFUR_UI_ROLE_TREE_ITEM: return UiAccessibilityRole.treeItem;
+        case SULFUR_UI_ROLE_PROGRESS: return UiAccessibilityRole.progress;
+        case SULFUR_UI_ROLE_LABEL: return UiAccessibilityRole.label;
+        default: return UiAccessibilityRole.generic;
+        }
     }
 
     private static UiStatus result(sulfur_status status)
@@ -557,55 +2354,439 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return status == SULFUR_STATUS_SUCCESS ? UiStatus.success : UiStatus.failed;
     }
 
-    private void notify(ulong nativeIdentifier, UiControlChangeKind kind, double value,
-        UiControlKind expectedKind)
+    // -------------------------------------------------------------------------
+    // Input coordination & event dispatch
+    // -------------------------------------------------------------------------
+
+    private void updateInputCoordination(bool textActive, bool modalBlocking)
     {
-        UiControlHandle* handle = nativeIdentifier in controlsByNativeIdentifier;
-        if (handle is null || controls[handle.value].kind != expectedKind)
+        if (context is null || context.isDestroyed())
             return;
-        UiControlHandle control = *handle;
+        auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+        if (inputCap !is null)
+        {
+            inputCap.setTextEntryActive(textActive);
+            inputCap.setModalBlockingActive(modalBlocking);
+        }
+    }
+
+    private void updateInputModalBlocking()
+    {
+        if (context is null || context.isDestroyed())
+            return;
+        auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+        if (inputCap !is null)
+            inputCap.setModalBlockingActive(openBlockingModals > 0);
+    }
+
+    private void notifyLegacy(UiControlHandle control, UiControlChangeKind kind, double value)
+    {
         foreach (listener; listeners.dup)
             listener.controlChanged(control, kind, value);
     }
 
-    private static extern(C) sulfur_event_flow receiveActivation(const(void)* payload, void* user)
+    private void notifyTyped(const UiEvent ev)
     {
-        auto event = cast(const(sulfur_ui_event)*) payload;
-        if (event.kind == SULFUR_UI_ACTIVATED)
-            forward(user, event.context_id, event.control_id, UiControlChangeKind.activated, 0,
-                UiControlKind.button);
-        return SULFUR_EVENT_CONTINUE;
+        foreach (listener; eventListeners.dup)
+            listener.onUiEvent(ev);
     }
 
-    private static extern(C) sulfur_event_flow receiveCheckbox(const(void)* payload, void* user)
-    {
-        auto event = cast(const(sulfur_ui_checkbox_event)*) payload;
-        forward(user, event.context_id, event.control_id, UiControlChangeKind.valueChanged,
-            event.value == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0, UiControlKind.checkbox);
-        return SULFUR_EVENT_CONTINUE;
-    }
-
-    private static extern(C) sulfur_event_flow receiveSlider(const(void)* payload, void* user)
-    {
-        auto event = cast(const(sulfur_ui_slider_event)*) payload;
-        if (event.kind == SULFUR_UI_SLIDER_VALUE_CHANGED)
-            forward(user, event.context_id, event.control_id, UiControlChangeKind.valueChanged,
-                event.value, UiControlKind.slider);
-        return SULFUR_EVENT_CONTINUE;
-    }
-
-    private static void forward(void* user, ulong contextIdentifier, ulong nativeIdentifier,
-        UiControlChangeKind kind, double value, UiControlKind expectedKind) nothrow
+    private static extern(C) sulfur_event_flow receiveUiEvent(const(void)* payload, void* user)
     {
         try
         {
-            SulfurUiModule self = cast(SulfurUiModule) user;
-            if (self.ui !is null && contextIdentifier == sulfurUiContextIdentifier)
-                self.notify(nativeIdentifier, kind, value, expectedKind);
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null)
+                return SULFUR_EVENT_CONTINUE;
+            auto ctrl = (*handlePtr).value in self.controls;
+            if (ctrl is null)
+                return SULFUR_EVENT_CONTINUE;
+
+            UiEvent ev;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = ctrl.identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            switch (raw.kind)
+            {
+            case SULFUR_UI_POINTER_ENTER: ev.kind = UiEventKind.pointerEnter; break;
+            case SULFUR_UI_POINTER_LEAVE: ev.kind = UiEventKind.pointerLeave; break;
+            case SULFUR_UI_PRESSED: ev.kind = UiEventKind.pressed; break;
+            case SULFUR_UI_RELEASED: ev.kind = UiEventKind.released; break;
+            case SULFUR_UI_CANCELLED: ev.kind = UiEventKind.cancelled; break;
+            case SULFUR_UI_ACTIVATED:
+                ev.kind = UiEventKind.activated;
+                if (ctrl.kind == UiControlKind.button)
+                    self.notifyLegacy(ev.control, UiControlChangeKind.activated, 0);
+                break;
+            case SULFUR_UI_FOCUS_GAINED:
+                ev.kind = UiEventKind.focusGained;
+                if (ctrl.kind == UiControlKind.textField)
+                {
+                    if (auto inp = cast(InputCapability) self.context.modules().capabilityProvider(inputCapability))
+                        inp.setTextEntryActive(true);
+                }
+                break;
+            case SULFUR_UI_FOCUS_LOST:
+                ev.kind = UiEventKind.focusLost;
+                if (ctrl.kind == UiControlKind.textField)
+                {
+                    if (auto inp = cast(InputCapability) self.context.modules().capabilityProvider(inputCapability))
+                        inp.setTextEntryActive(false);
+                }
+                break;
+            case SULFUR_UI_SELECTED_CHANGED:
+                ev.kind = UiEventKind.selectedChanged;
+                bool sel;
+                if (self.isSelected(ev.control, sel) == UiStatus.success)
+                {
+                    ev.flag = sel;
+                    ev.value = sel ? 1.0 : 0.0;
+                }
+                break;
+            case SULFUR_UI_TEXT_CHANGED:
+                ev.kind = UiEventKind.textChanged;
+                cast(void) self.text(ev.control, ev.text);
+                break;
+            case SULFUR_UI_TEXT_SELECTION_CHANGED:
+                ev.kind = UiEventKind.textSelectionChanged;
+                cast(void) self.getTextSelection(ev.control, ev.selectionAnchor, ev.selectionCaret);
+                break;
+            default:
+                return SULFUR_EVENT_CONTINUE;
+            }
+            self.notifyTyped(ev);
         }
-        catch (Exception)
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveCheckboxEvent(const(void)* payload, void* user)
+    {
+        try
         {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_checkbox_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            double val = raw.value == SULFUR_UI_CHECKBOX_INDETERMINATE ? 2 :
+                (raw.value == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0);
+            double prev = raw.previous == SULFUR_UI_CHECKBOX_INDETERMINATE ? 2 :
+                (raw.previous == SULFUR_UI_CHECKBOX_CHECKED ? 1 : 0);
+            self.notifyLegacy(*handlePtr, UiControlChangeKind.valueChanged, val);
+            UiEvent ev;
+            ev.kind = UiEventKind.checkboxChanged;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            ev.value = val;
+            ev.previousValue = prev;
+            ev.integerValue = cast(long) val;
+            ev.previousIntegerValue = cast(long) prev;
+            ev.flag = raw.value == SULFUR_UI_CHECKBOX_CHECKED;
+            ev.previousFlag = raw.previous == SULFUR_UI_CHECKBOX_CHECKED;
+            self.notifyTyped(ev);
         }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveSwitchEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_switch_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            self.notifyLegacy(*handlePtr, UiControlChangeKind.valueChanged, raw.value ? 1.0 : 0.0);
+            UiEvent ev;
+            ev.kind = UiEventKind.switchChanged;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            ev.flag = raw.value;
+            ev.previousFlag = raw.previous;
+            ev.value = raw.value ? 1.0 : 0.0;
+            ev.previousValue = raw.previous ? 1.0 : 0.0;
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveSliderEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_slider_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            if (raw.kind == SULFUR_UI_SLIDER_VALUE_CHANGED || raw.kind == SULFUR_UI_SLIDER_VALUE_COMMITTED)
+                self.notifyLegacy(*handlePtr, UiControlChangeKind.valueChanged, raw.value);
+            UiEvent ev;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            ev.value = raw.value;
+            ev.previousValue = raw.previous;
+            switch (raw.kind)
+            {
+            case SULFUR_UI_SLIDER_DRAG_STARTED: ev.kind = UiEventKind.sliderDragStarted; break;
+            case SULFUR_UI_SLIDER_PREVIEW_CHANGED: ev.kind = UiEventKind.sliderPreviewChanged; break;
+            case SULFUR_UI_SLIDER_VALUE_CHANGED: ev.kind = UiEventKind.sliderValueChanged; break;
+            case SULFUR_UI_SLIDER_DRAG_COMPLETED: ev.kind = UiEventKind.sliderDragCompleted; break;
+            case SULFUR_UI_SLIDER_DRAG_CANCELLED: ev.kind = UiEventKind.sliderDragCancelled; break;
+            case SULFUR_UI_SLIDER_VALUE_COMMITTED: ev.kind = UiEventKind.sliderValueCommitted; break;
+            default: return SULFUR_EVENT_CONTINUE;
+            }
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveSelectionEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_selection_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            ev.kind = UiEventKind.selectionGroupChanged;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            if (auto gh = raw.group_id in self.groupsByNativeId)
+                ev.groupId = (*gh).value;
+            if (auto sel = raw.selected_member_id in self.controlsByNativeIdentifier)
+            {
+                ev.control = *sel;
+                ev.controlIdentifier = self.controls[(*sel).value].identifier;
+                ev.itemId = (*sel).value;
+            }
+            if (auto prev = raw.previous_member_id in self.controlsByNativeIdentifier)
+                ev.previousItemId = (*prev).value;
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveDropdownEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_dropdown_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            ev.itemId = raw.choice.item_id;
+            ev.previousItemId = raw.previous.item_id;
+            ev.integerValue = cast(long) raw.choice.value;
+            ev.text = raw.choice.label !is null ? raw.choice.label.fromStringz.idup : "";
+            ev.customValue = raw.choice.custom;
+            ev.requestId = raw.request_id;
+            ev.query = raw.query !is null ? raw.query.fromStringz.idup : "";
+            if (raw.kind == SULFUR_UI_DROPDOWN_ACTION)
+                ev.kind = UiEventKind.dropdownAction;
+            else if (raw.kind == SULFUR_UI_DROPDOWN_SELECTION_CHANGED)
+                ev.kind = UiEventKind.dropdownSelectionChanged;
+            else
+                ev.kind = UiEventKind.dropdownRequestItems;
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveModalEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_modal_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.modal_id in self.controlsByModalId;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            auto ctrl = (*handlePtr).value in self.controls;
+            if (ctrl !is null && ctrl.modalBlocking)
+            {
+                if (raw.kind == SULFUR_UI_MODAL_OPENED)
+                    ++self.openBlockingModals;
+                else if ((raw.kind == SULFUR_UI_MODAL_CLOSED || raw.kind == SULFUR_UI_MODAL_DISMISSED) &&
+                    self.openBlockingModals > 0)
+                    --self.openBlockingModals;
+                self.updateInputModalBlocking();
+            }
+            UiEvent ev;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = ctrl !is null ? ctrl.identifier : "";
+            ev.closeReason = cast(UiModalCloseReason) raw.reason;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            switch (raw.kind)
+            {
+            case SULFUR_UI_MODAL_OPENED: ev.kind = UiEventKind.modalOpened; break;
+            case SULFUR_UI_MODAL_CLOSED: ev.kind = UiEventKind.modalClosed; break;
+            case SULFUR_UI_MODAL_DISMISSED: ev.kind = UiEventKind.modalDismissed; break;
+            case SULFUR_UI_MODAL_POSITION_CHANGED: ev.kind = UiEventKind.modalPositionChanged; break;
+            case SULFUR_UI_MODAL_SIZE_CHANGED: ev.kind = UiEventKind.modalSizeChanged; break;
+            default: return SULFUR_EVENT_CONTINUE;
+            }
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveModalResultEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_modal_result_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.modal_id in self.controlsByModalId;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            ev.kind = UiEventKind.modalResult;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.actionId = raw.action_id;
+            ev.closeReason = cast(UiModalCloseReason) raw.reason;
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receivePaneEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_pane_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            if (auto ch = raw.control_id in self.controlsByNativeIdentifier)
+            {
+                ev.control = *ch;
+                ev.controlIdentifier = self.controls[(*ch).value].identifier;
+            }
+            else if (auto ph = raw.pane_id in self.controlsByPaneId)
+            {
+                ev.control = *ph;
+                ev.controlIdentifier = self.controls[(*ph).value].identifier;
+            }
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.timestampNanoseconds = raw.monotonic_ns;
+            ev.paneId = raw.pane_id;
+            ev.previousPaneId = raw.previous_pane_id;
+            ev.firstPaneId = raw.first_pane_id;
+            ev.secondPaneId = raw.second_pane_id;
+            ev.firstBounds = UiRect(raw.first_bounds.x, raw.first_bounds.y,
+                raw.first_bounds.width, raw.first_bounds.height);
+            ev.secondBounds = UiRect(raw.second_bounds.x, raw.second_bounds.y,
+                raw.second_bounds.width, raw.second_bounds.height);
+            ev.scrollX = raw.scroll_x;
+            ev.scrollY = raw.scroll_y;
+            ev.position = raw.position;
+            switch (raw.kind)
+            {
+            case SULFUR_UI_TAB_SELECTED: ev.kind = UiEventKind.tabSelected; break;
+            case SULFUR_UI_TAB_CLOSE_REQUESTED: ev.kind = UiEventKind.tabCloseRequested; break;
+            case SULFUR_UI_TAB_REORDERED: ev.kind = UiEventKind.tabReordered; break;
+            case SULFUR_UI_SPLITTER_RESIZED: ev.kind = UiEventKind.splitterResized; break;
+            case SULFUR_UI_PANE_SCROLLED: ev.kind = UiEventKind.paneScrolled; break;
+            default: return SULFUR_EVENT_CONTINUE;
+            }
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveCollectionEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_collection_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.source = cast(UiActivationSource) raw.source;
+            ev.itemId = raw.item_id;
+            ev.parentItemId = raw.parent_id;
+            ev.integerValue = cast(long) raw.value;
+            ev.flag = raw.kind == SULFUR_UI_COLLECTION_CHECK_CHANGED ? raw.checked : raw.selected;
+            switch (raw.kind)
+            {
+            case SULFUR_UI_COLLECTION_SELECTION_CHANGED: ev.kind = UiEventKind.collectionSelectionChanged; break;
+            case SULFUR_UI_COLLECTION_ACTIVATED: ev.kind = UiEventKind.collectionActivated; break;
+            case SULFUR_UI_COLLECTION_REORDERED: ev.kind = UiEventKind.collectionReordered; break;
+            case SULFUR_UI_COLLECTION_EXPANDED: ev.kind = UiEventKind.collectionExpanded; break;
+            case SULFUR_UI_COLLECTION_COLLAPSED: ev.kind = UiEventKind.collectionCollapsed; break;
+            case SULFUR_UI_COLLECTION_REQUEST_CHILDREN: ev.kind = UiEventKind.collectionRequestChildren; break;
+            case SULFUR_UI_COLLECTION_CHECK_CHANGED: ev.kind = UiEventKind.collectionCheckChanged; break;
+            default: return SULFUR_EVENT_CONTINUE;
+            }
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_event_flow receiveProgressEvent(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            auto raw = cast(const(sulfur_ui_progress_event)*) payload;
+            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+                return SULFUR_EVENT_CONTINUE;
+            auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
+            if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
+            UiEvent ev;
+            ev.kind = UiEventKind.progressChanged;
+            ev.control = *handlePtr;
+            ev.controlIdentifier = self.controls[(*handlePtr).value].identifier;
+            ev.value = raw.value;
+            ev.flag = raw.running;
+            ev.integerValue = cast(long) raw.state;
+            self.notifyTyped(ev);
+        }
+        catch (Exception) {}
+        return SULFUR_EVENT_CONTINUE;
     }
 
     private void render(sulfur_graphics_target* windowTarget, double scale)
@@ -635,9 +2816,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     self.logicalWidth, self.logicalHeight);
             }
         }
-        catch (Exception)
-        {
-        }
+        catch (Exception) {}
         return SULFUR_EVENT_CONTINUE;
     }
 }
@@ -648,7 +2827,7 @@ ModuleDescriptor sulfurUiModuleDescriptor(EngineContext context)
     descriptor.identifier = sulfurUiModuleIdentifier;
     descriptor.displayName = "Sulfur UI";
     descriptor.description = "Game-described interfaces built with Sulfur UI in the window's default pane.";
-    descriptor.semanticVersion = ModuleVersion(0, 1, 0);
+    descriptor.semanticVersion = ModuleVersion(0, 2, 0);
     descriptor.requiredDependencies = [sulfurWindowModuleIdentifier, sulfurInputModuleIdentifier];
     descriptor.providedCapabilities = [uiCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client,

@@ -3,6 +3,7 @@
 
 module bluelava.modules.ui.api;
 
+import std.conv : to;
 import std.math : isFinite;
 
 enum uiCapability = "bluelava.ui";
@@ -18,7 +19,29 @@ struct UiControlHandle
     }
 }
 
-/// The controls a game can describe. Containers lay their children out in a column or a row;
+/// Identifies an instantiated UI definition instance. Zero is never valid.
+struct UiInterfaceHandle
+{
+    ulong value;
+
+    bool isValid() const
+    {
+        return value != 0;
+    }
+}
+
+/// Identifies a selection group of one UI provider. Zero is never valid.
+struct UiSelectionGroupHandle
+{
+    ulong value;
+
+    bool isValid() const
+    {
+        return value != 0;
+    }
+}
+
+/// The controls a game can describe. Containers lay their children out in a column, row, or pane;
 /// the toolkit behind the provider does the layout, drawing, focus and input.
 enum UiControlKind
 {
@@ -28,11 +51,24 @@ enum UiControlKind
     button,
     checkbox,
     slider,
+    pane,
+    radioButton,
+    toggleSwitch,
+    textField,
+    dropdown,
+    modal,
+    collection,
+    progress,
+    tabs,
+    splitter,
+    scrollbar,
 }
 
 bool isContainer(UiControlKind kind)
 {
-    return kind == UiControlKind.column || kind == UiControlKind.row;
+    return kind == UiControlKind.column || kind == UiControlKind.row ||
+        kind == UiControlKind.pane || kind == UiControlKind.modal ||
+        kind == UiControlKind.tabs;
 }
 
 enum UiSizeMode
@@ -59,6 +95,697 @@ enum UiAlignment
     stretch,
 }
 
+enum UiOverflow
+{
+    clip,
+    scroll,
+    visible,
+}
+
+enum UiTheme
+{
+    light,
+    dark,
+}
+
+struct UiColor
+{
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float a = 1.0f;
+}
+
+struct UiInsets
+{
+    double left = 0.0;
+    double top = 0.0;
+    double right = 0.0;
+    double bottom = 0.0;
+
+    static UiInsets uniform(double size)
+    {
+        return UiInsets(size, size, size, size);
+    }
+}
+
+struct UiRect
+{
+    double x = 0.0;
+    double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+}
+
+enum UiContentLayout
+{
+    textOnly,
+    imageOnly,
+    imageBeforeText,
+    imageAfterText,
+    imageAboveText,
+    imageBelowText,
+}
+
+enum UiContentAlignment
+{
+    start,
+    center,
+    end,
+}
+
+enum UiIndicatorPlacement
+{
+    leading,
+    trailing,
+    above,
+    below,
+}
+
+enum UiSkinSizing
+{
+    stretch,
+    contain,
+    cover,
+    natural,
+    nineSlice,
+}
+
+enum UiArtworkLayer
+{
+    background,
+    indicator,
+    selectionMark,
+    track,
+    thumb,
+    trackContent,
+    overlay,
+    focus,
+    decrement,
+    increment,
+}
+
+enum UiArtworkAppearance
+{
+    normal,
+    hovered,
+    pressed,
+    disabled,
+}
+
+struct UiSkinDescription
+{
+    UiArtworkLayer layer = UiArtworkLayer.background;
+    bool selected;
+    UiArtworkAppearance appearance = UiArtworkAppearance.normal;
+    string resource;
+    string elementId;
+    UiSkinSizing sizing = UiSkinSizing.stretch;
+    UiInsets nineSlice;
+}
+
+enum UiHitShape
+{
+    rectangle,
+    rounded,
+    ellipse,
+    svgAlpha,
+}
+
+enum UiStyleVariant
+{
+    standard,
+    suggested,
+    destructive,
+    flat,
+    pill,
+    circular,
+}
+
+enum UiVisualState
+{
+    normal,
+    selected,
+    hovered,
+    pressed,
+    disabled,
+    selectedHovered,
+    selectedPressed,
+    focus,
+}
+
+enum UiStyleField : uint
+{
+    none = 0,
+    background = 1U << 0,
+    border = 1U << 1,
+    text = 1U << 2,
+    imageTint = 1U << 3,
+    focus = 1U << 4,
+    radius = 1U << 5,
+    opacity = 1U << 6,
+    fontSize = 1U << 7,
+    padding = 1U << 8,
+    gap = 1U << 9,
+    minSize = 1U << 10,
+    focusWidth = 1U << 11,
+}
+
+struct UiStyleStateOverride
+{
+    UiVisualState state = UiVisualState.normal;
+    uint fields;
+    UiColor background;
+    UiColor border;
+    UiColor text;
+    UiColor imageTint;
+    UiColor focus;
+    double radius = 0.0;
+    double opacity = 1.0;
+    double fontSize = 14.0;
+    double paddingX = 0.0;
+    double paddingY = 0.0;
+    double gap = 0.0;
+    double minWidth = 0.0;
+    double minHeight = 0.0;
+    double focusWidth = 0.0;
+}
+
+struct UiStyle
+{
+    UiStyleVariant variant = UiStyleVariant.standard;
+    UiStyleStateOverride[] states;
+}
+
+struct UiPaneAppearance
+{
+    UiColor background;
+    UiColor border;
+    float radius = 0.0f;
+    float opacity = 1.0f;
+}
+
+enum UiAccessibilityRole
+{
+    generic,
+    label,
+    button,
+    checkbox,
+    slider,
+    radioButton,
+    toggleSwitch,
+    menuButton,
+    menuItem,
+    combobox,
+    option,
+    separator,
+    tab,
+    splitter,
+    scrollbar,
+    textField,
+    list,
+    listItem,
+    tree,
+    treeItem,
+    progress,
+}
+
+struct UiAccessibilityInfo
+{
+    UiAccessibilityRole role = UiAccessibilityRole.generic;
+    string name;
+    string description;
+    UiRect bounds;
+    bool enabled;
+    bool visible;
+    bool focused;
+    bool selected;
+    bool mixed;
+    bool canActivate;
+    bool hasNumericValue;
+    double minimumValue = 0.0;
+    double maximumValue = 0.0;
+    double currentValue = 0.0;
+    double stepSize = 0.0;
+    bool vertical;
+    ulong groupId;
+    size_t positionInGroup;
+    size_t groupSize;
+}
+
+// -----------------------------------------------------------------------------
+// Selection groups, checkboxes, sliders
+// -----------------------------------------------------------------------------
+
+enum UiSelectionPolicy
+{
+    required,
+    optional,
+}
+
+enum UiSelectionArrows
+{
+    none,
+    horizontal,
+    vertical,
+    both,
+}
+
+struct UiSelectionGroupDescription
+{
+    string identifier;
+    UiSelectionPolicy policy = UiSelectionPolicy.required;
+    bool multiple;
+    UiSelectionArrows navigationArrows = UiSelectionArrows.both;
+    bool wrapNavigation = true;
+}
+
+enum UiCheckboxState
+{
+    unchecked = 0,
+    checked = 1,
+    indeterminate = 2,
+}
+
+enum UiSliderOrientation
+{
+    horizontal,
+    vertical,
+}
+
+enum UiSliderUpdateMode
+{
+    live,
+    commitOnRelease,
+}
+
+enum UiSliderTrackClick
+{
+    jump,
+    page,
+}
+
+// -----------------------------------------------------------------------------
+// Text input
+// -----------------------------------------------------------------------------
+
+enum UiTextWrap
+{
+    word,
+    character,
+    none,
+}
+
+enum UiTextPurpose
+{
+    general,
+    multiline,
+    number,
+    decimal,
+    telephone,
+    email,
+    url,
+    password,
+    pin,
+    search,
+}
+
+enum UiTextHint : uint
+{
+    none = 0,
+    autocorrect = 1U << 0,
+    spellcheck = 1U << 1,
+    capitalization = 1U << 2,
+    completion = 1U << 3,
+    sensitive = 1U << 4,
+    hiddenText = 1U << 5,
+}
+
+struct UiTextFieldConfig
+{
+    bool multiline;
+    bool readOnly;
+    bool insertTab;
+    size_t minLines;
+    size_t maxLines;
+    size_t maxCharacters;
+    double lineHeight = 0.0;
+    UiTextWrap wrap = UiTextWrap.word;
+    string placeholder;
+    UiTextPurpose purpose = UiTextPurpose.general;
+    uint hints;
+    bool password;
+}
+
+// -----------------------------------------------------------------------------
+// Dropdowns
+// -----------------------------------------------------------------------------
+
+enum UiDropdownKind
+{
+    menu,
+    select,
+    typeahead,
+}
+
+enum UiDropdownItemFlag : uint
+{
+    none = 0,
+    disabled = 1U << 0,
+    separator = 1U << 1,
+    checked = 1U << 2,
+    keepOpen = 1U << 3,
+}
+
+struct UiDropdownItem
+{
+    ulong id;
+    ulong parentId;
+    ulong value;
+    string label;
+    string shortcut;
+    string icon;
+    uint flags;
+}
+
+struct UiDropdownChoice
+{
+    ulong itemId;
+    ulong value;
+    string label;
+    bool custom;
+}
+
+// -----------------------------------------------------------------------------
+// Modals & Cards
+// -----------------------------------------------------------------------------
+
+enum UiModalVariant
+{
+    tooltip,
+    dialog,
+    card,
+    popover,
+    notification,
+}
+
+enum UiModalTone
+{
+    information,
+    success,
+    warning,
+    error,
+    confirmation,
+}
+
+enum UiModalActivation : uint
+{
+    none = 0,
+    onHover = 1U << 0,
+    onFocus = 1U << 1,
+    onClick = 1U << 2,
+}
+
+enum UiModalPosition
+{
+    explicitPosition,
+    anchored,
+    pointer,
+    centered,
+}
+
+enum UiModalSide
+{
+    above,
+    below,
+    left,
+    right,
+}
+
+enum UiModalAlignment
+{
+    start,
+    center,
+    end,
+}
+
+enum UiModalCloseReason
+{
+    programmatic,
+    outside,
+    escape,
+    controller,
+    parent,
+    owner,
+    timeout,
+    action,
+}
+
+struct UiModalAppearance
+{
+    UiColor background = UiColor(0.14f, 0.16f, 0.22f, 1.0f);
+    UiColor border = UiColor(0.32f, 0.36f, 0.46f, 1.0f);
+    double borderThickness = 1.0;
+    double cornerRadius = 8.0;
+    UiInsets padding = UiInsets(12.0, 12.0, 12.0, 12.0);
+    bool shadow = true;
+    bool dimBackground;
+    UiColor dimColor = UiColor(0.0f, 0.0f, 0.0f, 0.45f);
+}
+
+struct UiModalDismissal
+{
+    bool outsidePress = true;
+    bool escape = true;
+    bool controllerCancel = true;
+    bool ownerDestruction = true;
+    bool windowLostFocus;
+    bool consumeOutsidePress = true;
+    bool clickThrough;
+}
+
+struct UiModalBoundaryBehavior
+{
+    bool flip = true;
+    bool shift = true;
+    bool restrictDimensions;
+    bool allowOverflow;
+}
+
+struct UiModalActionDescription
+{
+    ulong id;
+    string label;
+    bool defaultAction;
+    bool cancel;
+    bool closes = true;
+}
+
+struct UiModalConfig
+{
+    UiModalVariant variant = UiModalVariant.dialog;
+    UiModalTone tone = UiModalTone.information;
+    uint activation;
+    string title;
+    string text;
+    string icon;
+    string image;
+    ulong openDelayNanoseconds;
+    ulong closeDelayNanoseconds;
+    ulong timeoutNanoseconds;
+    ulong animationNanoseconds;
+    bool blocking = true;
+    bool passive;
+    bool acquireFocus = true;
+    bool dimBackground;
+    bool outsidePress;
+    bool followPointer;
+    bool anchorIndicator;
+    bool pauseOnHover;
+    bool stackNotifications;
+    bool closeButton;
+    bool draggable;
+    bool resizable;
+    bool openInitially;
+    UiModalPosition position = UiModalPosition.centered;
+    double positionX = 0.0;
+    double positionY = 0.0;
+    UiModalSide anchorSide = UiModalSide.below;
+    UiModalAlignment anchorAlignment = UiModalAlignment.center;
+    double anchorSpacing = 4.0;
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    bool contentSized = true;
+    bool hasAppearance;
+    UiModalAppearance appearance;
+    bool hasDismissal;
+    UiModalDismissal dismissal;
+    bool hasBoundaryBehavior;
+    UiModalBoundaryBehavior boundaryBehavior;
+    string svgSkin;
+    UiSkinSizing svgSizing = UiSkinSizing.nineSlice;
+    UiInsets svgNineSlice;
+}
+
+// -----------------------------------------------------------------------------
+// Pane decorations
+// -----------------------------------------------------------------------------
+
+enum UiPaneEdge
+{
+    top,
+    bottom,
+    left,
+    right,
+}
+
+struct UiTabsConfig
+{
+    UiPaneEdge edge = UiPaneEdge.top;
+    double stripSize = 32.0;
+    double tabLength = 0.0;
+    UiContentAlignment alignment = UiContentAlignment.start;
+    bool dragReorder;
+}
+
+struct UiTabItemConfig
+{
+    string label;
+    string icon;
+    bool disabled;
+    bool closable;
+}
+
+struct UiSplitterConfig
+{
+    double thickness = 6.0;
+    double hitSize = 10.0;
+    double keyboardStep = 16.0;
+    bool preview;
+    bool fixed;
+    bool collapsible;
+    bool resettable = true;
+}
+
+enum UiScrollbarVisibility
+{
+    automatic,
+    always,
+    hidden,
+}
+
+struct UiScrollbarConfig
+{
+    UiScrollbarVisibility visibility = UiScrollbarVisibility.automatic;
+    double thickness = 12.0;
+    double minimumThumb = 24.0;
+    double thumbInset = 2.0;
+    double step = 28.0;
+    bool overlay;
+    bool buttons;
+}
+
+// -----------------------------------------------------------------------------
+// Collections (lists and trees)
+// -----------------------------------------------------------------------------
+
+enum UiCollectionActivation
+{
+    enter,
+    singleClick,
+    doubleClick,
+}
+
+enum UiCollectionItemFlag : uint
+{
+    none = 0,
+    disabled = 1U << 0,
+    branch = 1U << 1,
+    lazyChildren = 1U << 2,
+    checkbox = 1U << 3,
+    checked = 1U << 4,
+}
+
+struct UiCollectionItem
+{
+    ulong id;
+    ulong parentId;
+    ulong value;
+    string text;
+    string icon;
+    string image;
+    double extent = 0.0;
+    uint flags;
+    UiControlDescription[] content;
+}
+
+struct UiCollectionConfig
+{
+    bool tree;
+    bool horizontal;
+    bool multiple;
+    bool allowEmpty = true;
+    bool alternating;
+    bool separators;
+    bool connectors;
+    bool dragReorder;
+    double itemExtent = 28.0;
+    double spacing = 2.0;
+    double indentation = 18.0;
+    UiCollectionActivation activation = UiCollectionActivation.doubleClick;
+    string emptyText;
+    string branchIcon;
+    string leafIcon;
+}
+
+// -----------------------------------------------------------------------------
+// Progress and Activity
+// -----------------------------------------------------------------------------
+
+enum UiProgressMode
+{
+    determinate,
+    indeterminate,
+    spinner,
+}
+
+enum UiProgressState
+{
+    normal,
+    active,
+    paused,
+    completed,
+    warning,
+    error,
+}
+
+enum UiProgressLabel
+{
+    text,
+    percent,
+    number,
+}
+
+struct UiProgressConfig
+{
+    UiProgressMode mode = UiProgressMode.determinate;
+    UiProgressState state = UiProgressState.normal;
+    UiProgressLabel label = UiProgressLabel.percent;
+    double minimum = 0.0;
+    double maximum = 100.0;
+    double value = 0.0;
+    double thickness = 0.0;
+    ulong transitionNanoseconds;
+    ulong periodNanoseconds;
+    bool vertical;
+    bool reversed;
+    bool running = true;
+}
+
+// -----------------------------------------------------------------------------
+// Placement and complete control description
+// -----------------------------------------------------------------------------
+
 /// How a control sits in its parent's layout. The provider hands it to its toolkit's layout.
 /// A top-level interface is placed in the window the same way.
 struct UiPlacement
@@ -73,6 +800,8 @@ struct UiPlacement
     UiAlignment horizontal;
     bool alignVertical;
     UiAlignment vertical;
+    double shrink = 0;
+    bool reserveHidden;
 }
 
 /// A library-neutral description of a control and its children. Game content and scripts build
@@ -81,21 +810,20 @@ struct UiControlDescription
 {
     UiControlKind kind;
     /// Names the control so content, scripts and bindings can find it. Unique among a provider's
-    /// live controls; empty leaves the control unnamed.
+    /// live controls (or within an interface instance); empty leaves the control unnamed.
     string identifier;
-    /// Label, button and checkbox text.
+    /// Label, button, checkbox, radio, switch, dropdown, progress, or text field text.
     string text;
-    /// Labels, buttons and checkboxes: resource identifier of raster or vector artwork shown with
-    /// the text at its own size. Empty shows none.
+    /// Resource identifier of raster or vector icon artwork shown with the text.
     string icon;
-    /// Buttons, checkboxes and sliders: resource identifier of raster or vector artwork drawn as the
-    /// control's background in place of the theme's. Empty keeps the theme's.
+    /// Resource identifier of raster or vector artwork drawn as the control's background skin.
     string skin;
     UiPlacement placement;
     /// Containers only: space between children and around them, in logical pixels.
     double gap = 0;
     double padding = 0;
-    /// Sliders: range and step (zero is continuous). Sliders and checkboxes: initial value.
+    /// Sliders and progress: range and step (zero is continuous). Sliders, checkboxes, switches,
+    /// and progress: initial value.
     double minimum = 0;
     double maximum = 100;
     double step = 0;
@@ -103,7 +831,254 @@ struct UiControlDescription
     bool enabled = true;
     bool visible = true;
     UiControlDescription[] children;
+
+    // Extended common content, presentation, layout, hit-testing, and accessibility properties
+    string image;
+    double iconWidth = 0;
+    double iconHeight = 0;
+    double imageWidth = 0;
+    double imageHeight = 0;
+    bool hasContentLayout;
+    UiContentLayout contentLayout = UiContentLayout.imageBeforeText;
+    bool hasContentAlignment;
+    UiContentAlignment contentHorizontal = UiContentAlignment.start;
+    UiContentAlignment contentVertical = UiContentAlignment.center;
+    bool hasIndicatorPlacement;
+    UiIndicatorPlacement indicatorPlacement = UiIndicatorPlacement.leading;
+    UiTextWrap textWrap = UiTextWrap.none;
+    bool selected;
+
+    bool hasFocusable;
+    bool focusable = true;
+    bool hasAcceptsInput;
+    bool acceptsInput = true;
+    bool hasHitTestable;
+    bool hitTestable = true;
+    UiHitShape hitShape = UiHitShape.rectangle;
+    double hitRadius = 0;
+    string hitSvg;
+    string hitSvgElement;
+    ubyte hitSvgAlphaThreshold = 1;
+    bool hasNavigationOrder;
+    int navigationOrder;
+    bool hasStackingOrder;
+    int stackingOrder;
+
+    double minWidth = 0;
+    double minHeight = 0;
+    double maxWidth = 0;
+    double maxHeight = 0;
+    double preferredWidth = 0;
+    double preferredHeight = 0;
+
+    bool hasPaddingInsets;
+    UiInsets paddingInsets;
+    bool hasMarginInsets;
+    UiInsets marginInsets;
+    bool hasBorder;
+    UiInsets borderInsets;
+    UiColor borderColor;
+
+    double lineGap = 0;
+    bool wrap;
+    UiOverflow overflow = UiOverflow.clip;
+    UiAlignment paneHorizontal = UiAlignment.start;
+    UiAlignment paneVertical = UiAlignment.start;
+    bool connectedButtons;
+    bool hasPaneAppearance;
+    UiPaneAppearance paneAppearance;
+    bool isCard;
+
+    bool hasStyle;
+    UiStyle style;
+    UiSkinDescription[] skins;
+
+    string accessibilityName;
+    string accessibilityDescription;
+
+    // Button & Selection
+    bool toggle;
+    bool defaultAction;
+    string selectionGroup;
+    ulong repeatDelayNanoseconds;
+    ulong repeatIntervalNanoseconds;
+
+    // Checkbox
+    bool threeState;
+    UiCheckboxState checkboxState = UiCheckboxState.unchecked;
+
+    // Switch
+    string trackTextOff;
+    string trackTextOn;
+    ulong transitionNanoseconds;
+
+    // Slider
+    UiSliderOrientation sliderOrientation = UiSliderOrientation.horizontal;
+    bool reversed;
+    UiSliderUpdateMode sliderUpdateMode = UiSliderUpdateMode.live;
+    UiSliderTrackClick sliderTrackClick = UiSliderTrackClick.jump;
+    double keyboardIncrement = 0;
+    double pageIncrement = 0;
+    double wheelIncrement = 0;
+    uint tickCount;
+    bool tickLabels;
+    bool showValueDisplay;
+
+    // Text field
+    UiTextFieldConfig textField;
+
+    // Dropdown
+    UiDropdownKind dropdownKind = UiDropdownKind.select;
+    UiDropdownItem[] dropdownItems;
+    bool allowEmptySelection;
+    bool allowCustomValue;
+    bool asyncItems;
+    double popupMaxHeight = 0;
+    ulong selectedItemId;
+
+    // Modal
+    UiModalConfig modal;
+    string modalAnchorControl;
+    string modalAnchorPane;
+    UiModalActionDescription[] modalActions;
+    UiControlDescription[] modalHeader;
+    UiControlDescription[] modalBody;
+    UiControlDescription[] modalFooter;
+
+    // Collection
+    UiCollectionConfig collection;
+    UiCollectionItem[] collectionItems;
+
+    // Progress
+    UiProgressConfig progress;
+
+    // Pane decorations
+    UiTabsConfig tabs;
+    UiTabItemConfig[] tabItems;
+    UiSplitterConfig splitter;
+    string splitterFirst;
+    string splitterSecond;
+    UiScrollbarConfig scrollbar;
+    bool scrollbarVertical = true;
+    string scrollbarTarget;
 }
+
+// -----------------------------------------------------------------------------
+// Wardrobe UI Definitions (Section 15)
+// -----------------------------------------------------------------------------
+
+enum UiDefinitionValueKind
+{
+    none,
+    boolean,
+    signedInteger,
+    unsignedInteger,
+    floatingPoint,
+    stringValue,
+    enumeration,
+}
+
+struct UiDefinitionValue
+{
+    UiDefinitionValueKind kind = UiDefinitionValueKind.none;
+    bool booleanValue;
+    long signedValue;
+    ulong unsignedValue;
+    double floatingValue = 0.0;
+    string stringValue;
+}
+
+enum UiDefinitionBindingTargetKind
+{
+    componentProperty,
+    domainState,
+    configuration,
+    userPreference,
+    scriptValue,
+}
+
+enum UiDefinitionBindingProperty
+{
+    automatic,
+    value,
+    text,
+    visible,
+    enabled,
+    selected,
+    progress,
+    selection,
+    multiSelection,
+    collectionItems,
+}
+
+enum UiDefinitionBindingDirection
+{
+    display,
+    edit,
+    both,
+}
+
+struct UiDefinitionBinding
+{
+    string controlIdentifier;
+    UiDefinitionBindingTargetKind targetKind = UiDefinitionBindingTargetKind.componentProperty;
+    string domainIdentifier;
+    ulong entity;
+    string entityName;
+    string componentType;
+    string property;
+    string settingIdentifier;
+    UiDefinitionBindingDirection direction = UiDefinitionBindingDirection.both;
+    UiDefinitionBindingProperty controlProperty = UiDefinitionBindingProperty.automatic;
+    UiDefinitionValue activationValue;
+}
+
+struct UiDefinitionAction
+{
+    string controlIdentifier;
+    UiEventKind triggerEvent = UiEventKind.activated;
+    string actionIdentifier;
+    double scalarValue = 1.0;
+    ulong owner;
+    bool useControlValue;
+}
+
+struct UiDefinitionHandler
+{
+    string controlIdentifier;
+    UiEventKind triggerEvent = UiEventKind.activated;
+    string scriptIdentifier;
+    string handlerFunction;
+}
+
+/// Structured game-defined UI definition stored in Wardrobe at `@ui:<identifier>`.
+struct UiDefinition
+{
+    string identifier;
+    string displayName;
+    string description;
+    string theme;
+    UiControlDescription root;
+    UiSelectionGroupDescription[] selectionGroups;
+    UiDefinitionBinding[] bindings;
+    UiDefinitionAction[] actions;
+    UiDefinitionHandler[] scriptHandlers;
+    string[] scripts;
+    string domainIdentifier;
+    string presentationIdentifier;
+}
+
+/// Reads structured UI definitions from a storage provider (implemented by Wardrobe).
+interface UiDefinitionProvider
+{
+    bool uiDefinitionExists(string identifier);
+    bool loadUiDefinition(string identifier, out UiDefinition definition, out string error);
+    bool listUiDefinitions(out string[] identifiers, out string error);
+}
+
+// -----------------------------------------------------------------------------
+// Status, Validation, Events
+// -----------------------------------------------------------------------------
 
 enum UiStatus
 {
@@ -129,34 +1104,59 @@ struct UiFailure
         string text = "ui";
         if (control.length != 0)
             text ~= " control '" ~ control ~ "'";
-        text ~= ": " ~ statusText(status);
+        string statusLabel;
+        final switch (status)
+        {
+            case UiStatus.success: statusLabel = "ok"; break;
+            case UiStatus.invalidDescription: statusLabel = "invalid description"; break;
+            case UiStatus.duplicateIdentifier: statusLabel = "duplicate identifier"; break;
+            case UiStatus.unsupportedControl: statusLabel = "unsupported control"; break;
+            case UiStatus.controlNotFound: statusLabel = "control not found"; break;
+            case UiStatus.unsupportedOperation: statusLabel = "unsupported operation"; break;
+            case UiStatus.unavailable: statusLabel = "unavailable"; break;
+            case UiStatus.failed: statusLabel = "failed"; break;
+        }
+        if (status != UiStatus.success)
+            text ~= ": " ~ statusLabel;
         if (reason.length != 0)
             text ~= ": " ~ reason;
         return text;
     }
-
-    private static string statusText(UiStatus status)
-    {
-        final switch (status)
-        {
-            case UiStatus.success: return "success";
-            case UiStatus.invalidDescription: return "invalid description";
-            case UiStatus.duplicateIdentifier: return "duplicate identifier";
-            case UiStatus.unsupportedControl: return "unsupported control";
-            case UiStatus.controlNotFound: return "control not found";
-            case UiStatus.unsupportedOperation: return "unsupported operation";
-            case UiStatus.unavailable: return "unavailable";
-            case UiStatus.failed: return "failed";
-        }
-    }
 }
 
 /// Checks a description before any provider builds it: only containers have children,
-/// identifiers are unique within the description, numbers are finite and slider ranges are valid.
+/// identifiers are unique within the description, numbers are finite and control ranges are valid.
 UiStatus validateUiDescription(const UiControlDescription description, out UiFailure failure)
 {
     bool[string] identifiers;
     return validateUiControl(description, identifiers, failure);
+}
+
+UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failure)
+{
+    if (definition.identifier.length == 0)
+    {
+        failure = UiFailure(UiStatus.invalidDescription, "", "UI definition requires an identifier");
+        return failure.status;
+    }
+    bool[string] groups;
+    foreach (ref g; definition.selectionGroups)
+    {
+        if (g.identifier.length == 0)
+        {
+            failure = UiFailure(UiStatus.invalidDescription, definition.identifier,
+                "selection group requires an identifier");
+            return failure.status;
+        }
+        if ((g.identifier in groups) !is null)
+        {
+            failure = UiFailure(UiStatus.duplicateIdentifier, g.identifier,
+                "duplicate selection group identifier");
+            return failure.status;
+        }
+        groups[g.identifier] = true;
+    }
+    return validateUiDescription(definition.root, failure);
 }
 
 private UiStatus validateUiControl(const UiControlDescription description, ref bool[string] identifiers,
@@ -176,25 +1176,56 @@ private UiStatus validateUiControl(const UiControlDescription description, ref b
     }
     const UiPlacement placement = description.placement;
     foreach (number; [placement.width.value, placement.height.value, placement.x, placement.y,
-        description.gap, description.padding, description.minimum, description.maximum,
-        description.step, description.value])
+        placement.shrink, description.gap, description.padding, description.lineGap,
+        description.minimum, description.maximum, description.step, description.value,
+        description.minWidth, description.minHeight, description.maxWidth, description.maxHeight,
+        description.preferredWidth, description.preferredHeight])
     {
         if (!isFinite(number))
             return refuse(UiStatus.invalidDescription, "numbers must be finite");
     }
     if (placement.width.value < 0 || placement.height.value < 0 || description.gap < 0 ||
-        description.padding < 0)
+        description.padding < 0 || description.lineGap < 0)
         return refuse(UiStatus.invalidDescription, "sizes, gap and padding must not be negative");
     if (!isContainer(description.kind) && description.children.length != 0)
-        return refuse(UiStatus.invalidDescription, "only rows and columns have children");
+        return refuse(UiStatus.invalidDescription, "only container controls have children");
     if (description.kind == UiControlKind.slider &&
         (!(description.minimum < description.maximum) || description.step < 0 ||
             description.value < description.minimum || description.value > description.maximum))
         return refuse(UiStatus.invalidDescription,
             "a slider needs minimum < maximum, a non-negative step and a value in range");
-    if (description.kind == UiControlKind.checkbox && description.value != 0 && description.value != 1)
-        return refuse(UiStatus.invalidDescription, "a checkbox value is 0 or 1");
+    if (description.kind == UiControlKind.checkbox)
+    {
+        if (!description.threeState && description.value != 0 && description.value != 1)
+            return refuse(UiStatus.invalidDescription, "a checkbox value is 0 or 1");
+        if (description.threeState && description.value != 0 && description.value != 1 &&
+            description.value != 2)
+            return refuse(UiStatus.invalidDescription, "a three-state checkbox value is 0, 1 or 2");
+    }
+    if (description.kind == UiControlKind.progress &&
+        description.progress.mode == UiProgressMode.determinate &&
+        !(description.progress.minimum < description.progress.maximum))
+        return refuse(UiStatus.invalidDescription, "a determinate progress control needs minimum < maximum");
+
     foreach (child; description.children)
+    {
+        UiStatus status = validateUiControl(child, identifiers, failure);
+        if (status != UiStatus.success)
+            return status;
+    }
+    foreach (child; description.modalHeader)
+    {
+        UiStatus status = validateUiControl(child, identifiers, failure);
+        if (status != UiStatus.success)
+            return status;
+    }
+    foreach (child; description.modalBody)
+    {
+        UiStatus status = validateUiControl(child, identifiers, failure);
+        if (status != UiStatus.success)
+            return status;
+    }
+    foreach (child; description.modalFooter)
     {
         UiStatus status = validateUiControl(child, identifiers, failure);
         if (status != UiStatus.success)
@@ -207,7 +1238,7 @@ enum UiControlChangeKind
 {
     /// A button was activated by pointer, touch, keyboard or controller.
     activated,
-    /// A checkbox (0 or 1) or slider changed value through user input.
+    /// A checkbox (0, 1, or 2), switch (0 or 1), or slider changed value through user input.
     valueChanged,
 }
 
@@ -218,29 +1249,206 @@ interface UiControlListener
     void controlChanged(UiControlHandle control, UiControlChangeKind kind, double value);
 }
 
+enum UiActivationSource
+{
+    pointer,
+    touch,
+    keyboard,
+    controller,
+    programmatic,
+}
+
+enum UiEventKind
+{
+    pointerEnter,
+    pointerLeave,
+    pressed,
+    released,
+    cancelled,
+    activated,
+    focusGained,
+    focusLost,
+    selectedChanged,
+    textChanged,
+    textSelectionChanged,
+    checkboxChanged,
+    switchChanged,
+    sliderDragStarted,
+    sliderPreviewChanged,
+    sliderValueChanged,
+    sliderDragCompleted,
+    sliderDragCancelled,
+    sliderValueCommitted,
+    selectionGroupChanged,
+    dropdownAction,
+    dropdownSelectionChanged,
+    dropdownRequestItems,
+    modalOpened,
+    modalClosed,
+    modalDismissed,
+    modalPositionChanged,
+    modalSizeChanged,
+    modalResult,
+    tabSelected,
+    tabCloseRequested,
+    tabReordered,
+    splitterResized,
+    paneScrolled,
+    collectionSelectionChanged,
+    collectionActivated,
+    collectionReordered,
+    collectionExpanded,
+    collectionCollapsed,
+    collectionRequestChildren,
+    collectionCheckChanged,
+    progressChanged,
+}
+
+/// Typed UI event carrying the fields relevant to any supported Sulfur control event.
+struct UiEvent
+{
+    UiEventKind kind;
+    UiControlHandle control;
+    UiInterfaceHandle interfaceHandle;
+    string controlIdentifier;
+    UiActivationSource source = UiActivationSource.pointer;
+    ulong timestampNanoseconds;
+
+    double value = 0.0;
+    double previousValue = 0.0;
+    long integerValue;
+    long previousIntegerValue;
+    bool flag;
+    bool previousFlag;
+    string text;
+    string query;
+    size_t selectionAnchor;
+    size_t selectionCaret;
+
+    ulong groupId;
+    ulong itemId;
+    ulong previousItemId;
+    ulong parentItemId;
+    ulong actionId;
+    ulong requestId;
+    bool customValue;
+    UiModalCloseReason closeReason = UiModalCloseReason.programmatic;
+
+    ulong paneId;
+    ulong previousPaneId;
+    ulong firstPaneId;
+    ulong secondPaneId;
+    UiRect firstBounds;
+    UiRect secondBounds;
+    double scrollX = 0.0;
+    double scrollY = 0.0;
+    size_t position;
+}
+
+interface UiEventListener
+{
+    void onUiEvent(const UiEvent event);
+}
+
 /// Library-neutral UI capability. A provider builds described controls with its own toolkit,
 /// which owns layout, drawing, focus and input dispatch, and reports user changes to listeners.
-/// Values are numbers: a checkbox is 0 or 1, a slider is its value. Labels and buttons have text.
 interface UiCapability
 {
-    /// Builds `description` and its children. With an invalid `parent` the control is a new
-    /// top-level interface in the window; otherwise it is appended to the container `parent`.
+    // Existing core operations (preserved)
     UiStatus createControl(UiControlHandle parent, const UiControlDescription description,
         out UiControlHandle control, out UiFailure failure);
-
-    /// Destroys the control and its children. False when the control does not exist.
     bool destroyControl(UiControlHandle control);
-
-    /// The live control named `identifier`, or an invalid handle.
     UiControlHandle findControl(string identifier);
-
     UiStatus controlKind(UiControlHandle control, out UiControlKind kind);
     UiStatus setText(UiControlHandle control, string text);
     UiStatus setValue(UiControlHandle control, double value);
     UiStatus value(UiControlHandle control, out double value);
     UiStatus setEnabled(UiControlHandle control, bool enabled);
     UiStatus setVisible(UiControlHandle control, bool visible);
-
     void addListener(UiControlListener listener);
     void removeListener(UiControlListener listener);
+
+    // Typed event listeners
+    void addEventListener(UiEventListener listener);
+    void removeEventListener(UiEventListener listener);
+
+    // Theme, animations, focus, and common properties
+    UiStatus setTheme(UiTheme theme);
+    UiStatus setAnimationsEnabled(bool enabled);
+    UiStatus text(UiControlHandle control, out string text);
+    UiStatus setSelected(UiControlHandle control, bool selected);
+    UiStatus isSelected(UiControlHandle control, out bool selected);
+    UiStatus focusControl(UiControlHandle control);
+    UiStatus focusedControl(out UiControlHandle control);
+    UiStatus setStyle(UiControlHandle control, const UiStyle style);
+    UiStatus setAccessibility(UiControlHandle control, string name, string description);
+    UiStatus getAccessibility(UiControlHandle control, out UiAccessibilityInfo info);
+
+    // Selection groups
+    UiStatus createSelectionGroup(const UiSelectionGroupDescription description,
+        out UiSelectionGroupHandle group, out UiFailure failure);
+    bool destroySelectionGroup(UiSelectionGroupHandle group);
+    UiSelectionGroupHandle findSelectionGroup(string identifier);
+    UiStatus addToSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control);
+    UiStatus removeFromSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control);
+    UiStatus selectInGroup(UiSelectionGroupHandle group, UiControlHandle control);
+    UiStatus clearSelectionGroup(UiSelectionGroupHandle group);
+    UiControlHandle groupSelectedControl(UiSelectionGroupHandle group);
+    UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle group);
+
+    // Text field operations
+    UiStatus setTextSelection(UiControlHandle control, size_t anchor, size_t caret);
+    UiStatus getTextSelection(UiControlHandle control, out size_t anchor, out size_t caret);
+
+    // Dropdown operations
+    UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] items);
+    UiStatus setDropdownItemChecked(UiControlHandle control, ulong itemId, bool checked);
+    UiStatus selectDropdownItem(UiControlHandle control, ulong itemId);
+    UiStatus dropdownSelection(UiControlHandle control, out UiDropdownChoice choice);
+    UiStatus openDropdown(UiControlHandle control);
+    UiStatus closeDropdown(UiControlHandle control);
+    bool isDropdownOpen(UiControlHandle control);
+    UiStatus setDropdownQuery(UiControlHandle control, string query);
+    UiStatus dropdownQuery(UiControlHandle control, out string query);
+    UiStatus supplyDropdownItems(UiControlHandle control, ulong requestId, const UiDropdownItem[] items);
+
+    // Modal operations
+    UiStatus openModal(UiControlHandle modal);
+    UiStatus closeModal(UiControlHandle modal, UiModalCloseReason reason = UiModalCloseReason.programmatic);
+    bool isModalOpen(UiControlHandle modal);
+    UiStatus addModalAction(UiControlHandle modal, const UiModalActionDescription action);
+
+    // Collection (list / tree) operations
+    UiStatus insertCollectionItem(UiControlHandle collection, const UiCollectionItem item);
+    UiStatus updateCollectionItem(UiControlHandle collection, const UiCollectionItem item);
+    UiStatus removeCollectionItem(UiControlHandle collection, ulong itemId);
+    UiStatus moveCollectionItem(UiControlHandle collection, ulong itemId, ulong parentId, ulong beforeId);
+    UiStatus selectCollectionItem(UiControlHandle collection, ulong itemId, bool selected);
+    bool isCollectionItemSelected(UiControlHandle collection, ulong itemId);
+    ulong[] collectionSelectedItems(UiControlHandle collection);
+    UiStatus expandCollectionItem(UiControlHandle collection, ulong itemId, bool expanded);
+    UiStatus expandAllCollectionItems(UiControlHandle collection, bool expanded);
+    UiStatus scrollCollectionToItem(UiControlHandle collection, ulong itemId);
+    UiStatus filterCollection(UiControlHandle collection, string query);
+    UiStatus sortCollection(UiControlHandle collection, bool ascending);
+    size_t collectionVisibleCount(UiControlHandle collection);
+
+    // Pane decorations & scrolling
+    UiStatus insertTab(UiControlHandle tabsControl, UiControlHandle childPane, size_t position,
+        const UiTabItemConfig config);
+    UiStatus removeTab(UiControlHandle tabsControl, UiControlHandle childPane);
+    UiStatus moveTab(UiControlHandle tabsControl, UiControlHandle childPane, size_t position);
+    UiStatus selectTab(UiControlHandle tabsControl, UiControlHandle childPane);
+    UiControlHandle selectedTab(UiControlHandle tabsControl);
+    UiStatus resizeSplitter(UiControlHandle splitterControl, double firstSize);
+    UiStatus collapseSplitter(UiControlHandle splitterControl, bool first);
+    UiStatus restoreSplitter(UiControlHandle splitterControl);
+    UiStatus resetSplitter(UiControlHandle splitterControl);
+    UiStatus setPaneScroll(UiControlHandle paneControl, double x, double y);
+    UiStatus getPaneScroll(UiControlHandle paneControl, out double x, out double y,
+        out double maxX, out double maxY);
+
+    // Progress operations
+    UiStatus configureProgress(UiControlHandle progressControl, const UiProgressConfig config);
+    UiStatus progressConfig(UiControlHandle progressControl, out UiProgressConfig config);
 }

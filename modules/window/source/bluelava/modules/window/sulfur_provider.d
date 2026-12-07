@@ -41,6 +41,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     private bool eventLoopAttached;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
+    private sulfur_event_subscription inputSubscription;
+    private bool inputSubscribed;
     private sulfur_runtime_hook renderHook;
     private bool renderHookAdded;
     private FrameRendererEntry[] frameRenderers;
@@ -79,6 +81,10 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         windowSubscribed = true;
+        if (context.registerEvent(&sulfur_input_event_type, 50, &routePaneInput,
+            cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        inputSubscribed = true;
         if (context.registerRuntimeHook(SULFUR_RUNTIME_RENDER, 0, &renderFrame,
             cast(void*) this, &renderHook) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -107,6 +113,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         {
             cast(void) context.unregisterEvent(windowSubscription);
             windowSubscribed = false;
+        }
+        if (inputSubscribed)
+        {
+            cast(void) context.unregisterEvent(inputSubscription);
+            inputSubscribed = false;
         }
         frameRenderers = null;
         if (eventLoopAttached)
@@ -251,6 +262,29 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         catch (Exception)
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+
+    private static extern(C) sulfur_event_flow routePaneInput(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurWindowModule) user;
+            sulfur_pane* root;
+            bool consumed;
+            auto status = sulfur_window_get_default_pane(self.window, &root);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_input_event event = *cast(const(sulfur_input_event)*) payload;
+                status = sulfur_pane_route_input(root, &event, &consumed);
+            }
+            if (status != SULFUR_STATUS_SUCCESS)
+                stderr.writeln(sulfurWindowModuleIdentifier, ": pane input: ", status);
+            return consumed ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
+        }
+        catch (Exception)
+        {
+            return SULFUR_EVENT_CONTINUE;
         }
     }
 

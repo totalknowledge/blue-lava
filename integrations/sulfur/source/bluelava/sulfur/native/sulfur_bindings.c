@@ -22,6 +22,7 @@
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/cache.h>
 #include <sulfur/compute.h>
+#include <sulfur/math.h>
 #include <sulfur/physics.h>
 #include <sulfur/scene_physics.h>
 #include <sulfur/scene_audio.h>

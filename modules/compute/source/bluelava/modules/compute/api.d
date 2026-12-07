@@ -4,6 +4,7 @@
 module bluelava.modules.compute.api;
 
 enum computeCapability = "bluelava.compute";
+enum mathCapability = "bluelava.math";
 
 /// Runtime update-phase priority at which due workloads are dispatched. Domains run their systems
 /// at priority 0 of the same phase and higher priorities run first, so workloads see the state the
@@ -30,6 +31,25 @@ struct ComputeWorkloadHandle
     {
         return value != 0;
     }
+}
+
+struct ComputeExecutionHandle
+{
+    ulong value;
+}
+
+enum MathArrayOperation { add, subtract, multiply, divide }
+
+struct MathWorkloadHandle
+{
+    ulong value;
+}
+
+interface MathCapability
+{
+    ComputeStatus submitArrayOperation(MathArrayOperation operation, const(double)[] left, const(double)[] right,
+        out MathWorkloadHandle workload, out ComputeFailure failure);
+    ComputeStatus waitArrayOperation(MathWorkloadHandle workload, out double[] values, out ComputeFailure failure);
 }
 
 enum ComputeBufferUsage
@@ -158,6 +178,11 @@ interface ComputeCapability
 
     /// Requests one dispatch of an on-demand workload on the next tick.
     ComputeStatus dispatch(ComputeWorkloadHandle workload, out ComputeFailure failure);
+
+    ComputeStatus submitBatch(const(ComputeWorkloadHandle)[] workloads, out ComputeExecutionHandle execution,
+        out ComputeFailure failure);
+
+    ComputeStatus waitExecution(ComputeExecutionHandle execution, out ComputeFailure failure);
 
     /// Sets every value of the workload's program parameter named `name`, used from its next dispatch.
     ComputeStatus setParameter(ComputeWorkloadHandle workload, string name, const(double)[] values,

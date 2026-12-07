@@ -73,23 +73,26 @@ final class ResourceProviderRegistry
 
     bool add(string identifier, ResourceProvider provider)
     {
-        if (identifier.length == 0 || provider is null ||
-            (identifier in providers) !is null || !validProviderIdentifier(identifier))
+        synchronized (this)
         {
-            return false;
+            if (identifier.length == 0 || provider is null ||
+                (identifier in providers) !is null || !validProviderIdentifier(identifier))
+            {
+                return false;
+            }
+            providers[identifier] = provider;
+            identifiers ~= identifier;
+            return true;
         }
-        providers[identifier] = provider;
-        identifiers ~= identifier;
-        return true;
     }
 
     ResourceProvider get(string identifier)
     {
-        if ((identifier in providers) is null)
+        synchronized (this)
         {
-            return null;
+            auto provider = identifier in providers;
+            return provider is null ? null : *provider;
         }
-        return providers[identifier];
     }
 
     /// The provider that serves the resource identifier `identifier`, with that provider's

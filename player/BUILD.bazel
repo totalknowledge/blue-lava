@@ -17,6 +17,7 @@ PLAYER_DEPS = [
     "//modules/input:input_api",
     "//modules/scene:scene_api",
     "//modules/ui:ui_api",
+    "//modules/ui:ui_binding",
     "//modules/window:window_api",
     "@sulfur_sdk//:sulfur_format_x3d",
 ]

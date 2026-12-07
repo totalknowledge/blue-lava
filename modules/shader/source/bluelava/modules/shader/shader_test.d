@@ -509,7 +509,7 @@ unittest
         ComponentStatus.success);
 
     ScriptFunction[] functions = new ScriptShaderApi(context, association, null).functions();
-    assert(functions.length == 2);
+    assert(functions.length == 3);
     foreach (function_; functions)
         assert(function_.surface == ScriptApiSurface.shader);
     sulfur_embed_value domainId = integerValue(cast(long) domain.id());
@@ -627,6 +627,18 @@ unittest
     memory.define(swapDefinition());
     memory.add("shaders/tint.frag.spv", cast(const(ubyte)[]) read("modules/shader/tests/tint.frag.spv"));
     memory.add("shaders/swap.frag.spv", cast(const(ubyte)[]) read("modules/shader/tests/swap.frag.spv"));
+    ShaderDefinition compute;
+    compute.identifier = "scale_offset";
+    compute.kind = ShaderKind.compute;
+    compute.stages = [ShaderStageProgram(ShaderStage.compute, "memory://shaders/scale_offset.spv")];
+    compute.compute.localSize = [4, 1, 1];
+    compute.compute.bindings = [ShaderBinding(0, ShaderBindingKind.storageBuffer, ShaderBindingAccess.readWrite)];
+    compute.parameterBlockSize = 12;
+    compute.parameters = [ShaderParameter("count", ShaderParameterType.uint32, 0, 1, [4]),
+        ShaderParameter("scale", ShaderParameterType.float32, 4, 1, [2]),
+        ShaderParameter("offset", ShaderParameterType.float32, 8, 1, [1])];
+    memory.define(compute);
+    memory.add("shaders/scale_offset.spv", cast(const(ubyte)[]) read("modules/compute/tests/scale_offset.spv"));
     memory.add("scenes/box.x3d", bytesOf(boxX3d));
     assert(context.resources().add("memory", memory));
     context.contentTrust().recordProviderOrigin("memory",
@@ -666,6 +678,26 @@ unittest
     assert(presentations.presentOffscreen(instance, target, swapped, swappedPresentation, swappedSurface,
         failure) == ScenePresentationStatus.success, failure.describe());
 
+    auto graphicsBuffers = cast(GraphicsCapability) graphics;
+    auto computations = cast(GraphicsShaderWorkloads) shaders;
+    assert(computations !is null);
+    float[4] numbers = [1, 2, 3, 4];
+    auto sharedBuffer = graphicsBuffers.createBuffer(numbers.sizeof, GraphicsBufferUsage.storage | GraphicsBufferUsage.vertex);
+    assert(sharedBuffer.value != 0);
+    assert(graphicsBuffers.writeBuffer(sharedBuffer, 0, cast(const(ubyte)[]) numbers[]));
+    GraphicsShaderHandle workload;
+    ShaderFailure graphicsComputeFailure;
+    assert(computations.createGraphicsCompute("memory://scale_offset", null, workload, graphicsComputeFailure) ==
+        ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(computations.dispatchGraphicsCompute(workload, [1, 1, 1], [GraphicsShaderBufferBinding(0, sharedBuffer)],
+        null, graphicsComputeFailure) == ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(computations.waitGraphicsCompute(workload, graphicsComputeFailure) == ShaderStatus.success,
+        graphicsComputeFailure.describe());
+    assert(graphicsBuffers.readBuffer(sharedBuffer, 0, cast(ubyte[]) numbers[]));
+    assert(numbers == [3.0f, 5.0f, 7.0f, 9.0f]);
+    assert(computations.destroyGraphicsCompute(workload));
+    assert(graphicsBuffers.destroyBuffer(sharedBuffer));
+
     enum uint center = drawSide / 2;
     frame(context);
     ubyte[4] drawn = drawnPixel(graphics, plainSurface, center, center);
@@ -676,6 +708,10 @@ unittest
     assert(drawn[0] < 60 && drawn[1] < 60 && drawn[2] > 200, "the post-processing shader did not run");
     drawn = drawnPixel(graphics, swappedSurface, 0, 0);
     assert(drawn[0] > 200 && drawn[1] < 60 && drawn[2] < 60);
+    assert(presentations.setPostProcessParameter(swappedPresentation, 0, "amount", [0], failure) ==
+        ScenePresentationStatus.success, failure.describe());
+    frame(context);
+    assert(drawnPixel(graphics, swappedSurface, 0, 0) == [0, 0, 255, 255]);
 
     // The tint shader's default color is green, which the swap leaves green.
     assert(domain.components().attach(box, ShaderMaterialComponent("memory://tint")) == ComponentStatus.success);
@@ -696,4 +732,62 @@ unittest
     frame(context);
     drawn = drawnPixel(graphics, plainSurface, center, center);
     assert(drawn[0] > 200 && drawn[1] < 60 && drawn[2] < 60, "removing the component did not restore the material");
+
+    auto bufferTint = tintDefinition();
+    bufferTint.identifier = "buffer-tint";
+    bufferTint.stages[0].program = "memory://shaders/tint_buffer.frag.spv";
+    bufferTint.drawBuffers = [ShaderDrawBuffer(0, ShaderBindingKind.storageBuffer)];
+    memory.define(bufferTint);
+    auto bufferSwap = swapDefinition();
+    bufferSwap.identifier = "buffer-swap";
+    bufferSwap.stages[0].program = "memory://shaders/swap_buffer.frag.spv";
+    bufferSwap.drawBuffers = [ShaderDrawBuffer(0, ShaderBindingKind.uniformBuffer, "memory://buffers/blend")];
+    memory.define(bufferSwap);
+    foreach (name; ["tint", "swap"])
+        memory.add("shaders/" ~ name ~ "_buffer.frag.spv",
+            cast(const(ubyte)[]) read("modules/shader/tests/" ~ name ~ "_buffer.frag.spv"));
+    assert(presentations.destroyPresentation(swappedPresentation));
+    swapped.postProcessShaders = ["memory://buffer-swap"];
+    assert(presentations.presentOffscreen(instance, target, swapped, swappedPresentation, swappedSurface,
+        failure) == ScenePresentationStatus.success, failure.describe());
+    assert(domain.components().attach(box, ShaderMaterialComponent("memory://buffer-tint")) == ComponentStatus.success);
+    assert(shaders.setParameter(box, "color", [1, 1, 1, 1], shaderFailure) == ShaderStatus.success);
+    float[4] red = [1, 0, 0, 1];
+    memory.add("buffers/blend", cast(const(ubyte)[]) red[]);
+    auto tintBuffer = graphicsBuffers.createBuffer(red.sizeof, GraphicsBufferUsage.storage);
+    assert(graphicsBuffers.writeBuffer(tintBuffer, 0, cast(const(ubyte)[]) red[]));
+    auto blendBuffer = graphicsBuffers.createBuffer(red.sizeof, GraphicsBufferUsage.uniform);
+    assert(graphicsBuffers.writeBuffer(blendBuffer, 0, cast(const(ubyte)[]) red[]));
+    auto tintBinding = GraphicsDrawBufferBinding(0, tintBuffer, 0, red.sizeof);
+    auto blendBinding = GraphicsDrawBufferBinding(0, blendBuffer, 0, red.sizeof, GraphicsBufferUsage.uniform);
+    foreach (presentation; [plainPresentation, swappedPresentation])
+        assert(presentations.setEntityShaderBuffers(presentation, box, [tintBinding], failure) ==
+            ScenePresentationStatus.success, failure.describe());
+    frame(context);
+    assert(drawnPixel(graphics, plainSurface, center, center) == [255, 0, 0, 255]);
+    assert(drawnPixel(graphics, swappedSurface, center, center) == [0, 0, 255, 255]);
+
+    float[4] green = [0, 1, 0, 1];
+    assert(graphicsBuffers.writeBuffer(blendBuffer, 0, cast(const(ubyte)[]) green[]));
+    assert(presentations.setPostProcessBuffers(swappedPresentation, 0, [blendBinding], failure) ==
+        ScenePresentationStatus.success, failure.describe());
+    auto replacement = graphicsBuffers.createBuffer(green.sizeof, GraphicsBufferUsage.storage);
+    assert(graphicsBuffers.writeBuffer(replacement, 0, cast(const(ubyte)[]) green[]));
+    tintBinding.buffer = replacement;
+    assert(presentations.setEntityShaderBuffers(plainPresentation, box, [tintBinding], failure) ==
+        ScenePresentationStatus.success, failure.describe());
+    frame(context);
+    assert(drawnPixel(graphics, plainSurface, center, center) == [0, 255, 0, 255]);
+    assert(drawnPixel(graphics, swappedSurface, center, center) == [255, 0, 0, 255]);
+
+    assert(computations.createGraphicsCompute("memory://scale_offset", null, workload, graphicsComputeFailure) ==
+        ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(computations.setGraphicsComputeParameter(workload, "scale", [0], graphicsComputeFailure) ==
+        ShaderStatus.success);
+    assert(computations.dispatchGraphicsCompute(workload, [1, 1, 1], [GraphicsShaderBufferBinding(0, replacement)],
+        null, graphicsComputeFailure) == ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(graphicsBuffers.invalidate(plainSurface));
+    frame(context);
+    assert(drawnPixel(graphics, plainSurface, center, center) == [255, 255, 255, 255]);
+    assert(computations.destroyGraphicsCompute(workload));
 }

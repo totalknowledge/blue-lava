@@ -5,6 +5,7 @@ module bluelava.modules.shader.entity_api;
 
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.types : Component, Editable, Property;
+import bluelava.modules.graphics.api : GraphicsTextureHandle;
 import bluelava.modules.shader.api;
 
 /// Draws the entity's scene representation with the geometry shader `shader` (a shader definition
@@ -38,6 +39,9 @@ interface ShaderEntityAssociation
 
     /// Reads every value of the entity's program parameter named `name`.
     ShaderStatus parameter(EntityReference entity, string name, out double[] values, out ShaderFailure failure);
+
+    ShaderStatus setTexture(EntityReference entity, string name, GraphicsTextureHandle texture,
+        out ShaderFailure failure);
 
     /// Why the entity's `ShaderMaterialComponent` holds no program. `ShaderStatus.success` when nothing failed.
     ShaderFailure associationFailure(EntityReference entity);

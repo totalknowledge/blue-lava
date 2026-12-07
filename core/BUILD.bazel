@@ -142,6 +142,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed_webassembly",
     ],
     data = [
+        "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",

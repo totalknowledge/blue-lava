@@ -21,6 +21,10 @@ private struct ScriptMarker
 {
     @Editable
     long value = 0;
+
+    @Editable immutable(PropertyMapEntry)[] details;
+    @Editable immutable(PropertyValue)[] rewards;
+    @Editable immutable(ubyte)[] bytes;
 }
 
 @Component("bluelava.test.scriptrt.other")
@@ -31,6 +35,53 @@ private struct ScriptOther
 }
 
 private final class ScriptRuntimeTestModule : EngineModule {}
+
+private extern(C) sulfur_status countMapEntries(sulfur_embed_context*, void*, const(sulfur_embed_value)* arguments,
+    size_t count, sulfur_embed_value* result, sulfur_embed_diagnostic*, void*)
+{
+    if (count != 1 || arguments[0].kind != SULFUR_EMBED_MAP)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    result.kind = SULFUR_EMBED_I64;
+    result.as.i64 = cast(long) arguments[0].as.map.count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+unittest
+{
+    import std.array : replicate;
+    import std.string : toStringz;
+
+    auto context = EngineContext.create();
+    scope (exit) context.destroy();
+    ScriptingConfig config;
+    config.languages[ScriptLanguage.javascript] = true;
+    config.surfaces[ScriptApiSurface.core] = true;
+    config.mode = ScriptExecutionModeSelection.sandboxed;
+    auto worker = scriptWorkerPath("javascript");
+    assert(worker.length != 0);
+    auto signature = new ScriptSignature([SULFUR_EMBED_MAP, SULFUR_EMBED_I64], SULFUR_EMBED_I64, 1);
+    auto functions = [ScriptFunction(ScriptApiSurface.core, "count_entries", signature, &countMapEntries)];
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    assert(ScriptRuntime.create(context, config, "javascript", sulfur_embed_config.init,
+        functions, runtime, diagnostic, null, worker) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    scope (exit) runtime.destroy();
+    auto source = "/*" ~ " ".replicate(96 * 1024) ~ "*/\n" ~
+        "function count() { return bluelava.count_entries({left: 12, right: 34}); }";
+    sulfur_embed_request request;
+    request.operation = SULFUR_EMBED_EVALUATE;
+    request.as.evaluate.source = source.ptr;
+    request.as.evaluate.size = source.length;
+    request.as.evaluate.filename = "large-source.js".toStringz;
+    assert(runtime.execute(request, null, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    request = sulfur_embed_request.init;
+    request.operation = SULFUR_EMBED_CALL;
+    request.as.call.name = "count".toStringz;
+    sulfur_embed_value result;
+    scope (exit) sulfur_embed_value_release(&result);
+    assert(runtime.execute(request, &result, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    assert(result.kind == SULFUR_EMBED_I64 && result.as.i64 == 2);
+}
 
 // Imports bluelava.entity_create, entity_count and entity_exists; exports spawn(domain) -> entity count.
 private static immutable ubyte[] spawnModule = [
@@ -204,6 +255,21 @@ unittest
             var entity = bluelava.entity_create(domain);
             bluelava.component_attach(domain, entity, "bluelava.test.scriptrt.marker");
             bluelava.component_set(domain, entity, "bluelava.test.scriptrt.marker", "value", 5);
+            const type = "bluelava.test.scriptrt.marker";
+            const details = { inventory: ["coin", { count: 3 }], enabled: true };
+            bluelava.component_set(domain, entity, type, "details", details);
+            details.inventory[1].count = 9;
+            const stored = bluelava.component_get_map(domain, entity, type, "details");
+            if (!stored.enabled || stored.inventory[0] !== "coin" || Number(stored.inventory[1].count) !== 3)
+                throw new Error("nested component values did not round-trip");
+            bluelava.component_set_array(domain, entity, type, "rewards", [7, "medal"]);
+            const rewards = bluelava.component_get(domain, entity, type, "rewards");
+            if (Number(rewards[0]) !== 7 || rewards[1] !== "medal")
+                throw new Error("array component property did not round-trip");
+            bluelava.component_set(domain, entity, type, "bytes", new Uint8Array([3, 27]));
+            const bytes = new Uint8Array(bluelava.component_get_bytes(domain, entity, type, "bytes"));
+            if (bytes[0] !== 3 || bytes[1] !== 27)
+                throw new Error("binary component property did not round-trip");
             return bluelava.component_get(domain, entity, "bluelava.test.scriptrt.marker", "value");
         }
         function denied() {

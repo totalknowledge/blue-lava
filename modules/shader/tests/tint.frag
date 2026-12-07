@@ -14,7 +14,16 @@ layout(push_constant) uniform SulfurDraw {
     uvec4 metadata;
 } draw;
 
+#ifdef BOUND_BUFFER
+layout(set = 0, binding = 0, std430) readonly buffer Tint {
+    vec4 multiplier;
+} tint;
+#endif
+
 void main()
 {
     output_color = vec4(draw.parameters.rgb * draw.parameters.a, draw.parameters.a);
+#ifdef BOUND_BUFFER
+    output_color *= tint.multiplier;
+#endif
 }

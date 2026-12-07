@@ -71,7 +71,9 @@ struct SceneConvention
             return false;
         if (axes == SceneAxes.init)
             return true;
-        if (!isSpecified())
+        if (!isSpecified() || axes.right < SceneAxis.min || axes.right > SceneAxis.max ||
+            axes.up < SceneAxis.min || axes.up > SceneAxis.max ||
+            axes.front < SceneAxis.min || axes.front > SceneAxis.max)
             return false;
         int coordinate(SceneAxis axis) { return (cast(int) axis - 1) / 2; }
         return coordinate(axes.right) != coordinate(axes.up) &&
@@ -163,6 +165,9 @@ interface SceneCapability
     SceneStatus setDomainConvention(string domainIdentifier, SceneConvention convention,
         out SceneFailure failure);
 
+    SceneStatus setInstanceConvention(SceneInstanceHandle instance, SceneConvention convention,
+        out SceneFailure failure);
+
     /// The convention of the domain, unspecified until one is set.
     SceneConvention domainConvention(string domainIdentifier);
 
@@ -175,6 +180,8 @@ interface SceneCapability
     /// instance's. It stays loaded until it is replaced or the instance is destroyed.
     SceneStatus attachScene(SceneInstanceHandle instance, SceneNode parent, string sceneResource,
         out SceneFailure failure);
+
+    SceneStatus setDocumentAudioEnabled(SceneInstanceHandle instance, bool enabled, out SceneFailure failure);
 
     bool destroyInstance(SceneInstanceHandle instance);
 

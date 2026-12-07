@@ -16,9 +16,18 @@ layout(push_constant) uniform SulfurDraw {
     uvec4 metadata;
 } draw;
 
+#ifdef BOUND_BUFFER
+layout(set = 1, binding = 0, std140) uniform Blend {
+    vec4 amount;
+} blend;
+#endif
+
 void main()
 {
     vec2 uv = (gl_FragCoord.xy - draw.viewport.xy) / draw.viewport.zw;
     vec4 source = texture(frame, uv);
     output_color = mix(source, source.bgra, draw.parameters.x);
+#ifdef BOUND_BUFFER
+    output_color = mix(source, source.bgra, blend.amount.x);
+#endif
 }

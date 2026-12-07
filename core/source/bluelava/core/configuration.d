@@ -293,4 +293,60 @@ final class ConfigurationManager
         ConfigurationScope ignored;
         return resolve(identifier, resolved, ignored);
     }
+
+    bool lookupPolicy(string identifier, out ConfigurationSettingPolicy result) const
+    {
+        const(ConfigurationSettingPolicy)* found = identifier in policies;
+        if (found is null)
+        {
+            result = ConfigurationSettingPolicy.init;
+            return false;
+        }
+        result = ConfigurationSettingPolicy(
+            found.identifier,
+            found.displayName,
+            found.description,
+            found.valueKind,
+            found.hasDefault,
+            found.defaultValue,
+            found.hasMinimum,
+            found.minimum,
+            found.hasMaximum,
+            found.maximum,
+            found.confidential,
+            found.overridableScopes.dup,
+            found.allowedEnvironments.dup,
+            found.circumstance,
+        );
+        return true;
+    }
+
+    ConfigurationEntry[] scopeEntries(ConfigurationScope scopeLevel) const
+    {
+        ConfigurationEntry[] result;
+        if (auto layers = (cast(uint) scopeLevel) in scopedLayers)
+        {
+            foreach (ref const layer; *layers)
+            {
+                foreach (ref const entry; layer.entries)
+                {
+                    bool updated = false;
+                    foreach (ref existing; result)
+                    {
+                        if (existing.identifier == entry.identifier)
+                        {
+                            existing.value = entry.value;
+                            updated = true;
+                            break;
+                        }
+                    }
+                    if (!updated)
+                    {
+                        result ~= entry;
+                    }
+                }
+            }
+        }
+        return result;
+    }
 }

@@ -99,6 +99,24 @@ private ShaderDefinition scaleOffsetDefinition()
 
 private enum domainIdentifier = "bluelava.test.compute";
 
+unittest
+{
+    auto context = EngineContext.create();
+    scope (exit) context.destroy();
+    assert(context.modules().registerDescriptor(sulfurComputeModuleDescriptor(context)) ==
+        ModuleRegistrationStatus.success);
+    assert(context.modules().activateCapabilities([mathCapability]) == ModuleActivationStatus.success);
+    auto math = cast(MathCapability) context.modules().capabilityProvider(mathCapability);
+    MathWorkloadHandle workload;
+    ComputeFailure failure;
+    assert(math.submitArrayOperation(MathArrayOperation.add, [1.0, 2.0], [10.0, 20.0], workload, failure) ==
+        ComputeStatus.success, failure.describe());
+    double[] values;
+    assert(math.waitArrayOperation(workload, values, failure) == ComputeStatus.success, failure.describe());
+    assert(values == [11.0, 22.0]);
+    assert(math.waitArrayOperation(workload, values, failure) == ComputeStatus.workloadNotFound);
+}
+
 /// A headless context with the compute provider active and no graphics module. The `memory` provider
 /// is trusted as installed game content unless `trusted` is false.
 private EngineContext computeContext(bool trusted = true)
@@ -237,9 +255,14 @@ unittest
     assert(readValues(compute, buffer, 4) == [5, 5, 5, 5]);
     frame(context);
     assert(readValues(compute, buffer, 4) == [13, 13, 13, 13]);
+    ComputeExecutionHandle execution;
+    assert(compute.submitBatch([doubling, adding], execution, failure) == ComputeStatus.success, failure.describe());
+    assert(!compute.destroyWorkload(doubling));
+    assert(compute.waitExecution(execution, failure) == ComputeStatus.success, failure.describe());
+    assert(readValues(compute, buffer, 4) == [29, 29, 29, 29]);
     assert(domain.pause() == DomainStatus.success);
     frame(context);
-    assert(compute.dispatchCount(adding) == 2);
+    assert(compute.dispatchCount(adding) == 3);
 
     assert(domain.destroy() == DomainStatus.success);
     assert(compute.dispatchCount(doubling) == 0);
@@ -315,7 +338,7 @@ unittest
     assert(compute.createWorkload(description, workload, failure) == ComputeStatus.success, failure.describe());
 
     ScriptFunction[] functions = new ScriptShaderApi(context, null, compute).functions();
-    assert(functions.length == 2);
+    assert(functions.length == 3);
     foreach (function_; functions)
         assert(function_.surface == ScriptApiSurface.shader);
     sulfur_embed_value workloadId = integerValue(cast(long) workload.value);

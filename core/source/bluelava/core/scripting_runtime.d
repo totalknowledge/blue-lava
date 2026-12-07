@@ -81,6 +81,7 @@ final class ScriptRuntime
     {
         engine = engineContext;
         api = new ScriptApi(engineContext);
+        api.enableStructuredValues(&sulfur_embed_value_retain, &sulfur_embed_buffer_contiguous);
         adapterName = language;
     }
 
@@ -153,16 +154,9 @@ final class ScriptRuntime
         else
         {
             status = openBoundContext(language, created.embedConfiguration, permitted,
-                created.nativeContext, created.bindings, diagnostic, managedCallbacks);
+                created.nativeContext, created.bindings, diagnostic, managedCallbacks, &created.boundFunctions);
             if (status != SULFUR_STATUS_SUCCESS)
                 return status;
-            const ulong operations = sulfur_embed_context_adapter(created.nativeContext).capabilities;
-            foreach (function_; permitted)
-            {
-                if (function_.signature !is null || function_.portableSignature !is null ||
-                    (operations & (1UL << SULFUR_EMBED_REGISTER_BINDINGS)) != 0)
-                    created.boundFunctions ~= function_;
-            }
         }
         runtime = created;
         return SULFUR_STATUS_SUCCESS;
@@ -215,16 +209,15 @@ final class ScriptRuntime
             binding.kind = SULFUR_EMBED_BIND_FUNCTION;
             __traits(getMember, binding.as, "function").call = function_.call;
             __traits(getMember, binding.as, "function").user = function_.user;
-            status = sulfur_embed_sandbox_broker_add(broker, &binding, types.parameters.ptr,
-                types.parameters.length, types.result);
+            sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
+                types.parameters.length, types.result, types.optionalCount);
+            status = sulfur_embed_sandbox_broker_add_typed(broker, &binding, &signature);
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 workerFailure(status, "authorize binding '" ~ function_.name ~ "'", diagnostic);
                 return status;
             }
 
-            sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
-                types.parameters.length, types.result);
             sulfur_embed_request request;
             request.operation = SULFUR_EMBED_REGISTER_TYPED_BINDING;
             request.as.typed_binding.binding = &binding;
@@ -302,7 +295,7 @@ final class ScriptRuntime
         *cast(sulfur_sandbox_state*) user = state;
     }
 
-    private sulfur_status execute(ref sulfur_embed_request request, sulfur_embed_value* result,
+    package sulfur_status execute(ref sulfur_embed_request request, sulfur_embed_value* result,
         ref sulfur_embed_diagnostic diagnostic)
     {
         if (sandbox is null)
@@ -326,15 +319,7 @@ final class ScriptRuntime
         sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &request);
         if (status != SULFUR_STATUS_SUCCESS)
         {
-            if (status == SULFUR_STATUS_INVALID_RANGE)
-            {
-                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_CONVERSION,
-                    "request payload exceeds the Sulfur sandbox transport limit");
-            }
-            else
-            {
-                workerFailure(status, "submit the worker request", diagnostic);
-            }
+            workerFailure(status, "submit the worker request", diagnostic);
             return status;
         }
         sulfur_sandbox_state state;
@@ -995,6 +980,7 @@ private final class ScriptSystem
     sulfur_status createContext(const SystemDescriptor descriptor, ref sulfur_embed_diagnostic diagnostic)
     {
         ownApi = new ScriptApi(runtime.engine, descriptor.readComponents, descriptor.writeComponents, domainId);
+        ownApi.enableStructuredValues(&sulfur_embed_value_retain, &sulfur_embed_buffer_contiguous);
         ScriptFunction[] permitted = permittedScriptFunctions(runtime.executionPolicy, ownApi.functions());
         if (runtime.sandbox !is null)
         {
@@ -1131,7 +1117,7 @@ private final class ScriptSystem
 /// `diagnostic` explains why.
 private sulfur_status openBoundContext(string language, sulfur_embed_config config,
     ScriptFunction[] permitted, out sulfur_embed_context* context, out sulfur_embed_binding[] bindings,
-    ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false)
+    ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false, ScriptFunction[]* registered = null)
 {
     if (limitGameplay)
         config.memory_limit_bytes = 64 * 1024 * 1024;
@@ -1156,6 +1142,14 @@ private sulfur_status openBoundContext(string language, sulfur_embed_config conf
     sulfur_embed_binding[] dynamic;
     bool dynamicBindings = (sulfur_embed_context_adapter(context).capabilities &
         (1UL << SULFUR_EMBED_REGISTER_BINDINGS)) != 0;
+    sulfur_embed_binding_capabilities capabilities;
+    status = sulfur_embed_get_binding_capabilities(context, &capabilities);
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        cast(void) sulfur_embed_context_destroy(context);
+        context = null;
+        return status;
+    }
     foreach (index, function_; permitted)
     {
         bindings[index].space = scriptBindingSpace.ptr;
@@ -1171,16 +1165,22 @@ private sulfur_status openBoundContext(string language, sulfur_embed_config conf
             if (dynamicBindings)
             {
                 dynamic ~= bindings[index];
+                if (registered !is null)
+                    *registered ~= function_;
             }
             continue;
         }
+        if (!supportsSignature(capabilities, *types))
+            continue;
         sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
-            types.parameters.length, types.result);
+            types.parameters.length, types.result, types.optionalCount);
         status = sulfur_embed_register_typed_binding(context, &bindings[index], &signature);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             break;
         }
+        if (registered !is null)
+            *registered ~= function_;
     }
     if (status == SULFUR_STATUS_SUCCESS && dynamic.length != 0)
     {
@@ -1200,6 +1200,17 @@ private sulfur_status openBoundContext(string language, sulfur_embed_config conf
     return status;
 }
 
+private bool supportsSignature(sulfur_embed_binding_capabilities capabilities, const ref ScriptSignature signature)
+{
+    if ((capabilities.results & (1UL << signature.result)) == 0 ||
+        (signature.optionalCount != 0 && !capabilities.optional_arguments))
+        return false;
+    foreach (kind; signature.parameters)
+        if ((capabilities.parameters & (1UL << kind)) == 0)
+            return false;
+    return true;
+}
+
 private void workerDiagnostic(sulfur_sandbox_diagnostic failure, ref sulfur_embed_diagnostic diagnostic)
 {
     char[512] message;
@@ -1207,7 +1218,7 @@ private void workerDiagnostic(sulfur_sandbox_diagnostic failure, ref sulfur_embe
     setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, message.ptr.fromStringz.idup);
 }
 
-private string scriptWorkerPath(string adapter)
+package string scriptWorkerPath(string adapter)
 {
     import std.file : exists, isFile, thisExePath;
     import std.path : absolutePath, buildPath, dirName;
@@ -1881,6 +1892,19 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
                 script.cleanup ~= offered.cleanup;
         }
 
+        sulfur_status status = engine.resourceCache().acquireBytes(program, script.program);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "load '" ~ program ~ "'", describeScriptFailure(status, null));
+        if (script.definition.compiled)
+        {
+            const bytes = script.program.bytes();
+            char["artifact.sha256.".length + 65] approval;
+            status = sulfur_embed_sandbox_artifact_policy_name(bytes.ptr, bytes.length, approval.ptr);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(script, "authorize artifact", describeScriptFailure(status, null));
+            config.approvedArtifact = approval.ptr.fromStringz.idup;
+        }
+
         string worker;
         if (config.mode == ScriptExecutionModeSelection.sandboxed)
         {
@@ -1889,8 +1913,22 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
                 return fail(script, "open " ~ language, "Sulfur sandbox worker is unavailable");
         }
         sulfur_embed_diagnostic diagnostic;
-        sulfur_status status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
+        status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
             bindings, script.runtime, diagnostic, events, worker, true);
+        if (status == SULFUR_STATUS_SUCCESS && worker.length == 0 && script.definition.compiled)
+        {
+            const ulong capabilities = sulfur_embed_context_adapter(script.runtime.context()).capabilities;
+            enum ulong policyArtifacts = 1UL << 43;
+            if ((capabilities & policyArtifacts) == 0 ||
+                (capabilities & (1UL << SULFUR_EMBED_LOAD_ARTIFACT)) == 0)
+            {
+                script.runtime.destroy();
+                script.runtime = null;
+                status = SULFUR_STATUS_UNSUPPORTED;
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY,
+                    "the adapter requires a sandbox worker for this compiled artifact");
+            }
+        }
         if (status == SULFUR_STATUS_UNSUPPORTED && worker.length == 0)
         {
             worker = scriptWorkerPath(language);
@@ -1944,9 +1982,6 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             }
         }
 
-        status = engine.resourceCache().acquireBytes(program, script.program);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return fail(script, "load '" ~ program ~ "'", describeScriptFailure(status, null));
         script.runtime.artifactLoader = &script.loadParallelProgram;
         script.runtime.workerLoader = &script.loadWorkerProgram;
         status = script.loadProgram(diagnostic);
@@ -2338,6 +2373,9 @@ private final class GameplayScript
                 text = entry.value.floatingValue.to!string;
                 break;
             case PropertyValueKind.unsupported:
+            case PropertyValueKind.array:
+            case PropertyValueKind.map:
+            case PropertyValueKind.bytes:
                 return call.failRuntime("unsupported configuration value");
             }
             if (call.result is null)

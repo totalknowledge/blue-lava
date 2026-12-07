@@ -9,11 +9,11 @@ import bluelava.core.scripting : ScriptDefinition, ScriptApiSurface, ScriptEntry
 import bluelava.core.system : SystemExecutionMode, SystemPhase;
 import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
-    GameManifest, StartupPrefabInstance;
+    GameManifest, StartupPrefabInstance, StartupUiInterface;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
-import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderParameter, ShaderStageProgram,
+import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderDrawBuffer, ShaderParameter, ShaderStageProgram,
     ShaderTextureBinding, validateShaderDefinition;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
@@ -113,6 +113,21 @@ private BsonValue encodePropertyValue(const PropertyValue prop)
         case PropertyValueKind.string:
             doc.set("value", BsonValue.fromString(prop.stringValue));
             break;
+        case PropertyValueKind.array:
+            BsonValue[] items;
+            foreach (ref item; prop.arrayValue)
+                items ~= encodePropertyValue(item);
+            doc.set("value", BsonValue.fromArray(items));
+            break;
+        case PropertyValueKind.map:
+            BsonEntry[] fields;
+            foreach (ref item; prop.mapValue)
+                fields ~= BsonEntry(item.key, encodePropertyValue(item.value));
+            doc.set("value", BsonValue.makeDocument(fields));
+            break;
+        case PropertyValueKind.bytes:
+            doc.set("value", BsonValue.fromBinary(prop.bytesValue));
+            break;
         case PropertyValueKind.unsupported:
             doc.set("value", BsonValue.makeNull());
             break;
@@ -152,6 +167,35 @@ private PropertyValue decodePropertyValue(const BsonValue doc)
             break;
         case PropertyValueKind.string:
             prop.stringValue = valField.textValue;
+            break;
+        case PropertyValueKind.array:
+            if (valField.kind != BsonKind.array)
+            {
+                prop.kind = PropertyValueKind.unsupported;
+                break;
+            }
+            PropertyValue[] items;
+            foreach (ref item; valField.arrayValues)
+                items ~= decodePropertyValue(item);
+            prop.arrayValue = cast(immutable) items;
+            break;
+        case PropertyValueKind.map:
+            if (valField.kind != BsonKind.document)
+            {
+                prop.kind = PropertyValueKind.unsupported;
+                break;
+            }
+            import bluelava.core.types : PropertyMapEntry;
+            PropertyMapEntry[] fields;
+            foreach (ref item; valField.entries)
+                fields ~= PropertyMapEntry(item.key, decodePropertyValue(item.value));
+            prop.mapValue = cast(immutable) fields;
+            break;
+        case PropertyValueKind.bytes:
+            if (valField.kind == BsonKind.binary)
+                prop.bytesValue = valField.binaryValue;
+            else
+                prop.kind = PropertyValueKind.unsupported;
             break;
         default:
             break;
@@ -268,7 +312,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         settingsArray ~= settingDoc;
     }
 
-    return BsonValue.makeDocument([
+    BsonValue doc = BsonValue.makeDocument([
         BsonEntry("_id", BsonValue.fromString(pointer)),
         BsonEntry("identifier", BsonValue.fromString(manifest.identifier)),
         BsonEntry("title", BsonValue.fromString(manifest.title)),
@@ -290,6 +334,29 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("startupInstances", BsonValue.fromArray(instancesArray)),
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
     ]);
+    if (manifest.inputDefinitions.length != 0)
+        doc.set("inputDefinitions", encodeStringList(manifest.inputDefinitions));
+    if (manifest.startupInterfaces.length != 0)
+    {
+        BsonValue[] uiArray;
+        foreach (uiDef; manifest.startupInterfaces)
+        {
+            BsonValue item = BsonValue.makeDocument([
+                BsonEntry("interfaceIdentifier", BsonValue.fromString(uiDef.interfaceIdentifier)),
+            ]);
+            if (uiDef.domainIdentifier.length != 0)
+                item.set("domainIdentifier", BsonValue.fromString(uiDef.domainIdentifier));
+            if (uiDef.instanceIdentifier.length != 0)
+                item.set("instanceIdentifier", BsonValue.fromString(uiDef.instanceIdentifier));
+            if (!uiDef.visible)
+                item.set("visible", BsonValue.fromBool(false));
+            if (!uiDef.enabled)
+                item.set("enabled", BsonValue.fromBool(false));
+            uiArray ~= item;
+        }
+        doc.set("startupInterfaces", BsonValue.fromArray(uiArray));
+    }
+    return doc;
 }
 
 package bool decodeGameManifestRecord(const BsonValue record, out GameManifest manifest, out string error)
@@ -390,6 +457,25 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             instance.domainIdentifier = bsonStr(item, "domainIdentifier");
             instance.prefabIdentifier = bsonStr(item, "prefabIdentifier");
             manifest.startupInstances ~= instance;
+        }
+    }
+
+    if (record.tryGet("inputDefinitions", field) && field.kind == BsonKind.array)
+    {
+        manifest.inputDefinitions = decodeStringList(field);
+    }
+
+    if (record.tryGet("startupInterfaces", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            StartupUiInterface uiDef;
+            uiDef.interfaceIdentifier = bsonStr(item, "interfaceIdentifier");
+            uiDef.domainIdentifier = bsonStr(item, "domainIdentifier");
+            uiDef.instanceIdentifier = bsonStr(item, "instanceIdentifier");
+            uiDef.visible = bsonBool(item, "visible", true);
+            uiDef.enabled = bsonBool(item, "enabled", true);
+            manifest.startupInterfaces ~= uiDef;
         }
     }
 
@@ -748,8 +834,15 @@ package BsonValue encodeShaderRecord(string pointer, const ref ShaderDefinition 
     BsonValue[] localSize;
     foreach (size; definition.compute.localSize)
         localSize ~= BsonValue.fromInt64(size);
+    BsonValue[] drawBuffers;
+    foreach (ref buffer; definition.drawBuffers)
+        drawBuffers ~= BsonValue.makeDocument([
+            BsonEntry("binding", BsonValue.fromInt64(buffer.binding)),
+            BsonEntry("kind", BsonValue.fromString(buffer.kind.to!string)),
+            BsonEntry("defaultResource", BsonValue.fromString(buffer.defaultResource)),
+        ]);
 
-    return BsonValue.makeDocument([
+    auto record = BsonValue.makeDocument([
         BsonEntry("_id", BsonValue.fromString(pointer)),
         BsonEntry("identifier", BsonValue.fromString(definition.identifier)),
         BsonEntry("displayName", BsonValue.fromString(definition.displayName)),
@@ -766,6 +859,9 @@ package BsonValue encodeShaderRecord(string pointer, const ref ShaderDefinition 
             BsonEntry("requiredFeatures", encodeStringList(definition.compute.requiredFeatures)),
         ])),
     ]);
+    if (drawBuffers.length != 0)
+        record.set("drawBuffers", BsonValue.fromArray(drawBuffers));
+    return record;
 }
 
 /// Decodes a stored shader definition and validates its structure.
@@ -850,6 +946,26 @@ package bool decodeShaderRecord(const BsonValue record, out ShaderDefinition def
                 return false;
             }
             definition.textures ~= texture;
+        }
+    }
+    if (record.tryGet("drawBuffers", field))
+    {
+        if (field.kind != BsonKind.array)
+        {
+            error = subject ~ " has an invalid draw buffer layout";
+            return false;
+        }
+        foreach (bufferDoc; field.arrayValues)
+        {
+            ShaderDrawBuffer buffer;
+            buffer.defaultResource = bsonStr(bufferDoc, "defaultResource");
+            if (!unsignedField(bufferDoc, "binding", buffer.binding) ||
+                !enumByName(bsonStr(bufferDoc, "kind"), buffer.kind))
+            {
+                error = subject ~ " has an invalid draw buffer binding";
+                return false;
+            }
+            definition.drawBuffers ~= buffer;
         }
     }
     BsonValue compute;

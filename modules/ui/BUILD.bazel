@@ -8,18 +8,33 @@ d_library(
     imports = ["source"],
 )
 
-# Library-neutral: binds controls of any bluelava.ui provider to component properties, and serves
-# the ui surface of the script API. Links no Sulfur UI or window library.
+d_library(
+    name = "ui_events",
+    srcs = ["source/bluelava/modules/ui/events.d"],
+    imports = ["source"],
+    deps = [
+        ":ui_api",
+        "//core:bluelava_core",
+    ],
+)
+
+# Library-neutral: binds controls of any bluelava.ui provider to component/domain/config/script
+# state, manages Wardrobe-stored UI definitions and interface instances, and serves the ui
+# surface of the script API. Links no Sulfur UI or window library.
 d_library(
     name = "ui_binding",
     srcs = [
         "source/bluelava/modules/ui/binding.d",
+        "source/bluelava/modules/ui/manager.d",
         "source/bluelava/modules/ui/script.d",
     ],
     imports = ["source"],
     deps = [
         ":ui_api",
+        ":ui_events",
         "//core:bluelava_core",
+        "//core:bluelava_scripting_runtime",
+        "//modules/input:input_api",
     ],
 )
 
@@ -28,9 +43,11 @@ d_library(
     srcs = ["source/bluelava/modules/ui/sulfur_provider.d"],
     imports = ["source"],
     deps = [
-        ":ui_binding",
         ":ui_api",
+        ":ui_binding",
+        ":ui_events",
         "//core:bluelava_core",
+        "//modules/input:input_api",
         "//modules/input:input_sulfur",
         "//modules/window:window_sulfur",
         "@sulfur_sdk//:sulfur_ui",
@@ -42,7 +59,14 @@ d_test(
     name = "ui_test",
     srcs = ["source/bluelava/modules/ui/ui_test.d"],
     imports = ["source"],
-    deps = [":ui_binding"],
-    data = ["@sulfur_sdk//:sulfur_network_runfiles"],
+    deps = [
+        ":ui_binding",
+        "//modules/input:input_engine",
+        "//modules/input:input_sulfur_headless",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

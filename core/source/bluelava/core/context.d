@@ -122,6 +122,8 @@ final class EngineContext
     private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
     private bool destroyed;
     private bool destroying;
+    private bool renderOnDemandEnabled;
+    private EngineExecutionMode runtimeMode;
 
     /// Creates a native Sulfur Runtime for this context.
     static EngineContext create(EngineConfig config = EngineConfig.init)
@@ -153,6 +155,8 @@ final class EngineContext
         }
 
         EngineContext context = new EngineContext(runtime);
+        context.renderOnDemandEnabled = config.render_on_demand;
+        context.runtimeMode = config.mode;
         if (ResourceCache.create(context.resourceProviders, config.resourceCacheBudgetBytes,
                 context.resourceCacheInstance) != SULFUR_STATUS_SUCCESS ||
             context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &collectResourceCache,
@@ -672,5 +676,15 @@ final class EngineContext
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_request_render(nativeRuntime);
+    }
+
+    bool renderOnDemand() const
+    {
+        return renderOnDemandEnabled;
+    }
+
+    EngineExecutionMode executionMode() const
+    {
+        return runtimeMode;
     }
 }

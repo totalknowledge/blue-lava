@@ -75,13 +75,26 @@ errors (a trap in WebAssembly).
 | ui | `ui_unbind` | binding → 1/0 | `(I)I` |
 | scene | `scene_play_animation`, `scene_stop_animation`, `scene_set_light_color` | Animate or light an entity's scene representation. | See `ScriptSceneApi.functions`. |
 | shader | `shader_set_parameter`, `shader_parameter`, `compute_set_parameter`, `compute_parameter` | Read or write an entity shader parameter or compute parameter. | See `ScriptShaderApi.functions`. |
-| physics | `physics_force`, `physics_impulse`, `physics_torque`, `physics_raycast` | Apply physical actions and query a domain world. | See `ScriptPhysicsApi.functions`. |
+| compute | `math_array` | Operation (`add`, `subtract`, `multiply`, or `divide`), left array, right array → result array. | Typed structured binding. |
+| physics | `physics_force`, `physics_impulse`, `physics_torque`, `physics_raycast`, `physics_body_state`, `physics_restore_body_state` | Apply physical actions, query a domain world, and save or restore body state. | See `ScriptPhysicsApi.functions`. |
 | audio | `audio_source`, `audio_listener`, `audio_play`, `audio_pause`, `audio_resume`, `audio_stop`, `audio_gain`, `audio_looping`, `audio_seek`, `audio_state` | Resolve a source or listener and control playback using identifiers. | See `ScriptAudioApi.functions`. |
 
 `I` is a 64-bit integer, `F` a 64-bit float, `S` a string and `B` bytes. — marks an untyped function.
 
 Component properties use the `TypeRegistry` metadata of the component type, so scripts see the
 same properties, validation and limits as the designer and serialization.
+The typed `component_get_array`, `component_get_map`, `component_get_bytes` and matching
+`component_set_*` imports use structured binding adapters. The untyped `component_get` and
+`component_set` also accept those values on adapters with dynamic bindings. D components declare
+these fields as `immutable(PropertyValue)[]`, `immutable(PropertyMapEntry)[]`, or
+`immutable(ubyte)[]`. Arrays and maps may nest, and binary fields serialize as BSON binary.
+
+`physics_body_state(domain, entity)` returns the motion kind, position (XYZ), orientation (XYZW),
+linear velocity (XYZ), angular velocity (XYZ), and the sleeping flag as one array. Pass that
+array as the third argument to `physics_restore_body_state` for the same body motion kind.
+`physics_overlap_collider` and `physics_sweep_collider` use the named entity's collider component.
+Pass the domain, entity, position (XYZ), and orientation (XYZW). A sweep also takes a displacement
+(XYZ).
 
 `system_register` phases are the `SystemPhase` member names (`preUpdate`, `fixedUpdate`,
 `update`, `postUpdate`, `prepareRender`). The callback is a script function or the name of a
@@ -128,8 +141,9 @@ passes an integer valid only during that callback. `event_integer(handle, field)
 Events raised while a sandbox worker is processing a request are delivered after that request
 returns through the Sulfur event loop.
 
-Active providers advertise `physics_collision`, `physics_contact`, `physics_trigger` and
-`audio_playback`. Enable the event surface and the corresponding provider surface.
+Active providers advertise `physics_collision`, `physics_contact`, `physics_trigger`, `audio_playback`,
+`input_action`, `input_device`, and `ui_event`. Enable the `event` surface and the corresponding
+provider surface.
 
 ## Configuration
 
@@ -145,7 +159,7 @@ API surfaces to themselves.
 | `scripting.language.javascript` | bool | `false` | Allow JavaScript contexts. |
 | `scripting.language.python` | bool | `false` | Allow Python contexts. |
 | `scripting.language.java` | bool | `false` | Allow Java contexts. |
-| `scripting.api.<surface>` | bool | `false` | Grant a surface independently. Available surfaces are `domain`, `entity`, `component`, `system`, `event`, `resource`, `ui`, `scene`, `shader`, `compute`, `physics`, `audio`, and `core`. |
+| `scripting.api.<surface>` | bool | `false` | Grant a surface independently. Available surfaces are `domain`, `entity`, `component`, `system`, `event`, `resource`, `input`, `ui`, `scene`, `shader`, `compute`, `physics`, `audio`, and `core`. |
 | `scripting.permissions.profile` | string | `engine` | Sulfur execution profile: `engine`, `game_mod`, `scientific`, `x3d`. Supplies Sulfur's default mode and limits. |
 | `scripting.permissions.mode` | string | `profile` | `profile` keeps the profile's mode; `trusted`, `restricted` or `sandboxed` replace it. |
 
@@ -242,13 +256,26 @@ definition's `resources`. A public mod can list only its own provider's resource
 Both standard Players link JavaScript and WebAssembly. Other Sulfur adapters can be supplied by
 the host or as compatible SDK workers. Install their native runtime dependencies alongside the
 deployment. `SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY` can select an absolute runtime library directory
-for the Sulfur worker. Sandbox workers use named callbacks and fixed signatures. Use
+for the Sulfur worker. Workers use named callbacks and support typed arrays, maps, buffers,
+and optional arguments where the adapter can marshal them. Use
 `component_get_integer`, `component_get_number`, `component_get_text` and the matching setters
-for portable component property access. `shader_set_parameter_element` and
-`compute_set_parameter_element` write indexed vector elements, and `compute_dispatch` schedules
-an on-demand workload. The fixed form of `ui_create` takes range and step values after the text.
-The Sulfur SDK still limits full structured values and large worker requests. See
-[the Embed request](../sulfur-requests/020-portable-gameplay-embed-values.md).
+for portable component property access. `shader_set_parameters` and
+`compute_set_parameters` take an array of values. The indexed setters remain available.
+`compute_dispatch` schedules an on-demand workload. `ui_create_with_range` takes optional minimum,
+maximum, and step values after the text. The `ui` surface also
+exposes Wardrobe interface instantiation (`ui_load_interface`, `ui_destroy_interface`,
+`ui_find_interface`, `ui_interface_*`), nested tree creation (`ui_create_tree`), selection groups,
+text selection, dropdowns (including async supply), modals, collections, pane decorations
+(tabs/splitters/scroll), progress configuration, and configuration/script value bindings. The
+`input` surface exposes action/context/device discovery (`input_actions`, `input_contexts`,
+`input_devices`), action state queries (immediate and domain-latched), context activation and
+suppression, action enablement, and authorized rebinding/reset (`input_rebind`,
+`input_restore_defaults`) subject to execution trust policy.
+Gameplay loads source and compiled programs through Sulfur Embed. Large worker requests use
+Sulfur's payload transport and remain subject to the worker's execution limits. When the adapter
+requires a worker for a compiled artifact, Blue Lava grants the digest of the program selected by
+the authorized definition. See [Sulfur integration request 020](sulfur-integration.md#020-portable-gameplay-scripting)
+for the remaining adapter and component gaps.
 
 `GameplayScripting.start` is shared by windowed and headless Player. Server and Designer hosts can
 call it after registering content and activating capabilities. Call `finish` after stopping domains

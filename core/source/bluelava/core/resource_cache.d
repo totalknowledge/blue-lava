@@ -47,6 +47,13 @@ struct ResourceHandle
 
     bool isValid() const { return entry !is null; }
 
+    sulfur_status dependOn(ref const ResourceHandle dependency)
+    {
+        if (entry is null || dependency.entry is null)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return sulfur_cache_add_dependency(entry, cast(sulfur_cache_entry*) dependency.entry);
+    }
+
     /// Borrowed object produced by the resource class's loader; valid while this handle is held.
     void* object() const
     {

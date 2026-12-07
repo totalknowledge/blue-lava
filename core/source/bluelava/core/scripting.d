@@ -12,7 +12,7 @@ import bluelava.core.entity : Entity, EntityConfig, EntityStatus;
 import bluelava.core.entity_model : EntityOperationOutcome;
 import bluelava.core.manifest : ConfigurationEntry, ConfigurationSettingPolicy, ManifestStatus;
 import bluelava.core.system : SystemDescriptor, SystemStatus, validateSystemDescriptor;
-import bluelava.core.types : PropertyValue, PropertyValueKind, TypeDescriptor;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeDescriptor;
 import bluelava.sulfur.native;
 import std.conv : to;
 import std.string : toStringz;
@@ -50,6 +50,9 @@ enum ScriptApiSurface
     audio,
     compute,
     core,
+    /// Input action queries, contexts, bindings, and device discovery, served by the Input
+    /// module's script functions (`bluelava.modules.input.script`) over the `bluelava.input` capability.
+    input,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
@@ -90,6 +93,7 @@ struct ScriptingConfig
     size_t resourceGrantCount;
     ScriptSandboxLimits sandboxLimits;
     string[] grantedNamedSurfaces;
+    package string approvedArtifact;
 
     bool languageEnabled(ScriptLanguage language) const
     {
@@ -109,6 +113,7 @@ struct ScriptSignature
 {
     sulfur_embed_value_kind[] parameters;
     sulfur_embed_value_kind result = SULFUR_EMBED_NULL;
+    size_t optionalCount;
 }
 
 /// One language-neutral engine function registered through Sulfur's native binding
@@ -520,6 +525,13 @@ sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
         grant.identity = index + 1;
         result.grants ~= grant;
     }
+    if (config.approvedArtifact.length != 0)
+    {
+        sulfur_execution_grant grant;
+        grant.access = SULFUR_EXECUTION_MODULE;
+        grant.name = config.approvedArtifact.toStringz;
+        result.grants ~= grant;
+    }
     result.policy.grants = result.grants.ptr;
     result.policy.grant_count = result.grants.length;
     return sulfur_execution_policy_validate(&result.policy);
@@ -650,6 +662,17 @@ struct ScriptCall
         return SULFUR_STATUS_SUCCESS;
     }
 
+    sulfur_status returnFloat(double value)
+    {
+        if (result !is null)
+        {
+            *result = sulfur_embed_value.init;
+            result.kind = SULFUR_EMBED_F64;
+            result.as.f64 = value;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
     sulfur_status returnNothing()
     {
         if (result !is null)
@@ -727,6 +750,14 @@ final class ScriptApi
     private ulong parallelDomain;
     private string[] readableComponents;
     private string[] writableComponents;
+    private typeof(&sulfur_embed_value_retain) retainValue;
+    private typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize;
+
+    package void enableStructuredValues(typeof(retainValue) retain, typeof(contiguousBufferSize) bufferSize)
+    {
+        retainValue = retain;
+        contiguousBufferSize = bufferSize;
+    }
 
     this(EngineContext engineContext)
     {
@@ -750,7 +781,7 @@ final class ScriptApi
     ScriptFunction[] functions()
     {
         void* self = cast(void*) this;
-        return [
+        ScriptFunction[] functions = [
             ScriptFunction(ScriptApiSurface.domain, "domain_count", new ScriptSignature([], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptApi, "domainCount", "domain_count"), self),
             ScriptFunction(ScriptApiSurface.domain, "domain_at",
@@ -834,6 +865,19 @@ final class ScriptApi
             ScriptFunction(ScriptApiSurface.component, "component_set", null,
                 &scriptCallTrampoline!(ScriptApi, "componentSet", "component_set"), self),
         ];
+        static foreach (index, name; ["array", "map", "bytes"])
+        {{
+            enum embedKind = [SULFUR_EMBED_ARRAY, SULFUR_EMBED_MAP, SULFUR_EMBED_BYTES][index];
+            enum getName = "component_get_" ~ name;
+            enum setName = "component_set_" ~ name;
+            sulfur_embed_value_kind[] address = [SULFUR_EMBED_I64, SULFUR_EMBED_I64,
+                SULFUR_EMBED_STRING, SULFUR_EMBED_STRING];
+            functions ~= ScriptFunction(ScriptApiSurface.component, getName, new ScriptSignature(address, embedKind),
+                &scriptCallTrampoline!(ScriptApi, "componentGet_" ~ name, getName), self);
+            functions ~= ScriptFunction(ScriptApiSurface.component, setName, new ScriptSignature(address ~ embedKind),
+                &scriptCallTrampoline!(ScriptApi, "componentSet", setName), self);
+        }}
+        return functions;
     }
 
     /// Resolves a script domain argument, a positive `Domain.id()`.
@@ -1185,6 +1229,15 @@ final class ScriptApi
 
     sulfur_status componentGet(ref ScriptCall call)
     {
+        return componentGetStructured!(PropertyValueKind.unsupported)(call);
+    }
+
+    alias componentGet_array = componentGetStructured!(PropertyValueKind.array);
+    alias componentGet_map = componentGetStructured!(PropertyValueKind.map);
+    alias componentGet_bytes = componentGetStructured!(PropertyValueKind.bytes);
+
+    sulfur_status componentGetStructured(PropertyValueKind expected, bool scalarOnly = false)(ref ScriptCall call)
+    {
         Domain domain;
         ulong entityId;
         string typeIdentifier;
@@ -1201,6 +1254,13 @@ final class ScriptApi
         {
             return call.failRuntime(to!string(status));
         }
+        static if (expected != PropertyValueKind.unsupported)
+            if (value.kind != expected)
+                return call.failRuntime("property has a different value kind");
+        static if (scalarOnly)
+            if (value.kind == PropertyValueKind.array || value.kind == PropertyValueKind.map ||
+                value.kind == PropertyValueKind.bytes)
+                return call.failRuntime("expected a scalar component property");
         final switch (value.kind)
         {
         case PropertyValueKind.boolean:
@@ -1232,6 +1292,15 @@ final class ScriptApi
         case PropertyValueKind.string:
         case PropertyValueKind.enumeration:
             return returnText(call, value.stringValue);
+        case PropertyValueKind.array:
+        case PropertyValueKind.map:
+        case PropertyValueKind.bytes:
+            if (call.result is null)
+                return SULFUR_STATUS_SUCCESS;
+            sulfur_embed_value structured;
+            if (!propertyToEmbed(value, structured))
+                return call.failRuntime("unsupported nested component property value");
+            return retainValue is null ? SULFUR_STATUS_UNSUPPORTED : retainValue(&structured, call.result);
         case PropertyValueKind.unsupported:
             return call.failRuntime("unsupported property kind");
         }
@@ -1242,7 +1311,7 @@ final class ScriptApi
         sulfur_embed_value value;
         auto read = call;
         read.result = &value;
-        sulfur_status status = componentGet(read);
+        sulfur_status status = componentGetStructured!(PropertyValueKind.unsupported, true)(read);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             return status;
@@ -1265,7 +1334,7 @@ final class ScriptApi
         sulfur_embed_value value;
         auto read = call;
         read.result = &value;
-        sulfur_status status = componentGet(read);
+        sulfur_status status = componentGetStructured!(PropertyValueKind.unsupported, true)(read);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             return status;
@@ -1289,9 +1358,9 @@ final class ScriptApi
     {
         if (call.result is null)
         {
-            return componentGet(call);
+            return componentGetStructured!(PropertyValueKind.unsupported, true)(call);
         }
-        sulfur_status status = componentGet(call);
+        sulfur_status status = componentGetStructured!(PropertyValueKind.unsupported, true)(call);
         if (status == SULFUR_STATUS_SUCCESS && call.result.kind != SULFUR_EMBED_STRING)
         {
             *call.result = sulfur_embed_value.init;
@@ -1358,6 +1427,11 @@ final class ScriptApi
         case PropertyValueKind.signedInteger:
             return call.integer(index, value.signedValue);
         case PropertyValueKind.unsignedInteger:
+            if (call.arguments[index].kind == SULFUR_EMBED_U64)
+            {
+                value.unsignedValue = call.arguments[index].as.u64;
+                return true;
+            }
             long unsigned;
             if (!call.integer(index, unsigned) || unsigned < 0)
             {
@@ -1371,10 +1445,150 @@ final class ScriptApi
         case PropertyValueKind.string:
         case PropertyValueKind.enumeration:
             return call.text(index, value.stringValue);
+        case PropertyValueKind.array:
+        case PropertyValueKind.map:
+        case PropertyValueKind.bytes:
+            PropertyValue decoded;
+            if (!propertyFromEmbed(call.arguments[index], decoded, contiguousBufferSize) || value.kind != decoded.kind)
+            {
+                call.fail(SULFUR_EMBED_ERROR_CONVERSION, "value does not match the structured property kind");
+                return false;
+            }
+            value = decoded;
+            return true;
         case PropertyValueKind.unsupported:
             call.failRuntime("unsupported property kind");
             return false;
         }
+    }
+}
+
+private bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_value target, uint depth = 0)
+{
+    if (depth >= 32)
+        return false;
+    final switch (source.kind)
+    {
+    case PropertyValueKind.boolean:
+        target.kind = SULFUR_EMBED_BOOL;
+        target.as.boolean = source.booleanValue;
+        return true;
+    case PropertyValueKind.signedInteger:
+    case PropertyValueKind.enumeration:
+        target.kind = SULFUR_EMBED_I64;
+        target.as.i64 = source.signedValue;
+        return true;
+    case PropertyValueKind.unsignedInteger:
+        target.kind = SULFUR_EMBED_U64;
+        target.as.u64 = source.unsignedValue;
+        return true;
+    case PropertyValueKind.floatingPoint:
+        target.kind = SULFUR_EMBED_F64;
+        target.as.f64 = source.floatingValue;
+        return true;
+    case PropertyValueKind.string:
+        target.kind = SULFUR_EMBED_STRING;
+        target.as.string.data = source.stringValue.ptr;
+        target.as.string.size = source.stringValue.length;
+        return true;
+    case PropertyValueKind.bytes:
+        target.kind = SULFUR_EMBED_BYTES;
+        target.as.bytes.data = source.bytesValue.ptr;
+        target.as.bytes.size = source.bytesValue.length;
+        return true;
+    case PropertyValueKind.array:
+        auto items = new sulfur_embed_value[source.arrayValue.length];
+        foreach (index, ref item; source.arrayValue)
+            if (!propertyToEmbed(item, items[index], depth + 1))
+                return false;
+        target.kind = SULFUR_EMBED_ARRAY;
+        target.as.array.items = items.ptr;
+        target.as.array.count = items.length;
+        return true;
+    case PropertyValueKind.map:
+        auto pairs = new sulfur_embed_pair[source.mapValue.length];
+        foreach (index, ref item; source.mapValue)
+        {
+            auto pair = &pairs[index];
+            pair.key = item.key.ptr;
+            pair.key_size = item.key.length;
+            if (!propertyToEmbed(item.value, pair.value, depth + 1))
+                return false;
+        }
+        target.kind = SULFUR_EMBED_MAP;
+        target.as.map.items = pairs.ptr;
+        target.as.map.count = pairs.length;
+        return true;
+    case PropertyValueKind.unsupported:
+        return false;
+    }
+}
+
+private bool propertyFromEmbed(ref const sulfur_embed_value source, out PropertyValue target,
+    typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize, uint depth = 0)
+{
+    if (depth >= 32)
+        return false;
+    switch (source.kind)
+    {
+    case SULFUR_EMBED_BOOL:
+        target.kind = PropertyValueKind.boolean;
+        target.booleanValue = source.as.boolean;
+        return true;
+    case SULFUR_EMBED_I64:
+        target.kind = PropertyValueKind.signedInteger;
+        target.signedValue = source.as.i64;
+        return true;
+    case SULFUR_EMBED_U64:
+        target.kind = PropertyValueKind.unsignedInteger;
+        target.unsignedValue = source.as.u64;
+        return true;
+    case SULFUR_EMBED_F64:
+        target.kind = PropertyValueKind.floatingPoint;
+        target.floatingValue = source.as.f64;
+        return true;
+    case SULFUR_EMBED_STRING:
+        target.kind = PropertyValueKind.string;
+        target.stringValue = source.as.string.data[0 .. source.as.string.size].idup;
+        return true;
+    case SULFUR_EMBED_BYTES:
+        target.kind = PropertyValueKind.bytes;
+        target.bytesValue = (cast(const(ubyte)*) source.as.bytes.data)[0 .. source.as.bytes.size].idup;
+        return true;
+    case SULFUR_EMBED_BUFFER:
+        auto buffer = source.as.buffer;
+        size_t size;
+        if (contiguousBufferSize is null || buffer.element != SULFUR_EMBED_U8_ELEMENT || buffer.dimensions != 1 ||
+            contiguousBufferSize(cast(sulfur_embed_buffer*) &buffer, &size) != SULFUR_STATUS_SUCCESS)
+            return false;
+        target.kind = PropertyValueKind.bytes;
+        auto data = cast(const(ubyte)*) buffer.data + buffer.offset;
+        target.bytesValue = data[0 .. size].idup;
+        return true;
+    case SULFUR_EMBED_ARRAY:
+        auto items = new PropertyValue[source.as.array.count];
+        foreach (index, ref item; source.as.array.items[0 .. source.as.array.count])
+            if (!propertyFromEmbed(item, items[index], contiguousBufferSize, depth + 1))
+                return false;
+        target.kind = PropertyValueKind.array;
+        target.arrayValue = cast(immutable) items;
+        return true;
+    case SULFUR_EMBED_MAP:
+        auto entries = new PropertyMapEntry[source.as.map.count];
+        bool[string] keys;
+        foreach (index, ref pair; source.as.map.items[0 .. source.as.map.count])
+        {
+            auto key = pair.key[0 .. pair.key_size].idup;
+            if (key in keys || !propertyFromEmbed(pair.value, entries[index].value, contiguousBufferSize, depth + 1))
+                return false;
+            keys[key] = true;
+            entries[index].key = key;
+        }
+        target.kind = PropertyValueKind.map;
+        target.mapValue = cast(immutable) entries;
+        return true;
+    default:
+        return false;
     }
 }
 

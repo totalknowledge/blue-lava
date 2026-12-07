@@ -407,6 +407,7 @@ unittest
 {
     import bluelava.core.prefab;
     import bluelava.core.entity_model : EntityReference;
+    import bluelava.core.types : PropertyMapEntry;
     import std.file : tempDir;
 
     static ulong prefabSequence;
@@ -421,9 +422,17 @@ unittest
     label.identifier = "label";
     label.value = PropertyValue(PropertyValueKind.string, false, 0, 0, 0, "leader");
     label.untypedNumeric = false;
+    PrefabPropertyValue payload;
+    payload.identifier = "payload";
+    payload.value.kind = PropertyValueKind.map;
+    PropertyValue binary = PropertyValue(PropertyValueKind.bytes);
+    binary.bytesValue = [4, 9, 27];
+    PropertyValue items = PropertyValue(PropertyValueKind.array);
+    items.arrayValue = [binary].idup;
+    payload.value.mapValue = [PropertyMapEntry("items", items)].idup;
     PrefabComponentTemplate health;
     health.typeIdentifier = "bluelava.test.wardrobe.health";
-    health.properties = [points, label];
+    health.properties = [points, label, payload];
 
     PrefabEntityTemplate leader;
     leader.localId = "leader";
@@ -489,6 +498,9 @@ unittest
     assert(loaded.entities[0].components[0].typeIdentifier == "bluelava.test.wardrobe.health");
     assert(loaded.entities[0].components[0].properties[0].value.signedValue == 250);
     assert(loaded.entities[0].components[0].properties[1].value.stringValue == "leader");
+    auto loadedPayload = loaded.entities[0].components[0].properties[2].value;
+    assert(loadedPayload.mapValue[0].key == "items");
+    assert(loadedPayload.mapValue[0].value.arrayValue[0].bytesValue == [4, 9, 27]);
     assert(loaded.entities[1].activation == PrefabActivation.inactive);
     assert(loaded.entities[1].relationships[0].targetLocalId == "leader");
     assert(!content.loadPrefab("bluelava.test.wardrobe.absent", loaded, err));
@@ -575,4 +587,352 @@ unittest
     assert(loaded == blur);
     assert(!definitions.loadShaderDefinition("bluelava.test.wardrobe.absent", loaded, err));
     assert(content.retrieve(ResourceId("@shaderprogram:glow.frag")).bytes == [3, 2, 35, 7]);
+
+    auto bufferedLocation = buildPath(location, "buffered");
+    mkdirRecurse(bufferedLocation);
+    auto buffered = WardrobeResourceProvider.open(bufferedLocation, WARDROBE_READ_WRITE, err);
+    assert(buffered !is null, err);
+    scope (exit) buffered.destroy();
+    glow.drawBuffers = [ShaderDrawBuffer(0, ShaderBindingKind.uniformBuffer, "game://@resource:blend")];
+    assert(buffered.upsertShaderDefinition(glow, err), err);
+    assert(buffered.loadShaderDefinition(glow.identifier, loaded, err), err);
+    assert(loaded == glow);
+}
+
+// Input definitions, user input preferences, UI definitions, and extended manifest fields
+// round-trip cleanly through singular Wardrobe drawers and survive read-only opens.
+unittest
+{
+    import bluelava.modules.input.api;
+    import bluelava.modules.ui.api;
+    import std.file : tempDir;
+
+    static ulong inputUiSequence;
+    string gameLocation = buildPath(tempDir(), format("bluelava-wardrobe-input-ui-game-%s", ++inputUiSequence));
+    string userLocation = buildPath(tempDir(), format("bluelava-wardrobe-input-ui-user-%s", inputUiSequence));
+    mkdirRecurse(gameLocation);
+    mkdirRecurse(userLocation);
+    scope (exit) rmdirRecurse(gameLocation);
+    scope (exit) rmdirRecurse(userLocation);
+
+    // 1. Extended manifest with inputDefinitions and startupInterfaces
+    GameManifest manifest;
+    manifest.identifier = "bluelava.test.input_ui_game";
+    manifest.title = "Input & UI Roundtrip";
+    manifest.description = "Round-trip test for input and UI Wardrobe records";
+    manifest.author = "Bryan Patrick Coleman";
+    manifest.license = "MIT";
+    manifest.gameVersion = ModuleVersion(1, 0, 0);
+    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    manifest.supportedEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.headless];
+    DomainConfig gameplayDom;
+    gameplayDom.identifier = "gameplay";
+    gameplayDom.name = "Gameplay";
+    gameplayDom.description = "Gameplay domain";
+    gameplayDom.stepMode = DomainStepMode.manual;
+    manifest.startupDomains = [gameplayDom];
+    manifest.inputDefinitions = ["game://@input:core_controls"];
+    StartupUiInterface hudStartup;
+    hudStartup.interfaceIdentifier = "game://@ui:main_hud";
+    hudStartup.instanceIdentifier = "hud";
+    hudStartup.domainIdentifier = "gameplay";
+    hudStartup.visible = true;
+    manifest.startupInterfaces = [hudStartup];
+
+    // 2. InputDefinitionDocument with contexts, actions, and diverse bindings
+    InputDefinitionDocument inputDoc;
+    inputDoc.identifier = "core_controls";
+    inputDoc.origin = "game";
+
+    InputContextDefinition gameplayCtx;
+    gameplayCtx.identifier = "gameplay";
+    gameplayCtx.displayName = "Gameplay";
+    gameplayCtx.priority = 10;
+    gameplayCtx.consumesMatchedInputs = true;
+    gameplayCtx.activeByDefault = true;
+
+    InputContextDefinition globalCtx;
+    globalCtx.identifier = "global";
+    globalCtx.displayName = "Global";
+    globalCtx.priority = 100;
+    globalCtx.globalContext = true;
+    globalCtx.activeByDefault = true;
+    inputDoc.contexts = [gameplayCtx, globalCtx];
+
+    InputActionDefinition moveAction;
+    moveAction.identifier = "move";
+    moveAction.displayName = "Move";
+    moveAction.valueKind = InputActionValueKind.vector2;
+
+    InputActionDefinition jumpAction;
+    jumpAction.identifier = "jump";
+    jumpAction.displayName = "Jump";
+    jumpAction.valueKind = InputActionValueKind.digital;
+
+    InputActionDefinition pauseAction;
+    pauseAction.identifier = "pause";
+    pauseAction.displayName = "Pause";
+    pauseAction.valueKind = InputActionValueKind.digital;
+    pauseAction.globalAction = true;
+    inputDoc.actions = [moveAction, jumpAction, pauseAction];
+
+    InputBindingDefinition wasd;
+    wasd.identifier = "move_wasd";
+    wasd.action = "move";
+    wasd.context = "gameplay";
+    wasd.kind = InputBindingKind.composite2D;
+    wasd.up = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.w");
+    wasd.down = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.s");
+    wasd.left = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    wasd.right = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.d");
+
+    InputBindingDefinition stickX;
+    stickX.identifier = "move_stick_x";
+    stickX.action = "move";
+    stickX.context = "gameplay";
+    stickX.kind = InputBindingKind.control;
+    stickX.targetAxis = InputBindingAxis.x;
+    stickX.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.absoluteAxis, "controller.left_x");
+    stickX.deadZone = 0.18;
+    stickX.sensitivity = 1.25;
+    stickX.invert = true;
+
+    InputBindingDefinition jumpChord;
+    jumpChord.identifier = "jump_space";
+    jumpChord.action = "jump";
+    jumpChord.context = "gameplay";
+    jumpChord.kind = InputBindingKind.control;
+    jumpChord.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+    jumpChord.requiredModifiers = InputModifier.shift;
+    jumpChord.repeatEnabled = true;
+    jumpChord.repeatDelaySeconds = 0.3;
+    jumpChord.repeatIntervalSeconds = 0.08;
+    inputDoc.bindings = [wasd, stickX, jumpChord];
+
+    // 3. UiDefinition spanning control families, selection groups, bindings, actions, and handlers
+    UiControlDescription labelCtrl;
+    labelCtrl.kind = UiControlKind.label;
+    labelCtrl.identifier = "score_lbl";
+    labelCtrl.text = "Score: 0";
+    labelCtrl.textWrap = UiTextWrap.word;
+
+    UiControlDescription toggleBtn;
+    toggleBtn.kind = UiControlKind.button;
+    toggleBtn.identifier = "mute_btn";
+    toggleBtn.text = "Mute";
+    toggleBtn.toggle = true;
+    toggleBtn.defaultAction = true;
+
+    UiControlDescription triCheck;
+    triCheck.kind = UiControlKind.checkbox;
+    triCheck.identifier = "all_chk";
+    triCheck.text = "Select All";
+    triCheck.threeState = true;
+    triCheck.value = 2;
+
+    UiControlDescription radioA;
+    radioA.kind = UiControlKind.radioButton;
+    radioA.identifier = "diff_easy";
+    radioA.text = "Easy";
+    radioA.selectionGroup = "difficulty";
+
+    UiControlDescription sw;
+    sw.kind = UiControlKind.toggleSwitch;
+    sw.identifier = "vsync_sw";
+    sw.text = "V-Sync";
+    sw.value = 1;
+
+    UiControlDescription volSlider;
+    volSlider.kind = UiControlKind.slider;
+    volSlider.identifier = "vol_slider";
+    volSlider.minimum = 0.0;
+    volSlider.maximum = 1.0;
+    volSlider.step = 0.05;
+    volSlider.value = 0.7;
+    volSlider.tickCount = 5;
+    volSlider.showValueDisplay = true;
+
+    UiControlDescription nameField;
+    nameField.kind = UiControlKind.textField;
+    nameField.identifier = "name_input";
+    nameField.textField.placeholder = "Pilot name";
+    nameField.textField.maxCharacters = 32;
+
+    UiControlDescription searchDd;
+    searchDd.kind = UiControlKind.dropdown;
+    searchDd.identifier = "weapon_dd";
+    searchDd.dropdownKind = UiDropdownKind.typeahead;
+    UiDropdownItem ddItem;
+    ddItem.id = 1;
+    ddItem.label = "Plasma Cutter";
+    searchDd.dropdownItems = [ddItem];
+
+    UiControlDescription dlg;
+    dlg.kind = UiControlKind.modal;
+    dlg.identifier = "quit_dlg";
+    dlg.modal.variant = UiModalVariant.dialog;
+    dlg.modal.title = "Confirm Quit";
+    dlg.modal.blocking = true;
+    UiModalActionDescription okAct;
+    okAct.id = 1;
+    okAct.label = "OK";
+    okAct.defaultAction = true;
+    dlg.modalActions = [okAct];
+
+    UiControlDescription tree;
+    tree.kind = UiControlKind.collection;
+    tree.identifier = "inv_tree";
+    tree.collection.tree = true;
+    tree.collection.multiple = true;
+    UiCollectionItem rootItem;
+    rootItem.id = 10;
+    rootItem.text = "Equipment";
+    tree.collectionItems = [rootItem];
+
+    UiControlDescription prog;
+    prog.kind = UiControlKind.progress;
+    prog.identifier = "shield_prog";
+    prog.progress.mode = UiProgressMode.determinate;
+    prog.progress.state = UiProgressState.active;
+    prog.progress.minimum = 0.0;
+    prog.progress.maximum = 100.0;
+    prog.progress.value = 85.0;
+
+    UiControlDescription tabs;
+    tabs.kind = UiControlKind.tabs;
+    tabs.identifier = "hud_tabs";
+    tabs.tabs.dragReorder = true;
+
+    UiControlDescription split;
+    split.kind = UiControlKind.splitter;
+    split.identifier = "hud_split";
+    split.splitter.collapsible = true;
+
+    UiControlDescription scroll;
+    scroll.kind = UiControlKind.scrollbar;
+    scroll.identifier = "hud_scroll";
+    scroll.scrollbar.visibility = UiScrollbarVisibility.always;
+
+    UiDefinition uiDef;
+    uiDef.identifier = "main_hud";
+    uiDef.displayName = "Main HUD";
+    uiDef.theme = "dark";
+    uiDef.domainIdentifier = "gameplay";
+    uiDef.root.kind = UiControlKind.column;
+    uiDef.root.identifier = "hud_root";
+    uiDef.root.children = [
+        labelCtrl, toggleBtn, triCheck, radioA, sw, volSlider,
+        nameField, searchDd, dlg, tree, prog, tabs, split, scroll
+    ];
+
+    UiSelectionGroupDescription diffGroup;
+    diffGroup.identifier = "difficulty";
+    diffGroup.policy = UiSelectionPolicy.required;
+    uiDef.selectionGroups = [diffGroup];
+
+    UiDefinitionBinding volBind;
+    volBind.controlIdentifier = "vol_slider";
+    volBind.targetKind = UiDefinitionBindingTargetKind.userPreference;
+    volBind.settingIdentifier = "audio.masterVolume";
+    volBind.direction = UiDefinitionBindingDirection.both;
+    uiDef.bindings = [volBind];
+
+    UiDefinitionAction actDef;
+    actDef.controlIdentifier = "mute_btn";
+    actDef.triggerEvent = UiEventKind.activated;
+    actDef.actionIdentifier = "pause";
+    uiDef.actions = [actDef];
+
+    UiDefinitionHandler handlerDef;
+    handlerDef.controlIdentifier = "quit_dlg";
+    handlerDef.triggerEvent = UiEventKind.modalResult;
+    handlerDef.scriptIdentifier = "game://@script:hud";
+    handlerDef.handlerFunction = "onQuitResult";
+    uiDef.scriptHandlers = [handlerDef];
+
+    string err;
+    WardrobeResourceProvider writer = WardrobeResourceProvider.open(gameLocation, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertManifest(manifest, err), err);
+    assert(writer.upsertInputDefinition(inputDoc, err), err);
+    assert(writer.upsertUiDefinition(uiDef, err), err);
+    writer.destroy();
+
+    // Checkpoint before read-only open
+    WardrobeNativeClient checkpoint = WardrobeNativeClient.open(gameLocation, WARDROBE_READ_WRITE);
+    assert(checkpoint !is null);
+    checkpoint.close();
+
+    // Open game database READ-ONLY and verify every record round-trips accurately
+    WardrobeResourceProvider reader = WardrobeResourceProvider.open(gameLocation, WARDROBE_READ_ONLY, err);
+    assert(reader !is null, err);
+    scope (exit) reader.destroy();
+
+    GameManifest loadedManifest;
+    assert(reader.readManifest(manifest.identifier, loadedManifest, err), err);
+    assert(loadedManifest.inputDefinitions == ["game://@input:core_controls"]);
+    assert(loadedManifest.startupInterfaces.length == 1);
+    assert(loadedManifest.startupInterfaces[0].interfaceIdentifier == "game://@ui:main_hud");
+    assert(loadedManifest.startupInterfaces[0].instanceIdentifier == "hud");
+
+    InputDefinitionProvider inputProv = reader;
+    assert(inputProv.inputDefinitionExists("core_controls"));
+    InputDefinitionDocument loadedInput;
+    assert(inputProv.loadInputDefinition("core_controls", loadedInput, err), err);
+    assert(loadedInput.identifier == "core_controls");
+    assert(loadedInput.contexts.length == 2);
+    assert(loadedInput.contexts[1].globalContext);
+    assert(loadedInput.actions.length == 3);
+    assert(loadedInput.actions[0].valueKind == InputActionValueKind.vector2);
+    assert(loadedInput.bindings.length == 3);
+    assert(loadedInput.bindings[0].kind == InputBindingKind.composite2D);
+    assert(loadedInput.bindings[0].down.control == "key.s");
+    assert(loadedInput.bindings[1].deadZone == 0.18 && loadedInput.bindings[1].invert);
+    assert(loadedInput.bindings[2].requiredModifiers == InputModifier.shift && loadedInput.bindings[2].repeatEnabled);
+
+    UiDefinitionProvider uiProv = reader;
+    assert(uiProv.uiDefinitionExists("main_hud"));
+    UiDefinition loadedUi;
+    assert(uiProv.loadUiDefinition("main_hud", loadedUi, err), err);
+    assert(loadedUi.identifier == "main_hud");
+    assert(loadedUi.theme == "dark");
+    assert(loadedUi.root.children.length == 14);
+    assert(loadedUi.root.children[1].toggle);
+    assert(loadedUi.root.children[2].threeState && loadedUi.root.children[2].value == 2);
+    assert(loadedUi.root.children[5].tickCount == 5 && loadedUi.root.children[5].showValueDisplay);
+    assert(loadedUi.root.children[6].textField.placeholder == "Pilot name");
+    assert(loadedUi.root.children[7].dropdownKind == UiDropdownKind.typeahead);
+    assert(loadedUi.root.children[8].modal.variant == UiModalVariant.dialog && loadedUi.root.children[8].modalActions.length == 1);
+    assert(loadedUi.root.children[9].collection.tree && loadedUi.root.children[9].collectionItems.length == 1);
+    assert(loadedUi.root.children[10].progress.value == 85.0);
+    assert(loadedUi.selectionGroups.length == 1 && loadedUi.selectionGroups[0].identifier == "difficulty");
+    assert(loadedUi.bindings.length == 1 && loadedUi.bindings[0].settingIdentifier == "audio.masterVolume");
+    assert(loadedUi.actions.length == 1 && loadedUi.actions[0].actionIdentifier == "pause");
+    assert(loadedUi.scriptHandlers.length == 1 && loadedUi.scriptHandlers[0].handlerFunction == "onQuitResult");
+
+    // 4. Separate user-config database for InputUserPreferences
+    WardrobeResourceProvider userStore = WardrobeResourceProvider.open(userLocation, WARDROBE_READ_WRITE, err);
+    assert(userStore !is null, err);
+    InputUserPreferences prefs;
+    prefs.gameIdentifier = manifest.identifier;
+    InputBindingOverride ov;
+    ov.bindingIdentifier = jumpChord.identifier;
+    ov.action = "jump";
+    ov.context = "gameplay";
+    InputBindingDefinition reboundJump = jumpChord;
+    reboundJump.primary.control = "key.e";
+    reboundJump.requiredModifiers = 0;
+    ov.binding = reboundJump;
+    prefs.overrides = [ov];
+    assert(userStore.saveInputUserPreferences(prefs, err), err);
+    userStore.destroy();
+
+    WardrobeResourceProvider userReader = WardrobeResourceProvider.open(userLocation, WARDROBE_READ_WRITE, err);
+    assert(userReader !is null, err);
+    scope (exit) userReader.destroy();
+    InputUserPreferences loadedPrefs;
+    assert(userReader.loadInputUserPreferences(manifest.identifier, loadedPrefs, err), err);
+    assert(loadedPrefs.overrides.length == 1);
+    assert(loadedPrefs.overrides[0].action == "jump");
+    assert(loadedPrefs.overrides[0].binding.primary.control == "key.e");
 }

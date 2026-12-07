@@ -64,6 +64,53 @@ struct GraphicsHandle
     }
 }
 
+struct GraphicsBufferHandle
+{
+    ulong value;
+}
+
+struct GraphicsTextureHandle
+{
+    ulong value;
+}
+
+struct GraphicsGeometryHandle
+{
+    ulong value;
+}
+
+enum GraphicsTopology { triangles, triangleStrip, lines, lineStrip, points }
+
+struct GraphicsGeometryBuffers
+{
+    GraphicsBufferHandle vertices, indices, indirect;
+    ulong vertexOffset, indexOffset, indirectOffset;
+    uint vertexCount, indexCount;
+    GraphicsTopology topology;
+    float[3] boundsMinimum = [0, 0, 0];
+    float[3] boundsMaximum = [0, 0, 0];
+    bool hasTextureCoordinates, hasNormals;
+}
+
+enum GraphicsTextureFormat { rgba8, rgba32Float }
+
+enum GraphicsBufferUsage : uint
+{
+    storage = 1 << 0,
+    uniform = 1 << 1,
+    vertex = 1 << 2,
+    index = 1 << 3,
+    indirect = 1 << 4,
+}
+
+struct GraphicsDrawBufferBinding
+{
+    uint binding;
+    GraphicsBufferHandle buffer;
+    ulong offset, size;
+    GraphicsBufferUsage usage = GraphicsBufferUsage.storage;
+}
+
 /// The frame of one pane or offscreen target, valid only while its renderer runs. Coordinates
 /// are local to the pane or target.
 interface GraphicsFrame
@@ -72,6 +119,7 @@ interface GraphicsFrame
     GraphicsExtent extent();
     /// Ratio of framebuffer pixels to logical units.
     double scale();
+    bool drawGeometry(GraphicsGeometryHandle geometry, float[4] color);
 }
 
 alias GraphicsRenderer = void delegate(GraphicsFrame frame);
@@ -98,4 +146,13 @@ interface GraphicsCapability
 
     /// Destroys a pane or target. Refused from the renderer of the same pane or target.
     bool destroy(GraphicsHandle handle);
+
+    GraphicsBufferHandle createBuffer(ulong size, uint usage);
+    bool writeBuffer(GraphicsBufferHandle buffer, ulong offset, const(ubyte)[] bytes);
+    bool readBuffer(GraphicsBufferHandle buffer, ulong offset, ubyte[] bytes);
+    bool destroyBuffer(GraphicsBufferHandle buffer);
+    GraphicsTextureHandle createWritableTexture(GraphicsExtent extent, GraphicsTextureFormat format);
+    bool destroyTexture(GraphicsTextureHandle texture);
+    GraphicsGeometryHandle createGeometry(GraphicsGeometryBuffers buffers);
+    bool destroyGeometry(GraphicsGeometryHandle geometry);
 }

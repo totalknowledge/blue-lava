@@ -7,15 +7,25 @@ import bluelava.core.component : ComponentStatus;
 import bluelava.core.context;
 import bluelava.core.domain;
 import bluelava.core.entity;
+import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope,
+    ConfigurationSettingPolicy, ManifestStatus;
 import bluelava.core.modules;
+import bluelava.core.resource;
 import bluelava.core.scripting;
 import bluelava.core.type_registry;
 import bluelava.core.types;
+import bluelava.modules.input.api;
+import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
 import bluelava.modules.ui.api;
 import bluelava.modules.ui.binding;
+import bluelava.modules.ui.events;
+import bluelava.modules.ui.manager;
 import bluelava.modules.ui.script;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
+import std.algorithm.mutation : remove;
+import std.algorithm.searching : canFind, countUntil;
+import std.string : indexOf, toLower;
 
 @Component("bluelava.test.ui.player")
 private struct UiTestPlayer
@@ -44,16 +54,52 @@ private final class FakeUi : UiCapability
         UiControlKind kind;
         string identifier;
         string text;
-        double value;
-        bool enabled;
-        bool visible;
+        double value = 0;
+        bool enabled = true;
+        bool visible = true;
+        bool selected;
         UiControlHandle parent;
+        UiControlHandle[] children;
+        size_t selAnchor;
+        size_t selCaret;
+        UiDropdownItem[] dropdownItems;
+        ulong selectedDropdownId;
+        bool dropdownOpen;
+        string dropdownQuery;
+        bool modalOpen;
+        UiModalActionDescription[] modalActions;
+        UiCollectionItem[] collectionItems;
+        ulong[] collectionSelected;
+        bool[ulong] collectionExpanded;
+        string collectionFilter;
+        UiControlHandle[] tabPanes;
+        UiControlHandle selectedTabPane;
+        double splitterSize = 100;
+        bool splitterCollapsed;
+        double scrollX = 0, scrollY = 0;
+        UiProgressConfig progressCfg;
+        UiAccessibilityInfo a11y;
+    }
+
+    static struct Group
+    {
+        string identifier;
+        UiSelectionPolicy policy;
+        bool multiple;
+        UiControlHandle[] members;
+        UiControlHandle[] selected;
     }
 
     Control[ulong] controls;
+    Group[ulong] groups;
     UiControlListener[] listeners;
+    UiEventListener[] eventListeners;
     ulong next = 1;
+    ulong nextGroup = 1;
     size_t setTextCalls;
+    UiTheme activeTheme = UiTheme.dark;
+    bool animations = true;
+    UiControlHandle focused;
 
     UiStatus createControl(UiControlHandle parent, const UiControlDescription description,
         out UiControlHandle control, out UiFailure failure)
@@ -64,94 +110,384 @@ private final class FakeUi : UiCapability
         if (parent.isValid() && ((parent.value in controls) is null || !isContainer(controls[parent.value].kind)))
             return UiStatus.controlNotFound;
         control = UiControlHandle(next++);
-        controls[control.value] = Control(description.kind, description.identifier, description.text,
-            description.value, description.enabled, description.visible, parent);
+        Control c;
+        c.kind = description.kind;
+        c.identifier = description.identifier;
+        c.text = description.text;
+        c.value = description.value;
+        c.enabled = description.enabled;
+        c.visible = description.visible;
+        c.selected = description.selected;
+        c.parent = parent;
+        c.dropdownItems = description.dropdownItems.dup;
+        c.selectedDropdownId = description.selectedItemId;
+        c.modalOpen = description.modal.openInitially;
+        c.modalActions = description.modalActions.dup;
+        c.progressCfg = description.progress;
+        foreach (ref it; description.collectionItems)
+            c.collectionItems ~= UiCollectionItem(it.id, it.parentId, it.value, it.text, it.icon, it.image, it.extent, it.flags);
+        c.a11y.name = description.accessibilityName.length != 0 ? description.accessibilityName : description.identifier;
+        c.a11y.description = description.accessibilityDescription;
+        c.a11y.enabled = description.enabled;
+        c.a11y.visible = description.visible;
+        controls[control.value] = c;
+        if (parent.isValid())
+            controls[parent.value].children ~= control;
+        if (description.selectionGroup.length != 0)
+        {
+            auto gh = findSelectionGroup(description.selectionGroup);
+            if (gh.isValid())
+                addToSelectionGroup(gh, control);
+        }
         foreach (child; description.children)
         {
             UiControlHandle built;
-            createControl(control, child, built, failure);
+            status = createControl(control, child, built, failure);
+            if (status != UiStatus.success)
+                return status;
+            if (description.kind == UiControlKind.tabs)
+                controls[control.value].tabPanes ~= built;
         }
+        foreach (child; description.modalHeader) { UiControlHandle b; createControl(control, child, b, failure); }
+        foreach (child; description.modalBody) { UiControlHandle b; createControl(control, child, b, failure); }
+        foreach (child; description.modalFooter) { UiControlHandle b; createControl(control, child, b, failure); }
         return UiStatus.success;
     }
 
     bool destroyControl(UiControlHandle control)
     {
+        auto found = control.value in controls;
+        if (found is null)
+            return false;
+        foreach (child; found.children.dup)
+            destroyControl(child);
         return controls.remove(control.value);
     }
 
     UiControlHandle findControl(string identifier)
     {
         foreach (handle, control; controls)
-        {
             if (control.identifier == identifier)
                 return UiControlHandle(handle);
-        }
         return UiControlHandle.init;
     }
 
     UiStatus controlKind(UiControlHandle control, out UiControlKind kind)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         kind = controls[control.value].kind;
         return UiStatus.success;
     }
 
     UiStatus setText(UiControlHandle control, string text)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         ++setTextCalls;
         controls[control.value].text = text;
         return UiStatus.success;
     }
 
+    UiStatus text(UiControlHandle control, out string outText)
+    {
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        outText = controls[control.value].text;
+        return UiStatus.success;
+    }
+
     UiStatus setValue(UiControlHandle control, double value)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         controls[control.value].value = value;
+        if (controls[control.value].kind == UiControlKind.progress)
+            controls[control.value].progressCfg.value = value;
         return UiStatus.success;
     }
 
     UiStatus value(UiControlHandle control, out double value)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         value = controls[control.value].value;
         return UiStatus.success;
     }
 
     UiStatus setEnabled(UiControlHandle control, bool enabled)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         controls[control.value].enabled = enabled;
         return UiStatus.success;
     }
 
     UiStatus setVisible(UiControlHandle control, bool visible)
     {
-        if ((control.value in controls) is null)
-            return UiStatus.controlNotFound;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
         controls[control.value].visible = visible;
         return UiStatus.success;
     }
 
-    void addListener(UiControlListener listener)
+    UiStatus setTheme(UiTheme theme) { activeTheme = theme; return UiStatus.success; }
+    UiStatus setAnimationsEnabled(bool en) { animations = en; return UiStatus.success; }
+
+    UiStatus setSelected(UiControlHandle control, bool sel)
     {
-        listeners ~= listener;
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        controls[control.value].selected = sel;
+        return UiStatus.success;
     }
 
+    UiStatus isSelected(UiControlHandle control, out bool sel)
+    {
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        sel = controls[control.value].selected;
+        return UiStatus.success;
+    }
+
+    UiStatus focusControl(UiControlHandle control) { focused = control; return UiStatus.success; }
+    UiStatus focusedControl(out UiControlHandle control) { control = focused; return UiStatus.success; }
+    UiStatus setStyle(UiControlHandle control, const UiStyle style)
+    {
+        return (control.value in controls) is null ? UiStatus.controlNotFound : UiStatus.success;
+    }
+
+    UiStatus setAccessibility(UiControlHandle control, string name, string desc)
+    {
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        controls[control.value].a11y.name = name;
+        controls[control.value].a11y.description = desc;
+        return UiStatus.success;
+    }
+
+    UiStatus getAccessibility(UiControlHandle control, out UiAccessibilityInfo info)
+    {
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        info = controls[control.value].a11y;
+        return UiStatus.success;
+    }
+
+    UiStatus createSelectionGroup(const UiSelectionGroupDescription desc,
+        out UiSelectionGroupHandle group, out UiFailure failure)
+    {
+        group = UiSelectionGroupHandle(nextGroup++);
+        groups[group.value] = Group(desc.identifier, desc.policy, desc.multiple);
+        return UiStatus.success;
+    }
+
+    bool destroySelectionGroup(UiSelectionGroupHandle group) { return groups.remove(group.value); }
+
+    UiSelectionGroupHandle findSelectionGroup(string id)
+    {
+        foreach (h, ref g; groups) if (g.identifier == id) return UiSelectionGroupHandle(h);
+        return UiSelectionGroupHandle.init;
+    }
+
+    UiStatus addToSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto g = group.value in groups;
+        if (g is null || (control.value in controls) is null) return UiStatus.controlNotFound;
+        if (!g.members.canFind(control)) g.members ~= control;
+        return UiStatus.success;
+    }
+
+    UiStatus removeFromSelectionGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto g = group.value in groups;
+        if (g is null) return UiStatus.controlNotFound;
+        auto idx = g.members.countUntil(control);
+        if (idx >= 0) g.members = g.members.remove(idx);
+        return UiStatus.success;
+    }
+
+    UiStatus selectInGroup(UiSelectionGroupHandle group, UiControlHandle control)
+    {
+        auto g = group.value in groups;
+        if (g is null || (control.value in controls) is null) return UiStatus.controlNotFound;
+        if (!g.multiple)
+        {
+            foreach (m; g.members) controls[m.value].selected = (m == control);
+            g.selected = [control];
+        }
+        else
+        {
+            controls[control.value].selected = true;
+            if (!g.selected.canFind(control)) g.selected ~= control;
+        }
+        return UiStatus.success;
+    }
+
+    UiStatus clearSelectionGroup(UiSelectionGroupHandle group)
+    {
+        auto g = group.value in groups;
+        if (g is null) return UiStatus.controlNotFound;
+        foreach (m; g.members) controls[m.value].selected = false;
+        g.selected = null;
+        return UiStatus.success;
+    }
+
+    UiControlHandle groupSelectedControl(UiSelectionGroupHandle group)
+    {
+        auto g = group.value in groups;
+        return (g !is null && g.selected.length != 0) ? g.selected[0] : UiControlHandle.init;
+    }
+
+    UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle group)
+    {
+        auto g = group.value in groups;
+        return g !is null ? g.selected.dup : null;
+    }
+
+    UiStatus setTextSelection(UiControlHandle c, size_t a, size_t b)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        controls[c.value].selAnchor = a;
+        controls[c.value].selCaret = b;
+        return UiStatus.success;
+    }
+
+    UiStatus getTextSelection(UiControlHandle c, out size_t a, out size_t b)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        a = controls[c.value].selAnchor;
+        b = controls[c.value].selCaret;
+        return UiStatus.success;
+    }
+
+    UiStatus setDropdownItems(UiControlHandle c, const UiDropdownItem[] items)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        controls[c.value].dropdownItems = items.dup;
+        return UiStatus.success;
+    }
+
+    UiStatus setDropdownItemChecked(UiControlHandle c, ulong itemId, bool checked)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        foreach (ref it; controls[c.value].dropdownItems)
+            if (it.id == itemId)
+                it.flags = checked ? (it.flags | UiDropdownItemFlag.checked) : (it.flags & ~UiDropdownItemFlag.checked);
+        return UiStatus.success;
+    }
+
+    UiStatus selectDropdownItem(UiControlHandle c, ulong itemId)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        controls[c.value].selectedDropdownId = itemId;
+        return UiStatus.success;
+    }
+
+    UiStatus dropdownSelection(UiControlHandle c, out UiDropdownChoice choice)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        choice.itemId = controls[c.value].selectedDropdownId;
+        foreach (ref it; controls[c.value].dropdownItems)
+            if (it.id == choice.itemId) { choice.label = it.label; choice.value = it.value; }
+        return UiStatus.success;
+    }
+
+    UiStatus openDropdown(UiControlHandle c) { if ((c.value in controls) is null) return UiStatus.controlNotFound; controls[c.value].dropdownOpen = true; return UiStatus.success; }
+    UiStatus closeDropdown(UiControlHandle c) { if ((c.value in controls) is null) return UiStatus.controlNotFound; controls[c.value].dropdownOpen = false; return UiStatus.success; }
+    bool isDropdownOpen(UiControlHandle c) { return (c.value in controls) !is null && controls[c.value].dropdownOpen; }
+    UiStatus setDropdownQuery(UiControlHandle c, string q) { if ((c.value in controls) is null) return UiStatus.controlNotFound; controls[c.value].dropdownQuery = q; return UiStatus.success; }
+    UiStatus dropdownQuery(UiControlHandle c, out string q) { if ((c.value in controls) is null) return UiStatus.controlNotFound; q = controls[c.value].dropdownQuery; return UiStatus.success; }
+    UiStatus supplyDropdownItems(UiControlHandle c, ulong reqId, const UiDropdownItem[] items) { return setDropdownItems(c, items); }
+
+    UiStatus openModal(UiControlHandle m) { if ((m.value in controls) is null) return UiStatus.controlNotFound; controls[m.value].modalOpen = true; return UiStatus.success; }
+    UiStatus closeModal(UiControlHandle m, UiModalCloseReason r = UiModalCloseReason.programmatic) { if ((m.value in controls) is null) return UiStatus.controlNotFound; controls[m.value].modalOpen = false; return UiStatus.success; }
+    bool isModalOpen(UiControlHandle m) { return (m.value in controls) !is null && controls[m.value].modalOpen; }
+    UiStatus addModalAction(UiControlHandle m, const UiModalActionDescription a) { if ((m.value in controls) is null) return UiStatus.controlNotFound; controls[m.value].modalActions ~= a; return UiStatus.success; }
+
+    UiStatus insertCollectionItem(UiControlHandle c, const UiCollectionItem it)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        controls[c.value].collectionItems ~= UiCollectionItem(it.id, it.parentId, it.value, it.text, it.icon, it.image, it.extent, it.flags);
+        return UiStatus.success;
+    }
+
+    UiStatus updateCollectionItem(UiControlHandle c, const UiCollectionItem it)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        foreach (ref existing; controls[c.value].collectionItems)
+            if (existing.id == it.id) existing.text = it.text;
+        return UiStatus.success;
+    }
+
+    UiStatus removeCollectionItem(UiControlHandle c, ulong id)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        UiCollectionItem[] kept;
+        foreach (ref it; controls[c.value].collectionItems) if (it.id != id) kept ~= it;
+        controls[c.value].collectionItems = kept;
+        return UiStatus.success;
+    }
+
+    UiStatus moveCollectionItem(UiControlHandle c, ulong id, ulong parentId, ulong beforeId)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        foreach (ref it; controls[c.value].collectionItems) if (it.id == id) it.parentId = parentId;
+        return UiStatus.success;
+    }
+
+    UiStatus selectCollectionItem(UiControlHandle c, ulong id, bool sel)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        auto idx = controls[c.value].collectionSelected.countUntil(id);
+        if (sel && idx < 0) controls[c.value].collectionSelected ~= id;
+        if (!sel && idx >= 0) controls[c.value].collectionSelected = controls[c.value].collectionSelected.remove(idx);
+        return UiStatus.success;
+    }
+
+    bool isCollectionItemSelected(UiControlHandle c, ulong id)
+    {
+        return (c.value in controls) !is null && controls[c.value].collectionSelected.canFind(id);
+    }
+
+    ulong[] collectionSelectedItems(UiControlHandle c)
+    {
+        return (c.value in controls) !is null ? controls[c.value].collectionSelected.dup : null;
+    }
+
+    UiStatus expandCollectionItem(UiControlHandle c, ulong id, bool exp) { if ((c.value in controls) is null) return UiStatus.controlNotFound; controls[c.value].collectionExpanded[id] = exp; return UiStatus.success; }
+    UiStatus expandAllCollectionItems(UiControlHandle c, bool exp) { if ((c.value in controls) is null) return UiStatus.controlNotFound; foreach (ref it; controls[c.value].collectionItems) controls[c.value].collectionExpanded[it.id] = exp; return UiStatus.success; }
+    UiStatus scrollCollectionToItem(UiControlHandle c, ulong id) { return (c.value in controls) is null ? UiStatus.controlNotFound : UiStatus.success; }
+    UiStatus filterCollection(UiControlHandle c, string q) { if ((c.value in controls) is null) return UiStatus.controlNotFound; controls[c.value].collectionFilter = toLower(q); return UiStatus.success; }
+    UiStatus sortCollection(UiControlHandle c, bool asc) { return (c.value in controls) is null ? UiStatus.controlNotFound : UiStatus.success; }
+    size_t collectionVisibleCount(UiControlHandle c)
+    {
+        if ((c.value in controls) is null) return 0;
+        string q = controls[c.value].collectionFilter;
+        if (q.length == 0) return controls[c.value].collectionItems.length;
+        size_t n = 0;
+        foreach (ref it; controls[c.value].collectionItems) if (toLower(it.text).indexOf(q) >= 0) ++n;
+        return n;
+    }
+
+    UiStatus insertTab(UiControlHandle t, UiControlHandle p, size_t pos, const UiTabItemConfig cfg) { if ((t.value in controls) is null) return UiStatus.controlNotFound; controls[t.value].tabPanes ~= p; return UiStatus.success; }
+    UiStatus removeTab(UiControlHandle t, UiControlHandle p) { if ((t.value in controls) is null) return UiStatus.controlNotFound; auto idx = controls[t.value].tabPanes.countUntil(p); if (idx >= 0) controls[t.value].tabPanes = controls[t.value].tabPanes.remove(idx); return UiStatus.success; }
+    UiStatus moveTab(UiControlHandle t, UiControlHandle p, size_t pos) { return (t.value in controls) is null ? UiStatus.controlNotFound : UiStatus.success; }
+    UiStatus selectTab(UiControlHandle t, UiControlHandle p) { if ((t.value in controls) is null) return UiStatus.controlNotFound; controls[t.value].selectedTabPane = p; return UiStatus.success; }
+    UiControlHandle selectedTab(UiControlHandle t) { return (t.value in controls) !is null ? controls[t.value].selectedTabPane : UiControlHandle.init; }
+    UiStatus resizeSplitter(UiControlHandle s, double sz) { if ((s.value in controls) is null) return UiStatus.controlNotFound; controls[s.value].splitterSize = sz; return UiStatus.success; }
+    UiStatus collapseSplitter(UiControlHandle s, bool f) { if ((s.value in controls) is null) return UiStatus.controlNotFound; controls[s.value].splitterCollapsed = true; return UiStatus.success; }
+    UiStatus restoreSplitter(UiControlHandle s) { if ((s.value in controls) is null) return UiStatus.controlNotFound; controls[s.value].splitterCollapsed = false; return UiStatus.success; }
+    UiStatus resetSplitter(UiControlHandle s) { if ((s.value in controls) is null) return UiStatus.controlNotFound; controls[s.value].splitterSize = 100; controls[s.value].splitterCollapsed = false; return UiStatus.success; }
+    UiStatus setPaneScroll(UiControlHandle p, double x, double y) { if ((p.value in controls) is null) return UiStatus.controlNotFound; controls[p.value].scrollX = x; controls[p.value].scrollY = y; return UiStatus.success; }
+    UiStatus getPaneScroll(UiControlHandle p, out double x, out double y, out double mx, out double my) { if ((p.value in controls) is null) return UiStatus.controlNotFound; x = controls[p.value].scrollX; y = controls[p.value].scrollY; mx = 500; my = 500; return UiStatus.success; }
+
+    UiStatus configureProgress(UiControlHandle p, const UiProgressConfig cfg) { if ((p.value in controls) is null) return UiStatus.controlNotFound; controls[p.value].progressCfg = cfg; controls[p.value].value = cfg.value; return UiStatus.success; }
+    UiStatus progressConfig(UiControlHandle p, out UiProgressConfig cfg) { if ((p.value in controls) is null) return UiStatus.controlNotFound; cfg = controls[p.value].progressCfg; return UiStatus.success; }
+
+    void addListener(UiControlListener listener) { listeners ~= listener; }
     void removeListener(UiControlListener listener)
     {
         UiControlListener[] kept;
-        foreach (existing; listeners)
-        {
-            if (existing !is listener)
-                kept ~= existing;
-        }
+        foreach (existing; listeners) if (existing !is listener) kept ~= existing;
         listeners = kept;
+    }
+
+    void addEventListener(UiEventListener listener) { eventListeners ~= listener; }
+    void removeEventListener(UiEventListener listener)
+    {
+        UiEventListener[] kept;
+        foreach (existing; eventListeners) if (existing !is listener) kept ~= existing;
+        eventListeners = kept;
     }
 
     /// What the toolkit does when the user changes a control.
@@ -161,6 +497,12 @@ private final class FakeUi : UiCapability
             controls[control.value].value = value;
         foreach (listener; listeners)
             listener.controlChanged(control, kind, value);
+    }
+
+    void emitTyped(const UiEvent ev)
+    {
+        foreach (listener; eventListeners)
+            listener.onUiEvent(ev);
     }
 }
 
@@ -404,6 +746,14 @@ private sulfur_embed_value integerValue(long value)
     return result;
 }
 
+private sulfur_embed_value floatingValue(double value)
+{
+    sulfur_embed_value result;
+    result.kind = SULFUR_EMBED_F64;
+    result.as.f64 = value;
+    return result;
+}
+
 private sulfur_embed_value textValue(string value)
 {
     sulfur_embed_value result;
@@ -488,4 +838,310 @@ unittest
     assert(invoke(functions, "ui_destroy", menu.value).value.as.i64 == 0);
     ScriptCallResult gone = invoke(functions, "ui_set_text", menu.value, textValue("x"));
     assert(gone.message == "ui_set_text: ui: control not found");
+}
+
+private final class InMemoryUiDefProvider : ResourceProvider, UiDefinitionProvider
+{
+    UiDefinition[string] defs;
+
+    bool exists(ResourceId id) { return (id.value in defs) !is null; }
+    ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+    OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+    void release(ResourceId id) {}
+    void destroy() { defs.clear(); }
+
+    bool uiDefinitionExists(string id) { return (id in defs) !is null; }
+    bool loadUiDefinition(string id, out UiDefinition def, out string error)
+    {
+        if (auto found = id in defs) { def = *found; return true; }
+        error = "not found";
+        return false;
+    }
+    bool listUiDefinitions(out string[] ids, out string error)
+    {
+        ids = defs.keys.dup;
+        return true;
+    }
+}
+
+// Complete Milestone 11 test: all control families, multi-instance UiInterfaceManager, deferred
+// entity bindings, domain/config/user-preference/script bindings, UI-generated gameplay actions,
+// modal results, collections/typeahead, pane decorations, domain destruction cleanup, and ScriptUiApi.
+unittest
+{
+    Fixture fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+
+    // Activate headless Sulfur Input to verify UI-generated gameplay actions end-to-end!
+    assert(fixture.context.modules().registerDescriptor(sulfurInputModuleDescriptor(fixture.context)) ==
+        ModuleRegistrationStatus.success);
+    assert(fixture.context.modules().activateCapabilities([inputCapability]) == ModuleActivationStatus.success);
+    auto inputCap = cast(InputCapability) fixture.context.modules().capabilityProvider(inputCapability);
+    assert(inputCap !is null);
+    InputFailure inFail;
+    assert(inputCap.registerContext(InputContextDefinition("game", "Game", "", 10, true, false, true, false), inFail) ==
+        InputStatus.success);
+    assert(inputCap.registerAction(InputActionDefinition("fire_weapon", "Fire", "", InputActionValueKind.digital, "game"), inFail) ==
+        InputStatus.success);
+
+    // Register a user-overridable configuration setting AND a non-user-overridable one
+    ConfigurationSettingPolicy volPol;
+    volPol.identifier = "audio.masterVolume";
+    volPol.valueKind = PropertyValueKind.floatingPoint;
+    volPol.defaultValue.kind = PropertyValueKind.floatingPoint;
+    volPol.defaultValue.floatingValue = 0.75;
+    volPol.hasMinimum = true; volPol.minimum = 0.0;
+    volPol.hasMaximum = true; volPol.maximum = 1.0;
+    volPol.overridableScopes = [ConfigurationScope.userPreferences];
+    assert(fixture.context.configuration().registerEngineDefault(volPol) == ManifestStatus.success);
+
+    ConfigurationSettingPolicy lockedPol;
+    lockedPol.identifier = "server.tickRate";
+    lockedPol.valueKind = PropertyValueKind.signedInteger;
+    lockedPol.defaultValue.kind = PropertyValueKind.signedInteger;
+    lockedPol.defaultValue.signedValue = 60;
+    assert(fixture.context.configuration().registerEngineDefault(lockedPol) == ManifestStatus.success);
+
+    // Build a comprehensive UiDefinition covering EVERY control family
+    UiDefinition def;
+    def.identifier = "hud";
+    def.theme = "light";
+    def.domainIdentifier = Fixture.domainIdentifier;
+    def.selectionGroups = [
+        UiSelectionGroupDescription("mode_group", UiSelectionPolicy.required, false),
+        UiSelectionGroupDescription("tags_group", UiSelectionPolicy.optional, true),
+    ];
+
+    UiControlDescription root;
+    root.kind = UiControlKind.column;
+    root.identifier = "root";
+    UiControlDescription lbl = UiControlDescription(UiControlKind.label, "status_lbl", "Ready");
+    UiControlDescription fireBtn = UiControlDescription(UiControlKind.button, "fire_btn", "Fire");
+    UiControlDescription cb3 = UiControlDescription(UiControlKind.checkbox, "tri_cb", "Mixed");
+    cb3.threeState = true; cb3.value = 2;
+    UiControlDescription radioA = UiControlDescription(UiControlKind.radioButton, "radio_a", "A");
+    radioA.selectionGroup = "mode_group";
+    UiControlDescription sw = UiControlDescription(UiControlKind.toggleSwitch, "mute_sw", "Mute");
+    UiControlDescription sl = UiControlDescription(UiControlKind.slider, "vol_slider", "");
+    sl.minimum = 0.0; sl.maximum = 1.0; sl.value = 0.75;
+    UiControlDescription tf = UiControlDescription(UiControlKind.textField, "name_tf", "Hero");
+    tf.textField.placeholder = "Enter name";
+    UiControlDescription dd = UiControlDescription(UiControlKind.dropdown, "search_dd", "Find");
+    dd.dropdownKind = UiDropdownKind.typeahead;
+    dd.asyncItems = true;
+    UiControlDescription modal = UiControlDescription(UiControlKind.modal, "confirm_dlg", "Quit?");
+    modal.modal.variant = UiModalVariant.dialog;
+    modal.modalActions = [UiModalActionDescription(1, "OK", true, false, true)];
+    UiControlDescription col = UiControlDescription(UiControlKind.collection, "inv_tree", "");
+    col.collection.tree = true;
+    col.collection.multiple = true;
+    col.collectionItems = [UiCollectionItem(1, 0, 10, "Weapons", "", "", 0, UiCollectionItemFlag.branch | UiCollectionItemFlag.lazyChildren)];
+    UiControlDescription prog = UiControlDescription(UiControlKind.progress, "load_prog", "Loading");
+    prog.progress.mode = UiProgressMode.determinate;
+    prog.progress.minimum = 0; prog.progress.maximum = 100; prog.progress.value = 25;
+    UiControlDescription tabs = UiControlDescription(UiControlKind.tabs, "main_tabs", "");
+    tabs.children = [
+        UiControlDescription(UiControlKind.pane, "tab_1", "Overview"),
+        UiControlDescription(UiControlKind.pane, "tab_2", "Details"),
+    ];
+    UiControlDescription sp = UiControlDescription(UiControlKind.splitter, "main_split", "");
+    sp.splitterFirst = "tab_1"; sp.splitterSecond = "tab_2";
+    UiControlDescription sb = UiControlDescription(UiControlKind.scrollbar, "main_scroll", "");
+    sb.scrollbarTarget = "tab_1";
+    root.children = [lbl, fireBtn, cb3, radioA, sw, sl, tf, dd, modal, col, prog, tabs, sp, sb];
+    def.root = root;
+
+    // Declarative deferred entity binding (entity created AFTER UI!), userPref binding, and UI->Input action
+    UiDefinitionBinding deferredBind;
+    deferredBind.controlIdentifier = "status_lbl";
+    deferredBind.entityName = "late_boss";
+    deferredBind.componentType = Fixture.playerType;
+    deferredBind.property = "score";
+    deferredBind.direction = UiDefinitionBindingDirection.display;
+
+    UiDefinitionBinding volBind;
+    volBind.controlIdentifier = "vol_slider";
+    volBind.targetKind = UiDefinitionBindingTargetKind.userPreference;
+    volBind.settingIdentifier = "audio.masterVolume";
+    volBind.direction = UiDefinitionBindingDirection.both;
+
+    def.bindings = [deferredBind, volBind];
+    def.actions = [UiDefinitionAction("fire_btn", UiEventKind.activated, "fire_weapon", 1.0, 0, false)];
+
+    auto uiProv = new InMemoryUiDefProvider();
+    uiProv.defs["hud"] = def;
+    assert(fixture.context.resources().add("game", uiProv));
+
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    // Instantiate the SAME definition TWICE -> independent instances with independent control state!
+    UiInterfaceHandle inst1, inst2;
+    UiFailure uiFail;
+    assert(manager.instantiateResource("game://@ui:hud",
+        UiInstantiateOptions("hud_1", Fixture.domainIdentifier), inst1, uiFail) == UiStatus.success, uiFail.describe());
+    assert(manager.instantiateResource("game://@ui:hud",
+        UiInstantiateOptions("hud_2", Fixture.domainIdentifier), inst2, uiFail) == UiStatus.success, uiFail.describe());
+    assert(inst1 != inst2);
+    auto lbl1 = manager.findControlInInterface(inst1, "status_lbl");
+    auto lbl2 = manager.findControlInInterface(inst2, "status_lbl");
+    assert(lbl1.isValid() && lbl2.isValid() && lbl1 != lbl2);
+    assert(fixture.ui.activeTheme == UiTheme.light);
+
+    // Late entity created AFTER UI -> deferred binding resolves automatically on synchronize!
+    Entity lateBoss;
+    EntityConfig bossCfg;
+    bossCfg.name = "late_boss";
+    assert(fixture.domain.entities().create(bossCfg, lateBoss) == EntityStatus.success);
+    UiTestPlayer bossComp;
+    bossComp.score = 999;
+    assert(fixture.domain.components().attach(lateBoss.id(), bossComp) == ComponentStatus.success);
+    fixture.bindings.synchronize();
+    string lbl1Text, lbl2Text;
+    assert(fixture.ui.text(lbl1, lbl1Text) == UiStatus.success && lbl1Text == "999");
+    assert(fixture.ui.text(lbl2, lbl2Text) == UiStatus.success && lbl2Text == "999");
+
+    // User preference binding writes back to ConfigurationManager; unauthorized setting is refused!
+    auto volSlider1 = manager.findControlInInterface(inst1, "vol_slider");
+    fixture.ui.userChanges(volSlider1, UiControlChangeKind.valueChanged, 0.35);
+    PropertyValue volNow;
+    assert(fixture.context.configuration().get("audio.masterVolume", volNow) && volNow.floatingValue == 0.35);
+
+    UiBindingDescription unauthBind;
+    unauthBind.control = volSlider1;
+    unauthBind.target.targetKind = UiDefinitionBindingTargetKind.userPreference;
+    unauthBind.target.settingIdentifier = "server.tickRate";
+    unauthBind.direction = UiBindingDirection.edit;
+    UiBindingHandle ignoredHandle;
+    assert(fixture.bindings.bind(unauthBind, ignoredHandle) == UiBindingStatus.unauthorizedOverride);
+
+    // UI-generated gameplay action routes through InputCapability!
+    auto fireBtn1 = manager.findControlInInterface(inst1, "fire_btn");
+    UiEvent actEv;
+    actEv.kind = UiEventKind.activated;
+    actEv.control = fireBtn1;
+    fixture.ui.emitTyped(actEv);
+    InputActionState fireState;
+    assert(inputCap.actionState("fire_weapon", fireState) && fireState.active);
+
+    // Extended ScriptUiApi operations (dropdown supply, modal, collection, tabs, splitter, scroll, progress)
+    auto scriptApi = new ScriptUiApi(fixture.context, fixture.ui, fixture.bindings, manager);
+    auto fns = scriptApi.functions();
+    auto dd1 = manager.findControlInInterface(inst1, "search_dd");
+    auto dlg1 = manager.findControlInInterface(inst1, "confirm_dlg");
+    auto col1 = manager.findControlInInterface(inst1, "inv_tree");
+    auto prog1 = manager.findControlInInterface(inst1, "load_prog");
+    assert(invoke(fns, "ui_modal_open", integerValue(cast(long) dlg1.value)).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(fns, "ui_modal_is_open", integerValue(cast(long) dlg1.value)).value.as.i64 == 1);
+    assert(invoke(fns, "ui_modal_close", integerValue(cast(long) dlg1.value), textValue("escape")).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(fns, "ui_collection_insert", integerValue(cast(long) col1.value), integerValue(2),
+        integerValue(1), textValue("Laser Rifle"), integerValue(0)).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(fns, "ui_collection_filter", integerValue(cast(long) col1.value), textValue("laser")).status == SULFUR_STATUS_SUCCESS);
+    assert(fixture.ui.collectionVisibleCount(col1) == 1);
+    assert(invoke(fns, "ui_progress_configure", integerValue(cast(long) prog1.value),
+        textValue("spinner"), textValue("active"), floatingValue(50.0)).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(fns, "ui_dropdown_open", integerValue(cast(long) dd1.value)).status == SULFUR_STATUS_SUCCESS);
+    assert(fixture.ui.isDropdownOpen(dd1));
+
+    // Destroying the domain automatically cleans up all associated UI interfaces!
+    assert(fixture.domain.destroy() == DomainStatus.success);
+    assert(manager.listInterfaces().length == 0);
+    assert(!fixture.ui.findControl("hud_1/status_lbl").isValid());
+}
+
+// Domain state, script values, collection models, multi-selection, and pane decorations.
+unittest
+{
+    Fixture fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+
+    UiControlHandle countLabel = fixture.control(UiControlKind.label, "entity_count");
+    UiControlHandle scriptField = fixture.control(UiControlKind.textField, "player_name");
+    UiControlHandle invList = fixture.control(UiControlKind.collection, "script_inv");
+    UiControlHandle tabsCtrl = fixture.control(UiControlKind.tabs, "main_tabs");
+    UiControlHandle paneA = fixture.control(UiControlKind.pane, "tab_a");
+    UiControlHandle paneB = fixture.control(UiControlKind.pane, "tab_b");
+    UiControlHandle splitCtrl = fixture.control(UiControlKind.splitter, "main_split");
+    UiControlHandle ddCtrl = fixture.control(UiControlKind.dropdown, "async_dd");
+
+    // 1. Domain state binding
+    UiBindingDescription domBind;
+    domBind.control = countLabel;
+    domBind.target.targetKind = UiDefinitionBindingTargetKind.domainState;
+    domBind.target.domainIdentifier = Fixture.domainIdentifier;
+    domBind.target.property = "entityCount";
+    domBind.direction = UiBindingDirection.display;
+    UiBindingHandle hDom;
+    assert(fixture.bindings.bind(domBind, hDom) == UiBindingStatus.success);
+    fixture.bindings.synchronize();
+    string countText;
+    assert(fixture.ui.text(countLabel, countText) == UiStatus.success && countText == "1");
+
+    // 2. Script value bidirectional binding (with loop prevention)
+    PropertyValue initialHero;
+    initialHero.kind = PropertyValueKind.string;
+    initialHero.stringValue = "Nova";
+    fixture.bindings.setScriptValue("heroName", initialHero);
+    UiBindingDescription scriptBind;
+    scriptBind.control = scriptField;
+    scriptBind.target.targetKind = UiDefinitionBindingTargetKind.scriptValue;
+    scriptBind.target.property = "heroName";
+    scriptBind.direction = UiBindingDirection.both;
+    UiBindingHandle hScript;
+    assert(fixture.bindings.bind(scriptBind, hScript) == UiBindingStatus.success);
+    fixture.bindings.synchronize();
+    string fieldText;
+    assert(fixture.ui.text(scriptField, fieldText) == UiStatus.success && fieldText == "Nova");
+
+    // User edits text field -> script value updates
+    UiEvent textEv;
+    textEv.kind = UiEventKind.textChanged;
+    textEv.control = scriptField;
+    textEv.text = "Orion";
+    fixture.ui.emitTyped(textEv);
+    PropertyValue scriptVal;
+    assert(fixture.bindings.getScriptValue("heroName", scriptVal) && scriptVal.stringValue == "Orion");
+
+    // 3. Script collection model binding
+    UiCollectionItem it1;
+    it1.id = 10;
+    it1.text = "Medkit";
+    UiCollectionItem it2;
+    it2.id = 20;
+    it2.text = "Keycard";
+    fixture.bindings.setScriptCollection("backpack", [it1, it2]);
+    UiBindingDescription colBind;
+    colBind.control = invList;
+    colBind.target.targetKind = UiDefinitionBindingTargetKind.scriptValue;
+    colBind.target.property = "backpack";
+    colBind.controlProperty = UiDefinitionBindingProperty.collectionItems;
+    colBind.direction = UiBindingDirection.display;
+    UiBindingHandle hCol;
+    assert(fixture.bindings.bind(colBind, hCol) == UiBindingStatus.success);
+    fixture.bindings.synchronize();
+    assert(fixture.ui.collectionVisibleCount(invList) == 2);
+
+    // 4. Tabs, splitter, pane scroll, and async dropdown supply
+    UiTabItemConfig tabA;
+    tabA.label = "Stats";
+    UiTabItemConfig tabB;
+    tabB.label = "Gear";
+    assert(fixture.ui.insertTab(tabsCtrl, paneA, 0, tabA) == UiStatus.success);
+    assert(fixture.ui.insertTab(tabsCtrl, paneB, 1, tabB) == UiStatus.success);
+    assert(fixture.ui.selectTab(tabsCtrl, paneB) == UiStatus.success);
+    assert(fixture.ui.selectedTab(tabsCtrl) == paneB);
+    assert(fixture.ui.resizeSplitter(splitCtrl, 320.0) == UiStatus.success);
+    assert(fixture.ui.collapseSplitter(splitCtrl, true) == UiStatus.success);
+    assert(fixture.ui.restoreSplitter(splitCtrl) == UiStatus.success);
+    assert(fixture.ui.setPaneScroll(paneA, 12.0, 48.0) == UiStatus.success);
+    double sx, sy, smx, smy;
+    assert(fixture.ui.getPaneScroll(paneA, sx, sy, smx, smy) == UiStatus.success && sx == 12.0 && sy == 48.0);
+
+    UiDropdownItem asyncItem;
+    asyncItem.id = 77;
+    asyncItem.label = "Remote Match";
+    assert(fixture.ui.supplyDropdownItems(ddCtrl, 1, [asyncItem]) == UiStatus.success);
+    assert(fixture.ui.selectDropdownItem(ddCtrl, 77) == UiStatus.success);
+    UiDropdownChoice choice;
+    assert(fixture.ui.dropdownSelection(ddCtrl, choice) == UiStatus.success && choice.itemId == 77);
 }

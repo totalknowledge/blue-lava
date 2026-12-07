@@ -13,6 +13,15 @@ import bluelava.core.scripting : ScriptDefinition, ScriptDefinitionProvider, val
 import bluelava.core.shader_model : ShaderDefinition, ShaderDefinitionProvider, validateShaderDefinition;
 import bluelava.core.trust : ExecutionAuthorization;
 import bluelava.core.types : validIdentifier;
+import bluelava.modules.input.api : InputDefinitionDocument, InputDefinitionProvider,
+    InputFailure, InputStatus, InputUserPreferenceStore, InputUserPreferences,
+    validateInputDefinition;
+import bluelava.modules.ui.api : UiDefinition, UiDefinitionProvider, UiFailure, UiStatus,
+    validateUiDefinition;
+import bluelava.wardrobe.input_ui_store : decodeInputDefinitionRecord,
+    decodeInputUserPreferencesRecord, decodeUiDefinitionRecord,
+    encodeInputDefinitionRecord, encodeInputUserPreferencesRecord,
+    encodeUiDefinitionRecord;
 import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizationRecord,
     encodeAuthorizationRecord, validAuthorization, decodeConfigurationRecord,
     decodeGameManifestRecord, decodePrefabRecord, decodeShaderRecord, decodeStringList,
@@ -47,8 +56,9 @@ private BsonValue makeFilterCommand(string op, string filterKind,
     ]);
 }
 
-/// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, and prefab store.
-final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider, ScriptDefinitionProvider
+/// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, prefab, input, and UI store.
+final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider,
+    ScriptDefinitionProvider, InputDefinitionProvider, InputUserPreferenceStore, UiDefinitionProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -537,6 +547,143 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
                 }
                 authorizations ~= decoded;
             }
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Input definitions (`input` drawer) & user preferences (`input_preference` drawer)
+    // -------------------------------------------------------------------------
+
+    bool upsertInputDefinition(const InputDefinitionDocument definition, out string error)
+    {
+        InputFailure failure;
+        if (validateInputDefinition(definition, failure) != InputStatus.success)
+        {
+            error = "Input definition failed validation prior to Wardrobe upsert: " ~ failure.describe();
+            return false;
+        }
+        string pointer = "@input:" ~ definition.identifier;
+        return upsertPointerRecord(pointer, encodeInputDefinitionRecord(pointer, definition), error);
+    }
+
+    bool inputDefinitionExists(string identifier)
+    {
+        return validIdentifier(identifier) && exists(ResourceId("@input:" ~ identifier));
+    }
+
+    bool loadInputDefinition(string identifier, out InputDefinitionDocument definition, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(identifier))
+        {
+            error = "Invalid input definition identifier or closed provider";
+            return false;
+        }
+        string pointer = "@input:" ~ identifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "no input definition record at '" ~ pointer ~ "'";
+            return false;
+        }
+        return decodeInputDefinitionRecord(record, definition, error);
+    }
+
+    bool listInputDefinitions(out string[] identifiers, out string error)
+    {
+        string[] pointers;
+        if (!listPointers("input", pointers, error))
+            return false;
+        foreach (ptr; pointers)
+        {
+            enum prefix = "@input:";
+            identifiers ~= (ptr.length > prefix.length && ptr[0 .. prefix.length] == prefix)
+                ? ptr[prefix.length .. $] : ptr;
+        }
+        return true;
+    }
+
+    bool loadInputUserPreferences(string gameIdentifier, out InputUserPreferences preferences, out string error)
+    {
+        preferences = InputUserPreferences.init;
+        preferences.gameIdentifier = gameIdentifier;
+        if (destroyed || client is null || !validIdentifier(gameIdentifier))
+        {
+            error = "Invalid game identifier or closed provider";
+            return false;
+        }
+        string pointer = "@input_preference:" ~ gameIdentifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+            return true;
+        return decodeInputUserPreferencesRecord(record, preferences, error);
+    }
+
+    bool saveInputUserPreferences(const InputUserPreferences preferences, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(preferences.gameIdentifier))
+        {
+            error = "Invalid game identifier or closed provider";
+            return false;
+        }
+        string pointer = "@input_preference:" ~ preferences.gameIdentifier;
+        return upsertPointerRecord(pointer, encodeInputUserPreferencesRecord(pointer, preferences), error);
+    }
+
+    // -------------------------------------------------------------------------
+    // UI definitions (`ui` drawer)
+    // -------------------------------------------------------------------------
+
+    bool upsertUiDefinition(const UiDefinition definition, out string error)
+    {
+        UiFailure failure;
+        if (validateUiDefinition(definition, failure) != UiStatus.success)
+        {
+            error = "UI definition failed validation prior to Wardrobe upsert: " ~ failure.describe();
+            return false;
+        }
+        string pointer = "@ui:" ~ definition.identifier;
+        return upsertPointerRecord(pointer, encodeUiDefinitionRecord(pointer, definition), error);
+    }
+
+    bool uiDefinitionExists(string identifier)
+    {
+        return validIdentifier(identifier) && exists(ResourceId("@ui:" ~ identifier));
+    }
+
+    bool loadUiDefinition(string identifier, out UiDefinition definition, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(identifier))
+        {
+            error = "Invalid UI definition identifier or closed provider";
+            return false;
+        }
+        string pointer = "@ui:" ~ identifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "no UI definition record at '" ~ pointer ~ "'";
+            return false;
+        }
+        return decodeUiDefinitionRecord(record, definition, error);
+    }
+
+    bool listUiDefinitions(out string[] identifiers, out string error)
+    {
+        string[] pointers;
+        if (!listPointers("ui", pointers, error))
+            return false;
+        foreach (ptr; pointers)
+        {
+            enum prefix = "@ui:";
+            identifiers ~= (ptr.length > prefix.length && ptr[0 .. prefix.length] == prefix)
+                ? ptr[prefix.length .. $] : ptr;
         }
         return true;
     }

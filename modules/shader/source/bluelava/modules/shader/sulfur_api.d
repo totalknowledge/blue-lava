@@ -5,6 +5,7 @@ module bluelava.modules.shader.sulfur_api;
 
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.resource_cache : ResourceHandle;
+import bluelava.modules.graphics.api : GraphicsDrawBufferBinding, GraphicsTextureHandle;
 import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
 import bluelava.modules.shader.api;
 import bluelava.sulfur.native;
@@ -19,6 +20,9 @@ final class SulfurGraphicsShader
 {
     ShaderDefinition definition;
     sulfur_graphics_shader* native;
+    sulfur_graphics_texture*[graphicsShaderTextureLimit] textures;
+    package const(ubyte)[][] code;
+    package GraphicsDrawBufferBinding[] defaultBuffers;
 }
 
 /// Counted reference to a cached Sulfur graphics shader.
@@ -50,6 +54,13 @@ struct SulfurGraphicsShaderHandle
         return shader is null ? null : shader.native;
     }
 
+    void applyDefaultTextures(ref sulfur_graphics_shader_inputs inputs)
+    {
+        auto shader = cast(SulfurGraphicsShader) entry.object();
+        foreach (index, texture; shader.textures)
+            inputs.textures[index].texture = texture;
+    }
+
     /// Increases each time the shader is created again after its definition or code was invalidated.
     ulong resourceVersion() const
     {
@@ -73,6 +84,7 @@ struct SceneShaderBinding
     SceneNode node;
     int section = -1;
     float[4] parameters = 0;
+    GraphicsTextureHandle[graphicsShaderTextureLimit] textures;
 }
 
 /// Sulfur-specific access to the shaders of the Sulfur `bluelava.shader` provider, for Sulfur-based
@@ -82,6 +94,10 @@ interface SulfurShaderAccess
     /// Acquires the Sulfur shader of the geometry or post-processing definition `identifier`,
     /// creating it on first use. Sulfur creates shaders only once a graphics target exists.
     ShaderStatus acquireGraphicsShader(string identifier, out SulfurGraphicsShaderHandle shader,
+        out ShaderFailure failure);
+
+    ShaderStatus createBoundGraphicsShader(ref SulfurGraphicsShaderHandle shader,
+        const(GraphicsDrawBufferBinding)[] bindings, out sulfur_graphics_shader* bound,
         out ShaderFailure failure);
 
     /// The shader bindings of entities represented in `instance`, with their current parameters.

@@ -11,7 +11,8 @@ import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.module_descriptors;
 import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
-import bluelava.core.resource_cache : ResourceCache, ResourceLoadContext, ResourceLoader;
+import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
+import bluelava.modules.graphics.api : GraphicsCapability, GraphicsDrawBufferBinding, GraphicsBufferUsage, GraphicsTextureHandle;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, sulfurGraphicsModuleIdentifier;
 import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode, sceneCapability;
 import bluelava.modules.scene.entity_api : SceneEntityAssociation;
@@ -40,7 +41,8 @@ enum int shaderAssociationPriority = -120;
 /// events, and reports them as scene shader bindings, which the Sulfur scene presentation applies
 /// to its renderers through `sulfur_graphics_scene_renderer_set_occurrence_shader`. Pipelines,
 /// descriptor sets and shader execution stay in Sulfur.
-final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ShaderEntityAssociation, SulfurShaderAccess
+final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ShaderEntityAssociation,
+    SulfurShaderAccess, GraphicsShaderWorkloads
 {
     private static struct EntityKey
     {
@@ -56,13 +58,23 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         int section = -1;
         ShaderProgramHandle program;
         ShaderParameterBlock parameters;
+        GraphicsTextureHandle[graphicsShaderTextureLimit] textures;
         ShaderFailure failure;
+    }
+
+    private static final class GraphicsCompute
+    {
+        sulfur_graphics_shader* native;
+        ShaderProgramHandle program;
+        ShaderParameterBlock parameters;
     }
 
     private EngineContext context;
     private ShaderProgramLibrary library;
     private SulfurGraphicsShaderLoader graphicsShaders;
     private ShaderEntity[EntityKey] shaderEntities;
+    private GraphicsCompute[ulong] graphicsCompute;
+    private ulong nextCompute = 1;
     private sulfur_event_subscription componentSubscription;
     private bool componentSubscribed;
     private sulfur_runtime_hook associationHook;
@@ -131,8 +143,13 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
             componentSubscribed = false;
         }
         foreach (record; shaderEntities.byValue)
-            record.program.release();
+            releaseMaterial(record);
         shaderEntities = null;
+        foreach (handle; graphicsCompute.keys)
+        {
+            if (!destroyGraphicsCompute(GraphicsShaderHandle(handle)))
+                stderr.writeln(sulfurShaderModuleIdentifier, ": could not release graphics compute workload ", handle);
+        }
         graphicsShaders.retireAll();
     }
 
@@ -144,6 +161,167 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         out ShaderFailure failure)
     {
         return graphicsShaders.acquire(identifier, shader, failure);
+    }
+
+    ShaderStatus createBoundGraphicsShader(ref SulfurGraphicsShaderHandle shader,
+        const(GraphicsDrawBufferBinding)[] bindings, out sulfur_graphics_shader* bound,
+        out ShaderFailure failure)
+    {
+        return graphicsShaders.createBound(shader, bindings, bound, failure);
+    }
+
+    ShaderStatus createGraphicsCompute(string identifier, const(GraphicsShaderImage)[] images,
+        out GraphicsShaderHandle handle, out ShaderFailure failure)
+    {
+        auto workload = new GraphicsCompute;
+        auto status = library.acquire(identifier, workload.program, failure);
+        if (status != ShaderStatus.success)
+            return status;
+        scope (exit)
+        {
+            if (handle.value == 0)
+                workload.program.release();
+        }
+        auto definition = workload.program.definition();
+        if (definition.kind != ShaderKind.compute || images.length > graphicsShaderTextureLimit ||
+            definition.compute.bindings.length > uint.max)
+            return fail(failure, ShaderStatus.invalidDefinition, "invalid graphics compute shader layout");
+        sulfur_graphics_shader_buffer_layout[] buffers;
+        foreach (ref binding; definition.compute.bindings)
+        {
+            auto usage = binding.kind == ShaderBindingKind.uniformBuffer ? SULFUR_BUFFER_UNIFORM : SULFUR_BUFFER_STORAGE;
+            buffers ~= sulfur_graphics_shader_buffer_layout(binding.binding, usage, graphicsAccess(binding.access));
+        }
+        sulfur_graphics_shader_image_layout[] textures;
+        foreach (ref image; images)
+        {
+            auto access = graphicsAccess(image.access);
+            if (access == 0 || (access != SULFUR_GRAPHICS_SHADER_READ && !image.writable))
+                return fail(failure, ShaderStatus.invalidDefinition, "invalid graphics compute image access");
+            textures ~= sulfur_graphics_shader_image_layout(image.binding, access, image.writable);
+        }
+        auto stage = definition.stage(ShaderStage.compute);
+        auto code = workload.program.stageCode(0);
+        sulfur_graphics_compute_shader_desc description;
+        description.shader = sulfur_graphics_spirv(code.ptr, code.length, stage.entryPoint.toStringz);
+        description.buffers = buffers.ptr;
+        description.buffer_count = cast(uint) buffers.length;
+        description.images = textures.ptr;
+        description.image_count = cast(uint) textures.length;
+        description.workgroup_size = definition.compute.localSize;
+        description.push_constant_size = definition.parameterBlockSize;
+        description.shared_memory_bytes = definition.compute.sharedMemoryBytes;
+        foreach (feature; definition.compute.requiredFeatures)
+        {
+            bool found;
+            static foreach (field; __traits(allMembers, sulfur_compute_capabilities))
+            {
+                if (feature == field)
+                {
+                    __traits(getMember, description.requirements, field) = true;
+                    found = true;
+                }
+            }
+            if (!found)
+                return fail(failure, ShaderStatus.invalidDefinition, "unknown compute feature '" ~ feature ~ "'");
+        }
+        auto nativeStatus = sulfur_graphics_compute_shader_create(graphicsShaders.graphics.nativeGraphics(),
+            &description, &workload.native);
+        if (nativeStatus != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ShaderStatus.failed, statusText(nativeStatus));
+        workload.parameters = ShaderParameterBlock(*definition);
+        handle = GraphicsShaderHandle(nextCompute++);
+        graphicsCompute[handle.value] = workload;
+        return ShaderStatus.success;
+    }
+
+    ShaderStatus setGraphicsComputeParameter(GraphicsShaderHandle handle, string name, const(double)[] values,
+        out ShaderFailure failure)
+    {
+        auto workload = handle.value in graphicsCompute;
+        if (workload is null)
+            return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics compute workload");
+        return (*workload).parameters.set(*(*workload).program.definition(), name, values, failure);
+    }
+
+    ShaderStatus dispatchGraphicsCompute(GraphicsShaderHandle handle, uint[3] workgroups,
+        const(GraphicsShaderBufferBinding)[] buffers, const(GraphicsShaderTextureBinding)[] textures,
+        out ShaderFailure failure)
+    {
+        auto found = handle.value in graphicsCompute;
+        if (found is null)
+            return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics compute workload");
+        auto workload = *found;
+        if (buffers.length != workload.program.definition().compute.bindings.length ||
+            textures.length > graphicsShaderTextureLimit)
+            return fail(failure, ShaderStatus.invalidDefinition, "invalid graphics compute bindings");
+        sulfur_graphics_shader_buffer_binding[] nativeBuffers;
+        foreach (ref binding; buffers)
+        {
+            auto buffer = graphicsShaders.graphics.nativeBuffer(binding.buffer);
+            if (buffer is null)
+                return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics buffer");
+            ulong size = binding.size;
+            if (size == 0)
+            {
+                sulfur_buffer_info info;
+                if (sulfur_buffer_get_info(buffer, &info) != SULFUR_STATUS_SUCCESS || binding.offset >= info.size)
+                    return fail(failure, ShaderStatus.invalidDefinition, "graphics buffer range is empty");
+                size = info.size - binding.offset;
+            }
+            auto layout = workload.program.definition().compute.bindings;
+            import std.algorithm.searching : find;
+            auto match = layout.find!(declared => declared.binding == binding.binding);
+            if (match.length == 0)
+                return fail(failure, ShaderStatus.invalidDefinition, "the shader does not declare this buffer binding");
+            auto usage = match[0].kind == ShaderBindingKind.uniformBuffer ? SULFUR_BUFFER_UNIFORM : SULFUR_BUFFER_STORAGE;
+            nativeBuffers ~= sulfur_graphics_shader_buffer_binding(binding.binding, buffer, binding.offset, size, usage);
+        }
+        sulfur_graphics_shader_image_binding[] nativeTextures;
+        foreach (ref binding; textures)
+        {
+            auto texture = graphicsShaders.graphics.nativeTexture(binding.texture);
+            if (texture is null)
+                return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics texture");
+            nativeTextures ~= sulfur_graphics_shader_image_binding(binding.binding, texture, SULFUR_GRAPHICS_FILTER_LINEAR);
+        }
+        auto parameters = workload.parameters.bytes();
+        sulfur_graphics_shader_dispatch dispatch = sulfur_graphics_shader_dispatch(nativeBuffers.ptr,
+            cast(uint) nativeBuffers.length, nativeTextures.ptr, cast(uint) nativeTextures.length, workgroups,
+            parameters.ptr, cast(uint) parameters.length);
+        auto status = sulfur_graphics_shader_dispatch_compute(workload.native, &dispatch);
+        return status == SULFUR_STATUS_SUCCESS ? ShaderStatus.success : fail(failure, ShaderStatus.failed, statusText(status));
+    }
+
+    ShaderStatus waitGraphicsCompute(GraphicsShaderHandle handle, out ShaderFailure failure)
+    {
+        auto workload = handle.value in graphicsCompute;
+        if (workload is null)
+            return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics compute workload");
+        auto status = sulfur_graphics_shader_wait((*workload).native);
+        return status == SULFUR_STATUS_SUCCESS ? ShaderStatus.success : fail(failure, ShaderStatus.failed, statusText(status));
+    }
+
+    bool destroyGraphicsCompute(GraphicsShaderHandle handle)
+    {
+        auto workload = handle.value in graphicsCompute;
+        if (workload is null)
+            return false;
+        auto status = sulfur_graphics_shader_destroy((*workload).native);
+        (*workload).program.release();
+        graphicsCompute.remove(handle.value);
+        return status == SULFUR_STATUS_SUCCESS;
+    }
+
+    private static sulfur_graphics_shader_access graphicsAccess(ShaderBindingAccess access)
+    {
+        switch (access)
+        {
+            case ShaderBindingAccess.read: return SULFUR_GRAPHICS_SHADER_READ;
+            case ShaderBindingAccess.write: return SULFUR_GRAPHICS_SHADER_WRITE;
+            case ShaderBindingAccess.readWrite: return SULFUR_GRAPHICS_SHADER_READ_WRITE;
+            default: return cast(sulfur_graphics_shader_access) 0;
+        }
     }
 
     SceneShaderBinding[] sceneShaderBindings(SceneInstanceHandle instance)
@@ -171,6 +349,7 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
             sulfur_graphics_shader_inputs inputs;
             applyShaderParameters(record.parameters, inputs);
             binding.parameters = inputs.parameters;
+            binding.textures = record.textures;
             bindings ~= binding;
         }
         return bindings;
@@ -199,6 +378,29 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         if (!heldProgram(entity, record, failure))
             return failure.status;
         return record.parameters.get(*record.program.definition(), name, values, failure);
+    }
+
+    ShaderStatus setTexture(EntityReference entity, string name, GraphicsTextureHandle texture,
+        out ShaderFailure failure)
+    {
+        ShaderEntity record;
+        if (!heldProgram(entity, record, failure))
+            return failure.status;
+        foreach (ref binding; record.program.definition().textures)
+        {
+            if (binding.name != name)
+                continue;
+            if (record.textures[binding.slot] == texture)
+                return ShaderStatus.success;
+            if (texture.value != 0 && graphicsShaders.graphics.retainTexture(texture) is null)
+                return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics texture");
+            graphicsShaders.graphics.releaseTexture(record.textures[binding.slot]);
+            record.textures[binding.slot] = texture;
+            cast(void) context.requestRender();
+            return ShaderStatus.success;
+        }
+        failure.subject = name;
+        return fail(failure, ShaderStatus.parameterNotFound, "the shader does not declare this texture");
     }
 
     ShaderFailure associationFailure(EntityReference entity)
@@ -250,7 +452,7 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         if (component.shader == record.shader)
             return;
         record.shader = component.shader;
-        record.program.release();
+        releaseMaterial(record);
         record.parameters = ShaderParameterBlock.init;
         record.failure = ShaderFailure.init;
         if (record.shader.length == 0)
@@ -292,8 +494,18 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         ShaderEntity* found = key in shaderEntities;
         if (found is null)
             return;
-        (*found).program.release();
+        releaseMaterial(*found);
         shaderEntities.remove(key);
+    }
+
+    private void releaseMaterial(ShaderEntity record)
+    {
+        foreach (ref texture; record.textures)
+        {
+            graphicsShaders.graphics.releaseTexture(texture);
+            texture = GraphicsTextureHandle.init;
+        }
+        record.program.release();
     }
 
     private Domain liveDomain(ulong domainIdentifier)
@@ -348,9 +560,8 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
     }
 }
 
-/// Creates Sulfur graphics shaders from geometry and post-processing definitions. Sulfur consumes
-/// the SPIR-V at creation, so the code is released once the shader exists; invalidating the
-/// definition or its code creates the shader again for later users.
+/// Creates Sulfur graphics shaders from geometry and post-processing definitions, with cached
+/// code used for both the base shader and variants with per-presentation buffer bindings.
 private final class SulfurGraphicsShaderLoader : ResourceLoader
 {
     SulfurGraphicsAccess graphics;
@@ -421,32 +632,145 @@ private final class SulfurGraphicsShaderLoader : ResourceLoader
         if (graphics is null || graphics.nativeGraphics() is null)
             return record(identifier, ShaderFailure(ShaderStatus.failed, identifier, "no graphics context"));
 
-        sulfur_graphics_shader_desc desc;
-        desc.kind = source.definition.kind == ShaderKind.postProcess
-            ? sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_POST_PROCESS
-            : sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_GEOMETRY;
-        desc.texture_count = source.definition.textureCount();
-        foreach (index, ref stage; source.definition.stages)
-        {
-            sulfur_graphics_spirv* spirv = stage.stage == ShaderStage.vertex ? &desc.vertex : &desc.fragment;
-            const(ubyte)[] code = source.stageCode(index);
-            spirv.bytes = code.ptr;
-            spirv.size = code.length;
-            spirv.entry_point = stage.entryPoint.toStringz;
-        }
         auto shader = new SulfurGraphicsShader;
         shader.definition = source.definition;
-        sulfur_status status = sulfur_graphics_shader_create(graphics.nativeGraphics(), &desc, &shader.native);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return record(identifier, ShaderFailure(status == SULFUR_STATUS_INVALID_PROGRAM
-                ? ShaderStatus.invalidDefinition : ShaderStatus.failed, identifier,
-                "Sulfur could not create the shader: " ~ statusText(status)));
+        shader.code = source.code;
+        bool committed;
+        scope (exit)
+            if (!committed)
+                releaseResources(shader);
+        foreach (ref binding; source.definition.textures)
+        {
+            if (binding.defaultTexture.length == 0 ||
+                (source.definition.kind == ShaderKind.postProcess && binding.slot == 0))
+                continue;
+            ResourceHandle data;
+            auto status = context.acquireBytes(binding.defaultTexture, data);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = context.dependOn(data);
+            sulfur_image* image;
+            scope (exit) sulfur_image_destroy(image);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                auto bytes = data.bytes();
+                status = sulfur_image_decode_memory_with_limits(bytes.ptr, bytes.length, null, &image);
+            }
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_graphics_texture_create_from_image(graphics.nativeGraphics(), image,
+                    &shader.textures[binding.slot]);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return record(identifier, ShaderFailure(ShaderStatus.resourceUnavailable, binding.defaultTexture,
+                    statusText(status)));
+            }
+        }
+        auto graphicsBuffers = cast(GraphicsCapability) graphics;
+        foreach (ref declaration; source.definition.drawBuffers)
+        {
+            if (declaration.defaultResource.length == 0)
+                continue;
+            ResourceHandle data;
+            auto status = context.acquireBytes(declaration.defaultResource, data);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = context.dependOn(data);
+            auto bytes = data.bytes();
+            if (status != SULFUR_STATUS_SUCCESS || bytes.length == 0)
+                return record(identifier, ShaderFailure(ShaderStatus.resourceUnavailable, declaration.defaultResource,
+                    "could not load draw buffer bytes"));
+            auto usage = declaration.kind == ShaderBindingKind.uniformBuffer
+                ? GraphicsBufferUsage.uniform : GraphicsBufferUsage.storage;
+            auto handle = graphicsBuffers.createBuffer(bytes.length, usage);
+            shader.defaultBuffers ~= GraphicsDrawBufferBinding(declaration.binding, handle, 0, bytes.length, usage);
+            if (handle.value == 0 || !graphicsBuffers.writeBuffer(handle, 0, bytes))
+                return record(identifier, ShaderFailure(ShaderStatus.failed, declaration.defaultResource,
+                    "could not create the default draw buffer"));
+        }
+        if (shader.defaultBuffers.length == source.definition.drawBuffers.length)
+        {
+            auto status = createNative(shader, shader.defaultBuffers, shader.native);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return record(identifier, ShaderFailure(status == SULFUR_STATUS_INVALID_PROGRAM
+                    ? ShaderStatus.invalidDefinition : ShaderStatus.failed, identifier,
+                    "Sulfur could not create the shader: " ~ statusText(status)));
+        }
         // The cache holds the object outside GC-visible memory.
         GC.addRoot(cast(void*) shader);
         created[identifier] = true;
         object = cast(void*) shader;
         residentBytes = __traits(classInstanceSize, SulfurGraphicsShader);
+        committed = true;
         return SULFUR_STATUS_SUCCESS;
+    }
+
+    ShaderStatus createBound(ref SulfurGraphicsShaderHandle base, const(GraphicsDrawBufferBinding)[] bindings,
+        out sulfur_graphics_shader* bound, out ShaderFailure failure)
+    {
+        auto shader = cast(SulfurGraphicsShader) base.entry.object();
+        if (shader is null || bindings.length == 0 || bindings.length > uint.max)
+            return fail(failure, ShaderStatus.invalidDefinition, "invalid draw shader buffer bindings");
+        failure.subject = shader.definition.identifier;
+        auto merged = shader.defaultBuffers.dup;
+        bool[uint] supplied;
+        foreach (binding; bindings)
+        {
+            if (binding.binding in supplied)
+                return fail(failure, ShaderStatus.invalidDefinition, "duplicate draw buffer binding");
+            supplied[binding.binding] = true;
+            bool declared;
+            foreach (ref declaration; shader.definition.drawBuffers)
+            {
+                if (declaration.binding != binding.binding)
+                    continue;
+                auto usage = declaration.kind == ShaderBindingKind.uniformBuffer
+                    ? GraphicsBufferUsage.uniform : GraphicsBufferUsage.storage;
+                declared = binding.usage == usage;
+                break;
+            }
+            if (!declared)
+                return fail(failure, ShaderStatus.invalidDefinition, "draw buffer binding or kind differs from the shader definition");
+            bool replaced;
+            foreach (ref candidate; merged)
+                if (candidate.binding == binding.binding)
+                {
+                    candidate = binding;
+                    replaced = true;
+                    break;
+                }
+            if (!replaced)
+                merged ~= binding;
+        }
+        if (merged.length != shader.definition.drawBuffers.length)
+            return fail(failure, ShaderStatus.invalidDefinition, "one or more draw buffers are unbound");
+        auto status = createNative(shader, merged, bound);
+        return status == SULFUR_STATUS_SUCCESS ? ShaderStatus.success :
+            fail(failure, ShaderStatus.failed, statusText(status));
+    }
+
+    private sulfur_status createNative(SulfurGraphicsShader shader, const(GraphicsDrawBufferBinding)[] bindings,
+        out sulfur_graphics_shader* bound)
+    {
+        sulfur_graphics_shader_buffer_binding[] native;
+        foreach (binding; bindings)
+        {
+            auto buffer = graphics.nativeBuffer(binding.buffer);
+            if (buffer is null)
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            auto usage = binding.usage == GraphicsBufferUsage.uniform ? SULFUR_BUFFER_UNIFORM : SULFUR_BUFFER_STORAGE;
+            native ~= sulfur_graphics_shader_buffer_binding(binding.binding, buffer, binding.offset, binding.size, usage);
+        }
+        sulfur_graphics_shader_desc desc;
+        desc.kind = shader.definition.kind == ShaderKind.postProcess
+            ? sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_POST_PROCESS
+            : sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_GEOMETRY;
+        desc.texture_count = shader.definition.textureCount();
+        foreach (index, ref stage; shader.definition.stages)
+        {
+            auto spirv = stage.stage == ShaderStage.vertex ? &desc.vertex : &desc.fragment;
+            auto code = shader.code[index];
+            *spirv = sulfur_graphics_spirv(code.ptr, code.length, stage.entryPoint.toStringz);
+        }
+        return sulfur_graphics_shader_create_with_buffers(graphics.nativeGraphics(), &desc, native.ptr,
+            cast(uint) native.length, &bound);
     }
 
     /// A shader that a mesh or scene renderer still retains stays until they release it.
@@ -462,8 +786,24 @@ private final class SulfurGraphicsShaderLoader : ResourceLoader
                 return status;
             shader.native = null;
         }
+        releaseResources(shader);
         GC.removeRoot(object);
         return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void releaseResources(SulfurGraphicsShader shader)
+    {
+        foreach (ref texture; shader.textures)
+        {
+            if (texture !is null)
+                sulfur_graphics_texture_release(texture);
+            texture = null;
+        }
+        auto graphicsBuffers = cast(GraphicsCapability) graphics;
+        foreach (binding; shader.defaultBuffers)
+            if (binding.buffer.value != 0)
+                cast(void) graphicsBuffers.destroyBuffer(binding.buffer);
+        shader.defaultBuffers = null;
     }
 
     private sulfur_status record(string identifier, ShaderFailure failure)

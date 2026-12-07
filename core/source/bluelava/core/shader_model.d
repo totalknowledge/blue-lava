@@ -86,6 +86,13 @@ struct ShaderTextureBinding
     string defaultTexture;
 }
 
+struct ShaderDrawBuffer
+{
+    uint binding;
+    ShaderBindingKind kind;
+    string defaultResource;
+}
+
 /// What a compute program needs beyond its code.
 struct ShaderComputeRequirements
 {
@@ -119,6 +126,7 @@ struct ShaderDefinition
     uint parameterBlockSize;
     ShaderTextureBinding[] textures;
     ShaderComputeRequirements compute;
+    ShaderDrawBuffer[] drawBuffers;
 
     /// The parameter named `name`, or null.
     const(ShaderParameter)* parameter(string name) const
@@ -186,8 +194,8 @@ bool validateShaderDefinition(const ref ShaderDefinition definition, out string 
         foreach (size; definition.compute.localSize)
             if (size == 0)
                 return invalid(reason, "a compute shader needs a local size of three positive numbers");
-        if (definition.textures.length != 0)
-            return invalid(reason, "a compute shader binds buffers, not textures");
+        if (definition.textures.length != 0 || definition.drawBuffers.length != 0)
+            return invalid(reason, "compute shaders use their own resource layout");
         foreach (index, ref binding; definition.compute.bindings)
             foreach (ref other; definition.compute.bindings[0 .. index])
                 if (other.binding == binding.binding)
@@ -222,6 +230,14 @@ bool validateShaderDefinition(const ref ShaderDefinition definition, out string 
             return invalid(reason, "texture slots must be consecutive from 0");
         if (definition.kind == ShaderKind.postProcess && definition.textures.length == 0)
             return invalid(reason, "a post-processing shader samples the frame it processes in texture slot 0");
+        foreach (index, ref buffer; definition.drawBuffers)
+        {
+            if (buffer.kind != ShaderBindingKind.uniformBuffer && buffer.kind != ShaderBindingKind.storageBuffer)
+                return invalid(reason, "invalid draw buffer kind");
+            foreach (ref previous; definition.drawBuffers[0 .. index])
+                if (previous.binding == buffer.binding)
+                    return invalid(reason, "draw buffer binding " ~ buffer.binding.to!string ~ " appears twice");
+        }
     }
 
     if (definition.parameterBlockSize % 4 != 0)

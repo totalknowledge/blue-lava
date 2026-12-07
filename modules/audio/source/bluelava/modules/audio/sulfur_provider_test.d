@@ -125,6 +125,15 @@ unittest
     assert(samples.any!(sample => sample != 0));
     SoundState state;
     assert(audio.state(second, state) == AudioStatus.success && state.state == PlaybackState.stopped);
+    assert(audio.setGroup(first, "dialogue") == AudioStatus.success);
+    assert(audio.setGroupGain(config.identifier, "dialogue", 0) == AudioStatus.success);
+    assert(audio.seek(first, 16) == AudioStatus.success);
+    assert(audio.render(config.identifier, 32, samples) == AudioStatus.success);
+    assert(audio.render(config.identifier, 32, samples) == AudioStatus.success);
+    assert(!samples.any!(sample => sample != 0));
+    assert(audio.setGroupGain(config.identifier, "dialogue", 1) == AudioStatus.success);
+    assert(audio.render(config.identifier, 32, samples) == AudioStatus.success);
+    assert(samples.any!(sample => sample != 0));
     assert(audio.play(streaming) == AudioStatus.success);
     assert(audio.render(config.identifier, 512, samples) == AudioStatus.success);
     assert(engine.dispatchEvents() == SULFUR_STATUS_SUCCESS);

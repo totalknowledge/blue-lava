@@ -44,6 +44,23 @@ d_test(
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )
 
+d_test(
+    name = "physics_sulfur_scene_test",
+    srcs = ["source/bluelava/modules/physics/sulfur_provider_test.d"],
+    imports = ["source"],
+    versions = ["BlueLavaPhysicsScene"],
+    deps = [
+        ":physics_sulfur_scene",
+        "//modules/scene:scene_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_physics_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
 d_library(
     name = "physics_script",
     srcs = ["source/bluelava/modules/physics/script.d"],

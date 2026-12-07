@@ -8,8 +8,98 @@ import bluelava.core.context;
 import bluelava.core.domain;
 import bluelava.core.entity_model;
 import bluelava.core.module_descriptors;
+import bluelava.core.resource;
 import bluelava.modules.physics.api;
 import bluelava.modules.physics.sulfur_provider;
+
+private final class CompoundColliderProvider : ResourceProvider
+{
+    bool exists(ResourceId id) { return id.value == "compound"; }
+    ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+    OwnedResource retrieve(ResourceId id)
+    {
+        auto source = `{"shapes":[{"radius":0.25},{"radius":0.5,"x":3}]}`;
+        return OwnedResource(id, metadata(id), cast(immutable(ubyte)[]) source);
+    }
+    void release(ResourceId id) {}
+    void destroy() {}
+}
+
+version (BlueLavaPhysicsScene)
+{
+    private final class AuthoredColliderProvider : ResourceProvider
+    {
+        bool exists(ResourceId id) { return id.value == "physics.x3d"; }
+        ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+        OwnedResource retrieve(ResourceId id)
+        {
+            enum source = "<X3D profile='Full' version='4.0'><Scene>" ~
+                "<Shape><Box/></Shape>" ~
+                "<RigidBodyCollection DEF='World'><RigidBody DEF='Ball' mass='2' position='0 2 0'>" ~
+                "<CollidableShape><Shape><Sphere radius='0.5'/></Shape></CollidableShape>" ~
+                "<CollidableShape><Shape><Box size='2 2 2'/></Shape></CollidableShape>" ~
+                "</RigidBody></RigidBodyCollection></Scene></X3D>";
+            return OwnedResource(id, metadata(id), cast(immutable(ubyte)[]) source);
+        }
+        void release(ResourceId id) {}
+        void destroy() {}
+    }
+
+    unittest
+    {
+        import bluelava.core.manifest : ConfigurationSettingPolicy, ManifestStatus;
+        import bluelava.core.types : PropertyValue, PropertyValueKind;
+        import bluelava.modules.scene.api : sceneCapability;
+        import bluelava.modules.scene.entity_api : SceneInstanceComponent;
+        import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+
+        auto engine = EngineContext.create(EngineConfig.init);
+        scope (exit) engine.destroy();
+        assert(engine.resources().add("physics-test", new AuthoredColliderProvider));
+        ConfigurationSettingPolicy rightAxis;
+        rightAxis.identifier = physicsCapability ~ ".rightAxis";
+        rightAxis.valueKind = PropertyValueKind.signedInteger;
+        rightAxis.hasDefault = true;
+        rightAxis.defaultValue = PropertyValue(PropertyValueKind.signedInteger, false, -1);
+        assert(engine.configuration().registerEngineDefault(rightAxis) == ManifestStatus.success);
+        assert(engine.modules().registerDescriptor(sulfurSceneModuleDescriptor(engine)) ==
+            ModuleRegistrationStatus.success);
+        assert(engine.modules().registerDescriptor(sulfurPhysicsModuleDescriptor(engine)) ==
+            ModuleRegistrationStatus.success);
+        assert(engine.modules().activateCapabilities([sceneCapability, physicsCapability]) ==
+            ModuleActivationStatus.success);
+        auto physics = cast(PhysicsCapability) engine.modules().capabilityProvider(physicsCapability);
+        DomainConfig config;
+        config.identifier = "authored";
+        config.name = "Authored Physics";
+        config.description = "Authored rigid body and compound collider";
+        config.stepMode = DomainStepMode.manual;
+        Domain domain;
+        assert(engine.domains().create(config, domain) == DomainStatus.success);
+        Entity level;
+        assert(domain.entities().create(EntityConfig.init, level) == EntityStatus.success);
+        auto reference = level.reference();
+        assert(domain.components().attach(reference, SceneInstanceComponent("physics-test://physics.x3d")) ==
+            ComponentStatus.success);
+        auto selection = RigidBodyComponent.init;
+        selection.authoredCollection = "World";
+        selection.authoredBody = "Ball";
+        assert(domain.components().attach(reference, selection) == ComponentStatus.success);
+        assert(domain.start() == DomainStatus.success);
+        PhysicsState state;
+        assert(physics.state(reference, state) == PhysicsStatus.success);
+        assert(state.pose.position.y == 2);
+        PhysicsHit hit;
+        assert(physics.raycast(domain.id(), PhysicsVector(0.75, 2, -2), PhysicsVector(0, 0, 4),
+            PhysicsQuery.init, hit) == PhysicsStatus.success);
+        assert(hit.entity == reference && hit.shape == 1);
+        assert(physics.applyImpulse(reference, PhysicsVector(2, 0, 0), state.pose.position) ==
+            PhysicsStatus.success);
+        assert(physics.state(reference, state) == PhysicsStatus.success && state.velocity.x == 1);
+        assert(domain.components().remove!SceneInstanceComponent(reference) == ComponentStatus.success);
+        assert(physics.state(reference, state) == PhysicsStatus.notFound);
+    }
+}
 
 unittest
 {
@@ -44,6 +134,47 @@ unittest
     assert(physics.state(entity.reference(), after) == PhysicsStatus.success);
     assert(after.pose.position.x > before.pose.position.x);
     assert(after.pose.position.y < before.pose.position.y);
+    auto collider = domain.components().get!ColliderComponent(entity.reference());
+    collider.radius = 0.25;
+    auto body = domain.components().get!RigidBodyComponent(entity.reference());
+    body.mass = 2;
+    assert(domain.advanceManual(100_000_000) > 0);
+    assert(domain.lastStatus() == DomainStatus.success);
+    assert(physics.state(entity.reference(), before) == PhysicsStatus.success);
+    assert(before.pose.position.x > after.pose.position.x);
+    assert(before.velocity.x == after.velocity.x);
+    PhysicsPose from;
+    from.position = before.pose.position;
+    from.position.x -= 2;
+    PhysicsHit swept;
+    assert(physics.sweep(domain.id(), ColliderComponent.init, from, PhysicsVector(4, 0, 0),
+        PhysicsQuery.init, swept) == PhysicsStatus.success);
+    assert(swept.entity == entity.reference());
+    assert(physics.applyAngularImpulse(entity.reference(), PhysicsVector(0, 1, 0)) == PhysicsStatus.success);
+    assert(physics.restoreState(entity.reference(), after) == PhysicsStatus.success);
+    assert(physics.state(entity.reference(), before) == PhysicsStatus.success);
+    assert(before.pose == after.pose && before.velocity == after.velocity &&
+        before.angularVelocity == after.angularVelocity);
+    assert(engine.resources().add("physics-test", new CompoundColliderProvider));
+    collider.resource = "physics-test://compound";
+    assert(domain.advanceManual(10_000_000) > 0);
+    assert(domain.lastStatus() == DomainStatus.success);
+    auto target = before.pose.position;
+    target.x += 3;
+    target.z -= 2;
+    assert(physics.raycast(domain.id(), target, PhysicsVector(0, 0, 4), PhysicsQuery.init, swept) ==
+        PhysicsStatus.success);
+    assert(swept.entity == entity.reference() && swept.shape == 1);
+    PhysicsPose compoundQuery = before.pose;
+    compoundQuery.position.x -= 3;
+    EntityReference[] overlapped;
+    assert(physics.overlap(domain.id(), *collider, compoundQuery, PhysicsQuery.init, overlapped) ==
+        PhysicsStatus.success);
+    assert(overlapped == [entity.reference()]);
+    compoundQuery.position.z -= 2;
+    assert(physics.sweep(domain.id(), *collider, compoundQuery, PhysicsVector(0, 0, 4),
+        PhysicsQuery.init, swept) == PhysicsStatus.success);
+    assert(swept.entity == entity.reference());
     assert(domain.stop() == DomainStatus.success);
     assert(physics.state(entity.reference(), after) == PhysicsStatus.notFound);
 }

@@ -225,6 +225,44 @@ unittest
     assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
     center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
+
+    auto native = (cast(SulfurSceneAccess) modules.scene).nativeInstance(instance);
+    auto source = sulfur_scene_instance_mesh_resource(native, 0, null);
+    assert(source !is null);
+    auto mesh = &source.geometry;
+    SceneMeshBuffers replacement;
+    replacement.vertexCount = mesh.vertex_count;
+    replacement.indexCount = mesh.index_count;
+    replacement.hasNormals = mesh.normals !is null;
+    replacement.hasTextureCoordinates = mesh.texcoords !is null;
+    replacement.boundsMinimum = [98, -2, -2];
+    replacement.boundsMaximum = [102, 2, 2];
+    size_t stride = replacement.hasNormals ? 12 : 9;
+    float[] packed = new float[mesh.vertex_count * stride];
+    foreach (index; 0 .. mesh.vertex_count)
+    {
+        auto position = mesh.positions[index];
+        auto vertex = packed[index * stride .. (index + 1) * stride];
+        vertex[0 .. 3] = [position.x + 100, position.y, position.z];
+        vertex[3 .. 7] = 1;
+        if (replacement.hasTextureCoordinates)
+            vertex[7 .. 9] = [mesh.texcoords[index].x, mesh.texcoords[index].y];
+        if (replacement.hasNormals)
+            vertex[9 .. 12] = [mesh.normals[index].x, mesh.normals[index].y, mesh.normals[index].z];
+    }
+    auto vertices = cast(const(ubyte)[]) packed;
+    auto indices = cast(const(ubyte)[]) mesh.indices[0 .. mesh.index_count];
+    replacement.vertices = graphics.createBuffer(vertices.length, GraphicsBufferUsage.vertex);
+    replacement.indices = graphics.createBuffer(indices.length, GraphicsBufferUsage.index);
+    assert(graphics.writeBuffer(replacement.vertices, 0, vertices));
+    assert(graphics.writeBuffer(replacement.indices, 0, indices));
+    assert(modules.presentation.replaceMeshBuffers(presentation, 0, replacement, failure) ==
+        ScenePresentationStatus.success, failure.describe());
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(pixel(modules.graphics, surface, targetSide / 2, targetSide / 2) == [0, 0, 255, 255]);
+    assert(modules.presentation.destroyPresentation(presentation));
+    assert(graphics.destroyBuffer(replacement.vertices));
+    assert(graphics.destroyBuffer(replacement.indices));
 }
 
 // A presentation needs a camera. A scene that authors none is viewed through the framed viewpoint

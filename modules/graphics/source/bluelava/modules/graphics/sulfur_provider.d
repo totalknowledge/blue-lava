@@ -23,6 +23,11 @@ interface SulfurGraphicsAccess
     sulfur_graphics_context* nativeGraphics();
     sulfur_pane* nativePane(GraphicsHandle pane);
     sulfur_graphics_target* nativeTarget(GraphicsHandle target);
+    sulfur_buffer* nativeBuffer(GraphicsBufferHandle buffer);
+    bool describeGeometryBuffers(GraphicsGeometryBuffers buffers, out sulfur_graphics_geometry_buffers native);
+    sulfur_graphics_texture* nativeTexture(GraphicsTextureHandle texture);
+    sulfur_graphics_texture* retainTexture(GraphicsTextureHandle texture);
+    void releaseTexture(GraphicsTextureHandle texture);
     bool surfaceViewport(GraphicsHandle handle, out sulfur_scene_viewport viewport);
 }
 
@@ -59,8 +64,15 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         bool hookAdded;
     }
 
+    private struct Texture
+    {
+        sulfur_graphics_texture* native;
+        size_t users;
+    }
+
     private static final class Frame : GraphicsFrame, SulfurGraphicsFrame
     {
+        SulfurGraphicsModule owner;
         GraphicsHandle frameHandle;
         sulfur_graphics_target* native;
         GraphicsExtent frameExtent;
@@ -70,6 +82,14 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         GraphicsExtent extent() { return frameExtent; }
         double scale() { return frameScale; }
         sulfur_graphics_target* nativeTarget() { return native; }
+
+        bool drawGeometry(GraphicsGeometryHandle geometry, float[4] color)
+        {
+            auto resource = geometry.value in owner.geometries;
+            return native !is null && resource !is null &&
+                sulfur_graphics_draw(native, *resource, sulfur_graphics_color(color[0], color[1], color[2], color[3])) ==
+                    SULFUR_STATUS_SUCCESS;
+        }
     }
 
     private EngineContext context;
@@ -82,6 +102,9 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     private bool presentHookAdded;
     private sulfur_status paneFailure = SULFUR_STATUS_SUCCESS;
     private Surface[] surfaces;
+    private sulfur_buffer*[ulong] buffers;
+    private Texture[ulong] textures;
+    private sulfur_graphics_geometry*[ulong] geometries;
     private ulong nextHandle = 1;
     private Surface rendering;
     private Frame frame;
@@ -90,6 +113,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         this.context = context;
         frame = new Frame;
+        frame.owner = this;
     }
 
     bool initializeModule()
@@ -165,6 +189,15 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         foreach_reverse (surface; surfaces)
             release(surface);
         surfaces = null;
+        foreach (geometry; geometries)
+            sulfur_graphics_geometry_release(geometry);
+        geometries = null;
+        foreach (buffer; buffers)
+            sulfur_buffer_destroy(buffer);
+        buffers = null;
+        foreach (ref texture; textures)
+            sulfur_graphics_texture_release(texture.native);
+        textures = null;
         if (ownsGraphics)
         {
             sulfur_status status = sulfur_graphics_context_destroy(graphics);
@@ -319,6 +352,153 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         return graphics;
     }
 
+    GraphicsBufferHandle createBuffer(ulong size, uint usage)
+    {
+        enum uint validUsage = GraphicsBufferUsage.storage | GraphicsBufferUsage.uniform |
+            GraphicsBufferUsage.vertex | GraphicsBufferUsage.index | GraphicsBufferUsage.indirect;
+        if (graphics is null || size == 0 || usage == 0 || (usage & ~validUsage) != 0)
+            return GraphicsBufferHandle.init;
+        sulfur_buffer_desc description;
+        description.size = size;
+        description.preference = SULFUR_MEMORY_AUTOMATIC;
+        static foreach (pair; [
+            [cast(uint) GraphicsBufferUsage.storage, SULFUR_BUFFER_STORAGE],
+            [cast(uint) GraphicsBufferUsage.uniform, SULFUR_BUFFER_UNIFORM],
+            [cast(uint) GraphicsBufferUsage.vertex, SULFUR_BUFFER_VERTEX],
+            [cast(uint) GraphicsBufferUsage.index, SULFUR_BUFFER_INDEX],
+            [cast(uint) GraphicsBufferUsage.indirect, SULFUR_BUFFER_INDIRECT]])
+        {
+            if ((usage & pair[0]) != 0)
+                description.usage |= pair[1];
+        }
+        sulfur_buffer* buffer;
+        if (sulfur_graphics_buffer_create(graphics, &description, &buffer) != SULFUR_STATUS_SUCCESS)
+            return GraphicsBufferHandle.init;
+        auto handle = GraphicsBufferHandle(nextHandle++);
+        buffers[handle.value] = buffer;
+        return handle;
+    }
+
+    bool writeBuffer(GraphicsBufferHandle handle, ulong offset, const(ubyte)[] bytes)
+    {
+        auto buffer = nativeBuffer(handle);
+        return buffer !is null &&
+            sulfur_buffer_write(buffer, offset, bytes.ptr, bytes.length) == SULFUR_STATUS_SUCCESS;
+    }
+
+    bool readBuffer(GraphicsBufferHandle handle, ulong offset, ubyte[] bytes)
+    {
+        auto buffer = nativeBuffer(handle);
+        return buffer !is null &&
+            sulfur_buffer_read(buffer, offset, bytes.ptr, bytes.length) == SULFUR_STATUS_SUCCESS;
+    }
+
+    bool destroyBuffer(GraphicsBufferHandle handle)
+    {
+        auto buffer = nativeBuffer(handle);
+        if (buffer is null)
+            return false;
+        sulfur_buffer_destroy(buffer);
+        return buffers.remove(handle.value);
+    }
+
+    sulfur_buffer* nativeBuffer(GraphicsBufferHandle handle)
+    {
+        auto buffer = handle.value in buffers;
+        return buffer is null ? null : *buffer;
+    }
+
+    GraphicsTextureHandle createWritableTexture(GraphicsExtent extent, GraphicsTextureFormat format)
+    {
+        if (graphics is null || format < GraphicsTextureFormat.min || format > GraphicsTextureFormat.max)
+            return GraphicsTextureHandle.init;
+        sulfur_graphics_texture* texture;
+        auto nativeFormat = format == GraphicsTextureFormat.rgba8 ? SULFUR_IMAGE_RGBA8 : SULFUR_IMAGE_RGBA32F;
+        if (sulfur_graphics_storage_texture_create(graphics, extent.width, extent.height, nativeFormat, &texture) !=
+            SULFUR_STATUS_SUCCESS)
+            return GraphicsTextureHandle.init;
+        auto handle = GraphicsTextureHandle(nextHandle++);
+        textures[handle.value] = Texture(texture);
+        return handle;
+    }
+
+    bool destroyTexture(GraphicsTextureHandle handle)
+    {
+        auto texture = handle.value in textures;
+        if (texture is null || texture.users != 0)
+            return false;
+        sulfur_graphics_texture_release(texture.native);
+        return textures.remove(handle.value);
+    }
+
+    sulfur_graphics_texture* nativeTexture(GraphicsTextureHandle handle)
+    {
+        auto texture = handle.value in textures;
+        return texture is null ? null : texture.native;
+    }
+
+    sulfur_graphics_texture* retainTexture(GraphicsTextureHandle handle)
+    {
+        auto texture = handle.value in textures;
+        if (texture is null)
+            return null;
+        ++texture.users;
+        return texture.native;
+    }
+
+    void releaseTexture(GraphicsTextureHandle handle)
+    {
+        auto texture = handle.value in textures;
+        if (texture !is null && texture.users != 0)
+            --texture.users;
+    }
+
+    bool describeGeometryBuffers(GraphicsGeometryBuffers buffers, out sulfur_graphics_geometry_buffers native)
+    {
+        if (buffers.topology < GraphicsTopology.min || buffers.topology > GraphicsTopology.max)
+            return false;
+        enum sulfur_graphics_topology[] topologies = [SULFUR_GRAPHICS_TRIANGLES, SULFUR_GRAPHICS_TRIANGLE_STRIP,
+            SULFUR_GRAPHICS_LINES, SULFUR_GRAPHICS_LINE_STRIP, SULFUR_GRAPHICS_POINTS];
+        native.vertices = nativeBuffer(buffers.vertices);
+        native.indices = nativeBuffer(buffers.indices);
+        native.indirect = nativeBuffer(buffers.indirect);
+        if (native.vertices is null || (buffers.indices.value != 0 && native.indices is null) ||
+            (buffers.indirect.value != 0 && native.indirect is null))
+            return false;
+        native.vertex_offset = buffers.vertexOffset;
+        native.index_offset = buffers.indexOffset;
+        native.indirect_offset = buffers.indirectOffset;
+        native.vertex_count = buffers.vertexCount;
+        native.index_count = buffers.indexCount;
+        native.topology = topologies[buffers.topology];
+        native.bounds.min = sulfur_vec3f(buffers.boundsMinimum[0], buffers.boundsMinimum[1], buffers.boundsMinimum[2]);
+        native.bounds.max = sulfur_vec3f(buffers.boundsMaximum[0], buffers.boundsMaximum[1], buffers.boundsMaximum[2]);
+        native.has_texcoords = buffers.hasTextureCoordinates;
+        native.has_normals = buffers.hasNormals;
+        return true;
+    }
+
+    GraphicsGeometryHandle createGeometry(GraphicsGeometryBuffers buffers)
+    {
+        sulfur_graphics_geometry_buffers description;
+        sulfur_graphics_geometry* geometry;
+        if (!describeGeometryBuffers(buffers, description) ||
+            sulfur_graphics_geometry_create_from_buffers(graphics, &description, &geometry) != SULFUR_STATUS_SUCCESS)
+            return GraphicsGeometryHandle.init;
+        auto handle = GraphicsGeometryHandle(nextHandle++);
+        geometries[handle.value] = geometry;
+        return handle;
+    }
+
+    bool destroyGeometry(GraphicsGeometryHandle handle)
+    {
+        auto geometry = handle.value in geometries;
+        if (geometry is null)
+            return false;
+        sulfur_graphics_geometry_release(*geometry);
+        return geometries.remove(handle.value);
+    }
+
     sulfur_pane* nativePane(GraphicsHandle pane)
     {
         Surface surface = find(pane);
@@ -408,7 +588,11 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         double scale)
     {
         rendering = surface;
-        scope (exit) rendering = null;
+        scope (exit)
+        {
+            rendering = null;
+            frame.native = null;
+        }
         frame.frameHandle = surface.handle;
         frame.native = target;
         frame.frameExtent = extent;

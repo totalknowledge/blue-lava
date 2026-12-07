@@ -5,6 +5,7 @@ module bluelava.modules.audio.api;
 
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.types : Component, Editable;
+import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
 
 enum audioCapability = "bluelava.audio";
 
@@ -67,7 +68,9 @@ interface AudioCapability
     AudioStatus setGain(SoundHandle sound, float gain);
     AudioStatus state(SoundHandle sound, out SoundState state);
     AudioStatus setGroupGain(string domain, string group, float gain);
+    AudioStatus setGroup(SoundHandle sound, string group);
     AudioStatus setListener(string domain, AudioListenerComponent listener);
     AudioStatus setListenerEntity(EntityReference entity);
+    AudioStatus setSceneListener(string domain, SceneInstanceHandle instance, SceneNode occurrence, bool camera);
     AudioStatus render(string domain, size_t frames, out float[] stereoSamples);
 }

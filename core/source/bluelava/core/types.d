@@ -29,6 +29,9 @@ enum PropertyValueKind
     string,
     enumeration,
     unsupported,
+    array,
+    map,
+    bytes,
 }
 
 /// Runtime representation passed through the generic property API.
@@ -40,6 +43,15 @@ struct PropertyValue
     ulong unsignedValue;
     double floatingValue;
     string stringValue;
+    immutable(PropertyValue)[] arrayValue;
+    immutable(PropertyMapEntry)[] mapValue;
+    immutable(ubyte)[] bytesValue;
+}
+
+struct PropertyMapEntry
+{
+    string key;
+    PropertyValue value;
 }
 
 alias PropertyRead = bool function(void* instance, out PropertyValue value);
@@ -200,6 +212,18 @@ private PropertyValueKind kindOf(T)()
     {
         return PropertyValueKind.string;
     }
+    else static if (is(T == immutable(PropertyValue)[]))
+    {
+        return PropertyValueKind.array;
+    }
+    else static if (is(T == immutable(PropertyMapEntry)[]))
+    {
+        return PropertyValueKind.map;
+    }
+    else static if (is(T == immutable(ubyte)[]))
+    {
+        return PropertyValueKind.bytes;
+    }
     else
     {
         return PropertyValueKind.unsupported;
@@ -235,6 +259,12 @@ private void setDefault(T)(ref PropertyValue value)
     {
         value.stringValue = initial;
     }
+    else static if (is(T == immutable(PropertyValue)[]))
+        value.arrayValue = initial;
+    else static if (is(T == immutable(PropertyMapEntry)[]))
+        value.mapValue = initial;
+    else static if (is(T == immutable(ubyte)[]))
+        value.bytesValue = initial;
 }
 
 private bool readField(T, string fieldName)(void* instance, out PropertyValue value)
@@ -266,6 +296,12 @@ private bool readField(T, string fieldName)(void* instance, out PropertyValue va
     {
         value.stringValue = cast(string) field;
     }
+    else static if (is(typeof(field) == immutable(PropertyValue)[]))
+        value.arrayValue = field;
+    else static if (is(typeof(field) == immutable(PropertyMapEntry)[]))
+        value.mapValue = field;
+    else static if (is(typeof(field) == immutable(ubyte)[]))
+        value.bytesValue = field;
     else
     {
         return false;
@@ -306,6 +342,17 @@ private bool writeField(T, string fieldName)(void* instance,
     {
         if (value.kind != PropertyValueKind.string) return false;
         *field = value.stringValue;
+    }
+    else static if (is(typeof(*field) == immutable(PropertyValue)[]) ||
+        is(typeof(*field) == immutable(PropertyMapEntry)[]) || is(typeof(*field) == immutable(ubyte)[]))
+    {
+        if (value.kind != kindOf!(typeof(*field))()) return false;
+        static if (is(typeof(*field) == immutable(PropertyValue)[]))
+            *field = value.arrayValue;
+        else static if (is(typeof(*field) == immutable(PropertyMapEntry)[]))
+            *field = value.mapValue;
+        else
+            *field = value.bytesValue;
     }
     else
     {
@@ -439,6 +486,12 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
     {
         descriptor.defaultValue.stringValue = fieldDefault;
     }
+    else static if (is(typeof(fieldDefault) == immutable(PropertyValue)[]))
+        descriptor.defaultValue.arrayValue = fieldDefault;
+    else static if (is(typeof(fieldDefault) == immutable(PropertyMapEntry)[]))
+        descriptor.defaultValue.mapValue = fieldDefault;
+    else static if (is(typeof(fieldDefault) == immutable(ubyte)[]))
+        descriptor.defaultValue.bytesValue = fieldDefault;
     descriptor.read = &readField!(T, fieldName);
     descriptor.write = &writeField!(T, fieldName);
     descriptor.validate = customValidator;
