@@ -10,7 +10,7 @@ import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurG
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.scene.api;
 import bluelava.modules.scene.presentation_api;
-import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess,
+import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess, SulfurSceneDocumentAccess,
     sceneInstanceDestroyingEventType, sulfurSceneModuleIdentifier;
 import bluelava.modules.shader.api : ShaderFailure, ShaderKind, ShaderParameterBlock, ShaderStatus, shaderCapability;
 import bluelava.modules.shader.sulfur_api : SceneShaderBinding, SulfurGraphicsShaderHandle, SulfurShaderAccess,
@@ -22,6 +22,15 @@ import std.stdio : stderr;
 import std.string : fromStringz;
 
 enum sulfurScenePresentationModuleIdentifier = "bluelava.scene.presentation.sulfur";
+
+interface SulfurScenePresentationInput
+{
+    /// Delivers an already routed action with coordinates in the window or offscreen target.
+    sulfur_status forwardPointer(ScenePresentationHandle handle, sulfur_vec2d position,
+        sulfur_scene_document_pointer_phase phase, out bool captured);
+    sulfur_status forwardKey(ScenePresentationHandle handle, ref sulfur_input_event event, out bool consumed);
+    sulfur_status cancelInput(ScenePresentationHandle handle);
+}
 
 /// Sulfur scene presentation glue. Each presentation is one `sulfur_graphics_scene_renderer` over a
 /// Sulfur scene instance, created on the graphics module's context and drawn into a pane or offscreen
@@ -38,7 +47,8 @@ enum sulfurScenePresentationModuleIdentifier = "bluelava.scene.presentation.sulf
 /// shader reads the previous result in texture slot 0 through `sulfur_graphics_draw_post_process`,
 /// alternating between two offscreen targets, the last writing the surface. Shader execution
 /// stays in Sulfur.
-final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability
+final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability,
+    SulfurScenePresentationInput
 {
     private static final class Presentation
     {
@@ -50,6 +60,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ScenePresentationDescription description;
         bool prepared;
         bool cameraChanged;
+        bool inputActive;
         ulong revision;
         ulong materialRevision;
         ulong lightingRevision;
@@ -77,12 +88,15 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
 
     private EngineContext context;
     private SulfurSceneAccess scene;
+    private SulfurSceneDocumentAccess documentInput;
     private GraphicsCapability graphics;
     private SulfurGraphicsAccess graphicsAccess;
     private Presentation[] presentations;
     private ulong nextHandle = 1;
     private sulfur_runtime_hook prepareHook;
     private bool prepareHookAdded;
+    private sulfur_runtime_hook viewportHook;
+    private bool viewportHookAdded;
     private sulfur_runtime_hook presentHook;
     private bool presentHookAdded;
     private sulfur_event_subscription instanceSubscription;
@@ -100,6 +114,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         if (context is null)
             return false;
         scene = cast(SulfurSceneAccess) context.modules().activeModule(sulfurSceneModuleIdentifier);
+        documentInput = cast(SulfurSceneDocumentAccess) scene;
         graphics = cast(GraphicsCapability) context.modules().activeModule(sulfurGraphicsModuleIdentifier);
         graphicsAccess = cast(SulfurGraphicsAccess) graphics;
         if (scene is null || graphicsAccess is null || graphicsAccess.nativeGraphics() is null)
@@ -108,6 +123,10 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             cast(void*) this, &instanceSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         instanceSubscribed = true;
+        if (context.registerRuntimeHook(SULFUR_RUNTIME_PREPARE, sceneEvaluationPriority + 1,
+            &updateDocumentViewports, cast(void*) this, &viewportHook) != SULFUR_STATUS_SUCCESS)
+            return false;
+        viewportHookAdded = true;
         if (context.registerRuntimeHook(SULFUR_RUNTIME_PREPARE, scenePresentationPriority,
             &preparePresentations, cast(void*) this, &prepareHook) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -133,6 +152,11 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
     /// then its renderer.
     void shutdownModule()
     {
+        if (viewportHookAdded)
+        {
+            cast(void) context.removeRuntimeHook(viewportHook);
+            viewportHookAdded = false;
+        }
         if (presentHookAdded)
         {
             cast(void) context.removeRuntimeHook(presentHook);
@@ -151,6 +175,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         foreach_reverse (presentation; presentations)
             cast(void) release(presentation, false);
         presentations = null;
+        documentInput = null;
         scene = null;
         graphics = null;
         graphicsAccess = null;
@@ -158,6 +183,56 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
 
     void destroyModule()
     {
+    }
+
+    sulfur_status forwardPointer(ScenePresentationHandle handle, sulfur_vec2d position,
+        sulfur_scene_document_pointer_phase phase, out bool captured)
+    {
+        Presentation presentation = find(handle);
+        sulfur_scene_viewport viewport;
+        if (!documentViewport(presentation, viewport))
+            return SULFUR_STATUS_UNSUPPORTED;
+        sulfur_status status = documentInput.forwardDocumentPointer(presentation.instance, viewport, position, phase,
+            captured);
+        presentation.inputActive |= captured;
+        return status;
+    }
+
+    sulfur_status forwardKey(ScenePresentationHandle handle, ref sulfur_input_event event, out bool consumed)
+    {
+        if ((event.kind == sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED && !event.focused) ||
+            event.kind == sulfur_input_event_kind.SULFUR_INPUT_EVENTS_LOST ||
+            event.kind == sulfur_input_event_kind.SULFUR_INPUT_DEVICE_DISCONNECTED ||
+            event.kind == sulfur_input_event_kind.SULFUR_INPUT_CONTACT_CANCELLED)
+            return cancelInput(handle);
+        Presentation presentation = find(handle);
+        sulfur_scene_viewport viewport;
+        if (!documentViewport(presentation, viewport))
+            return SULFUR_STATUS_UNSUPPORTED;
+        sulfur_status status = documentInput.setDocumentViewport(presentation.instance, viewport.width, viewport.height);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = documentInput.forwardDocumentKey(presentation.instance, event, consumed);
+            presentation.inputActive |= consumed;
+        }
+        return status;
+    }
+
+    sulfur_status cancelInput(ScenePresentationHandle handle)
+    {
+        Presentation presentation = find(handle);
+        if (presentation is null || documentInput is null)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_status status = documentInput.cancelDocumentInput(presentation.instance);
+        if (status == SULFUR_STATUS_SUCCESS)
+            presentation.inputActive = false;
+        return status;
+    }
+
+    private bool documentViewport(Presentation presentation, out sulfur_scene_viewport viewport)
+    {
+        return presentation !is null && documentInput !is null && presentation.description.camera == boundViewpoint &&
+            graphicsAccess.surfaceViewport(presentation.surface, viewport);
     }
 
     ScenePresentationStatus presentInPane(SceneInstanceHandle instance, PaneDescription pane,
@@ -283,6 +358,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             stderr.writeln(sulfurScenePresentationModuleIdentifier,
                 ": warning: unable to destroy the surface of a presentation while a graphics renderer runs.");
         }
+        if (presentation.inputActive)
+            cast(void) cancelInput(presentation.handle);
         destroyRenderer(presentation);
         releaseShaders(presentation);
         presentation.nativeInstance = null;
@@ -694,6 +771,46 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         {
         }
         return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+    }
+
+    private static extern(C) sulfur_status updateDocumentViewports(sulfur_runtime* runtime,
+        const(sulfur_runtime_context)* tick, void* user)
+    {
+        try
+        {
+            SulfurScenePresentationModule self = cast(SulfurScenePresentationModule) user;
+            foreach (index, presentation; self.presentations)
+            {
+                sulfur_scene_viewport viewport;
+                if (!self.documentViewport(presentation, viewport))
+                {
+                    if (presentation.inputActive)
+                        cast(void) self.cancelInput(presentation.handle);
+                    continue;
+                }
+                bool earlierView;
+                foreach (earlier; self.presentations[0 .. index])
+                {
+                    sulfur_scene_viewport earlierViewport;
+                    if (earlier.instance == presentation.instance && self.documentViewport(earlier, earlierViewport))
+                    {
+                        earlierView = true;
+                        break;
+                    }
+                }
+                if (earlierView)
+                    continue;
+                sulfur_status status = self.documentInput.setDocumentViewport(presentation.instance,
+                    viewport.width, viewport.height);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+            }
+            return SULFUR_STATUS_SUCCESS;
+        }
+        catch (Exception)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
     }
 
     private static extern(C) sulfur_status preparePresentations(sulfur_runtime* runtime,

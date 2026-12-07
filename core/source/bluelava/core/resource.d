@@ -122,6 +122,15 @@ final class ResourceProviderRegistry
         return scheme ~ "://" ~ providerIdentifier ~ "/" ~ encodeLocationPath(resourceId.value);
     }
 
+    string identityOfNativeLocation(const(char)[] location, out string providerIdentifier)
+    {
+        string resourcePath;
+        if (!splitNativeLocation(this, location, providerIdentifier, resourcePath) ||
+            get(providerIdentifier) is null)
+            return null;
+        return providerIdentifier ~ "://" ~ resourcePath;
+    }
+
     /// Unregisters the scheme, then destroys the providers. Sulfur refuses to unregister while a
     /// resource it loaded from this registry is still alive, such as one held by a resource cache
     /// whose teardown failed. The registry then stays registered and keeps its providers, so those
@@ -329,7 +338,10 @@ extern(C) private sulfur_status loadProviderResource(const(char)* source, const(
         {
             return SULFUR_STATUS_UNSUPPORTED;
         }
-        return fillNativeResource(provider, ResourceId(resourcePath), reference, maxBytes, resource, location);
+        synchronized (registry)
+        {
+            return fillNativeResource(provider, ResourceId(resourcePath), reference, maxBytes, resource, location);
+        }
     }
     catch (Exception)
     {

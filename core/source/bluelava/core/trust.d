@@ -138,6 +138,11 @@ struct ExecutionTrustPolicy
         documentScriptsDisabled = true;
     }
 
+    bool documentScriptsEnabled() const
+    {
+        return !documentScriptsDisabled;
+    }
+
     bool permitsNativeModule(const NativeModuleCandidate candidate, out string reason) const
     {
         if ((candidate in authorizedCandidates) !is null)

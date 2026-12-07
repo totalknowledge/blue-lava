@@ -62,8 +62,8 @@ private enum boxX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<X3D profile="Interchange" version="4.0"><Scene>` ~
     `<Viewpoint position="0 0 5"/>` ~
     `<Viewpoint position="0 0 5" orientation="0 1 0 3.14159"/>` ~
-    `<Shape><Appearance><Material diffuseColor="0 0 0" emissiveColor="1 0 0"/></Appearance>` ~
-    `<Box size="2 2 2"/></Shape>` ~
+    `<Group><TouchSensor/><Shape><Appearance><Material diffuseColor="0 0 0" emissiveColor="1 0 0"/></Appearance>` ~
+    `<Box size="2 2 2"/></Shape></Group>` ~
     `</Scene></X3D>`;
 
 /// One triangle and no camera, its buffer embedded as a data URI.
@@ -202,6 +202,16 @@ unittest
     ubyte[4] center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60, "the box is not drawn in the center");
     assert(pixel(modules.graphics, surface, 0, 0) == [0, 0, 255, 255]);
+
+    auto input = cast(SulfurScenePresentationInput) modules.presentation;
+    auto graphics = cast(GraphicsCapability) modules.graphics;
+    assert(graphics.resizeOffscreenTarget(surface, GraphicsExtent(4 * targetSide, targetSide)));
+    bool captured;
+    assert(input.forwardPointer(presentation, sulfur_vec2d(2 * targetSide, targetSide / 2),
+        sulfur_scene_document_pointer_phase.SULFUR_SCENE_DOCUMENT_POINTER_PRESS, captured) == SULFUR_STATUS_SUCCESS);
+    assert(captured);
+    assert(input.cancelInput(presentation) == SULFUR_STATUS_SUCCESS);
+    assert(graphics.resizeOffscreenTarget(surface, GraphicsExtent(targetSide, targetSide)));
 
     uint[] cameras = cameraOccurrences((cast(SulfurSceneAccess) modules.scene).nativeInstance(instance));
     assert(cameras.length == 2);

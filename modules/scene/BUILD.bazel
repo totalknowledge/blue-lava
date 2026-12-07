@@ -50,10 +50,12 @@ d_test(
     deps = [
         ":scene_script",
         ":scene_sulfur",
+        "@sulfur_sdk//:sulfur_audio",
         # Sulfur discovers the optional X3D adapter when the application links it.
         "@sulfur_sdk//:sulfur_format_x3d",
     ],
     data = [
+        "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],

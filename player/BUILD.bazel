@@ -47,6 +47,7 @@ HEADLESS_PROVIDER_DEPS = [
 ]
 
 CORE_RUNFILES = [
+    "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
 ]

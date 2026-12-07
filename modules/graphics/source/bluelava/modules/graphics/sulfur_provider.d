@@ -23,6 +23,7 @@ interface SulfurGraphicsAccess
     sulfur_graphics_context* nativeGraphics();
     sulfur_pane* nativePane(GraphicsHandle pane);
     sulfur_graphics_target* nativeTarget(GraphicsHandle target);
+    bool surfaceViewport(GraphicsHandle handle, out sulfur_scene_viewport viewport);
 }
 
 /// Sulfur view of the frame handed to a renderer.
@@ -328,6 +329,26 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         Surface surface = find(target);
         return surface is null ? null : surface.target;
+    }
+
+    bool surfaceViewport(GraphicsHandle handle, out sulfur_scene_viewport viewport)
+    {
+        Surface surface = find(handle);
+        if (surface is null)
+            return false;
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            if (surface.pane !is null)
+            {
+                sulfur_pane_info info;
+                if (sulfur_pane_get_info(surface.pane, &info) != SULFUR_STATUS_SUCCESS || !info.visible)
+                    return false;
+                viewport = sulfur_scene_viewport(info.bounds.x, info.bounds.y, info.bounds.width, info.bounds.height);
+                return viewport.width > 0 && viewport.height > 0;
+            }
+        }
+        viewport = sulfur_scene_viewport(0, 0, surface.extent.width, surface.extent.height);
+        return viewport.width > 0 && viewport.height > 0;
     }
 
     private bool anotherGraphicsProviderActive()

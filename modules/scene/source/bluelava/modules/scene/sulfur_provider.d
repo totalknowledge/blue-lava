@@ -10,12 +10,18 @@ import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReferenc
 import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.module_descriptors;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
+import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.modules.scene.api;
 import bluelava.modules.scene.entity_api;
+import bluelava.sulfur : SulfurSceneAudioAccess;
 import bluelava.sulfur.native;
 import core.lifetime : emplace;
 import core.stdc.stdlib : free, malloc;
 import std.conv : to;
+import std.file : exists, isFile, thisExePath;
+import std.math : isFinite;
+import std.path : absolutePath, buildPath, dirName;
+import std.process : environment;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
@@ -34,6 +40,16 @@ interface SulfurSceneAccess
     /// Borrowed: valid until the instance is destroyed, and used by one host caller at a time on
     /// the runtime owner thread. Never destroy it.
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance);
+}
+
+interface SulfurSceneDocumentAccess
+{
+    /// Call on the Runtime owner thread with input already routed to the instance.
+    sulfur_status setDocumentViewport(SceneInstanceHandle instance, double width, double height);
+    sulfur_status forwardDocumentPointer(SceneInstanceHandle instance, sulfur_scene_viewport viewport,
+        sulfur_vec2d position, sulfur_scene_document_pointer_phase phase, out bool captured);
+    sulfur_status forwardDocumentKey(SceneInstanceHandle instance, ref sulfur_input_event event, out bool consumed);
+    sulfur_status cancelDocumentInput(SceneInstanceHandle instance);
 }
 
 /// Payload of `sceneInstanceDestroyingEventType`.
@@ -116,8 +132,7 @@ private final class SulfurSceneLoader : ResourceLoader
 
         sulfur_scene_document_config config;
         sulfur_scene_document_config_default(&config);
-        // Document scripts are not retained: script execution in scenes is not enabled (AD-22).
-        config.retain_scripts = false;
+        config.retain_scripts = true;
 
         sulfur_scene_document_diagnostic diagnostic;
         sulfur_scene_document* document;
@@ -243,30 +258,40 @@ private string describeConvention(SceneConvention convention)
 
 /// Sulfur scene glue. Scene resources are cached per context as Sulfur scene assets, and each
 /// instance is a `sulfur_scene_instance` over one of them that belongs to a domain. The module
-/// evaluates every instance with `sulfur_scene_instance_update_at` at its domain's simulation time
+/// evaluates each document runtime at its domain's simulation time
 /// in the runtime's prepare phase, and destroys a domain's instances when Core reports that the
 /// domain was destroyed.
 ///
 /// Entities are associated with instances through `SceneInstanceComponent` and `SceneNodeComponent`,
 /// followed through Core's component lifecycle events. Component edits are applied in the prepare
 /// phase, before evaluation.
-final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, SulfurSceneAccess,
+final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, SulfurSceneAccess, SulfurSceneDocumentAccess,
     SceneEntityAssociation
 {
     private static final class Instance
     {
         SceneInstanceHandle handle;
+        Domain domain;
         string resource;
         ResourceHandle scene;
         sulfur_scene_instance* native;
-        /// Sulfur's document behavior (routes, sensors, interpolators, animation playback) for a scene
-        /// that authors any; null otherwise. No script worker is given, so document scripts never run.
         sulfur_scene_document_runtime* behavior;
+        float aspect = 1;
+        SulfurSceneAudioAccess audio;
+        sulfur_audio_renderer* audioRenderer;
+        ulong diagnosticRevision;
         /// The instance's root transform, the base of its top-level occurrences: gameplay's placement
         /// of the instance applied to `presentation`.
         sulfur_mat4d root = sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
         /// Presents the scene's authored coordinates in its instance's or domain's convention.
         sulfur_mat4d presentation = sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    }
+
+    private static struct DeferredLoad
+    {
+        Instance instance;
+        sulfur_scene_document_load* request;
+        double seconds;
     }
 
     /// A clip of a mounted scene, played on the host instance through Sulfur Animation: the host's
@@ -376,6 +401,7 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
 
     private EngineContext context;
     private SulfurSceneLoader loader;
+    private string scriptWorker;
     private DomainInstances[] domains;
     private ulong nextHandle = 1;
     private sulfur_runtime_hook evaluationHook;
@@ -388,10 +414,11 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     private SceneEntity[EntityKey] sceneEntities;
     private EntityReference[NodeKey] placedNodes;
 
-    private this(EngineContext context, SulfurSceneLoader loader)
+    private this(EngineContext context, SulfurSceneLoader loader, string scriptWorker)
     {
         this.context = context;
         this.loader = loader;
+        this.scriptWorker = scriptWorker;
     }
 
     bool initializeModule()
@@ -483,49 +510,61 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         ResourceHandle scene;
         if (!acquireScene(sceneResource, scene, failure))
             return failure.status;
+        scope (exit)
+            if (!instance.isValid())
+                scene.release();
 
         SceneConvention target = convention == SceneConvention.init ? recordFor(domain).convention : convention;
         SceneConvention authored = authoredConventionOf(sceneAsset(scene));
         sulfur_mat4d presentation;
         string reason;
         if (!presentationTransform(authored, target, presentation, reason))
-        {
-            scene.release();
             return fail(failure, SceneStatus.unsupportedConvention, reason);
-        }
-
-        sulfur_scene_instance* native;
-        sulfur_status status = sulfur_scene_document_instance_create(sceneDocument(scene), &native);
-        if (status == SULFUR_STATUS_SUCCESS)
-        {
-            status = sulfur_scene_instance_set_root_f64(native, presentation);
-            if (status != SULFUR_STATUS_SUCCESS)
-                sulfur_scene_instance_destroy(native);
-        }
-        sulfur_scene_document_runtime* behavior;
-        sulfur_scene_document_info info;
-        if (status == SULFUR_STATUS_SUCCESS &&
-            sulfur_scene_document_get_info(sceneDocument(scene), &info) == SULFUR_STATUS_SUCCESS && info.interactive)
-        {
-            sulfur_scene_document_runtime_config config;
-            sulfur_scene_document_runtime_config_default(&config);
-            config.start_time = domain.elapsedSimulationNanoseconds() / 1e9;
-            status = sulfur_scene_document_runtime_create(sceneDocument(scene), native, &config, &behavior);
-            if (status != SULFUR_STATUS_SUCCESS)
-                sulfur_scene_instance_destroy(native);
-        }
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            scene.release();
-            return fail(failure, SceneStatus.failed, statusText(status));
-        }
 
         Instance created = new Instance;
+        created.domain = domain;
+        sulfur_status status = sulfur_scene_document_instance_create(sceneDocument(scene), &created.native);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, SceneStatus.failed, statusText(status));
+        scope (exit)
+        {
+            if (!instance.isValid())
+            {
+                sulfur_scene_document_runtime_destroy(created.behavior);
+                sulfur_scene_instance_destroy(created.native);
+                if (created.audioRenderer !is null)
+                    created.audio.releaseSceneRenderer(created.audioRenderer);
+            }
+        }
+        status = sulfur_scene_instance_set_root_f64(created.native, presentation);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, SceneStatus.failed, statusText(status));
+
+        sulfur_scene_document_runtime_config config;
+        sulfur_scene_document_runtime_config_default(&config);
+        config.start_time = domain.elapsedSimulationNanoseconds() / 1e9;
+        if (scriptWorker.length != 0 && context.contentTrust().policy().documentScriptsEnabled())
+            config.script_worker_path = scriptWorker.toStringz;
+        config.event_loop = context.eventLoop();
+        created.audio = cast(SulfurSceneAudioAccess) context.modules().capabilityProvider("bluelava.audio");
+        if (created.audio !is null)
+        {
+            status = created.audio.acquireSceneRenderer(domainIdentifier, created.audioRenderer,
+                config.audio_sample_rate);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(failure, SceneStatus.failed, "scene audio: " ~ statusText(status));
+            config.audio_renderer = created.audioRenderer;
+        }
+        sulfur_scene_document_script_permissions permissions =
+            sulfur_scene_document_script_permissions(&allowDocumentScript, cast(void*) this);
+        status = sulfur_scene_document_runtime_create_with_script_permissions(sceneDocument(scene),
+            created.native, &config, &permissions, &created.behavior);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, SceneStatus.failed, statusText(status));
+
         created.handle = SceneInstanceHandle(nextHandle++);
         created.resource = sceneResource;
         created.scene = scene;
-        created.native = native;
-        created.behavior = behavior;
         created.root = created.presentation = presentation;
         recordFor(domain).instances ~= created;
         instance = created.handle;
@@ -605,6 +644,83 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
     {
         Instance found = find(instance);
         return found is null ? null : found.native;
+    }
+
+    sulfur_status setDocumentViewport(SceneInstanceHandle instance, double width, double height)
+    {
+        Instance found = find(instance);
+        float aspect = cast(float) (width / height);
+        if (found is null || !(width > 0 && height > 0 && aspect > 0) || !isFinite(aspect))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        found.aspect = aspect;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_status forwardDocumentPointer(SceneInstanceHandle instance, sulfur_scene_viewport viewport,
+        sulfur_vec2d position, sulfur_scene_document_pointer_phase phase, out bool captured)
+    {
+        Instance found = find(instance);
+        if (found is null || setDocumentViewport(instance, viewport.width, viewport.height) != SULFUR_STATUS_SUCCESS)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_status status = sulfur_scene_document_runtime_pointer(found.behavior,
+            found.domain.elapsedSimulationNanoseconds() / 1e9, viewport, position, phase, &captured);
+        return status == SULFUR_STATUS_SUCCESS ? context.requestRender() : status;
+    }
+
+    sulfur_status forwardDocumentKey(SceneInstanceHandle instance, ref sulfur_input_event event, out bool consumed)
+    {
+        Instance found = find(instance);
+        if (found is null)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (event.kind == sulfur_input_event_kind.SULFUR_INPUT_EVENTS_LOST ||
+            event.kind == sulfur_input_event_kind.SULFUR_INPUT_DEVICE_DISCONNECTED ||
+            event.kind == sulfur_input_event_kind.SULFUR_INPUT_CONTACT_CANCELLED)
+            return cancelDocumentInput(instance);
+        if (event.kind == sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED)
+            return event.focused ? SULFUR_STATUS_SUCCESS : cancelDocumentInput(instance);
+        sulfur_status status = sulfur_scene_document_runtime_key(found.behavior,
+            found.domain.elapsedSimulationNanoseconds() / 1e9, &event, &consumed);
+        return status == SULFUR_STATUS_SUCCESS ? context.requestRender() : status;
+    }
+
+    sulfur_status cancelDocumentInput(SceneInstanceHandle instance)
+    {
+        Instance found = find(instance);
+        if (found is null)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_status status = sulfur_scene_document_runtime_cancel_input(found.behavior,
+            found.domain.elapsedSimulationNanoseconds() / 1e9);
+        return status == SULFUR_STATUS_SUCCESS ? context.requestRender() : status;
+    }
+
+    private bool permitsScriptOrigin(const(char)* origin)
+    {
+        if (origin is null)
+            return false;
+        string provider;
+        string identity = context.resources().identityOfNativeLocation(origin.fromStringz, provider);
+        ContentOrigin content;
+        string reason;
+        auto trust = context.contentTrust();
+        if (identity is null || !trust.providerOrigin(provider, content) ||
+            !trust.policy().permitsDocumentScripts(identity, reason))
+            return false;
+        if (content.source == NativeModuleSource.communityModification)
+            return trust.policy().permitsModScripts(content.origin, reason);
+        return content.source != NativeModuleSource.officialExpansion || content.integrityVerified;
+    }
+
+    private static extern(C) bool allowDocumentScript(const(char)* document, const(char)* resource, void* user)
+    {
+        try
+        {
+            SulfurSceneModule self = cast(SulfurSceneModule) user;
+            return self.permitsScriptOrigin(document) && (resource is null || self.permitsScriptOrigin(resource));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     SceneInstanceHandle entityInstance(EntityReference entity)
@@ -1584,12 +1700,16 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
             cast(void) sulfur_event_emit(events, cast(sulfur_event_type*) &sceneInstanceDestroyingEventType,
                 &payload);
         }
-        if (instance.behavior !is null)
-            sulfur_scene_document_runtime_destroy(instance.behavior);
+        sulfur_scene_document_runtime_destroy(instance.behavior);
         instance.behavior = null;
         sulfur_scene_instance_destroy(instance.native);
         instance.native = null;
         instance.scene.release();
+        if (instance.audioRenderer !is null)
+        {
+            instance.audio.releaseSceneRenderer(instance.audioRenderer);
+            instance.audioRenderer = null;
+        }
     }
 
     private void releaseInstances(DomainInstances record)
@@ -1678,15 +1798,15 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                 double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
                 foreach (instance; record.instances)
                 {
-                    // The document behavior's aspect only frames viewpoint transitions; presentations
-                    // pass their own aspect when they prepare the camera.
-                    sulfur_status status = instance.behavior !is null
-                        ? sulfur_scene_document_runtime_step(instance.behavior, seconds, 1.0f)
-                        : sulfur_scene_instance_update_at(instance.native, seconds);
+                    sulfur_status status = sulfur_scene_document_runtime_step(instance.behavior, seconds,
+                        instance.aspect);
                     if (status != SULFUR_STATUS_SUCCESS)
                         return status;
                 }
             }
+            sulfur_status loaded = self.serviceDeferredLoads();
+            if (loaded != SULFUR_STATUS_SUCCESS)
+                return loaded;
             sulfur_status animated = self.applyMountedAnimations();
             if (animated != SULFUR_STATUS_SUCCESS)
                 return animated;
@@ -1699,9 +1819,101 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
+
+    private sulfur_status serviceDeferredLoads()
+    {
+        DeferredLoad[] loads;
+        scope (exit)
+        {
+            foreach (ref load; loads)
+            {
+                if (load.request is null)
+                    continue;
+                sulfur_scene_document_load_cancel(load.request);
+                cast(void) sulfur_scene_document_runtime_complete_load(load.instance.behavior, load.request,
+                    load.seconds);
+                sulfur_scene_document_load_destroy(load.request);
+            }
+        }
+
+        foreach (record; domains)
+        {
+            double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
+            foreach (instance; record.instances)
+            {
+                sulfur_scene_document_load* request;
+                sulfur_status status = sulfur_scene_document_runtime_take_load(instance.behavior, seconds, &request);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+                if (request !is null)
+                    loads ~= DeferredLoad(instance, request, seconds);
+            }
+        }
+        if (loads.length != 0)
+        {
+            sulfur_scheduler_run_native(loads.length, 65536.0 * loads.length, &runDeferredLoads, loads.ptr);
+            foreach (ref load; loads)
+            {
+                sulfur_status status = sulfur_scene_document_runtime_complete_load(load.instance.behavior,
+                    load.request, load.seconds);
+                sulfur_scene_document_load_destroy(load.request);
+                load.request = null;
+                if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_RESOURCE_BUSY)
+                    stderr.writeln(sulfurSceneModuleIdentifier, ": deferred resource in '", load.instance.resource,
+                        "': ", statusText(status), ".");
+            }
+        }
+
+        foreach (record; domains)
+        {
+            foreach (instance; record.instances)
+            {
+                ulong revision;
+                size_t count = sulfur_scene_document_runtime_diagnostic_count(instance.behavior, &revision);
+                if (revision == instance.diagnosticRevision)
+                    continue;
+                instance.diagnosticRevision = revision;
+                sulfur_scene_document_diagnostic diagnostic;
+                if (count != 0 && sulfur_scene_document_runtime_get_diagnostic(instance.behavior, count - 1,
+                    &diagnostic) == SULFUR_STATUS_SUCCESS)
+                    stderr.writeln(sulfurSceneModuleIdentifier, ": scene '", instance.resource, "': ",
+                        SulfurSceneLoader.diagnosticText(diagnostic), ".");
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private static extern(C) void runDeferredLoads(void* user, ulong first, ulong end, uint worker)
+    {
+        auto loads = cast(DeferredLoad*) user;
+        foreach (index; first .. end)
+            cast(void) sulfur_scene_document_load_run(loads[index].request);
+    }
 }
 
-ModuleDescriptor sulfurSceneModuleDescriptor(EngineContext context)
+private string findSceneScriptWorker()
+{
+    enum worker = "sulfur-embed-javascript-worker";
+    enum sdk = "+local_repository+sulfur_sdk";
+    string executable = thisExePath();
+    string executableDirectory = dirName(executable);
+    string runfiles = environment.get("RUNFILES_DIR", null);
+    if (runfiles.length != 0)
+    {
+        string path = buildPath(runfiles, sdk, "libexec", worker);
+        if (exists(path) && isFile(path))
+            return absolutePath(path);
+    }
+    foreach (path; [buildPath(executable ~ ".runfiles", sdk, "libexec", worker),
+        buildPath(executableDirectory, "libexec", worker), buildPath(dirName(executableDirectory), "libexec", worker)])
+    {
+        if (exists(path) && isFile(path))
+            return path;
+    }
+    return null;
+}
+
+ModuleDescriptor sulfurSceneModuleDescriptor(EngineContext context, string documentScriptWorker = null)
 {
     SulfurSceneLoader loader = new SulfurSceneLoader(context);
     ModuleDescriptor descriptor;
@@ -1712,6 +1924,7 @@ ModuleDescriptor sulfurSceneModuleDescriptor(EngineContext context)
     descriptor.providedCapabilities = [sceneCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.server,
         ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.designer];
-    descriptor.instanceFactory = () => cast(EngineModule) new SulfurSceneModule(context, loader);
+    descriptor.instanceFactory = () => cast(EngineModule) new SulfurSceneModule(context, loader,
+        documentScriptWorker.length == 0 ? findSceneScriptWorker() : absolutePath(documentScriptWorker));
     return descriptor;
 }

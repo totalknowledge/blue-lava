@@ -15,6 +15,9 @@ import bluelava.modules.scene.entity_api;
 import bluelava.modules.scene.script;
 import bluelava.modules.scene.sulfur_provider;
 import bluelava.core.scripting : ScriptApiSurface, ScriptFunction;
+import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
+    NativeModuleSource, TrustTier;
+import bluelava.sulfur : SulfurSceneAudioAccess;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
 import std.math : abs;
@@ -104,6 +107,56 @@ private enum triangleMtl = "newmtl red\nKd 1 0 0\n";
 private enum objInlineX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<X3D profile="Interchange" version="4.0"><Scene><Inline url='"triangle.obj"'/></Scene></X3D>`;
 
+private enum deferredScene = `<X3D profile="Immersive" version="4.0"><Scene>` ~
+    `<Viewpoint position="0 0 10"/><Group><TouchSensor DEF="Touch"/><Shape><Box/></Shape></Group>` ~
+    `<KeySensor/>` ~
+    `<Inline DEF="Child" load="false" url='"level.x3d"'/>` ~
+    `<ROUTE fromNode="Touch" fromField="isActive" toNode="Child" toField="set_load"/>` ~
+    `</Scene></X3D>`;
+
+private enum scriptedScene = `<X3D profile="Immersive" version="4.0"><Scene>` ~
+    `<Transform DEF="Target"><Shape><Box/></Shape></Transform>` ~
+    `<Script DEF="Program" url='"blocked.js" "allowed.js"'>` ~
+    `<field name="position" type="SFVec3f" accessType="outputOnly"/></Script>` ~
+    `<ROUTE fromNode="Program" fromField="position" toNode="Target" toField="set_translation"/>` ~
+    `</Scene></X3D>`;
+
+private enum audioScene = `<X3D profile="Immersive" version="4.0"><Scene>` ~
+    `<Viewpoint position="0 0 10"/><Sound><AudioClip loop="true" url='"tone.wav"'/></Sound></Scene></X3D>`;
+private enum toneWave = "RIFF\x2c\x00\x00\x00WAVEfmt \x10\x00\x00\x00" ~
+    "\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00" ~
+    "data\x08\x00\x00\x00\x00\x40\x00\xc0\x00\x40\x00\xc0";
+
+private final class TestAudio : EngineModule, SulfurSceneAudioAccess
+{
+    sulfur_audio_renderer* renderer;
+    bool released;
+
+    sulfur_status acquireSceneRenderer(string domain, out sulfur_audio_renderer* result, out uint sampleRate)
+    {
+        assert(domain == domainIdentifier);
+        assert(renderer is null);
+        sampleRate = 48000;
+        sulfur_audio_layout layout;
+        assert(sulfur_audio_layout_get_standard(sulfur_audio_standard_layout.SULFUR_AUDIO_LAYOUT_MONO,
+            &layout) == SULFUR_STATUS_SUCCESS);
+        auto status = sulfur_audio_renderer_create(&layout, sampleRate, 4, &renderer);
+        result = renderer;
+        return status;
+    }
+
+    void releaseSceneRenderer(sulfur_audio_renderer* result)
+    {
+        assert(result == renderer);
+        size_t voices;
+        assert(sulfur_audio_renderer_element_count(renderer, &voices) == SULFUR_STATUS_SUCCESS);
+        assert(voices == 0);
+        sulfur_audio_renderer_destroy(renderer);
+        renderer = null;
+        released = true;
+    }
+}
+
 private enum domainIdentifier = "bluelava.test.scene";
 
 private EngineContext sceneContext()
@@ -121,6 +174,12 @@ private EngineContext sceneContext()
     memory.add("scenes/triangle.obj", triangleObj);
     memory.add("scenes/triangle.mtl", triangleMtl);
     memory.add("scenes/obj-inline.x3d", objInlineX3d);
+    memory.add("scenes/deferred.x3d", deferredScene);
+    memory.add("scenes/scripted.x3d", scriptedScene);
+    memory.add("scenes/blocked.js", "function initialize(){position=[-5,0,0];}");
+    memory.add("scenes/allowed.js", "function initialize(){position=[7,0,0];}");
+    memory.add("scenes/audio.x3d", audioScene);
+    memory.add("scenes/tone.wav", toneWave);
     assert(context.resources().add("memory", memory));
     assert(context.modules().registerDescriptor(sulfurSceneModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
@@ -164,6 +223,115 @@ private SceneInstanceHandle instantiate(SceneCapability scene, string resource,
     assert(status == SceneStatus.success, failure.describe());
     assert(instance.isValid());
     return instance;
+}
+
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    auto input = cast(SulfurSceneDocumentAccess) scene;
+    auto access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    auto first = instantiate(scene, "memory://scenes/deferred.x3d");
+    auto second = instantiate(scene, "memory://scenes/deferred.x3d");
+    auto third = instantiate(scene, "memory://scenes/deferred.x3d");
+    assert(domain.start() == DomainStatus.success);
+    assert(domain.advanceManual(1_500_000_000) == 1_500_000_000);
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+
+    auto viewport = sulfur_scene_viewport(30, 40, 480, 240);
+    auto center = sulfur_vec2d(270, 160);
+    assert(input.setDocumentViewport(first, 480, 0) == SULFUR_STATUS_INVALID_ARGUMENT);
+    const auto press = sulfur_scene_document_pointer_phase.SULFUR_SCENE_DOCUMENT_POINTER_PRESS;
+    foreach (instance; [first, second, third])
+    {
+        bool captured;
+        assert(input.forwardDocumentPointer(instance, viewport, center, press, captured) == SULFUR_STATUS_SUCCESS);
+        assert(captured);
+    }
+    sulfur_input_event focusLost;
+    focusLost.kind = sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED;
+    bool consumed;
+    sulfur_input_event key;
+    key.kind = sulfur_input_event_kind.SULFUR_INPUT_KEY_PRESSED;
+    key.control_index = 30;
+    assert(input.forwardDocumentKey(third, key, consumed) == SULFUR_STATUS_SUCCESS);
+    assert(consumed);
+    assert(input.forwardDocumentKey(third, focusLost, consumed) == SULFUR_STATUS_SUCCESS);
+    bool captured;
+    assert(input.forwardDocumentPointer(third, viewport, sulfur_vec2d(31, 41),
+        sulfur_scene_document_pointer_phase.SULFUR_SCENE_DOCUMENT_POINTER_RELEASE, captured) == SULFUR_STATUS_SUCCESS);
+    assert(!captured);
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_get_asset(access.nativeInstance(first)).mesh_count > 1);
+    assert(sulfur_scene_instance_get_asset(access.nativeInstance(second)).mesh_count > 1);
+    assert(domain.elapsedSimulationNanoseconds() == 1_500_000_000);
+
+    assert(input.cancelDocumentInput(first) == SULFUR_STATUS_SUCCESS);
+    assert(scene.destroyInstance(first));
+    assert(input.cancelDocumentInput(first) == SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    auto access = cast(SulfurSceneAccess) scene;
+    auto trust = context.contentTrust();
+    trust.recordProviderOrigin("memory", ContentOrigin(NativeModuleSource.installedGame, "test", false));
+    auto policy = ExecutionTrustPolicy.standard();
+    policy.apply(ExecutionAuthorization(TrustTier.embeddedDocument, ExecutableKind.script,
+        "memory://scenes/blocked.js", false));
+    trust.setPolicy(policy);
+    manualDomain(context);
+    auto instance = instantiate(scene, "memory://scenes/scripted.x3d");
+    auto native = access.nativeInstance(instance);
+    sulfur_mat4d world;
+    foreach (_; 0 .. 200)
+    {
+        assert(context.tick() == SULFUR_STATUS_SUCCESS);
+        assert(sulfur_scene_instance_get_world_f64(native, 0, &world, null) == SULFUR_STATUS_SUCCESS);
+        if (world.m[3] != 0)
+            break;
+        assert(sulfur_event_loop_wait_timeout(context.eventLoop(), 10_000_000) == SULFUR_STATUS_SUCCESS);
+    }
+    assert(world.m[3] == 7);
+
+    policy.disableDocumentScripts();
+    trust.setPolicy(policy);
+    auto disabled = instantiate(scene, "memory://scenes/scripted.x3d");
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_get_world_f64(access.nativeInstance(disabled), 0, &world, null) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(world.m[3] == 0);
+}
+
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    auto audio = new TestAudio;
+    ModuleDescriptor descriptor;
+    descriptor.identifier = "bluelava.test.audio";
+    descriptor.displayName = "Test Audio";
+    descriptor.description = "Offline renderer for scene audio integration.";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    descriptor.providedCapabilities = ["bluelava.audio"];
+    descriptor.instanceFactory = () => cast(EngineModule) audio;
+    assert(context.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+    assert(context.modules().activateCapabilities(["bluelava.audio"]) == ModuleActivationStatus.success);
+    SceneCapability scene = activeScene(context);
+    manualDomain(context);
+    auto instance = instantiate(scene, "memory://scenes/audio.x3d");
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    size_t voices;
+    assert(sulfur_audio_renderer_element_count(audio.renderer, &voices) == SULFUR_STATUS_SUCCESS);
+    assert(voices == 1);
+    assert(scene.destroyInstance(instance));
+    assert(audio.released);
 }
 
 // An X3D document composing a glTF Inline loads through Sulfur's X3D library with the Inline
