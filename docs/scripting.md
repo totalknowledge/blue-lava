@@ -1,8 +1,7 @@
 # Scripting
 
-Blue Lava Core exposes a language-independent engine API to scripts. Every language runtime
-is Sulfur's: Blue Lava never embeds an interpreter, registers a language, owns an execution
-context implementation or marshals values itself.
+Blue Lava Core exposes a language-independent engine API to scripts. Sulfur Embed provides the
+interpreters, language adapters, execution contexts, and value conversion.
 
 ## Ownership
 
@@ -11,7 +10,7 @@ context implementation or marshals values itself.
 | Sulfur Embed (`<sulfur/embed.h>`, `<sulfur/embed/*.h>`) | Language execution; the WebAssembly, JavaScript, Python and Java adapters; adapter discovery; execution contexts (`sulfur_embed_context_open`) and their thread handoff; native function binding (`sulfur_embed_register_typed_binding`, `sulfur_embed_register_bindings`); value conversion; script event, timer and Runtime-hook registration. |
 | Sulfur execution policy (`<sulfur/execution_policy.h>`) | The permission model: profiles, trusted/restricted/sandboxed modes, limits and grants. Sulfur enforces `SULFUR_EXECUTION_BINDING` grants when bindings are registered. |
 | Blue Lava Core (`bluelava.core.scripting*`) | The engine API surface (domains, entities, components, systems, gameplay events, resources), the scripting configuration settings and their mapping onto Sulfur's execution policy, and ownership of the system and event registrations scripts make. |
-| Player / Server | Linking the Sulfur adapters they ship, selecting the language, creating the `ScriptRuntime`, and loading and calling scripts with `sulfur_embed_execute`. Core provides no launcher. |
+| Application host | Link the Sulfur adapters, select a language, create a `ScriptRuntime`, and load or call scripts with `sulfur_embed_execute`. |
 
 ## Modules and targets
 
@@ -20,7 +19,9 @@ context implementation or marshals values itself.
 | `bluelava.core.scripting` | `//core:bluelava_core` | `ScriptLanguage`, `ScriptApiSurface`, `ScriptingConfig`, setting registration and resolution, `buildScriptExecutionPolicy`, `permittedScriptFunctions`, `ScriptFunction`, `ScriptCall`, `scriptCallTrampoline`, and `ScriptApi` (domain, entity and component functions). Links only `libsulfur-core` (execution policy); Embed types come from headers. |
 | `bluelava.core.scripting_runtime` | `//core:bluelava_scripting_runtime` | `ScriptRuntime`: one Sulfur Embed context bound to an `EngineContext`, plus the system and event functions. Links `libsulfur-embed` only; Sulfur finds each language adapter the executable links. |
 | `bluelava.core.scripting_resource` | `//core:bluelava_scripting_resource` | `ScriptResourceApi`: resource functions served through `ResourceCache`. |
-| `bluelava.modules.ui.script` | `//modules/ui:ui_binding` | `ScriptUiApi`: UI functions served through the active `bluelava.ui` provider and `UiBindings` (ARCHITECTURE.md PD-7). |
+| `bluelava.modules.ui.script` | `//modules/ui:ui_binding` | `ScriptUiApi`: UI functions served through the active `bluelava.ui` provider and `UiBindings`. |
+| `bluelava.modules.scene.script`, `bluelava.modules.shader.script` | `//modules/scene:scene_script`, `//modules/shader:shader_script` | Entity animation, scene lights, and shader or compute parameters. |
+| `bluelava.modules.physics.script`, `bluelava.modules.audio.script` | `//modules/physics:physics_script`, `//modules/audio:audio_script` | Entity-based physics and sound operations, including optional event subscriptions, in current development sources. |
 
 ## API surface
 
@@ -72,6 +73,10 @@ errors (a trap in WebAssembly).
 | ui | `ui_set_enabled`, `ui_set_visible` | control, 1/0 | `(II)` |
 | ui | `ui_bind` | control, domain, entity, type, property, `display`/`edit`/`both`[, activation value] → binding | — |
 | ui | `ui_unbind` | binding → 1/0 | `(I)I` |
+| scene | `scene_play_animation`, `scene_stop_animation`, `scene_set_light_color` | Animate or light an entity's scene representation. | See `ScriptSceneApi.functions`. |
+| shader | `shader_set_parameter`, `shader_parameter`, `compute_set_parameter`, `compute_parameter` | Read or write an entity shader parameter or compute parameter. | See `ScriptShaderApi.functions`. |
+| physics | `physics_force`, `physics_impulse`, `physics_torque`, `physics_raycast` | Apply physical actions and query a domain world. | See `ScriptPhysicsApi.functions`. |
+| audio | `audio_source`, `audio_listener`, `audio_play`, `audio_pause`, `audio_resume`, `audio_stop`, `audio_gain`, `audio_looping`, `audio_seek`, `audio_state` | Resolve a source or listener and control playback using identifiers. | See `ScriptAudioApi.functions`. |
 
 `I` is a 64-bit integer, `F` a 64-bit float, `S` a string and `B` bytes. — marks an untyped function.
 
@@ -117,6 +122,10 @@ them, so contexts running on different threads never share a result slot.
 `component_lifecycle` (map: `kind`, `domain`, `entity`, `generation`, `type`). Subscriptions use
 `sulfur_embed_event_on` on the engine context's Sulfur Event Context.
 
+Hosts can supply `physicsScriptEvents()` or `audioScriptEvents()` to `ScriptRuntime.create` to
+expose `physics_collision`, `physics_contact`, `physics_trigger`, and `audio_playback`. Enable the
+event surface and the corresponding provider surface.
+
 ## Configuration
 
 `registerScriptingSettings(ConfigurationManager)` registers the settings as engine defaults;
@@ -131,7 +140,7 @@ API surfaces to themselves.
 | `scripting.language.javascript` | bool | `false` | Allow JavaScript contexts. |
 | `scripting.language.python` | bool | `false` | Allow Python contexts. |
 | `scripting.language.java` | bool | `false` | Allow Java contexts. |
-| `scripting.api.domain` / `entity` / `component` / `system` / `event` / `resource` / `ui` | bool | `false` | Grant the surface's functions to scripts. |
+| `scripting.api.<surface>` | bool | `false` | Grant a surface independently. Available surfaces are `domain`, `entity`, `component`, `system`, `event`, `resource`, `ui`, `scene`, `shader`, `physics`, and `audio` in current development sources. |
 | `scripting.permissions.profile` | string | `engine` | Sulfur execution profile: `engine`, `game_mod`, `scientific`, `x3d`. Supplies Sulfur's default mode and limits. |
 | `scripting.permissions.mode` | string | `profile` | `profile` keeps the profile's mode; `trusted`, `restricted` or `sandboxed` replace it. |
 
@@ -162,7 +171,11 @@ layer.entries = [
 configuration.applyLayer(layer);
 ```
 
-## Player and Server use
+## Application host integration
+
+The Player runs supported document scripts through its Scene provider. An application that runs
+gameplay scripts creates the `ScriptRuntime` explicitly, supplies the optional bindings it needs, and
+loads its scripts. The example assumes the engine and the resource script API have been created.
 
 ```d
 registerScriptingSettings(engine.configuration());
@@ -182,3 +195,9 @@ Create, use and destroy a `ScriptRuntime` on the engine Runtime's owner thread, 
 explicitly before the engine context: `destroy` removes script event registrations and
 systems, releases retained callbacks and destroys the Sulfur context and the contexts of
 parallel systems.
+
+## Document-authored scripts
+
+Scene documents use Sulfur's sandbox worker. Blue Lava checks each document origin and external script
+origin against the context trust policy. Community mod content also requires script authorization.
+Use the Player's `--no-scripts` flag to disable document-authored script execution for the session.

@@ -929,7 +929,14 @@ unittest
     frame(context);
     assert(worldTranslationX(native, enemyNode.value) == 7);
 
-    domain.components().get!SceneTransformComponent(enemy).authority = "physics";
+    auto enemyTransform = domain.components().get!SceneTransformComponent(enemy);
+    enemyTransform.authority = physicsAuthority;
+    enemyTransform.translationX = 9;
+    frame(context);
+    assert(association.associationFailure(enemy).status == SceneStatus.success);
+    assert(worldTranslationX(native, enemyNode.value) == 7);
+
+    enemyTransform.authority = "unknown";
     frame(context);
     assert(association.associationFailure(enemy).status == SceneStatus.failed);
 }

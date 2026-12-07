@@ -2,7 +2,7 @@
 
 ## Interoperability decision
 
-Blue Lava consumes Sulfur directly through D ImportC from the public C headers in the acquired SDK. The minimal `sulfur_bindings.c` translation unit includes only generic headers: `<sulfur/status.h>`, `<sulfur/event.h>`, `<sulfur/runtime.h>`, `<sulfur/scheduler_native.h>`, `<sulfur/input.h>`, `<sulfur/window.h>`, `<sulfur/graphics_scene.h>`, `<sulfur/ui.h>`, `<sulfur/format.h>`, `<sulfur/format/asset.h>`, `<sulfur/format/scene_document.h>`, `<sulfur/scene.h>`, `<sulfur/math/transform.h>`, `<sulfur/math/hash.h>`, `<sulfur/execution_policy.h>`, `<sulfur/embed.h>`, `<sulfur/embed/binding.h>`, `<sulfur/embed/runtime.h>`, `<sulfur/cache.h>` and `<sulfur/compute.h>`. No format-specific (X3D, glTF, model) or language-specific (WebAssembly, JavaScript, Python, Java) header is included: Sulfur selects the format loader and the language adapter. Including a header only declares its functions; a target links only the Sulfur libraries it depends on. D imports this module directly; Blue Lava does not translate, copy, or wrap these declarations.
+Blue Lava uses D ImportC to consume the acquired SDK's public C headers. The shared [`sulfur_bindings.c`](../integrations/sulfur/source/bluelava/sulfur/native/sulfur_bindings.c) translation unit declares the Runtime, Event, Scheduler, Cache, Scene Document, Embed, and provider APIs used by D targets. Including a header exposes declarations. Each Bazel target links the libraries it calls. Sulfur selects the format loaders and language adapters available to the application. Their public APIs are documented in the [Sulfur C reference](https://totalknowledge.github.io/sulfur/api/).
 
 The public package namespace remains `bluelava.sulfur`. Sulfur declarations are namespaced by the imported C headers and retain their native C names.
 
@@ -23,7 +23,7 @@ Headers and libraries come from the same acquired SDK distribution. Header chang
 
 ## Resource resolution
 
-Each `ResourceProviderRegistry` registers a Sulfur asset provider for a scheme of its own, `bluelava-resource-<n>`, with `sulfur_asset_provider_register` when it is created, and unregisters it when it is destroyed. `nativeLocation(identifier)` names a resource as `<scheme>://<provider>/<percent-encoded resource path>`. Sulfur resolves relative references against that location with its own URL rules and asks the registry's provider callback for the result, so Blue Lava has no resolver callbacks and no cache of its own. The callback refuses a reference that leaves the source document's scheme, provider or drawer. Because Sulfur caches records by location, separate registries never share records.
+Each `ResourceProviderRegistry` registers a Sulfur asset provider under a per-context URI scheme and unregisters it during destruction. `nativeLocation(identifier)` names a resource as `<scheme>://<provider>/<percent-encoded resource path>`. Sulfur resolves relative references using its URL rules and asks the registry's provider callback for the bytes. The callback checks the source document's scheme, provider, and drawer. Sulfur's location-based cache keeps resources from separate registries distinct.
 
 Native callback-owned resource bytes are allocated outside the D GC and released exactly once through `sulfur_asset_resource.release`. Empty and oversized resources are refused using Sulfur's byte limit.
 

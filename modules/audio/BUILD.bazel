@@ -1,0 +1,58 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "audio_api",
+    srcs = ["source/bluelava/modules/audio/api.d"],
+    imports = ["source"],
+    deps = ["//core:bluelava_core"],
+)
+
+AUDIO_DEPS = [
+    ":audio_api",
+    ":audio_events",
+    "//core:bluelava_core",
+    "@sulfur_sdk//:sulfur_format_audio",
+]
+
+d_library(
+    name = "audio_sulfur",
+    srcs = ["source/bluelava/modules/audio/sulfur_provider.d"],
+    imports = ["source"],
+    deps = AUDIO_DEPS,
+)
+
+d_library(
+    name = "audio_sulfur_scene",
+    srcs = ["source/bluelava/modules/audio/sulfur_provider.d"],
+    imports = ["source"],
+    versions = ["BlueLavaAudioScene"],
+    deps = AUDIO_DEPS + [
+        "//modules/scene:scene_sulfur",
+        "@sulfur_sdk//:sulfur_scene_audio",
+    ],
+)
+
+d_test(
+    name = "audio_sulfur_test",
+    srcs = ["source/bluelava/modules/audio/sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":audio_sulfur"],
+    data = ["@sulfur_sdk//:sulfur_format_audio_runfiles"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
+d_library(
+    name = "audio_script",
+    srcs = ["source/bluelava/modules/audio/script.d"],
+    imports = ["source"],
+    deps = [":audio_api", ":audio_events", "//core:bluelava_scripting_runtime"],
+)
+
+d_library(
+    name = "audio_events",
+    srcs = ["source/bluelava/modules/audio/events.d"],
+    imports = ["source"],
+    deps = [":audio_api", "//core:bluelava_core"],
+)

@@ -304,6 +304,27 @@ Proposed by Claude with AD-26, then revised and confirmed by the project owner o
 - The windowed Player started with `--headless` requests the same headless set.
 - `tools/acquire-sulfur.sh` generates one target per Sulfur module from the distribution's manifest (PD-12). The scene module links `@sulfur_sdk//:sulfur_format_x3d`, and the headless Player's graphics provider `@sulfur_sdk//:sulfur_graphics`, which does not include Sulfur Window.
 
+### AD-29. Optional Physics and Audio providers
+
+- Player registers `bluelava.physics.sulfur` and `bluelava.audio.sulfur`.
+  A manifest can request either capability and the existing provider selection
+  rules apply. An application that needs neither provider can link Core alone.
+- The standalone `physics_sulfur` and `audio_sulfur` targets omit Scene. Player
+  links the Scene-enabled variants for the same provider identifiers. They
+  use Scene when its Sulfur provider is active. Neither requires a graphics,
+  window, or UI capability.
+- The Physics provider owns one Sulfur world per running domain and steps it
+  from the domain's fixed, variable, or manual update. Physics-owned scene
+  occurrences use Sulfur's external transform authority. Kinematic bodies
+  can follow scene- or gameplay-owned occurrences. Entity APIs return state
+  as values suitable for game-owned persistence.
+- Audio lends a domain renderer to Scene documents and reuses the shared
+  resource cache. Per-domain audio settings decide whether playback goes to
+  Sulfur's system output. Offline callers can render without opening a device.
+- Requests [018](sulfur-requests/018-rigid-body-host-integration.md) and
+  [019](sulfur-requests/019-open-audio-render-host-integration.md) record the
+  additional Sulfur APIs needed for the remaining integration.
+
 ## Pending decisions
 
 These are proposed and implemented as defaults where noted, but are not confirmed by the project owner.

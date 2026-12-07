@@ -1,113 +1,58 @@
+<p align="center"><img src="resources/branding/logo.png" alt="Blue Lava" width="500"></p>
+
 # Blue Lava
 
-Blue Lava is a modular, general-purpose game and interactive simulation engine built on Sulfur and Wardrobe.
+[![License: MIT and GPL-3.0-or-later](https://img.shields.io/badge/license-MIT%20%7C%20GPL--3.0--or--later-267dff)](LICENSE.md)
+[![Documentation](https://img.shields.io/badge/docs-Blue%20Lava-267dff)](https://totalknowledge.github.io/blue-lava/)
+[![Development status: pre-release](https://img.shields.io/badge/status-pre--release-586577)](https://totalknowledge.github.io/blue-lava/roadmap.html)
 
-## Status
+Blue Lava is a modular engine for games, scientific simulations, visualization, and interactive applications. Build a 2D interface, a 3D game, or a headless simulation around the same D engine core. Each application selects the capabilities it needs, and each simulation domain can run on its own clock.
 
-The initial repository, compilable `bluelava-core` D library, reusable `EngineContext` lifecycle and engine-context-owned Domain Management are implemented. Module registries and domain lifecycle support are implemented; entity systems, spatial management and Wardrobe integration remain future work.
+[Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/)
 
-## Foundations
+## What you can build with today
 
-- Sulfur provides application runtime, rendering, mathematics, physics, scene management, windowing, input, UI, audio, networking and language embedding.
-- Wardrobe provides structured persistence and resource storage. It is the planned foundation for project storage, distributed content, binary resources, compiled artifacts, configuration and persistent state.
+- **Independent simulations.** Use fixed, variable, or manual domain updates, with entities, typed components, ordered gameplay systems, and reusable prefabs.
+- **Native and offscreen experiences.** Compose scene assets, bind them to entities, and present them through Sulfur’s Vulkan renderer. Use window, input, UI, shader, and compute providers as needed.
+- **Data-driven games.** Load game manifests, configuration, prefabs, and binary resources from Wardrobe with the generic Player. Keep mutable simulation state in memory.
+- **Extensible runtimes.** Select a provider by capability, embed scripts through configurable bindings, and load authorized native modules through a versioned C interface.
 
-Blue Lava is independent of both foundations. Dependency locations will remain configurable; the sibling repositories are not modified or copied into this repository.
-
-Native interoperability will prefer D ImportC for Sulfur public headers and direct linking against Sulfur compiled libraries. Direct `extern(C)` declarations or generated bindings will be used only where direct header consumption is unsuitable. No native wrapper or binding is implemented yet.
-
-The intended engine architecture supports 2D, 2.5D, 3D and mixed-dimensional domains without separate dimensional cores. Sulfur's coordinate systems, reference frames, unit scaling and spatial transformations will be used at domain or spatial-context boundaries. Spatial implementation is not part of the current initial core.
+Development is pre-release. The repository has a reusable Core, windowed and headless Players, runtime providers, and integration tests. The dedicated Server, graphical Designer, Builder, Patcher, and high-level multiplayer workflows are planned. See the [capability status](website/capabilities.md) and [roadmap](website/roadmap.md).
 
 ## Architecture
 
-- `core/` — reusable engine library.
-- `player/` — planned generic modular game runtime.
-- `server/` — planned headless server runtime.
-- `designer/` — planned graphical development environment.
-- `builder/` — planned project and distribution builder.
-- `patcher/` — planned installation, update and repair tooling.
-- `cli/` — planned development and validation CLI.
-- `modules/` — optional runtime and third-party capabilities.
-- `sdk/` — public interfaces and third-party development support.
-- `integrations/sulfur/` — planned Sulfur integration boundary.
-- `integrations/wardrobe/` — planned Wardrobe integration boundary.
-- `examples/`, `tests/`, `benchmarks/` and `docs/` — examples and validation infrastructure.
+**Core** owns the engine context, domain lifecycles, gameplay state, capability selection, and resource coordination. **Player** loads game content and activates the requested providers. Optional providers are reusable by other applications and can be replaced behind capability interfaces.
 
-These directories represent architectural boundaries. Only implemented components are added; remaining components are introduced when their functionality is requested.
+[Sulfur](https://github.com/totalknowledge/sulfur) supplies the native runtime, rendering, computation, and language infrastructure. [Wardrobe](https://github.com/totalknowledge/wardrobe) supplies structured storage and binary resources. Read the [architecture guide](website/architecture.md) and [design decisions](ARCHITECTURE.md).
 
-## Technology
+## Build from source
 
-Blue Lava uses D and the LDC LLVM compiler. Bazel 9.3.3 with Bzlmod and `bazel-contrib/rules_d` is the sole build, test and dependency system. Git is the source-control system. Linux is the initial development platform, while the architecture accommodates Windows and Android.
-
-## Development prerequisites
+Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The setup commands use sibling checkout locations by default.
 
 ```bash
-sudo apt install bazel bazelisk ldc clang pkg-config
-```
-
-## Build and test
-
-Blue Lava uses Bazel 9.3.3, Bzlmod and `bazel-contrib/rules_d` with LDC 1.43.0.
-
-Build and test all registered targets:
-
-```bash
+git clone https://github.com/totalknowledge/blue-lava.git
+cd blue-lava
+./tools/acquire-sulfur.sh
+./tools/acquire-wardrobe.sh
 bazel build //...
 bazel test //...
+bazel run //player:bluelava-player-headless -- --frames 10
 ```
 
-Build or test individual targets with standard Bazel labels:
+See the [source build guide](website/getting-started.md) for SDK paths, development prerequisites, the windowed Player, and targeted tests.
 
-```bash
-bazel build //core:bluelava_core
-bazel test //core:bluelava_core_test
-bazel build //integrations/sulfur:bluelava_sulfur
-bazel test //integrations/sulfur:bluelava_sulfur_test
-```
+## Contributing
 
-Debug and release configurations:
+Open a [GitHub issue](https://github.com/totalknowledge/blue-lava/issues) with a small reproduction, or see the [contributor guide](website/contributing.md) for setup and pull requests.
 
-```bash
-bazel build --config=debug //...
-bazel build --config=release //...
-bazel test --config=debug //...
-bazel test --config=release //...
-```
+## Support Blue Lava
 
-Clean and inspect the target graph:
+If you find Blue Lava useful, please consider making a donation to support its continued development. Your support helps fund new features, testing, documentation, and ongoing maintenance.
 
-```bash
-bazel clean
-bazel query //...
-```
+Blue Lava is free and open-source software. Donations, code contributions, bug reports, and GitHub stars are all greatly appreciated.
 
-The complete packaged Sulfur SDK must be acquired separately:
-
-```bash
-./tools/acquire-sulfur.sh
-```
-
-Acquisition preserves `../sulfur/dist/` under `external/sulfur/`, including headers, libraries, pkg-config metadata, resources, licenses and manifest data. It does not compile or modify Sulfur.
-
-Blue Lava development builds use Sulfur modular shared libraries by default. Modular static and optional monolithic configurations remain future native linking choices and must not be mixed.
-
-Acquired dependencies remain under `external/` and are not downloaded or updated by ordinary builds. A complete SDK is required for native Sulfur targets.
-
-## Initial public API
-
-The `bluelava.core` module provides `coreVersion()`, currently returning `0.1.0`, and `EngineContext` for independent headless runtime lifecycles.
-
-An engine context supports named execution configuration, initialization, manual ticks, runtime-run modes, runtime phase callbacks, event registration and dispatch, stop requests and deterministic shutdown. It also owns independent in-memory module and type registries and a DomainManager for creating, enumerating, starting, pausing, resuming, stopping and destroying independent Domains.
-
-Domains maintain independent lifecycle and simulation state, fixed-variable-manual stepping, time scaling and update frequencies. Active modules may maintain per-Domain state and participate in ordered lifecycle operations. Domain resources prevent module unloading until cleanup completes. Domain creation does not initialize graphics, devices, windowing, audio, networking or database state.
+[**Donate through GitHub Sponsors**](https://github.com/sponsors/totalknowledge)
 
 ## Licensing
 
-Blue Lava uses component-specific licensing. MIT covers redistributable runtime components and reusable development libraries. GPL-3.0-or-later covers development-only tooling. See `LICENSE.md` and `LICENSES/` for complete terms.
-
-The GPL license of development tooling does not apply to independently created game content, assets or scripts.
-
-## Future build and distribution infrastructure
-
-Future automation may use GitHub Actions for builds and testing, versioned Linux and Windows releases, Android packages, checksums and signing, and separate runtime and development-tool distributions. Dependency acquisition for Sulfur and Wardrobe will remain explicit and configurable.
-
-GitHub Actions workflows and release jobs are not implemented as part of the initial repository setup.
+The redistributable runtime and reusable libraries are MIT-licensed. Development-only tooling uses GPL-3.0-or-later. Independently created games, assets, and scripts keep their own licenses. See the [licensing overview](LICENSE.md), [MIT license](LICENSES/MIT.txt), and [GPL-3.0-or-later license](LICENSES/GPL-3.0-or-later.txt).

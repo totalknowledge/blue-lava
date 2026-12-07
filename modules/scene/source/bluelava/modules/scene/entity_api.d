@@ -16,6 +16,7 @@ enum sceneAuthority = "scene";
 
 /// `SceneTransformComponent.authority`: gameplay drives the transform, and the scene follows it.
 enum gameplayAuthority = "gameplay";
+enum physicsAuthority = "physics";
 
 /// Gives an entity its own instance of the scene stored at `scene`, created in the entity's domain
 /// and in the domain's coordinate convention. The instance exists while the entity holds the

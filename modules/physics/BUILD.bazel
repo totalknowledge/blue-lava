@@ -1,0 +1,58 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "physics_api",
+    srcs = ["source/bluelava/modules/physics/api.d"],
+    imports = ["source"],
+    deps = ["//core:bluelava_core"],
+)
+
+PHYSICS_DEPS = [
+    ":physics_api",
+    ":physics_events",
+    "//core:bluelava_core",
+    "@sulfur_sdk//:sulfur_physics",
+]
+
+d_library(
+    name = "physics_sulfur",
+    srcs = ["source/bluelava/modules/physics/sulfur_provider.d"],
+    imports = ["source"],
+    deps = PHYSICS_DEPS,
+)
+
+d_library(
+    name = "physics_sulfur_scene",
+    srcs = ["source/bluelava/modules/physics/sulfur_provider.d"],
+    imports = ["source"],
+    versions = ["BlueLavaPhysicsScene"],
+    deps = PHYSICS_DEPS + [
+        "//modules/scene:scene_sulfur",
+        "@sulfur_sdk//:sulfur_scene_physics",
+    ],
+)
+
+d_test(
+    name = "physics_sulfur_test",
+    srcs = ["source/bluelava/modules/physics/sulfur_provider_test.d"],
+    imports = ["source"],
+    deps = [":physics_sulfur"],
+    data = ["@sulfur_sdk//:sulfur_physics_runfiles"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
+d_library(
+    name = "physics_script",
+    srcs = ["source/bluelava/modules/physics/script.d"],
+    imports = ["source"],
+    deps = [":physics_api", ":physics_events", "//core:bluelava_scripting_runtime"],
+)
+
+d_library(
+    name = "physics_events",
+    srcs = ["source/bluelava/modules/physics/events.d"],
+    imports = ["source"],
+    deps = [":physics_api", "//core:bluelava_core"],
+)

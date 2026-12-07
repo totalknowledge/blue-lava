@@ -46,6 +46,7 @@ final class ScriptRuntime
     private sulfur_embed_binding[] bindings;
     private ScriptSystem[] systems;
     private bool[sulfur_embed_registration] eventRegistrations;
+    private ScriptEvent[string] additionalEvents;
     private bool destroyed;
 
     private this(EngineContext engineContext, ScriptLanguage language)
@@ -61,7 +62,7 @@ final class ScriptRuntime
     /// `additionalFunctions` adds functions of other engine surfaces, such as the resource surface.
     static sulfur_status create(EngineContext engine, const ScriptingConfig config, ScriptLanguage language,
         sulfur_embed_config embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
-        out sulfur_embed_diagnostic diagnostic)
+        out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null)
     {
         if (engine is null || engine.isDestroyed())
         {
@@ -75,6 +76,19 @@ final class ScriptRuntime
         }
 
         auto created = new ScriptRuntime(engine, language);
+        foreach (event; events)
+        {
+            if (!config.surfaceEnabled(event.surface))
+                continue;
+            if (event.name.length == 0 || event.type is null || event.convert is null ||
+                event.name == "entity_lifecycle" || event.name == "component_lifecycle" ||
+                event.name in created.additionalEvents)
+            {
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_CONVERSION, "Invalid additional script event");
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            created.additionalEvents[event.name] = event;
+        }
         ScriptFunction[] functions = created.api.functions() ~ created.functions() ~ additionalFunctions;
         ScriptExecutionPolicy policy;
         sulfur_status status = buildScriptExecutionPolicy(config, functions, policy);
@@ -436,6 +450,11 @@ final class ScriptRuntime
             eventType = &componentLifecycleEventType;
             convert = &convertComponentLifecycleEvent;
         }
+        else if (auto event = kind in additionalEvents)
+        {
+            eventType = event.type;
+            convert = event.convert;
+        }
         else
         {
             return call.fail(SULFUR_EMBED_ERROR_CONVERSION, "unknown event kind " ~ kind);
@@ -746,6 +765,33 @@ extern(C) private sulfur_status convertComponentLifecycleEvent(const(void)* payl
     map.kind = SULFUR_EMBED_MAP;
     map.as.map.items = pairs.ptr;
     map.as.map.count = pairs.length;
+    try
+    {
+        return sulfur_embed_value_retain(&map, argument);
+    }
+    catch (Exception)
+    {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+}
+
+sulfur_status scriptEventIntegers(const(string)[] keys, const(ulong)[] values,
+    sulfur_embed_value* argument) nothrow
+{
+    if (keys.length != values.length || keys.length > 8 || argument is null)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_embed_pair[8] pairs;
+    foreach (i, key; keys)
+    {
+        pairs[i].key = key.ptr;
+        pairs[i].key_size = key.length;
+        pairs[i].value.kind = SULFUR_EMBED_U64;
+        pairs[i].value.as.u64 = values[i];
+    }
+    sulfur_embed_value map;
+    map.kind = SULFUR_EMBED_MAP;
+    map.as.map.items = pairs.ptr;
+    map.as.map.count = keys.length;
     try
     {
         return sulfur_embed_value_retain(&map, argument);

@@ -45,6 +45,8 @@ enum ScriptApiSurface
     /// workloads, served by the Shader module's script functions (`bluelava.modules.shader.script`)
     /// over the `bluelava.shader` and `bluelava.compute` capabilities.
     shader,
+    physics,
+    audio,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
@@ -102,6 +104,14 @@ struct ScriptFunction
     ScriptSignature* signature;
     sulfur_embed_native_fn call;
     void* user;
+}
+
+struct ScriptEvent
+{
+    ScriptApiSurface surface;
+    string name;
+    const(sulfur_event_type)* type;
+    sulfur_embed_event_convert_fn convert;
 }
 
 /// Sulfur execution policy with the grant storage it borrows.

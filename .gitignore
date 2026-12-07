@@ -18,6 +18,7 @@ dub.selections.json
 /dist/
 /bin/
 /lib/
+/website/__pycache__/
 
 # Compiled artifacts
 *.o

@@ -21,3 +21,7 @@
 #include <sulfur/embed/runtime.h>
 #include <sulfur/cache.h>
 #include <sulfur/compute.h>
+#include <sulfur/physics.h>
+#include <sulfur/scene_physics.h>
+#include <sulfur/scene_audio.h>
+#include <sulfur/format/audio.h>

@@ -6,6 +6,8 @@ module bluelava.player.headless_providers;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
 import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
+import bluelava.modules.audio.sulfur_provider : sulfurAudioModuleDescriptor;
+import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
@@ -25,6 +27,8 @@ ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const 
         sulfurScenePresentationModuleDescriptor(context),
         sulfurShaderModuleDescriptor(context),
         sulfurComputeModuleDescriptor(context),
+        sulfurPhysicsModuleDescriptor(context),
+        sulfurAudioModuleDescriptor(context),
     ];
     foreach (descriptor; linked)
     {

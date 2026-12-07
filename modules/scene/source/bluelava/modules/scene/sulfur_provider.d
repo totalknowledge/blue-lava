@@ -40,6 +40,8 @@ interface SulfurSceneAccess
     /// Borrowed: valid until the instance is destroyed, and used by one host caller at a time on
     /// the runtime owner thread. Never destroy it.
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance);
+    bool usesAuthoredConvention(SceneInstanceHandle instance);
+    void applyGameplayTransform(EntityReference entity);
 }
 
 interface SulfurSceneDocumentAccess
@@ -638,6 +640,20 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
                 foreach (candidate; record.instances)
                     handles ~= candidate.handle;
         return handles;
+    }
+
+    void applyGameplayTransform(EntityReference entity)
+    {
+        auto record = sceneEntity(entity);
+        if (record !is null)
+            pushTransform(record);
+    }
+
+    bool usesAuthoredConvention(SceneInstanceHandle instance)
+    {
+        auto found = find(instance);
+        return found !is null &&
+            found.presentation == sulfur_mat4d([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     }
 
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance)
@@ -1522,13 +1538,14 @@ final class SulfurSceneModule : EngineModule, ModuleLifecycle, SceneCapability, 
         SceneTransformComponent* component = record.domain.components().get!SceneTransformComponent(record.entity);
         if (component is null)
             return null;
-        if (component.authority == sceneAuthority || component.authority == gameplayAuthority)
+        if (component.authority == sceneAuthority || component.authority == gameplayAuthority ||
+            component.authority == physicsAuthority)
         {
             record.transformFailure = SceneFailure.init;
             return component;
         }
         string reason = "unknown transform authority '" ~ component.authority ~ "'; use '" ~ sceneAuthority ~
-            "' or '" ~ gameplayAuthority ~ "'";
+            "', '" ~ gameplayAuthority ~ "' or '" ~ physicsAuthority ~ "'";
         if (record.transformFailure.reason != reason)
         {
             fail(record.transformFailure, SceneStatus.failed, reason);

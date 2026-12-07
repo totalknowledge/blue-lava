@@ -1,0 +1,72 @@
+<section class="hero">
+  <div class="wrap hero-inner">
+    <div class="hero-copy">
+      <p class="project-status"><span></span> Open source · Pre-release</p>
+      <h1>Build worlds<br><em>in motion.</em></h1>
+      <p>Blue Lava is a modular engine for games, scientific simulations, and interactive applications, from 2D to 3D and from native windows to headless execution.</p>
+      <div class="actions">
+        <a class="button primary-button" href="getting-started.html">Get started <span aria-hidden="true">→</span></a>
+        <a class="button secondary-button" href="architecture.html">Documentation</a>
+        <a class="text-link" href="https://github.com/totalknowledge/blue-lava">Source <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <img src="assets/logo.png" alt="" width="1536" height="1024" fetchpriority="high">
+    </div>
+  </div>
+</section>
+
+<section class="wrap feature-section" aria-labelledby="one-core">
+  <div class="section-head">
+    <h2 id="one-core">One core. Independent simulations.</h2>
+    <p>Choose the clocks, providers, and presentation each application needs.</p>
+  </div>
+  <div class="feature-grid">
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">◫</div>
+      <h3>Control simulation time</h3>
+      <p>Run several domains in one engine context. Step them at a fixed rate, with variable updates, or explicitly in a test or simulation.</p>
+      <a href="architecture.html#domains-and-providers">Explore domains <span aria-hidden="true">→</span></a>
+    </article>
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">◇</div>
+      <h3>Choose how to present</h3>
+      <p>Associate scenes with gameplay entities and render through Vulkan in native panes or offscreen targets. Run headless when the application needs no display.</p>
+      <a href="capabilities.html">Explore capabilities <span aria-hidden="true">→</span></a>
+    </article>
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">⌘</div>
+      <h3>Build around your content</h3>
+      <p>Use manifests and prefabs to choose capabilities and start a game. Resolve scenes, shaders, and other assets from your configured resource providers.</p>
+      <a href="foundations.html">Meet the foundations <span aria-hidden="true">→</span></a>
+    </article>
+  </div>
+</section>
+
+<section class="showcase-band" aria-labelledby="showcase-heading">
+  <div class="wrap showcase-inner">
+    <figure class="capture">
+      <img src="assets/scene-study.webp" width="960" height="640" alt="Three illuminated solids on a raised platform, rendered with Blue Lava’s offscreen Scene provider." loading="lazy">
+      <figcaption>Scene study rendered in Blue Lava with offscreen Vulkan</figcaption>
+    </figure>
+    <div>
+      <h2 id="showcase-heading">Run it headless.</h2>
+      <p>The headless Player starts without a display server. For graphics validation, the Scene test renders into an offscreen target and checks the resulting pixels.</p>
+      <div class="codehilite"><pre><code><span class="nb">bazel</span> run //player:bluelava-player-headless -- --frames <span class="m">10</span>
+<span class="nb">bazel</span> test //modules/scene:scene_presentation_sulfur_test</code></pre></div>
+      <a class="text-link" href="showcase.html">See the demonstrations <span aria-hidden="true">→</span></a>
+    </div>
+  </div>
+</section>
+
+<section class="wrap support" aria-labelledby="support-heading">
+  <div>
+    <h2 id="support-heading">Support Blue Lava</h2>
+    <p>If you find Blue Lava useful, please consider making a donation to support its continued development. Your support helps fund new features, testing, documentation, and ongoing maintenance.</p>
+    <p>Blue Lava is free and open-source software. Donations, code contributions, bug reports, and GitHub stars are all greatly appreciated.</p>
+  </div>
+  <div class="actions">
+    <a class="button primary-button" href="https://github.com/sponsors/totalknowledge">Donate via GitHub Sponsors <span aria-hidden="true">↗</span></a>
+    <a class="text-link" href="contributing.html">Contribute <span aria-hidden="true">→</span></a>
+  </div>
+</section>

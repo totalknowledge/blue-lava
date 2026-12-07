@@ -25,6 +25,8 @@ CLIENT_PROVIDER_SRCS = ["source/bluelava/player/providers.d"]
 
 CLIENT_PROVIDER_DEPS = [
     "//modules/compute:compute_sulfur",
+    "//modules/physics:physics_sulfur_scene",
+    "//modules/audio:audio_sulfur_scene",
     "//modules/graphics:graphics_sulfur",
     "//modules/input:input_sulfur",
     "//modules/scene:scene_presentation_sulfur",
@@ -40,6 +42,8 @@ HEADLESS_PROVIDER_SRCS = ["source/bluelava/player/headless_providers.d"]
 
 HEADLESS_PROVIDER_DEPS = [
     "//modules/compute:compute_sulfur",
+    "//modules/physics:physics_sulfur_scene",
+    "//modules/audio:audio_sulfur_scene",
     "//modules/graphics:graphics_sulfur_offscreen",
     "//modules/scene:scene_presentation_sulfur_offscreen",
     "//modules/scene:scene_sulfur",
@@ -48,6 +52,10 @@ HEADLESS_PROVIDER_DEPS = [
 
 CORE_RUNFILES = [
     "@sulfur_sdk//:sulfur_embed_workers",
+    "@sulfur_sdk//:sulfur_scene_physics_runfiles",
+    "@sulfur_sdk//:sulfur_scene_audio_runfiles",
+    "@sulfur_sdk//:sulfur_format_audio_runfiles",
+    "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
 ]
