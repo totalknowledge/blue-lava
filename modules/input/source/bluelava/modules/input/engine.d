@@ -130,6 +130,7 @@ final class InputActionEngine
     {
         bool[string] active;
         bool[string] suppressed;
+        ulong[string] revisions;
     }
 
     private EngineContext context;
@@ -143,6 +144,7 @@ final class InputActionEngine
     private ulong nextGeneratedBindingId = 1;
 
     private OwnerContexts[ulong] ownerContexts;
+    private ulong nextContextRevision = 1;
     private BindingLiveState[BindingOwnerKey] bindingStates;
     private InputActionState[ActionOwnerKey] actionStates;
     private DomainLatch[ActionOwnerKey][ulong] domainLatches;
@@ -409,6 +411,7 @@ final class InputActionEngine
             ownerContexts[owner.value] = OwnerContexts.init;
             oc = owner.value in ownerContexts;
         }
+        oc.revisions[contextIdentifier] = nextContextRevision++;
         oc.active[contextIdentifier] = true;
         oc.suppressed.remove(contextIdentifier);
         return InputStatus.success;
@@ -421,6 +424,7 @@ final class InputActionEngine
         auto oc = owner.value in ownerContexts;
         if (oc !is null)
         {
+            oc.revisions[contextIdentifier] = nextContextRevision++;
             oc.active.remove(contextIdentifier);
             oc.suppressed.remove(contextIdentifier);
         }
@@ -473,6 +477,21 @@ final class InputActionEngine
         return InputStatus.success;
     }
 
+    bool isContextSuppressed(string identifier, InputOwnerId owner)
+    {
+        auto contexts = owner.value in ownerContexts;
+        return contexts !is null && (identifier in contexts.suppressed) !is null;
+    }
+
+    ulong contextRevision(string identifier, InputOwnerId owner) const
+    {
+        auto contexts = owner.value in ownerContexts;
+        if (contexts is null)
+            return 0;
+        auto revision = identifier in contexts.revisions;
+        return revision is null ? 0 : *revision;
+    }
+
     InputStatus suppressContext(string contextIdentifier, bool suppressed, InputOwnerId owner = InputOwnerId.init)
     {
         if ((contextIdentifier in contextDefs) is null)
@@ -483,6 +502,7 @@ final class InputActionEngine
             ownerContexts[owner.value] = OwnerContexts.init;
             oc = owner.value in ownerContexts;
         }
+        oc.revisions[contextIdentifier] = nextContextRevision++;
         if (suppressed)
         {
             oc.suppressed[contextIdentifier] = true;

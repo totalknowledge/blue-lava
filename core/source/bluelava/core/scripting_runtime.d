@@ -1258,7 +1258,7 @@ private void setDiagnostic(ref sulfur_embed_diagnostic diagnostic, sulfur_embed_
     diagnostic.message[length] = '\0';
 }
 
-private sulfur_embed_pair textPair(string key, string value) nothrow
+sulfur_embed_pair textPair(string key, string value) nothrow
 {
     sulfur_embed_pair pair;
     pair.key = key.ptr;
@@ -1269,7 +1269,7 @@ private sulfur_embed_pair textPair(string key, string value) nothrow
     return pair;
 }
 
-private sulfur_embed_pair integerPair(string key, ulong value) nothrow
+sulfur_embed_pair integerPair(string key, ulong value) nothrow
 {
     sulfur_embed_pair pair;
     pair.key = key.ptr;

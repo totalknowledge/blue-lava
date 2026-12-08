@@ -13,6 +13,8 @@ import bluelava.core.scripting : ScriptDefinition, ScriptDefinitionProvider, val
 import bluelava.core.shader_model : ShaderDefinition, ShaderDefinitionProvider, validateShaderDefinition;
 import bluelava.core.trust : ExecutionAuthorization;
 import bluelava.core.types : validIdentifier;
+import bluelava.modules.cutscene.api : CutsceneDefinition, CutsceneDefinitionProvider;
+import bluelava.wardrobe.cutscene_store : decodeCutsceneRecord, encodeCutsceneRecord;
 import bluelava.modules.input.api : InputDefinitionDocument, InputDefinitionProvider,
     InputFailure, InputStatus, InputUserPreferenceStore, InputUserPreferences,
     validateInputDefinition;
@@ -58,7 +60,7 @@ private BsonValue makeFilterCommand(string op, string filterKind,
 
 /// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, prefab, input, and UI store.
 final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider,
-    ScriptDefinitionProvider, InputDefinitionProvider, InputUserPreferenceStore, UiDefinitionProvider
+    ScriptDefinitionProvider, InputDefinitionProvider, InputUserPreferenceStore, UiDefinitionProvider, CutsceneDefinitionProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -381,6 +383,44 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
     bool shaderExists(string identifier)
     {
         return validIdentifier(identifier) && exists(ResourceId("@shader:" ~ identifier));
+    }
+
+    bool loadCutsceneDefinition(string identifier, out CutsceneDefinition definition, out string error)
+    {
+        auto pointer = normalizePointer(identifier, "cutscene");
+        if (destroyed || client is null || pointer is null || pointer.indexOf("@cutscene:") != 0)
+        {
+            error = "invalid cutscene resource";
+            return false;
+        }
+        auto record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "cutscene record is unavailable " ~ pointer;
+            return false;
+        }
+        if (!decodeCutsceneRecord(record, definition, error))
+            return false;
+        if (pointer != "@cutscene:" ~ definition.identifier)
+        {
+            error = "cutscene record identity does not match " ~ pointer;
+            return false;
+        }
+        return true;
+    }
+
+    bool upsertCutsceneDefinition(const CutsceneDefinition definition, out string error)
+    {
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        BsonValue record;
+        return encodeCutsceneRecord(definition, record, error) &&
+            upsertPointerRecord("@cutscene:" ~ definition.identifier, record, error);
     }
 
     bool loadShaderDefinition(string identifier, out ShaderDefinition definition, out string error)

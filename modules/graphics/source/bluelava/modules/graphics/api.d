@@ -124,6 +124,11 @@ interface GraphicsFrame
 
 alias GraphicsRenderer = void delegate(GraphicsFrame frame);
 
+interface GraphicsWindowExtent
+{
+    bool windowExtent(out GraphicsExtent extent);
+}
+
 /// Library-neutral graphics capability. A provider renders panes inside the window's frames and
 /// offscreen targets in the runtime's render phase; it runs no loop of its own.
 interface GraphicsCapability

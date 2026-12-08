@@ -1003,6 +1003,22 @@ unittest
     frame(context);
     assert(abs(domain.components().get!SceneTransformComponent(slider).translationX - 2) < 1e-3);
 
+    auto overrides = cast(SceneAnimationOverride) scene;
+    bool delegate() restoreClip;
+    SceneFailure temporaryFailure;
+    auto overrideStatus = overrides.playTemporaryAnimation(slider, "Slide", false, restoreClip, temporaryFailure);
+    if (overrideStatus != SceneStatus.success)
+        throw new Exception(temporaryFailure.describe());
+    cast(void) domain.advanceManual(250_000_000);
+    frame(context);
+    if (abs(domain.components().get!SceneTransformComponent(slider).translationX - 1) >= 1e-3)
+        throw new Exception("temporary document animation did not restart at the beginning");
+    if (!restoreClip())
+        throw new Exception("unable to restore the prior document animation");
+    frame(context);
+    if (abs(domain.components().get!SceneTransformComponent(slider).translationX - 2) >= 1e-3)
+        throw new Exception("the prior document animation lost its saved position");
+
     ScriptCallResult unknown = invoke(functions, "scene_play_animation", domainId,
         integerValue(cast(long) slider.entityIdentifier), textValue("Jump"));
     assert(unknown.status != SULFUR_STATUS_SUCCESS);

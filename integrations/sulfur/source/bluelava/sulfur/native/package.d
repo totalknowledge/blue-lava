@@ -5,6 +5,18 @@ module bluelava.sulfur.native;
 
 public import sulfur_bindings;
 
+/// A borrowed Audio context remains valid until its release callback is called on the owner thread.
+interface SulfurAudioContextAccess
+{
+    sulfur_status acquireAudioContext(out sulfur_audio_context* audio, out void delegate() release);
+}
+
+interface SulfurUiTextureAccess
+{
+    sulfur_status setControlTexture(ulong identifier, sulfur_graphics_texture* texture,
+        uint sourceWidth, uint sourceHeight, double width, double height);
+}
+
 unittest
 {
     assert(sulfur_status_string(SULFUR_STATUS_SUCCESS) !is null);

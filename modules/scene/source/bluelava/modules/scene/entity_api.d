@@ -123,3 +123,10 @@ interface SceneEntityAssociation
     /// or every light of its own instance.
     SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure);
 }
+
+/// An application can temporarily own an entity's animation and restore its prior playback.
+interface SceneAnimationOverride
+{
+    SceneStatus playTemporaryAnimation(EntityReference entity, string animation, bool loop,
+        out bool delegate() restore, out SceneFailure failure);
+}

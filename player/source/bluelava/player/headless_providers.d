@@ -3,6 +3,10 @@
 
 module bluelava.player.headless_providers;
 
+import bluelava.modules.cutscene.controller : cutsceneModuleDescriptor;
+import bluelava.modules.video.recording_sulfur : sulfurVideoRecordingModuleDescriptor;
+import bluelava.modules.video.sulfur_provider : sulfurVideoModuleDescriptor;
+import bluelava.modules.video.presentation_sulfur : sulfurVideoPresentationModuleDescriptor;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
 import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
@@ -29,6 +33,10 @@ ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const 
         sulfurComputeModuleDescriptor(context),
         sulfurPhysicsModuleDescriptor(context),
         sulfurAudioModuleDescriptor(context),
+        sulfurVideoModuleDescriptor(context),
+        cutsceneModuleDescriptor(context),
+        sulfurVideoPresentationModuleDescriptor(context),
+        sulfurVideoRecordingModuleDescriptor(context),
     ];
     foreach (descriptor; linked)
     {

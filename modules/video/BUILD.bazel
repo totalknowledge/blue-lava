@@ -1,0 +1,108 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "video_api",
+    srcs = ["source/bluelava/modules/video/api.d"],
+    imports = ["source"],
+    deps = ["//core:bluelava_core"],
+)
+
+d_library(
+    name = "video_events",
+    srcs = ["source/bluelava/modules/video/events.d"],
+    imports = ["source"],
+    deps = [":video_api", "//integrations/sulfur:bluelava_sulfur"],
+)
+
+d_library(
+    name = "video_sulfur",
+    srcs = ["source/bluelava/modules/video/sulfur_provider.d"],
+    imports = ["source"],
+    deps = [
+        ":video_api",
+        ":video_events",
+        ":video_script",
+        "//core:bluelava_core",
+        "@sulfur_sdk//:sulfur_format_video",
+    ],
+)
+
+d_library(
+    name = "video_presentation_api",
+    srcs = ["source/bluelava/modules/video/presentation_api.d"],
+    imports = ["source"],
+    deps = [":video_api", "//modules/graphics:graphics_api", "//modules/ui:ui_api"],
+)
+
+PRESENTATION_DEPS = [":video_presentation_api", ":video_sulfur", "@sulfur_sdk//:sulfur_graphics_video"]
+
+d_library(
+    name = "video_presentation_sulfur",
+    srcs = ["source/bluelava/modules/video/presentation_sulfur.d"],
+    imports = ["source"],
+    deps = PRESENTATION_DEPS + ["//modules/graphics:graphics_sulfur"],
+)
+
+d_library(
+    name = "video_presentation_sulfur_offscreen",
+    srcs = ["source/bluelava/modules/video/presentation_sulfur.d"],
+    imports = ["source"],
+    deps = PRESENTATION_DEPS + ["//modules/graphics:graphics_sulfur_offscreen"],
+)
+
+d_library(
+    name = "video_recording_api",
+    srcs = ["source/bluelava/modules/video/recording_api.d"],
+    imports = ["source"],
+    deps = [":video_api", "//modules/graphics:graphics_api"],
+)
+
+RECORDING_DEPS = [":video_recording_api", ":video_sulfur", "@sulfur_sdk//:sulfur_graphics_video"]
+
+d_library(
+    name = "video_recording_sulfur",
+    srcs = ["source/bluelava/modules/video/recording_sulfur.d"],
+    imports = ["source"],
+    deps = RECORDING_DEPS + ["//modules/graphics:graphics_sulfur"],
+)
+
+d_library(
+    name = "video_recording_sulfur_offscreen",
+    srcs = ["source/bluelava/modules/video/recording_sulfur.d"],
+    imports = ["source"],
+    deps = RECORDING_DEPS + ["//modules/graphics:graphics_sulfur_offscreen"],
+)
+
+d_library(
+    name = "video_script",
+    srcs = ["source/bluelava/modules/video/script.d"],
+    imports = ["source"],
+    deps = [":video_api", ":video_events", "//core:bluelava_scripting_runtime"],
+)
+
+d_test(
+    name = "video_integration_test",
+    srcs = ["source/bluelava/modules/video/integration_test.d"],
+    imports = ["source"],
+    deps = [
+        ":video_presentation_sulfur_offscreen",
+        ":video_recording_sulfur_offscreen",
+        "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/cutscene:cutscene",
+        "//modules/input:input_engine",
+        "//modules/scene:scene_presentation_sulfur_offscreen",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_format_video_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_video_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+    ],
+    linkopts = [
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ],
+)

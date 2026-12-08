@@ -24,6 +24,7 @@ final class Domain
     private ulong contextIdentifier;
     private DomainLifecycleState lifecycleState = DomainLifecycleState.created;
     private ulong elapsedRealNanoseconds;
+    private ulong lifecycleRevision;
     private ulong simulationNanoseconds;
     private ulong fixedAccumulatorNanoseconds;
     private ulong variableAccumulatorNanoseconds;
@@ -85,6 +86,7 @@ final class Domain
     ulong id() const { return stableIdentifier; }
     ulong contextId() const { return contextIdentifier; }
     DomainLifecycleState state() const { return lifecycleState; }
+    ulong stateRevision() const { return lifecycleRevision; }
     ulong elapsedSimulationNanoseconds() const { return simulationNanoseconds; }
     ulong elapsedRealNanosecondsValue() const { return elapsedRealNanoseconds; }
     ulong fixedRemainderNanoseconds() const { return fixedAccumulatorNanoseconds; }
@@ -246,6 +248,7 @@ final class Domain
         lastOperationStatus = DomainStatus.success;
         failedModuleName = null;
         lifecycleState = DomainLifecycleState.initializing;
+        ++lifecycleRevision;
         entityManager.beginMutationBoundary();
         scope (exit) entityManager.endMutationBoundary();
 
@@ -265,6 +268,7 @@ final class Domain
                 rollbackInitializedDomainModules(moduleRegistry, cast(void*) this,
                     initSucceeded, moduleState);
                 lifecycleState = DomainLifecycleState.stopped;
+                ++lifecycleRevision;
                 return DomainStatus.initializationFailed;
             }
             initSucceeded ~= modId;
@@ -289,6 +293,7 @@ final class Domain
                 rollbackInitializedDomainModules(moduleRegistry, cast(void*) this,
                     initSucceeded, moduleState);
                 lifecycleState = DomainLifecycleState.stopped;
+                ++lifecycleRevision;
                 return DomainStatus.initializationFailed;
             }
             startSucceeded ~= modId;
@@ -296,6 +301,7 @@ final class Domain
 
         initializedModules = initSucceeded;
         lifecycleState = DomainLifecycleState.running;
+        ++lifecycleRevision;
         return DomainStatus.success;
     }
 
@@ -316,6 +322,7 @@ final class Domain
         if (status == DomainStatus.success)
         {
             lifecycleState = DomainLifecycleState.paused;
+            ++lifecycleRevision;
         }
         return status;
     }
@@ -337,6 +344,7 @@ final class Domain
         if (status == DomainStatus.success)
         {
             lifecycleState = DomainLifecycleState.running;
+            ++lifecycleRevision;
         }
         return status;
     }
@@ -362,12 +370,14 @@ final class Domain
         scope (exit) entityManager.endMutationBoundary();
 
         lifecycleState = DomainLifecycleState.stopping;
+        ++lifecycleRevision;
         DomainStatus status = stopAndDestroyDomainModules(moduleRegistry,
             cast(void*) this, initializedModules, moduleState, failedModuleName);
         initializedModules = null;
         fixedAccumulatorNanoseconds = 0;
         variableAccumulatorNanoseconds = 0;
         lifecycleState = DomainLifecycleState.stopped;
+        ++lifecycleRevision;
         lastOperationStatus = status;
         return status;
     }
@@ -395,6 +405,7 @@ final class Domain
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
+        ++lifecycleRevision;
         emitDestroyed();
         if (onDestroyedCallback !is null)
         {
@@ -424,6 +435,7 @@ final class Domain
         entityManager.destroyAll();
         moduleState.clear();
         lifecycleState = DomainLifecycleState.destroyed;
+        ++lifecycleRevision;
         emitDestroyed();
     }
 

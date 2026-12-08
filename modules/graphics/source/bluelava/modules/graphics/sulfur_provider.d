@@ -31,6 +31,8 @@ interface SulfurGraphicsAccess
     sulfur_graphics_texture* retainTexture(GraphicsTextureHandle texture);
     void releaseTexture(GraphicsTextureHandle texture);
     bool surfaceViewport(GraphicsHandle handle, out sulfur_scene_viewport viewport);
+    GraphicsTextureHandle publishTexture(sulfur_graphics_texture* texture, void delegate() release);
+    void retireTexture(GraphicsTextureHandle texture);
 }
 
 /// Sulfur view of the frame handed to a renderer.
@@ -50,7 +52,7 @@ interface SulfurGraphicsFrame
 /// without it: it links no Sulfur Window library, never borrows a window context, and creates no
 /// panes, so headless applications render offscreen targets without a display server.
 final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapability,
-    SulfurGraphicsAccess, PersistenceParticipant
+    SulfurGraphicsAccess, PersistenceParticipant, GraphicsWindowExtent
 {
     private static final class Surface
     {
@@ -70,6 +72,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         sulfur_graphics_texture* native;
         size_t users;
+        void delegate() release;
+        bool retired;
     }
 
     private static final class Frame : GraphicsFrame, SulfurGraphicsFrame
@@ -198,7 +202,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             sulfur_buffer_destroy(buffer);
         buffers = null;
         foreach (ref texture; textures)
-            sulfur_graphics_texture_release(texture.native);
+            releaseNativeTexture(texture);
         textures = null;
         if (ownsGraphics)
         {
@@ -226,6 +230,20 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             return false;
     }
 
+    bool windowExtent(out GraphicsExtent extent)
+    {
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            sulfur_window_info info;
+            if (window !is null && sulfur_window_get_info(window.nativeWindow(), &info) == SULFUR_STATUS_SUCCESS)
+            {
+                extent = GraphicsExtent(info.logical_width, info.logical_height);
+                return extent.width != 0 && extent.height != 0;
+            }
+        }
+        return false;
+    }
+
     GraphicsHandle createPane(PaneDescription description, GraphicsRenderer renderer)
     {
         version (BlueLavaGraphicsWindowPanes)
@@ -242,6 +260,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             if (sulfur_pane_create(window.nativeWindow(), &config, &surface.pane) != SULFUR_STATUS_SUCCESS)
                 return GraphicsHandle.init;
             surfaces ~= surface;
+            cast(void) context.requestRender();
             return surface.handle;
         }
         else
@@ -303,6 +322,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         }
         surface.hookAdded = true;
         surfaces ~= surface;
+        cast(void) context.requestRender();
         return surface.handle;
     }
 
@@ -316,6 +336,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             return false;
         surface.extent = extent;
         surface.invalidated = true;
+        cast(void) context.requestRender();
         return true;
     }
 
@@ -330,6 +351,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             if (surface.pane !is null)
                 cast(void) sulfur_pane_invalidate(surface.pane);
         }
+        cast(void) context.requestRender();
         return true;
     }
 
@@ -427,22 +449,22 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     bool destroyTexture(GraphicsTextureHandle handle)
     {
         auto texture = handle.value in textures;
-        if (texture is null || texture.users != 0)
+        if (texture is null || texture.users != 0 || texture.release !is null)
             return false;
-        sulfur_graphics_texture_release(texture.native);
+        releaseNativeTexture(*texture);
         return textures.remove(handle.value);
     }
 
     sulfur_graphics_texture* nativeTexture(GraphicsTextureHandle handle)
     {
         auto texture = handle.value in textures;
-        return texture is null ? null : texture.native;
+        return texture is null || (texture.retired && texture.users == 0) ? null : texture.native;
     }
 
     sulfur_graphics_texture* retainTexture(GraphicsTextureHandle handle)
     {
         auto texture = handle.value in textures;
-        if (texture is null)
+        if (texture is null || texture.retired)
             return null;
         ++texture.users;
         return texture.native;
@@ -451,8 +473,41 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     void releaseTexture(GraphicsTextureHandle handle)
     {
         auto texture = handle.value in textures;
-        if (texture !is null && texture.users != 0)
-            --texture.users;
+        if (texture !is null && texture.users != 0 && --texture.users == 0 && texture.retired)
+        {
+            releaseNativeTexture(*texture);
+            textures.remove(handle.value);
+        }
+    }
+
+    GraphicsTextureHandle publishTexture(sulfur_graphics_texture* texture, void delegate() release)
+    {
+        if (texture is null || release is null || graphics is null)
+            return GraphicsTextureHandle.init;
+        auto handle = GraphicsTextureHandle(nextHandle++);
+        textures[handle.value] = Texture(texture, 0, release);
+        return handle;
+    }
+
+    void retireTexture(GraphicsTextureHandle handle)
+    {
+        auto texture = handle.value in textures;
+        if (texture is null || texture.release is null)
+            return;
+        texture.retired = true;
+        if (texture.users == 0)
+        {
+            releaseNativeTexture(*texture);
+            textures.remove(handle.value);
+        }
+    }
+
+    private static void releaseNativeTexture(ref Texture texture)
+    {
+        if (texture.release is null)
+            sulfur_graphics_texture_release(texture.native);
+        else
+            texture.release();
     }
 
     bool describeGeometryBuffers(GraphicsGeometryBuffers buffers, out sulfur_graphics_geometry_buffers native)

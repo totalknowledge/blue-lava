@@ -331,7 +331,7 @@ private string describeConvention(SceneConvention convention)
 /// followed through Core's component lifecycle events. Component edits are applied in the prepare
 /// phase, before evaluation.
 final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, SceneCapability, SulfurSceneAccess, SulfurSceneDocumentAccess,
-    SceneEntityAssociation, PersistenceParticipant
+    SceneEntityAssociation, SceneAnimationOverride, PersistenceParticipant
 {
     private struct LightColorOverride
     {
@@ -453,6 +453,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 
         /// The clip the entity plays in its representation's scene, alongside other entities' clips.
         SceneInstanceHandle animationInstance;
+        ulong animationRevision;
         uint animation = noDocumentAnimation;
         string animationName;
         bool animationLoop;
@@ -1055,10 +1056,71 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                     return fail(failure, SceneStatus.failed, statusText(status));
                 record.animationInstance = target.handle;
                 record.animation = index;
+                ++record.animationRevision;
                 return SceneStatus.success;
             }
         }
         return fail(failure, SceneStatus.animationNotFound, "no animation named '" ~ animation ~ "'");
+    }
+
+    SceneStatus playTemporaryAnimation(EntityReference entity, string animation, bool loop,
+        out bool delegate() restore, out SceneFailure failure)
+    {
+        auto record = sceneEntity(entity);
+        if (record is null)
+            return fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
+        auto previousMounted = record.mountedAnimation;
+        auto previousScene = record.animationInstance;
+        uint previousIndex = record.animation;
+        sulfur_animation_playback previousPlayback;
+        float previousWeight;
+        auto formerInstance = find(previousScene);
+        if (previousIndex != noDocumentAnimation && formerInstance !is null)
+        {
+            auto result = sulfur_scene_document_runtime_get_animation(formerInstance.behavior, previousIndex,
+                &previousPlayback, &previousWeight);
+            if (result != SULFUR_STATUS_SUCCESS)
+                return fail(failure, SceneStatus.failed, statusText(result));
+        }
+
+        auto status = playAnimation(entity, animation, loop, failure);
+        ulong revision = record.animationRevision;
+        bool restorePlayback()
+        {
+            auto active = sceneEntity(entity);
+            if (active !is record || active.animationRevision != revision)
+                return true;
+            if (previousMounted !is null)
+            {
+                auto host = find(previousMounted.host);
+                if (host is null || active.host != previousMounted.host ||
+                    active.mountDefinition != previousMounted.mountDefinition)
+                    return true;
+                previousMounted.seconds = active.domain.elapsedSimulationNanoseconds() / 1e9;
+                active.mountedAnimation = previousMounted;
+                ++active.animationRevision;
+                return true;
+            }
+            SceneFailure ignored;
+            if (stopAnimation(entity, ignored) != SceneStatus.success)
+                return false;
+            auto instance = find(previousScene);
+            if (instance is null || previousIndex == noDocumentAnimation || previousWeight == 0)
+                return true;
+            auto result = sulfur_scene_document_runtime_set_animation(instance.behavior, previousIndex,
+                &previousPlayback, previousWeight);
+            if (result != SULFUR_STATUS_SUCCESS)
+                return false;
+            active.animationInstance = previousScene;
+            active.animation = previousIndex;
+            ++active.animationRevision;
+            return true;
+        }
+        if (status == SceneStatus.success)
+            restore = &restorePlayback;
+        else if (record.animation == noDocumentAnimation && previousIndex != noDocumentAnimation && !restorePlayback())
+            return fail(failure, SceneStatus.failed, "could not restore the animation after the override failed");
+        return status;
     }
 
     SceneStatus stopAnimation(EntityReference entity, out SceneFailure failure)
@@ -1069,6 +1131,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             if (find(mounted.host) is null)
                 return fail(failure, SceneStatus.instanceNotFound, "the entity has no scene representation");
             mounted.mountedAnimation = null;
+            ++mounted.animationRevision;
             return SceneStatus.success;
         }
         Instance target;
@@ -1099,6 +1162,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             playing.playback = sulfur_animation_playback(clip.start, 1, loop, false);
             playing.seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
             record.mountedAnimation = playing;
+            ++record.animationRevision;
             return SceneStatus.success;
         }
         return fail(failure, SceneStatus.animationNotFound, playing.child.clip_count == 0
@@ -1206,6 +1270,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         Instance playing = find(record.animationInstance);
         sulfur_status status = playing is null || playing.behavior is null ? SULFUR_STATUS_SUCCESS
             : sulfur_scene_document_runtime_stop_animation(playing.behavior, record.animation);
+        ++record.animationRevision;
         record.animationInstance = SceneInstanceHandle.init;
         record.animation = noDocumentAnimation;
         return status;

@@ -55,6 +55,7 @@ enum ManifestStatus
     invalidInputDefinition,
     invalidStartupInterface,
     invalidPersistenceConfig,
+    invalidStartupCutscene,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -108,6 +109,13 @@ struct StartupUiInterface
     bool enabled = true;
 }
 
+struct StartupCutscene
+{
+    string resource;
+    string domain;
+    bool allowGameplay;
+}
+
 /// Declarative game or simulation manifest independent of storage transport.
 struct GameManifest
 {
@@ -132,6 +140,7 @@ struct GameManifest
     string[] scripts;
     string[] inputDefinitions;
     StartupUiInterface[] startupInterfaces;
+    StartupCutscene startupCutscene;
     PersistenceManifestConfig persistence;
 }
 
@@ -305,6 +314,13 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
         {
             return ManifestStatus.invalidStartupInstance;
         }
+    }
+
+    if ((manifest.startupCutscene.resource.length == 0 &&
+        (manifest.startupCutscene.domain.length != 0 || manifest.startupCutscene.allowGameplay)) ||
+        (manifest.startupCutscene.domain.length != 0 && (manifest.startupCutscene.domain in seenDomains) is null))
+    {
+        return ManifestStatus.invalidStartupCutscene;
     }
 
     foreach (inputDef; manifest.inputDefinitions)

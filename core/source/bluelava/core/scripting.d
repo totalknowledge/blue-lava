@@ -55,6 +55,8 @@ enum ScriptApiSurface
     input,
     /// Authorized persistence scope discovery, game/script data access, and save/restore requests.
     persistence,
+    video,
+    cutscene,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
@@ -723,7 +725,7 @@ extern(C) sulfur_status scriptCallTrampoline(Owner, string method, string functi
     {
         call.arguments = arguments is null ? null : arguments[0 .. count];
         Owner owner = cast(Owner) user;
-        return __traits(getMember, owner, method)(call);
+        return mixin("owner." ~ method ~ "(call)");
     }
     catch (Exception exception)
     {

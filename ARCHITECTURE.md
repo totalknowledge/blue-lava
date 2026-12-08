@@ -52,6 +52,8 @@ Keep as much functionality in Sulfur as possible. Blue Lava consumes Sulfur's pu
 | Physics | Physics module |
 | Animation | Animation module |
 | Audio | Audio module |
+| Video playback and recording | Video module |
+| Video texture conversion | Video Presentation over Graphics |
 | UI | UI module |
 | Networking | Network module |
 
@@ -328,6 +330,13 @@ Proposed by Claude with AD-26, then revised and confirmed by the project owner o
   Sulfur's system output, which the native renderer services. Offline callers
   render without opening an output device. Audio assigns gameplay voices to
   Sulfur gain buses and uses the renderer's output gain for the master group.
+
+### AD-30. Video playback, presentation, recording and cutscene coordination
+
+- `bluelava.video` owns playback instances. The Sulfur provider acquires encoded bytes through Core's resource cache and constructs independent Sulfur playback handles. Audio contexts are leased from an active Sulfur Audio provider when available.
+- `bluelava.video.presentation` bridges playback frames into Graphics. The Graphics provider retires each published texture when its current consumers release it. `bluelava.video.recording` is separately selected by the application and owns output destinations.
+- `bluelava.cutscene` coordinates optional capabilities in the Sulfur Runtime. Wardrobe stores a cutscene as one structured record in the `cutscene` drawer. Startup uses the manifest's `startupCutscene` field and the same controller applications can call directly.
+- Video and cutscene playback participate in game-selected persistence policies. Video reconstructs native playbacks from resource identity and position. Cutscene checkpoints that reconstruct active progress require an explicitly seekable definition. Presentation resources are recreated on demand.
 
 ## Pending decisions
 

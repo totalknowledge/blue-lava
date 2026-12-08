@@ -1,0 +1,27 @@
+load("@rules_d//d:defs.bzl", "d_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+d_binary(
+    name = "wardrobe_video",
+    srcs = ["wardrobe_video.d"],
+    deps = [
+        "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/video:video_presentation_sulfur",
+        "//modules/input:input_sulfur",
+        "//modules/ui:ui_sulfur",
+        "//modules/window:window_sulfur",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_window_runfiles",
+        "@sulfur_sdk//:sulfur_ui_runfiles",
+        "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
+        "@sulfur_sdk//:sulfur_format_video_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_video_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = [
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ],
+)

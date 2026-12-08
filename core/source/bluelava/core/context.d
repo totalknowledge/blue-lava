@@ -158,6 +158,7 @@ final class EngineContext
 
         EngineContext context = new EngineContext(runtime);
         context.renderOnDemandEnabled = config.render_on_demand;
+        context.systemClock = config.clock is null;
         context.runtimeMode = config.mode;
         if (ResourceCache.create(context.resourceProviders, config.resourceCacheBudgetBytes,
                 context.resourceCacheInstance) != SULFUR_STATUS_SUCCESS ||
@@ -719,6 +720,9 @@ final class EngineContext
         }
         return sulfur_runtime_request_render(nativeRuntime);
     }
+
+    private bool systemClock;
+    bool usesSystemClock() const { return systemClock; }
 
     bool renderOnDemand() const
     {

@@ -150,7 +150,7 @@ private final class Voice
 }
 
 private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
-    SulfurSceneAudioAccess, PersistenceParticipant
+    SulfurSceneAudioAccess, SulfurAudioContextAccess, PersistenceParticipant
 {
     private struct PendingVoiceRestore
     {
@@ -176,6 +176,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     private ulong nextVoice = 1;
     private uint resourceClass;
     private sulfur_audio_context* native;
+    private size_t contextLeases;
+    private bool contextRetired;
     private sulfur_audio_layout layout;
     private sulfur_audio_format format;
     private sulfur_runtime_hook outputHook;
@@ -233,9 +235,39 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         foreach (domain; domains.values)
             releaseDomainAudio(domain);
         domains = null;
-        if (native !is null)
+        contextRetired = true;
+        releaseRetiredContext();
+    }
+
+    sulfur_status acquireAudioContext(out sulfur_audio_context* audio, out void delegate() release)
+    {
+        if (contextRetired || !engine.isOwnerThread())
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (native is null)
+        {
+            auto status = sulfur_audio_context_create(&native);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+        }
+        ++contextLeases;
+        audio = native;
+        release = &releaseContextLease;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void releaseContextLease()
+    {
+        --contextLeases;
+        releaseRetiredContext();
+    }
+
+    private void releaseRetiredContext()
+    {
+        if (contextRetired && contextLeases == 0 && native !is null)
+        {
             sulfur_audio_context_destroy(native);
-        native = null;
+            native = null;
+        }
     }
 
     private sulfur_status ensureDomain(string name, out DomainAudio domain)

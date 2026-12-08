@@ -27,3 +27,6 @@
 #include <sulfur/scene_physics.h>
 #include <sulfur/scene_audio.h>
 #include <sulfur/format/audio.h>
+#include <sulfur/video_playback.h>
+#include <sulfur/graphics_video.h>
+#include <sulfur/format/video/recording.h>

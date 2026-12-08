@@ -352,6 +352,14 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("startupInstances", BsonValue.fromArray(instancesArray)),
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
     ]);
+    if (manifest.startupCutscene.resource.length != 0)
+    {
+        doc.set("startupCutscene", BsonValue.makeDocument([
+            BsonEntry("resource", BsonValue.fromString(manifest.startupCutscene.resource)),
+            BsonEntry("domain", BsonValue.fromString(manifest.startupCutscene.domain)),
+            BsonEntry("allowGameplay", BsonValue.fromBool(manifest.startupCutscene.allowGameplay)),
+        ]));
+    }
     if (manifest.inputDefinitions.length != 0)
         doc.set("inputDefinitions", encodeStringList(manifest.inputDefinitions));
     if (manifest.startupInterfaces.length != 0)
@@ -666,6 +674,18 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             instance.prefabIdentifier = bsonStr(item, "prefabIdentifier");
             manifest.startupInstances ~= instance;
         }
+    }
+
+    if (record.tryGet("startupCutscene", field))
+    {
+        if (field.kind != BsonKind.document || bsonStr(field, "resource").length == 0)
+        {
+            error = "invalid startup cutscene";
+            return false;
+        }
+        manifest.startupCutscene.resource = bsonStr(field, "resource");
+        manifest.startupCutscene.domain = bsonStr(field, "domain");
+        manifest.startupCutscene.allowGameplay = bsonBool(field, "allowGameplay");
     }
 
     if (record.tryGet("inputDefinitions", field) && field.kind == BsonKind.array)

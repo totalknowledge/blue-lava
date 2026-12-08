@@ -14,6 +14,7 @@ Blue Lava is a modular engine for games, scientific simulations, visualization, 
 
 - **Independent simulations.** Use fixed, variable, or manual domain updates, with entities, typed components, ordered gameplay systems, and reusable prefabs.
 - **Native and offscreen experiences.** Compose scene assets, bind them to entities, and present them through Sulfur’s Vulkan renderer. Use window, input, UI, shader, and compute providers as needed.
+- **Video and cutscenes.** Play Wardrobe video resources, coordinate cinematic timelines, and capture offscreen Graphics targets. [Video and cutscenes](docs/video-and-cutscenes.md)
 - **Data-driven games.** Load game manifests, configuration, prefabs, and binary resources from Wardrobe with the generic Player. Keep mutable simulation state in memory.
 - **Extensible runtimes.** Select a provider by capability, embed scripts through configurable bindings, and load authorized native modules through a versioned C interface.
 

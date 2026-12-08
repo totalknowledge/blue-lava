@@ -108,6 +108,7 @@ private struct RegisteredSystemEntry
     NativeSystemExecuteFn nativeCallback;
     void* nativeUserData;
     bool initialized;
+    ulong activationRevision;
 
     bool invoke(Domain owningDomain, SystemPhase phase, ulong deltaNs, uint workerIdx)
     {
@@ -165,6 +166,8 @@ final class SystemManager
         cachedPlans.clear();
     }
 
+    private ulong nextActivationRevision = 1;
+
     private SystemStatus registerInternal(SystemDescriptor descriptor,
         DomainSystem instance, SystemExecuteDelegate callback,
         NativeSystemExecuteFn nativeFn, void* nativeUser)
@@ -209,6 +212,7 @@ final class SystemManager
         {
             moduleRegistry.retainDomainResource(descriptor.owningModule);
         }
+        entry.activationRevision = nextActivationRevision++;
         entries[descriptor.identifier] = entry;
         registrationOrder ~= descriptor.identifier;
         invalidatePlans();
@@ -330,6 +334,7 @@ final class SystemManager
             return SystemStatus.systemNotFound;
         }
         found.descriptor.enabled = enabled;
+        found.activationRevision = nextActivationRevision++;
         invalidatePlans();
         return SystemStatus.success;
     }
@@ -338,6 +343,12 @@ final class SystemManager
     {
         const(RegisteredSystemEntry)* found = identifier in entries;
         return found !is null && found.descriptor.enabled;
+    }
+
+    ulong activationRevision(string identifier) const
+    {
+        auto found = identifier in entries;
+        return found is null ? 0 : found.activationRevision;
     }
 
     bool lookup(string identifier, out SystemDescriptor descriptor)

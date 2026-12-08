@@ -1,0 +1,33 @@
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "cutscene_api",
+    srcs = ["source/bluelava/modules/cutscene/api.d"],
+    imports = ["source"],
+    deps = ["//core:bluelava_core", "//modules/graphics:graphics_api", "//modules/video:video_presentation_api"],
+)
+
+d_library(
+    name = "cutscene",
+    srcs = ["source/bluelava/modules/cutscene/controller.d"],
+    imports = ["source"],
+    deps = [
+        ":cutscene_api",
+        "//core:bluelava_scripting_runtime",
+        "//core:bluelava_core",
+        "//modules/audio:audio_api",
+        "//modules/graphics:graphics_api",
+        "//modules/input:input_api",
+        "//modules/input:input_events",
+        "//modules/scene:scene_api",
+        "//modules/scene:scene_entity_api",
+        "//modules/scene:scene_presentation_api",
+        "//modules/ui:ui_api",
+        "//modules/shader:shader_api",
+        "//modules/shader:shader_entity_api",
+        "//modules/video:video_api",
+        "//modules/video:video_presentation_api",
+    ],
+)

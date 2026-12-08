@@ -109,7 +109,7 @@ private struct SulfurControl
 /// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
-    SulfurUiAccess, UiManagerAccess, UiCapability, PersistenceParticipant
+    SulfurUiAccess, UiManagerAccess, UiCapability, PersistenceParticipant, SulfurUiTextureAccess
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -547,6 +547,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.nativeControl() !is null)
             return result(sulfur_ui_control_set_enabled(found.nativeControl(), enabled));
         return UiStatus.success;
+    }
+
+    sulfur_status setControlTexture(ulong identifier, sulfur_graphics_texture* texture,
+        uint sourceWidth, uint sourceHeight, double width, double height)
+    {
+        auto control = identifier in controls;
+        if (control is null || control.label is null)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return sulfur_ui_control_set_image(control.label, texture,
+            sulfur_graphics_image_region(0, 0, sourceWidth, sourceHeight), width, height);
     }
 
     UiStatus setVisible(UiControlHandle control, bool visible)

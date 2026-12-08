@@ -7,6 +7,7 @@ import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceProv
     BuiltinResourceRoot, BuiltinResourceRootStatus, BuiltinResourceSearch, builtinBrandingIcon,
     builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot;
 import bluelava.core.context;
+import bluelava.modules.cutscene.api;
 import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
 import bluelava.modules.input.api : InputCapability, InputFailure, InputStatus,
     InputUserPreferences, inputCapability;
@@ -544,6 +545,28 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         started ~= domain;
     }
 
+    CutsceneCapability startupCinematic;
+    CutsceneHandle cinematicHandle;
+    if (manifest.startupCutscene.resource.length != 0 && (options.newGame || options.loadSaves.length == 0))
+    {
+        startupCinematic = cast(CutsceneCapability) context.modules().capabilityProvider(cutsceneCapability);
+        if (startupCinematic is null)
+        {
+            stderr.writeln("bluelava-player: startup cutscene requires ", cutsceneCapability, ".");
+            return 1;
+        }
+        string error;
+        auto status = startupCinematic.start(CutsceneRequest(manifest.startupCutscene.resource,
+            manifest.startupCutscene.domain, false, manifest.startupCutscene.allowGameplay && options.localAuthority),
+            cinematicHandle, error);
+        if (status != CutsceneStatus.success)
+        {
+            stderr.writeln("bluelava-player: unable to start cutscene '", manifest.startupCutscene.resource,
+                "': ", status.to!string, " ", error, ".");
+            return 1;
+        }
+    }
+
     TickLimit limit = new TickLimit();
     limit.context = context;
     limit.remaining = options.frames;
@@ -562,6 +585,14 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
             sulfur_status_string(status).to!string, ".");
         if (scripting !is null && scripting.error().length != 0)
             stderr.writeln("bluelava-player: ", scripting.error(), ".");
+        return 1;
+    }
+    CutsceneProgress progress;
+    if (startupCinematic !is null &&
+        startupCinematic.inspect(cinematicHandle, progress) == CutsceneStatus.success &&
+        progress.state == CutsceneState.failed)
+    {
+        stderr.writeln("bluelava-player: cutscene '", progress.resource, "' failed: ", progress.error, ".");
         return 1;
     }
     foreach (domain; started)

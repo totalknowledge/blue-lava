@@ -31,7 +31,7 @@ interface SulfurInputAccess
 /// absent), reconciles device/control/focus/sync state, and coordinates game-defined actions,
 /// contexts, bindings, and domain stepping through `InputActionEngine`.
 final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, ScriptBindingProvider,
-    SulfurInputAccess, InputCapability, PersistenceParticipant
+    SulfurInputAccess, InputCapability, InputContextStatus, PersistenceParticipant
 {
     private EngineContext context;
     private InputActionEngine engine;
@@ -536,6 +536,16 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     InputStatus setContextPriority(string contextIdentifier, int priority)
     {
         return engine.setContextPriority(contextIdentifier, priority);
+    }
+
+    bool isContextSuppressed(string identifier, InputOwnerId owner)
+    {
+        return engine.isContextSuppressed(identifier, owner);
+    }
+
+    ulong contextRevision(string identifier, InputOwnerId owner)
+    {
+        return engine.contextRevision(identifier, owner);
     }
 
     InputStatus suppressContext(string contextIdentifier, bool suppressed, InputOwnerId owner = InputOwnerId.init)

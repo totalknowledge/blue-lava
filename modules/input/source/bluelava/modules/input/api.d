@@ -898,6 +898,12 @@ uint canonicalControlCode(string name)
 
 /// Library-neutral input capability covering device discovery, control state, game-defined
 /// actions, bindings, contexts, preferences, timing, and virtual/application-provided input.
+interface InputContextStatus
+{
+    bool isContextSuppressed(string identifier, InputOwnerId owner);
+    ulong contextRevision(string identifier, InputOwnerId owner);
+}
+
 interface InputCapability
 {
     // Device & control discovery
