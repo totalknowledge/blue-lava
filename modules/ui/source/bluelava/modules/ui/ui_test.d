@@ -1145,3 +1145,91 @@ unittest
     UiDropdownChoice choice;
     assert(fixture.ui.dropdownSelection(ddCtrl, choice) == UiStatus.success && choice.itemId == 77);
 }
+
+// Live pointer reload (`reloadDefinitionPointer`) and rollback safety when reload fails.
+unittest
+{
+    static final class MutableUiProvider : ResourceProvider, UiDefinitionProvider
+    {
+        UiDefinition[string] defs;
+        bool failLoad = false;
+
+        bool exists(ResourceId id) { return (id.value in defs) !is null; }
+        ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+        OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+        void release(ResourceId id) {}
+        void destroy() {}
+
+        bool uiDefinitionExists(string id) { return (id in defs) !is null; }
+        bool loadUiDefinition(string id, out UiDefinition definition, out string error)
+        {
+            if (failLoad)
+            {
+                error = "simulated reload failure";
+                return false;
+            }
+            if (auto found = id in defs)
+            {
+                definition = *found;
+                return true;
+            }
+            error = "not found";
+            return false;
+        }
+        bool listUiDefinitions(out string[] identifiers, out string error)
+        {
+            identifiers = defs.keys.dup;
+            return true;
+        }
+    }
+
+    Fixture fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+
+    auto provider = new MutableUiProvider();
+    UiDefinition v1;
+    v1.identifier = "hud";
+    v1.root.kind = UiControlKind.column;
+    v1.root.identifier = "root";
+    UiControlDescription lbl1;
+    lbl1.kind = UiControlKind.label;
+    lbl1.identifier = "status";
+    lbl1.text = "v1";
+    v1.root.children = [lbl1];
+    provider.defs["hud"] = v1;
+
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiInstantiateOptions opts;
+    opts.instanceIdentifier = "main_hud";
+    UiInterfaceHandle handle;
+    UiFailure failure;
+    assert(manager.instantiateResource("game://@ui:hud", opts, handle, failure) == UiStatus.success,
+        failure.describe());
+    string txt;
+    assert(fixture.ui.text(manager.findControlInInterface(handle, "status"), txt) == UiStatus.success &&
+        txt == "v1");
+
+    // Failed reload must preserve existing live UI controls!
+    provider.failLoad = true;
+    size_t reloadedCount;
+    assert(manager.reloadDefinitionPointer("@ui:hud", reloadedCount, failure) != UiStatus.success);
+    assert(reloadedCount == 0);
+    assert(fixture.ui.text(manager.findControlInInterface(handle, "status"), txt) == UiStatus.success &&
+        txt == "v1");
+
+    // Successful reload updates live UI controls while keeping the interface handle stable!
+    provider.failLoad = false;
+    UiDefinition v2 = v1;
+    v2.root.children = [lbl1];
+    v2.root.children[0].text = "v2";
+    provider.defs["hud"] = v2;
+    assert(manager.reloadDefinitionPointer("@ui:hud", reloadedCount, failure) == UiStatus.success,
+        failure.describe());
+    assert(reloadedCount == 1);
+    assert(manager.findInterface("main_hud") == handle);
+    assert(fixture.ui.text(manager.findControlInInterface(handle, "status"), txt) == UiStatus.success &&
+        txt == "v2");
+}

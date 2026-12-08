@@ -60,11 +60,14 @@ final class DevelopmentLiveUpdater
                     report.errors ~= d.packageIdentifier ~ ": " ~ d.sourcePath ~ ": " ~ d.message;
                 }
             }
-            return report;
         }
 
         foreach (ref pkg; cookRep.packages)
         {
+            if (!pkg.ok)
+            {
+                continue;
+            }
             if (pkg.reused && pkg.cookedCount == 0 && pkg.deletedCount == 0)
             {
                 continue;

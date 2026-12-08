@@ -5,6 +5,10 @@ module bluelava.examples.content_packages_test;
 
 import bluelava.cooking;
 import bluelava.core.manifest : ContentPackageKind;
+import bluelava.modules.cutscene.api : CutsceneDefinition;
+import bluelava.modules.input.api : InputDefinitionDocument;
+import bluelava.modules.ui.api : UiDefinition;
+import bluelava.wardrobe : WARDROBE_READ_ONLY, WardrobeResourceProvider;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, remove,
     rmdirRecurse, SpanMode, tempDir, write;
@@ -88,27 +92,97 @@ unittest
     string devProject = buildPath(work, "frontier");
     copyTree(srcProject, devProject);
 
+    // Add typed Input, UI, and Cutscene definitions to verify full development cooking in dev Player!
+    string devGameDir = buildPath(devProject, "project", "game");
+    mkdirRecurse(buildPath(devGameDir, "input"));
+    mkdirRecurse(buildPath(devGameDir, "ui"));
+    mkdirRecurse(buildPath(devGameDir, "cutscene"));
+    write(buildPath(devGameDir, "input", "controls.json"), `{
+        "identifier": "controls",
+        "contexts": [{ "identifier": "gameplay", "activeByDefault": true }],
+        "actions": [{ "identifier": "interact", "valueKind": "digital", "contextIdentifier": "gameplay" }],
+        "bindings": [{ "identifier": "interact_e", "action": "interact", "kind": "control", "primary": "key.e" }]
+    }`);
+    write(buildPath(devGameDir, "ui", "hud.json"), `{
+        "identifier": "hud",
+        "displayName": "Frontier HUD",
+        "root": {
+            "kind": "column",
+            "identifier": "hud_root",
+            "children": [{ "kind": "label", "identifier": "title", "text": "Frontier" }]
+        }
+    }`);
+    write(buildPath(devGameDir, "cutscene", "intro.json"), `{
+        "identifier": "intro",
+        "skip": "always",
+        "seekable": true,
+        "segments": [{
+            "identifier": "seg1",
+            "durationNanoseconds": 1000000000,
+            "skippable": true,
+            "cues": [{
+                "identifier": "cap1",
+                "kind": "caption",
+                "startNanoseconds": 0,
+                "durationNanoseconds": 1000000000,
+                "captions": [{ "language": "en", "text": "Welcome" }]
+            }]
+        }]
+    }`);
+
     string devPlayer = "player/bluelava-player-dev-headless";
     string prodPlayer = "player/bluelava-player-headless";
     assert(exists(devPlayer));
     assert(exists(prodPlayer));
 
     // 1. Launch Development Player directly from the editable file-based project!
-    //    Performs initial just-in-time cooking into `build/` and runs the game!
+    //    Performs initial just-in-time cooking into `build/` and runs with live updater active!
     auto devRun1 = execute([
         devPlayer,
         "--project", devProject,
         "--dev-trust",
+        "--live-reload-interval-ms", "0",
         "--expansion", "northern-reaches",
         "--mod", "enhanced-weather",
-        "--frames", "2",
+        "--frames", "3",
     ]);
     assert(devRun1.status == 0, "devPlayer run 1 failed:\n" ~ devRun1.output);
-    assert(exists(buildPath(devProject, "build", "content", "game", "frontier", ".catalog.drw")));
+    string cookedGameDb = buildPath(devProject, "build", "content", "game", "frontier");
+    assert(exists(buildPath(cookedGameDb, ".catalog.drw")));
     assert(exists(buildPath(devProject, "build", "content", "expansion", "northern-reaches",
         "northern-reaches", ".catalog.drw")));
     assert(exists(buildPath(devProject, "build", "mod", "enhanced-weather",
         "enhanced-weather", ".catalog.drw")));
+
+    // Verify typed Input, UI, and Cutscene records were cooked by bluelava-player-dev-headless!
+    {
+        string dbErr;
+        auto reader = WardrobeResourceProvider.open(cookedGameDb, WARDROBE_READ_ONLY, dbErr);
+        assert(reader !is null, dbErr);
+        scope (exit) reader.destroy();
+        InputDefinitionDocument inDoc;
+        UiDefinition uiDoc;
+        CutsceneDefinition cutDoc;
+        assert(reader.loadInputDefinition("controls", inDoc, dbErr), dbErr);
+        assert(inDoc.actions.length == 1 && inDoc.actions[0].identifier == "interact");
+        assert(reader.loadUiDefinition("hud", uiDoc, dbErr), dbErr);
+        assert(uiDoc.root.children.length == 1 && uiDoc.root.children[0].text == "Frontier");
+        assert(reader.loadCutsceneDefinition("intro", cutDoc, dbErr), dbErr);
+        assert(cutDoc.segments.length == 1 && cutDoc.segments[0].identifier == "seg1");
+    }
+
+    // 1b. Cooking failure recovery in Development Player: malformed cutscene fails startup cook
+    //     while preserving the previously valid cooked Wardrobe database intact!
+    write(buildPath(devGameDir, "cutscene", "broken.json"), `{ "identifier": "broken", "segments": [] }`);
+    auto devFailedCook = execute([
+        devPlayer,
+        "--project", devProject,
+        "--dev-trust",
+        "--frames", "1",
+    ]);
+    assert(devFailedCook.status != 0);
+    assert(exists(buildPath(cookedGameDb, ".catalog.drw")));
+    remove(buildPath(devGameDir, "cutscene", "broken.json"));
 
     // 2. Second Development Player launch reuses unchanged cooked databases cleanly!
     auto devRun2 = execute([
@@ -153,7 +227,7 @@ unittest
     ]);
     assert(prodRun.status == 0, "prodPlayer bundled run failed:\n" ~ prodRun.output);
 
-    // 5. Production Player explicitly rejects `--project` (never silently switches to dev mode)!
+    // 5. Production Player explicitly rejects `--project` and dev-only live reload flags!
     auto prodRejectsDev = execute([
         prodPlayer,
         "--project", bundleDir,
@@ -161,6 +235,15 @@ unittest
     ]);
     assert(prodRejectsDev.status != 0);
     assert(prodRejectsDev.output.indexOf("development Player") >= 0, prodRejectsDev.output);
+
+    auto prodRejectsLiveReload = execute([
+        prodPlayer,
+        "--content-root", buildPath(bundleDir, "content"),
+        "--no-live-reload",
+        "--frames", "1",
+    ]);
+    assert(prodRejectsLiveReload.status != 0);
+    assert(prodRejectsLiveReload.output.indexOf("development mode") >= 0, prodRejectsLiveReload.output);
 
     // 6. Standalone third-party mod project referencing an external base game!
     string standaloneModProj = buildPath(work, "standalone-mod");

@@ -4,9 +4,39 @@
 module bluelava.player.dev_cooking;
 
 import bluelava.cooking;
+import bluelava.core.context : EngineContext;
 import bluelava.player.options : PlayerOptions;
-import bluelava.player.player : DevelopmentCookOutput;
+import bluelava.player.player : DevelopmentCookOutput, DevelopmentLiveSession,
+    DevelopmentLiveUpdateResult;
+import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import std.array : join;
+
+/// Live development updater session backed by `DevelopmentLiveUpdater` and `WardrobePackageBackend`.
+final class CookingDevelopmentLiveSession : DevelopmentLiveSession
+{
+    private DevelopmentLiveUpdater updater;
+    private WardrobePackageBackend backend;
+
+    this(string projectPath, CookOptions options = CookOptions.init)
+    {
+        updater = new DevelopmentLiveUpdater(projectPath, options);
+        backend = new WardrobePackageBackend();
+    }
+
+    DevelopmentLiveUpdateResult poll(EngineContext context)
+    {
+        DevelopmentUpdateReport rep = updater.pollAndApply(context, backend);
+        DevelopmentLiveUpdateResult result;
+        result.checked = rep.checked;
+        result.updated = rep.updated;
+        result.ok = rep.ok;
+        result.requiresRestart = rep.requiresRestart;
+        result.changedPackages = rep.changedPackages;
+        result.reloadedPointers = rep.reloadedPointers;
+        result.errors = rep.errors;
+        return result;
+    }
+}
 
 /// Just-in-time development project cooker injected ONLY into the development Player builds
 /// (`bluelava-player-dev` and `bluelava-player-dev-headless`).
@@ -35,6 +65,8 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     cooked.contentRoot = report.contentRoot;
     cooked.modRoot = report.modRoot;
     cooked.developmentTrustEnabled = config.developmentTrustEnabled;
+    cooked.liveSession = options.noLiveReload
+        ? null : new CookingDevelopmentLiveSession(options.projectPath);
     error = null;
     return true;
 }

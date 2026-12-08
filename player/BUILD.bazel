@@ -120,6 +120,11 @@ d_binary(
 
 # Development Player builds: link `//cooking:bluelava_cooking` for `--project` just-in-time cooking.
 # Production binaries (`bluelava-player` and `bluelava-player-headless`) never depend on `//cooking`.
+DEV_COOKING_TOOLS = [
+    "@vulkan_sdk_tools//:bin/glslc",
+    "@vulkan_sdk_tools//:bin/spirv-val",
+]
+
 d_library(
     name = "player_dev_cooking",
     srcs = ["source/bluelava/player/dev_cooking.d"],
@@ -127,6 +132,8 @@ d_library(
     deps = [
         ":player",
         "//cooking:bluelava_cooking",
+        "//core:bluelava_core",
+        "//integrations/wardrobe:bluelava_wardrobe",
     ],
 )
 
@@ -135,7 +142,7 @@ d_binary(
     srcs = ["source/bluelava/player/dev_main.d"] + CLIENT_PROVIDER_SRCS,
     imports = ["source"],
     deps = [":player", ":player_dev_cooking"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = PLAYER_RUNFILES,
+    data = PLAYER_RUNFILES + DEV_COOKING_TOOLS,
     linkopts = PLAYER_LINKOPTS,
 )
 
@@ -144,7 +151,7 @@ d_binary(
     srcs = ["source/bluelava/player/dev_headless_main.d"] + HEADLESS_PROVIDER_SRCS,
     imports = ["source"],
     deps = [":player", ":player_dev_cooking"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = HEADLESS_RUNFILES,
+    data = HEADLESS_RUNFILES + DEV_COOKING_TOOLS,
     linkopts = PLAYER_LINKOPTS,
 )
 

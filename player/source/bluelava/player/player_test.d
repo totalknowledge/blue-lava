@@ -2525,3 +2525,91 @@ unittest
     assert(worldDom.elapsedSimulationNanoseconds() > 0);
     assert(worldDom.entities().count() == 1); // No duplicate startup hero entity!
 }
+
+// Development Player live updater options, production rejection, and runtime live update + failure recovery.
+unittest
+{
+    import bluelava.player.player : DevelopmentCookOutput, DevelopmentLiveSession,
+        DevelopmentLiveUpdateResult;
+
+    PlayerOptions opts;
+    string err;
+    assert(parsePlayerOptions(["--project", "/tmp/proj", "--live-reload-interval-ms", "0"], opts, err), err);
+    assert(opts.projectPath == "/tmp/proj");
+    assert(opts.hasLiveReloadInterval && opts.liveReloadIntervalMs == 0);
+    assert(!opts.noLiveReload);
+
+    assert(parsePlayerOptions(["--project", "/tmp/proj", "--no-live-reload"], opts, err), err);
+    assert(opts.noLiveReload);
+
+    assert(!parsePlayerOptions(["--live-reload-interval-ms", "notanumber"], opts, err));
+
+    // Production Player (no --project) rejects dev-only live-reload flags.
+    PlayerOptions prodBad;
+    prodBad.headless = true;
+    prodBad.noLiveReload = true;
+    prodBad.frames = 1;
+    assert(runPlayer(prodBad, &registerHeadlessProviders) == 1);
+
+    PlayerOptions prodBadInterval;
+    prodBadInterval.headless = true;
+    prodBadInterval.hasLiveReloadInterval = true;
+    prodBadInterval.liveReloadIntervalMs = 100;
+    prodBadInterval.frames = 1;
+    assert(runPlayer(prodBadInterval, &registerHeadlessProviders) == 1);
+
+    // Verify runLocalAuthority polls an injected DevelopmentLiveSession on SULFUR_RUNTIME_BEGIN_TICK,
+    // survives a live cooking error without terminating the runtime, and recovers on a subsequent tick!
+    static final class ScriptedLiveSession : DevelopmentLiveSession
+    {
+        size_t pollCount;
+        bool sawFailure;
+        bool sawRecovery;
+
+        DevelopmentLiveUpdateResult poll(EngineContext ctx)
+        {
+            ++pollCount;
+            DevelopmentLiveUpdateResult res;
+            res.checked = true;
+            if (pollCount == 1)
+            {
+                res.ok = false;
+                res.errors = ["frontier: ui/hud.json: simulated syntax error"];
+                sawFailure = true;
+            }
+            else if (pollCount == 2)
+            {
+                res.ok = true;
+                res.updated = true;
+                res.changedPackages = ["frontier"];
+                res.reloadedPointers = ["@asset:sky.txt"];
+                sawRecovery = true;
+            }
+            return res;
+        }
+    }
+
+    PlayerOptions devOpts;
+    devOpts.headless = true;
+    devOpts.frames = 3;
+    devOpts.liveReloadIntervalMs = 0;
+    devOpts.hasLiveReloadInterval = true;
+
+    EngineContext ctx = createPlayerContext(devOpts, "Live Test", &registerHeadlessProviders);
+    assert(ctx !is null);
+    scope (exit) ctx.destroy();
+    GameManifest man = testGameManifest();
+    auto session = new ScriptedLiveSession();
+    assert(runLocalAuthority(ctx, devOpts, man, null, session) == 0);
+    assert(session.pollCount == 3);
+    assert(session.sawFailure && session.sawRecovery);
+
+    // --no-live-reload suppresses polling even when a live session is supplied.
+    devOpts.noLiveReload = true;
+    EngineContext ctxNoLive = createPlayerContext(devOpts, "No Live Test", &registerHeadlessProviders);
+    assert(ctxNoLive !is null);
+    scope (exit) ctxNoLive.destroy();
+    auto skippedSession = new ScriptedLiveSession();
+    assert(runLocalAuthority(ctxNoLive, devOpts, man, null, skippedSession) == 0);
+    assert(skippedSession.pollCount == 0);
+}

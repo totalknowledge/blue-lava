@@ -6,7 +6,7 @@ module bluelava.cooking.cooking_test;
 import bluelava.cooking;
 import bluelava.core.content_package;
 import bluelava.core.content_verification : ContentVerificationStatus;
-import bluelava.core.context : EngineContext;
+import bluelava.core.context : EngineContext, ModuleActivationStatus, ModuleRegistrationStatus;
 import bluelava.core.manifest;
 import bluelava.core.module_descriptors : ModuleExecutionEnvironment, ModuleVersion;
 import bluelava.core.persistence;
@@ -16,6 +16,11 @@ import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
 import bluelava.core.scripting_runtime : GameplayScripting;
 import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy, TrustTier;
 import bluelava.core.types : PropertyValue;
+import bluelava.modules.cutscene.api;
+import bluelava.modules.cutscene.controller : cutsceneModuleDescriptor;
+import bluelava.modules.input.api;
+import bluelava.modules.input.sulfur_provider : sulfurInputModuleDescriptor;
+import bluelava.modules.ui.api;
 import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS;
 import bluelava.wardrobe;
 import std.algorithm.searching : canFind;
@@ -111,6 +116,8 @@ unittest
     mkdirRecurse(buildPath(gameDir, "domain"));
     mkdirRecurse(buildPath(gameDir, "component"));
     mkdirRecurse(buildPath(gameDir, "system"));
+    mkdirRecurse(buildPath(gameDir, "input"));
+    mkdirRecurse(buildPath(gameDir, "ui"));
     mkdirRecurse(buildPath(gameDir, "cutscene"));
     mkdirRecurse(buildPath(expDir, "asset"));
     mkdirRecurse(buildPath(expDir, "prefab"));
@@ -191,9 +198,100 @@ unittest
         "identifier": "weather_sim",
         "phase": "fixedUpdate"
     }`);
+    write(buildPath(gameDir, "input", "controls.json"), `{
+        "identifier": "controls",
+        "contexts": [
+            {
+                "identifier": "gameplay",
+                "displayName": "Gameplay",
+                "priority": 10,
+                "activeByDefault": true
+            }
+        ],
+        "actions": [
+            {
+                "identifier": "jump",
+                "displayName": "Jump",
+                "valueKind": "digital",
+                "contextIdentifier": "gameplay"
+            },
+            {
+                "identifier": "move",
+                "displayName": "Move",
+                "valueKind": "vector2",
+                "contextIdentifier": "gameplay"
+            }
+        ],
+        "bindings": [
+            {
+                "identifier": "jump_space",
+                "action": "jump",
+                "context": "gameplay",
+                "kind": "control",
+                "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.space" }
+            },
+            {
+                "identifier": "move_wasd",
+                "action": "move",
+                "context": "gameplay",
+                "kind": "composite2D",
+                "up": "key.w",
+                "down": "key.s",
+                "left": "key.a",
+                "right": "key.d"
+            }
+        ]
+    }`);
+    write(buildPath(gameDir, "ui", "hud.json"), `{
+        "identifier": "hud",
+        "displayName": "Main HUD",
+        "theme": "dark",
+        "domainIdentifier": "world",
+        "root": {
+            "kind": "column",
+            "identifier": "hud_root",
+            "gap": 8,
+            "padding": 12,
+            "children": [
+                { "kind": "label", "identifier": "status_label", "text": "Frontier Ready" },
+                { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true },
+                { "kind": "slider", "identifier": "volume_slider", "minimum": 0, "maximum": 100, "value": 75 }
+            ]
+        },
+        "actions": [
+            { "controlIdentifier": "jump_btn", "actionIdentifier": "jump", "triggerEvent": "activated", "scalarValue": 1.0 }
+        ]
+    }`);
+    write(buildPath(gameDir, "ui", "badge.txt"), "non-json-ui-asset");
     write(buildPath(gameDir, "cutscene", "intro.json"), `{
         "identifier": "intro",
-        "durationSeconds": 2.0
+        "skip": "afterPosition",
+        "skipAfterNanoseconds": 500000000,
+        "seekable": true,
+        "fullWindow": true,
+        "stackingOrder": 120,
+        "videoPlacement": { "fit": "contain", "horizontalAlignment": 0.5, "verticalAlignment": 0.5, "opacity": 1.0 },
+        "segments": [
+            {
+                "identifier": "opening",
+                "durationNanoseconds": 2000000000,
+                "skippable": true,
+                "cues": [
+                    {
+                        "identifier": "cap_welcome",
+                        "kind": "caption",
+                        "startNanoseconds": 0,
+                        "durationNanoseconds": 1500000000,
+                        "captions": [
+                            { "language": "en", "speaker": "Narrator", "text": "Welcome to Frontier." }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "completion": [
+            { "identifier": "sig_done", "kind": "signal", "target": "intro.finished" }
+        ]
     }`);
     write(buildPath(gameDir, "shader", "pulse.comp"), `#version 450
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -350,12 +448,69 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         }
     }
 
-    // 4. Cooking failure recovery -> malformed JSON fails cook, prior cooked DB remains 100% intact!
+    // 4. Cooking failure recovery -> malformed JSON and invalid typed Input/UI/Cutscene
+    //    definitions fail cook while prior cooked DB remains 100% intact!
     write(buildPath(gameDir, "prefab", "broken.json"), `{ "identifier": "broken", NOT_JSON `);
     CookReport broken = cooker.cookProject(projRoot, cookOpts);
     assert(!broken.ok);
     assert(exists(buildPath(projRoot, "build", "content", "game", "resources", ".catalog.drw")));
     remove(buildPath(gameDir, "prefab", "broken.json"));
+
+    write(buildPath(gameDir, "input", "bad_input.json"), `{
+        "identifier": "bad_input",
+        "bindings": [{ "identifier": "missing_action", "kind": "control", "primary": "key.a" }]
+    }`);
+    CookReport badInput = cooker.cookProject(projRoot, cookOpts);
+    assert(!badInput.ok);
+    remove(buildPath(gameDir, "input", "bad_input.json"));
+
+    write(buildPath(gameDir, "ui", "bad_ui.json"), `{
+        "identifier": "bad_ui",
+        "root": { "kind": "slider", "identifier": "s", "minimum": 100, "maximum": 10, "value": 50 }
+    }`);
+    CookReport badUi = cooker.cookProject(projRoot, cookOpts);
+    assert(!badUi.ok);
+    remove(buildPath(gameDir, "ui", "bad_ui.json"));
+
+    write(buildPath(gameDir, "cutscene", "bad_cutscene.json"), `{
+        "identifier": "bad_cutscene",
+        "segments": []
+    }`);
+    CookReport badCutscene = cooker.cookProject(projRoot, cookOpts);
+    assert(!badCutscene.ok);
+    remove(buildPath(gameDir, "cutscene", "bad_cutscene.json"));
+
+    // Verify previously valid cooked typed Input, UI, and Cutscene definitions survived all failed cooks!
+    {
+        string readErr;
+        auto reader = WardrobeResourceProvider.open(
+            buildPath(projRoot, "build", "content", "game", "resources"), WARDROBE_READ_ONLY, readErr);
+        assert(reader !is null, readErr);
+        scope (exit) reader.destroy();
+
+        InputDefinitionDocument cookedInput;
+        assert(reader.loadInputDefinition("controls", cookedInput, readErr), readErr);
+        assert(cookedInput.identifier == "controls");
+        assert(cookedInput.contexts.length == 1 && cookedInput.contexts[0].identifier == "gameplay");
+        assert(cookedInput.actions.length == 2 && cookedInput.bindings.length == 2);
+        assert(cookedInput.bindings[1].kind == InputBindingKind.composite2D);
+        assert(cookedInput.bindings[1].up.control == "key.w");
+
+        UiDefinition cookedUi;
+        assert(reader.loadUiDefinition("hud", cookedUi, readErr), readErr);
+        assert(cookedUi.identifier == "hud" && cookedUi.theme == "dark");
+        assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 3);
+        assert(cookedUi.root.children[0].text == "Frontier Ready");
+        assert(cookedUi.actions.length == 1 && cookedUi.actions[0].actionIdentifier == "jump");
+
+        CutsceneDefinition cookedCutscene;
+        assert(reader.loadCutsceneDefinition("intro", cookedCutscene, readErr), readErr);
+        assert(cookedCutscene.identifier == "intro" && cookedCutscene.seekable);
+        assert(cookedCutscene.skip == CutsceneSkip.afterPosition);
+        assert(cookedCutscene.segments.length == 1 && cookedCutscene.segments[0].cues.length == 1);
+        assert(cookedCutscene.segments[0].cues[0].captions[0].text == "Welcome to Frontier.");
+        assert(cookedCutscene.completion.length == 1 && cookedCutscene.completion[0].target == "intro.finished");
+    }
 
     // 5. Assemble production bundle (zero source files!) and run discovery/activation/verification!
     string bundleDir = buildPath(root, "dist-bundle");
@@ -492,30 +647,169 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
     // Saved record is still intact in storage!
     assert(memStore.readMetadata("world", "", "slot-1", savedMeta, err) == PersistenceStatus.success);
 
+    // Non-JSON UI asset stays a binary resource!
+    assert(ctx.resourceCache().acquireBytes("content://@ui:badge.txt", h) == SULFUR_STATUS_SUCCESS);
+    assert(cast(string) h.bytes() == "non-json-ui-asset");
+    h.release();
+
+    // Verify cooked typed Cutscene and Input definitions load directly into runtime capabilities!
+    assert(ctx.modules().registerDescriptor(cutsceneModuleDescriptor(ctx)) == ModuleRegistrationStatus.success);
+    assert(ctx.modules().registerDescriptor(sulfurInputModuleDescriptor(ctx)) == ModuleRegistrationStatus.success);
+    assert(ctx.modules().activateCapabilities([cutsceneCapability, inputCapability]) ==
+        ModuleActivationStatus.success);
+    auto cutsceneCap = cast(CutsceneCapability) ctx.modules().capabilityProvider(cutsceneCapability);
+    assert(cutsceneCap !is null);
+    CutsceneDefinition loadedCutscene;
+    assert(cutsceneCap.describe("content://@cutscene:intro", loadedCutscene, err) == CutsceneStatus.success, err);
+    assert(loadedCutscene.identifier == "intro" && loadedCutscene.segments.length == 1);
+    auto inputCap = cast(InputCapability) ctx.modules().capabilityProvider(inputCapability);
+    assert(inputCap !is null);
+    InputFailure inputFailure;
+    assert(inputCap.loadDefinitionResource("content://@input:controls", inputFailure) == InputStatus.success,
+        inputFailure.describe());
+    assert(inputCap.actions().length == 2 && inputCap.bindings().length == 2);
+
     // 6. Interactive development live update (`DevelopmentLiveUpdater`)!
     auto devCtx = EngineContext.create();
     scope (exit) devCtx.destroy();
     devCtx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    assert(devCtx.modules().registerDescriptor(cutsceneModuleDescriptor(devCtx)) == ModuleRegistrationStatus.success);
+    assert(devCtx.modules().registerDescriptor(sulfurInputModuleDescriptor(devCtx)) == ModuleRegistrationStatus.success);
+    assert(devCtx.modules().activateCapabilities([cutsceneCapability, inputCapability]) ==
+        ModuleActivationStatus.success);
     devCtx.packages().addPublisherPublicKey(pubKey.publicKey);
     devCtx.packages().setDevelopmentTrustEnabled(true);
     assert(devCtx.packages().discoverBundledLayout(
         buildPath(projRoot, "build", "content"), buildPath(projRoot, "build", "mod"), backend, true) == 3);
     assert(devCtx.packages().activatePackages(["frontier", "northern-reaches"], backend, actRes));
 
+    // Install CachedPrefabProvider over LayeredPrefabProvider (matching Player) so we verify
+    // prefab reload refreshes layered providers and invalidates cached prefabs!
+    import bluelava.core.prefab_model : Prefab;
+    import bluelava.core.resource_cache : CachedPrefabProvider;
+    CachedPrefabProvider devCachedPrefabs;
+    assert(CachedPrefabProvider.create(devCtx.resourceCache(),
+        devCtx.packages().prefabProvider(), devCachedPrefabs) == SULFUR_STATUS_SUCCESS);
+    devCtx.prefabs().setProvider(devCachedPrefabs);
+    Prefab loadedHero;
+    assert(devCachedPrefabs.loadPrefab("hero", loadedHero, err), err);
+    assert(loadedHero.displayName == "Northern Hero");
+
     assert(devCtx.resourceCache().acquireBytes("content://@asset:glacier.txt", h) == SULFUR_STATUS_SUCCESS);
     assert(cast(string) h.bytes() == "northern-glacier");
     h.release();
 
-    // Edit source asset -> live updater recooks incrementally, swaps read-only DB, invalidates cache!
+    // Edit source asset, prefab, input, UI, and cutscene -> live updater recooks incrementally,
+    // swaps read-only DBs, refreshes layered providers, and invalidates caches!
     write(buildPath(expDir, "asset", "glacier.txt"), "northern-glacier-live-v2");
+    write(buildPath(expDir, "prefab", "hero.json"), `{
+        "identifier": "hero",
+        "displayName": "Northern Hero Reloaded",
+        "entities": [{ "localId": "root", "name": "NorthernHeroV2" }]
+    }`);
+    write(buildPath(gameDir, "input", "controls.json"), `{
+        "identifier": "controls",
+        "contexts": [{ "identifier": "gameplay", "priority": 10, "activeByDefault": true }],
+        "actions": [{ "identifier": "dash", "valueKind": "digital", "contextIdentifier": "gameplay" }],
+        "bindings": [{ "identifier": "dash_shift", "action": "dash", "kind": "control", "primary": "key.left_shift" }]
+    }`);
+    write(buildPath(gameDir, "ui", "hud.json"), `{
+        "identifier": "hud",
+        "displayName": "Main HUD v2",
+        "theme": "light",
+        "root": {
+            "kind": "column",
+            "identifier": "hud_root",
+            "children": [{ "kind": "label", "identifier": "status_label", "text": "Frontier Live Reloaded" }]
+        }
+    }`);
+    write(buildPath(gameDir, "cutscene", "intro.json"), `{
+        "identifier": "intro",
+        "skip": "always",
+        "seekable": true,
+        "segments": [
+            {
+                "identifier": "opening_v2",
+                "durationNanoseconds": 3000000000,
+                "skippable": true,
+                "cues": [
+                    {
+                        "identifier": "cap_v2",
+                        "kind": "caption",
+                        "startNanoseconds": 0,
+                        "durationNanoseconds": 2000000000,
+                        "captions": [{ "language": "en", "text": "Reloaded Cutscene!" }]
+                    }
+                ]
+            }
+        ]
+    }`);
+
     auto updater = new DevelopmentLiveUpdater(projRoot, cookOpts);
     DevelopmentUpdateReport liveRep = updater.pollAndApply(devCtx, backend);
     assert(liveRep.ok && liveRep.updated && !liveRep.requiresRestart);
     assert(liveRep.changedPackages.canFind("northern-reaches"));
+    assert(liveRep.changedPackages.canFind("frontier"));
 
     assert(devCtx.resourceCache().acquireBytes("content://@asset:glacier.txt", h) == SULFUR_STATUS_SUCCESS);
     assert(cast(string) h.bytes() == "northern-glacier-live-v2");
     h.release();
+
+    // Prefab reloaded via CachedPrefabProvider + refreshed LayeredPrefabProvider!
+    assert(devCachedPrefabs.loadPrefab("hero", loadedHero, err), err);
+    assert(loadedHero.displayName == "Northern Hero Reloaded");
+
+    // Input, UI, and Cutscene reloaded in active Wardrobe provider and runtime capabilities!
+    auto devGameProv = cast(WardrobeResourceProvider) devCtx.packages().activeProvider("frontier");
+    assert(devGameProv !is null);
+    InputDefinitionDocument reloadedInput;
+    assert(devGameProv.loadInputDefinition("controls", reloadedInput, err), err);
+    assert(reloadedInput.actions.length == 1 && reloadedInput.actions[0].identifier == "dash");
+    auto devInputCap = cast(InputCapability) devCtx.modules().capabilityProvider(inputCapability);
+    assert(devInputCap !is null);
+    assert(devInputCap.loadDefinitionResource("content://@input:controls", inputFailure) == InputStatus.success,
+        inputFailure.describe());
+    assert(devInputCap.actions().length == 1 && devInputCap.actions()[0].identifier == "dash");
+    UiDefinition reloadedUi;
+    assert(devGameProv.loadUiDefinition("hud", reloadedUi, err), err);
+    assert(reloadedUi.theme == "light" && reloadedUi.root.children[0].text == "Frontier Live Reloaded");
+    auto devCutsceneCap = cast(CutsceneCapability) devCtx.modules().capabilityProvider(cutsceneCapability);
+    CutsceneDefinition reloadedCutscene;
+    assert(devCutsceneCap.describe("content://@cutscene:intro", reloadedCutscene, err) == CutsceneStatus.success, err);
+    assert(reloadedCutscene.segments[0].identifier == "opening_v2");
+    assert(reloadedCutscene.segments[0].cues[0].captions[0].text == "Reloaded Cutscene!");
+
+    // Live cooking failure recovery + partial failure isolation:
+    // Break frontier's UI definition while cleanly updating northern-reaches's glacier asset!
+    write(buildPath(gameDir, "ui", "hud.json"), `{ "identifier": "hud", "root": { "kind": "not_a_real_kind" } }`);
+    write(buildPath(expDir, "asset", "glacier.txt"), "northern-glacier-live-v3");
+    DevelopmentUpdateReport partialFailRep = updater.pollAndApply(devCtx, backend);
+    assert(!partialFailRep.ok && partialFailRep.errors.length > 0);
+    assert(partialFailRep.updated && partialFailRep.changedPackages.canFind("northern-reaches"));
+    // Valid expansion update still applied!
+    assert(devCtx.resourceCache().acquireBytes("content://@asset:glacier.txt", h) == SULFUR_STATUS_SUCCESS);
+    assert(cast(string) h.bytes() == "northern-glacier-live-v3");
+    h.release();
+    // Broken base game retained its previous valid UI definition!
+    devGameProv = cast(WardrobeResourceProvider) devCtx.packages().activeProvider("frontier");
+    assert(devGameProv.loadUiDefinition("hud", reloadedUi, err), err);
+    assert(reloadedUi.root.children[0].text == "Frontier Live Reloaded");
+
+    // Fix UI definition -> live updater recovers cleanly and serves v3 UI!
+    write(buildPath(gameDir, "ui", "hud.json"), `{
+        "identifier": "hud",
+        "displayName": "Main HUD v3",
+        "root": {
+            "kind": "column",
+            "identifier": "hud_root",
+            "children": [{ "kind": "label", "identifier": "status_label", "text": "Frontier Recovered" }]
+        }
+    }`);
+    DevelopmentUpdateReport recoveredRep = updater.pollAndApply(devCtx, backend);
+    assert(recoveredRep.ok && recoveredRep.updated && recoveredRep.changedPackages.canFind("frontier"));
+    devGameProv = cast(WardrobeResourceProvider) devCtx.packages().activeProvider("frontier");
+    assert(devGameProv.loadUiDefinition("hud", reloadedUi, err), err);
+    assert(reloadedUi.root.children[0].text == "Frontier Recovered");
 
     // Edit manifest -> live updater reports requiresRestart = true!
     write(buildPath(expDir, "manifest.json"), `{

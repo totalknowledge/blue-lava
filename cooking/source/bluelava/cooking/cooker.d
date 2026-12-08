@@ -15,11 +15,15 @@ import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructur
 import bluelava.core.resource : ResourceId, ResourceMetadata;
 import bluelava.core.scripting : ScriptDefinition, validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
+import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
+import bluelava.modules.input.api : InputDefinitionDocument, InputFailure, InputStatus,
+    validateInputDefinition;
+import bluelava.modules.ui.api : UiDefinition, UiFailure, UiStatus, validateUiDefinition;
 import bluelava.sulfur.native : sulfur_sha256_digest, sulfur_sha256_single,
     SULFUR_STATUS_SUCCESS;
 import bluelava.wardrobe.native : BsonValue, WARDROBE_READ_WRITE;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
-import std.algorithm.searching : endsWith, startsWith;
+import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : replace;
 import std.conv : to;
@@ -461,6 +465,21 @@ final class ContentCooker
                 rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, f.relativePathStr, cookErr);
                 return rep;
             }
+            if (auto prevPtrs = f.relativePathStr in nextState.filePointers)
+            {
+                foreach (oldPtr; *prevPtrs)
+                {
+                    if (!producedPointers.canFind(oldPtr))
+                    {
+                        size_t delCnt;
+                        string delErr;
+                        cast(void) writer.deleteResource(ResourceId(oldPtr), delCnt, delErr);
+                        nextState.digestHexByPointer.remove(oldPtr);
+                        rep.deletedPointers ~= oldPtr;
+                        ++rep.deletedCount;
+                    }
+                }
+            }
             nextState.fileHashes[f.relativePathStr] = f.sha256Hex;
             nextState.filePointers[f.relativePathStr] = producedPointers;
             foreach (ptr, dHex; producedDigests)
@@ -818,6 +837,83 @@ final class ContentCooker
                 return true;
             }
 
+            case "input":
+            {
+                if (ext != ".json")
+                {
+                    return cookBinaryResource(f, "input", relInsideCat.replace("\\", "/"), writer,
+                        producedPointers, producedDigests, error);
+                }
+                InputDefinitionDocument inputDef;
+                if (!parseInputDefinitionJson(readText(f.absolutePath), stem, inputDef, error))
+                {
+                    return false;
+                }
+                InputFailure inputFailure;
+                if (validateInputDefinition(inputDef, inputFailure) != InputStatus.success)
+                {
+                    error = "Input definition validation failed: " ~ inputFailure.describe();
+                    return false;
+                }
+                if (!writer.upsertInputDefinition(inputDef, error))
+                {
+                    return false;
+                }
+                producedPointers ~= "@input:" ~ inputDef.identifier;
+                return true;
+            }
+
+            case "ui":
+            {
+                if (ext != ".json")
+                {
+                    return cookBinaryResource(f, "ui", relInsideCat.replace("\\", "/"), writer,
+                        producedPointers, producedDigests, error);
+                }
+                UiDefinition uiDef;
+                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error))
+                {
+                    return false;
+                }
+                UiFailure uiFailure;
+                if (validateUiDefinition(uiDef, uiFailure) != UiStatus.success)
+                {
+                    error = "UI definition validation failed: " ~ uiFailure.describe();
+                    return false;
+                }
+                if (!writer.upsertUiDefinition(uiDef, error))
+                {
+                    return false;
+                }
+                producedPointers ~= "@ui:" ~ uiDef.identifier;
+                return true;
+            }
+
+            case "cutscene":
+            {
+                if (ext != ".json")
+                {
+                    return cookBinaryResource(f, "cutscene", relInsideCat.replace("\\", "/"), writer,
+                        producedPointers, producedDigests, error);
+                }
+                CutsceneDefinition cutsceneDef;
+                if (!parseCutsceneDefinitionJson(readText(f.absolutePath), stem, cutsceneDef, error))
+                {
+                    return false;
+                }
+                if (!validateCutsceneDefinition(cutsceneDef, error))
+                {
+                    error = "Cutscene definition validation failed: " ~ error;
+                    return false;
+                }
+                if (!writer.upsertCutsceneDefinition(cutsceneDef, error))
+                {
+                    return false;
+                }
+                producedPointers ~= "@cutscene:" ~ cutsceneDef.identifier;
+                return true;
+            }
+
             case "module":
             {
                 auto rawBytes = cast(immutable(ubyte)[]) read(f.absolutePath);
@@ -831,7 +927,7 @@ final class ContentCooker
 
             default:
             {
-                // Native assets (`asset/`, `scene/`, `audio/`, `video/`, `input/`, `ui/`, `cutscene/`,
+                // Native assets (`asset/`, `scene/`, `audio/`, `video/`,
                 // and game-specific categories): retain native format without unnecessary conversion!
                 return cookBinaryResource(f, f.category, relInsideCat.replace("\\", "/"), writer,
                     producedPointers, producedDigests, error);

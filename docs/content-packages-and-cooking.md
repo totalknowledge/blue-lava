@@ -50,7 +50,7 @@ my-game/
 
 - Singular directory and category names are used throughout.
 - Packages only need directories for the categories they contain.
-- Native assets (`asset/`, `scene/`, `audio/`, `video/`, `script/`, `shader/`, `cutscene/`) remain in their native source formats; Blue Lava authored definitions (`manifest.json`, `prefab/*.json`, `domain/*.json`, `configuration/*.json`, `script/*.json`, `shader/*.json`, `component/*.json`, `system/*.json`) use human-editable JSON.
+- Native assets (`asset/`, `scene/`, `audio/`, `video/`) and non-JSON media remain in their native source formats; Blue Lava authored definitions (`manifest.json`, `prefab/*.json`, `domain/*.json`, `configuration/*.json`, `script/*.json`, `shader/*.json`, `input/*.json`, `ui/*.json`, `cutscene/*.json`, `component/*.json`, `system/*.json`) use human-editable JSON.
 - Standalone expansion and mod projects are supported via a top-level `project/manifest.json` referencing an external base game (`externalBaseGamePath` in `project.json`).
 
 ## Configurable Wardrobe Database Naming
@@ -66,7 +66,7 @@ Wardrobe is the storage engine, never the hard-coded database name:
 `bluelava.cooking` is an MIT-licensed library reusable by Development Player, Builder, Designer, and CI without duplicating logic:
 
 - **`project_model.d`**: Loads `project.json` and discovers multi-package or standalone source layouts.
-- **`source_parser.d`**: Parses editable JSON source definitions into Core's authoritative `GameManifest`, `ConfigurationLayer`, `DomainConfig`, `Prefab`, `ScriptDefinition`, `ShaderDefinition`, and structured BSON records, reusing Core validators.
+- **`source_parser.d`**: Parses editable JSON source definitions into Core's authoritative `GameManifest`, `ConfigurationLayer`, `DomainConfig`, `Prefab`, `ScriptDefinition`, `ShaderDefinition`, `InputDefinitionDocument`, `UiDefinition`, `CutsceneDefinition`, and structured BSON records, reusing Core and module validators.
 - **`cooker.d` (`ContentCooker`)**:
   - **Incremental SHA-256 cooking** (`sulfur_sha256_single`): Tracks file hashes, manifest hash, config/database name, compiler/engine version, and dependency manifest hashes under `build/.cook-state/`. Unchanged packages are reused with zero recooking.
   - **Staged atomic updates & failure recovery**: Cooks into an isolated staging directory, finalizes with `wardrobe_close_checked`, and swaps into place only on complete success. Failed cooks leave previously valid databases untouched and never mutate an open read-only database.
@@ -78,7 +78,7 @@ Wardrobe is the storage engine, never the hard-coded database name:
 ## Production vs. Development Player
 
 - **Production binaries** (`//player:bluelava-player`, `//player:bluelava-player-headless`) have **zero dependency on `//cooking`** or shader compilers. They discover bundled content via `--content-root` (or auto-discovered `<exeDir>/content` + `<exeDir>/mod`), validate manifests and Ed25519 signatures (`--publisher-key`), resolve dependencies, load user `PackageActivationPreferences`, and explicitly reject `--project` and `--dev-trust`.
-- **Development binaries** (`//player:bluelava-player-dev`, `//player:bluelava-player-dev-headless`) link `//cooking:bluelava_cooking`, cook `--project PATH` just-in-time into `build/`, and execute through the exact same Player package discovery and activation pipeline.
+- **Development binaries** (`//player:bluelava-player-dev`, `//player:bluelava-player-dev-headless`) link `//cooking:bluelava_cooking`, cook `--project PATH` just-in-time into `build/`, execute through the exact same Player package discovery and activation pipeline, and poll `DevelopmentLiveUpdater` on Sulfur Runtime ticks (`--live-reload-interval-ms`, `--no-live-reload`) to reload updated assets and definitions while surviving live cooking failures.
 
 ## Content Package Management, Overrides, Security & Persistence
 

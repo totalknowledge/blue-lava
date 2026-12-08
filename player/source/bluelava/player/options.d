@@ -24,6 +24,9 @@ enum playerUsage = `Usage: bluelava-player [options]
   --mod-order ID1,ID2,...    Preferred content package activation order.
   --publisher-key HEX        32-byte Ed25519 publisher public key (64 hex chars) for package verification.
   --dev-trust                Enable development trust for cooked dev packages (development Player only).
+  --live-reload-interval-ms MS
+                             Poll development project sources every MS milliseconds (0 = every tick; dev only).
+  --no-live-reload           Disable runtime live recooking and reload (development Player only).
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
   --save-store ID=PATH       Mount a writable Wardrobe persistence store for destination ID. Repeat for more.
@@ -85,6 +88,9 @@ struct PlayerOptions
     string[] activationOrder;
     string[] publisherKeysHex;
     bool devTrust;
+    ulong liveReloadIntervalMs = 250;
+    bool hasLiveReloadInterval;
+    bool noLiveReload;
     string manifestIdentifier;
     string userConfigPath;
     string[string] saveStores;
@@ -139,6 +145,11 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             options.devTrust = true;
             continue;
         }
+        if (argument == "--no-live-reload")
+        {
+            options.noLiveReload = true;
+            continue;
+        }
 
         if (argument != "--frames" && argument != "--title" && argument != "--icon" &&
             argument != "--resources" && argument != "--size" &&
@@ -147,7 +158,7 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             argument != "--mod-dir" && argument != "--expansion" &&
             argument != "--disable-expansion" && argument != "--mod" &&
             argument != "--disable-mod" && argument != "--mod-order" &&
-            argument != "--publisher-key" &&
+            argument != "--publisher-key" && argument != "--live-reload-interval-ms" &&
             argument != "--manifest" && argument != "--user-config" &&
             argument != "--save-store" && argument != "--load-save" &&
             argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
@@ -272,6 +283,11 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.publisherKeysHex ~= value;
+            }
+            else if (argument == "--live-reload-interval-ms")
+            {
+                options.liveReloadIntervalMs = value.to!ulong;
+                options.hasLiveReloadInterval = true;
             }
             else if (argument == "--manifest")
             {

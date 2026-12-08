@@ -14,6 +14,9 @@ d_test(
         "//cooking:bluelava_cooking",
         "//core:bluelava_core",
         "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/cutscene:cutscene_api",
+        "//modules/input:input_api",
+        "//modules/ui:ui_api",
     ],
     data = [
         ":frontier_project_files",

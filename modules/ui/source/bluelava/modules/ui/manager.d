@@ -381,9 +381,16 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         opts.enabled = found.enabled;
 
         invalidateDefinitionCache(resource);
+        UiDefinition nextDefinition;
+        UiStatus loadStatus = loadDefinitionResource(resource, nextDefinition, failure);
+        if (loadStatus != UiStatus.success)
+        {
+            return loadStatus;
+        }
+
         destroyInterface(handle);
         UiInterfaceHandle recreated;
-        UiStatus st = instantiateResource(resource, opts, recreated, failure);
+        UiStatus st = instantiateDefinition(nextDefinition, resource, opts, recreated, failure);
         if (st == UiStatus.success && recreated != handle)
         {
             // Keep the caller's original handle stable across reload!
@@ -394,6 +401,65 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             instancesByName[moved.instanceIdentifier] = handle;
         }
         return st;
+    }
+
+    /// Invalidates cached UI definitions matching `pointer` (e.g. `@ui:hud` or `hud`)
+    /// and reloads any live interface instances backed by that definition.
+    UiStatus reloadDefinitionPointer(string pointer, out size_t reloadedCount, out UiFailure failure)
+    {
+        reloadedCount = 0;
+        if (pointer.length == 0)
+        {
+            return UiStatus.success;
+        }
+        string uiId = pointer;
+        enum prefix = "@ui:";
+        if (uiId.length > prefix.length && uiId[0 .. prefix.length] == prefix)
+        {
+            uiId = uiId[prefix.length .. $];
+        }
+        string canonicalPtr = prefix ~ uiId;
+
+        bool matchesUiTarget(string resourceName)
+        {
+            if (resourceName == uiId || resourceName == canonicalPtr)
+            {
+                return true;
+            }
+            import std.algorithm.searching : endsWith;
+            return resourceName.endsWith("://" ~ canonicalPtr) ||
+                resourceName.endsWith("://" ~ uiId);
+        }
+
+        string[] cachedKeys = definitionCache.keys.dup;
+        foreach (key; cachedKeys)
+        {
+            if (matchesUiTarget(key))
+            {
+                definitionCache.remove(key);
+            }
+        }
+
+        UiInterfaceHandle[] matching;
+        foreach (ref inst; instances.byValue)
+        {
+            if (inst.definitionResource.length != 0 &&
+                (inst.definitionIdentifier == uiId || matchesUiTarget(inst.definitionResource)))
+            {
+                matching ~= inst.handle;
+            }
+        }
+
+        foreach (handle; matching)
+        {
+            UiStatus st = reloadInterface(handle, failure);
+            if (st != UiStatus.success)
+            {
+                return st;
+            }
+            ++reloadedCount;
+        }
+        return UiStatus.success;
     }
 
     UiInterfaceHandle findInterface(string instanceIdentifier) const

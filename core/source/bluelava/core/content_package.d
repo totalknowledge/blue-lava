@@ -1643,22 +1643,61 @@ final class ContentPackageManager
         engine.resources().replace(regId, nextProvider, true);
         activeProviders[packageId] = nextProvider;
 
+        // Refresh layered definition providers so they reference the newly reopened provider
+        // rather than the destroyed previous handle.
+        string[] regPrec;
+        ContentOverridePolicy basePolicy;
+        string baseGameId;
+        PrefabProvider[string] prefabProvs;
+        ScriptDefinitionProvider[string] scriptProvs;
+        ShaderDefinitionProvider[string] shaderProvs;
+        foreach (id; activeOrder)
+        {
+            auto r = discoveredMap[id];
+            string rReg = r.manifest.packageKind == ContentPackageKind.game ? "game" : id;
+            regPrec ~= rReg;
+            if (r.manifest.packageKind == ContentPackageKind.game)
+            {
+                baseGameId = id;
+                basePolicy = r.manifest.overridePolicy;
+            }
+            if (auto p = id in activeProviders)
+            {
+                if (auto pf = cast(PrefabProvider) *p)
+                    prefabProvs[rReg] = pf;
+                if (auto sp = cast(ScriptDefinitionProvider) *p)
+                    scriptProvs[rReg] = sp;
+                if (auto shp = cast(ShaderDefinitionProvider) *p)
+                    shaderProvs[rReg] = shp;
+            }
+        }
+        layeredPrefabs.configure(regPrec, prefabProvs, baseGameId, basePolicy);
+        layeredScripts.configure(regPrec, scriptProvs, baseGameId, basePolicy);
+        layeredShaders.configure(regPrec, shaderProvs, baseGameId, basePolicy);
+
         // Invalidate affected entries in ResourceCache under all addressing aliases.
         if (engine !is null && engine.resourceCache() !is null)
         {
             foreach (ptr; changedPointers)
             {
+                engine.resourceCache().invalidate(ptr);
                 engine.resourceCache().invalidate(regId ~ "://" ~ ptr);
                 engine.resourceCache().invalidate(packageId ~ "://" ~ ptr);
                 engine.resourceCache().invalidate("content://" ~ ptr);
                 engine.resourceCache().invalidate("game://" ~ ptr);
-                if (ptr.length > 8 && ptr[0 .. 8] == "@prefab:")
+                if (ptr.length > 8 && (ptr[0 .. 8] == "@prefab:" || ptr[0 .. 8] == "@shader:"))
                 {
-                    engine.resourceCache().invalidate(ptr[8 .. $]);
+                    string shortId = ptr[8 .. $];
+                    engine.resourceCache().invalidate(shortId);
+                    engine.resourceCache().invalidate(regId ~ "://" ~ shortId);
+                    engine.resourceCache().invalidate(packageId ~ "://" ~ shortId);
+                    engine.resourceCache().invalidate("content://" ~ shortId);
+                    engine.resourceCache().invalidate("game://" ~ shortId);
                 }
-                // Manifest, native module, or core script changes require a controlled restart.
-                if (ptr.length >= 9 && (ptr[0 .. 9] == "@manifest" ||
-                    ptr[0 .. 7] == "@module" || ptr[0 .. 7] == "@domain"))
+                // Manifest, native module, or domain changes require a controlled restart.
+                if ((ptr.length >= 9 && ptr[0 .. 9] == "@manifest") ||
+                    (ptr.length >= 7 && ptr[0 .. 7] == "@module") ||
+                    (ptr.length >= 7 && ptr[0 .. 7] == "@domain"))
                 {
                     requiresRestart = true;
                 }

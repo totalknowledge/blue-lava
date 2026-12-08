@@ -25,12 +25,32 @@ import bluelava.wardrobe.native : WARDROBE_READ_ONLY, WARDROBE_READ_WRITE;
 import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
+import core.memory : GC;
 import std.algorithm.searching : canFind;
 import std.array : join;
 import std.conv : to;
 import std.file : exists, isDir, thisExePath;
 import std.path : buildPath, dirName;
 import std.stdio : stderr;
+
+/// Library-neutral result of one development live update poll.
+struct DevelopmentLiveUpdateResult
+{
+    bool checked;
+    bool updated;
+    bool ok = true;
+    bool requiresRestart;
+    string[] changedPackages;
+    string[] reloadedPointers;
+    string[] errors;
+}
+
+/// Library-neutral live update session injected ONLY by development Player builds.
+/// Production Player binaries never link `bluelava.cooking`.
+interface DevelopmentLiveSession
+{
+    DevelopmentLiveUpdateResult poll(EngineContext context);
+}
 
 /// Output produced by an injected development cooker hook (`bluelava-player-dev`).
 /// Production Player never links the cooking library and leaves the hook null.
@@ -39,6 +59,7 @@ struct DevelopmentCookOutput
     string contentRoot;
     string modRoot;
     bool developmentTrustEnabled;
+    DevelopmentLiveSession liveSession;
 }
 
 alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
@@ -62,6 +83,124 @@ private final class TickLimit
 {
     EngineContext context;
     ulong remaining;
+}
+
+private final class LiveUpdateMonitor
+{
+    EngineContext context;
+    DevelopmentLiveSession session;
+    ulong intervalNanoseconds;
+    bool hasLastPoll;
+    ulong lastPollElapsedNs;
+    string lastErrorSummary;
+}
+
+/// Applies one development live update result to active capability providers (UI and Input)
+/// and logs diagnostics without terminating the running development session on cook failures.
+void applyDevelopmentLiveUpdateResult(EngineContext context, const DevelopmentLiveUpdateResult result,
+    ref string lastErrorSummary)
+{
+    if (!result.ok)
+    {
+        string errSummary = result.errors.length != 0
+            ? result.errors.join("; ") : "unknown development cooking error";
+        if (errSummary != lastErrorSummary)
+        {
+            stderr.writeln("bluelava-player: live cooking failed (keeping previous valid content): ",
+                errSummary);
+            lastErrorSummary = errSummary;
+        }
+    }
+    else if (lastErrorSummary.length != 0)
+    {
+        stderr.writeln("bluelava-player: live cooking recovered.");
+        lastErrorSummary = null;
+    }
+
+    if (!result.updated)
+    {
+        return;
+    }
+
+    auto uiProvider = context.modules().capabilityProvider(uiCapability);
+    auto uiAccess = cast(UiManagerAccess) uiProvider;
+    UiInterfaceManager uiManager = uiAccess !is null ? uiAccess.uiManager() : null;
+    auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
+
+    foreach (ptr; result.reloadedPointers)
+    {
+        if (uiManager !is null && ptr.length > 4 && ptr[0 .. 4] == "@ui:")
+        {
+            size_t reloadedCount;
+            UiFailure uiFail;
+            if (uiManager.reloadDefinitionPointer(ptr, reloadedCount, uiFail) != UiStatus.success)
+            {
+                stderr.writeln("bluelava-player: warning: unable to reload UI definition '", ptr,
+                    "': ", uiFail.describe(), ".");
+            }
+        }
+        else if (inputCap !is null && ptr.length > 7 && ptr[0 .. 7] == "@input:")
+        {
+            string provId;
+            ResourceId resId;
+            ResourceProvider resolved = context.resources().resolve("content://" ~ ptr, provId, resId);
+            if (resolved !is null && resolved.exists(resId))
+            {
+                InputFailure inputFail;
+                if (inputCap.loadDefinitionResource("content://" ~ ptr, inputFail) != InputStatus.success)
+                {
+                    stderr.writeln("bluelava-player: warning: unable to reload input definition '", ptr,
+                        "': ", inputFail.describe(), ".");
+                }
+            }
+        }
+    }
+
+    stderr.writeln("bluelava-player: live update applied (packages: ",
+        result.changedPackages.join(", "), "; pointers: ", result.reloadedPointers.length, ").");
+    if (result.requiresRestart)
+    {
+        stderr.writeln("bluelava-player: warning: live update modified manifest, domain, or native ",
+            "module definitions; restart required to apply all changes.");
+    }
+}
+
+private extern(C) sulfur_status pollDevelopmentLiveUpdates(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* frame, void* user)
+{
+    try
+    {
+        LiveUpdateMonitor monitor = cast(LiveUpdateMonitor) user;
+        if (monitor is null || monitor.session is null || monitor.context is null ||
+            monitor.context.isDestroyed())
+        {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        ulong nowNs = frame !is null ? frame.elapsed_ns : 0;
+        if (monitor.intervalNanoseconds != 0)
+        {
+            if (!monitor.hasLastPoll)
+            {
+                monitor.hasLastPoll = true;
+                monitor.lastPollElapsedNs = nowNs;
+                return SULFUR_STATUS_SUCCESS;
+            }
+            if (nowNs < monitor.lastPollElapsedNs ||
+                (nowNs - monitor.lastPollElapsedNs) < monitor.intervalNanoseconds)
+            {
+                return SULFUR_STATUS_SUCCESS;
+            }
+            monitor.lastPollElapsedNs = nowNs;
+        }
+        DevelopmentLiveUpdateResult res = monitor.session.poll(monitor.context);
+        applyDevelopmentLiveUpdateResult(monitor.context, res, monitor.lastErrorSummary);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    catch (Exception ex)
+    {
+        stderr.writeln("bluelava-player: live update poll error: ", ex.msg);
+        return SULFUR_STATUS_SUCCESS;
+    }
 }
 
 private extern(C) sulfur_status stopAfterTicks(sulfur_runtime* runtime,
@@ -523,7 +662,7 @@ bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out st
 /// Sulfur Runtime advance them each tick, then stops them in reverse order and shuts the runtime
 /// down. Returns the process exit status.
 int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
-    GameplayScripting scripting = null)
+    GameplayScripting scripting = null, DevelopmentLiveSession liveSession = null)
 {
     Domain[] started;
     scope (exit) cast(void) context.shutdown();
@@ -584,15 +723,58 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         }
     }
 
+    LiveUpdateMonitor liveMonitor;
+    sulfur_runtime_hook liveUpdateHook;
+    bool liveUpdateHookInstalled = false;
+    if (liveSession !is null && !options.noLiveReload)
+    {
+        liveMonitor = new LiveUpdateMonitor();
+        liveMonitor.context = context;
+        liveMonitor.session = liveSession;
+        liveMonitor.intervalNanoseconds = options.liveReloadIntervalMs * 1_000_000UL;
+        GC.addRoot(cast(void*) liveMonitor);
+        if (context.registerRuntimeHook(SULFUR_RUNTIME_BEGIN_TICK, 0,
+            &pollDevelopmentLiveUpdates, cast(void*) liveMonitor, &liveUpdateHook) != SULFUR_STATUS_SUCCESS)
+        {
+            GC.removeRoot(cast(void*) liveMonitor);
+            stderr.writeln("bluelava-player: unable to install the development live updater hook.");
+            return 1;
+        }
+        liveUpdateHookInstalled = true;
+    }
+    scope (exit)
+    {
+        if (liveUpdateHookInstalled)
+        {
+            cast(void) context.removeRuntimeHook(liveUpdateHook);
+            GC.removeRoot(cast(void*) liveMonitor);
+        }
+    }
+
     TickLimit limit = new TickLimit();
     limit.context = context;
     limit.remaining = options.frames;
     sulfur_runtime_hook limitHook;
-    if (options.frames != 0 && context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0,
-        &stopAfterTicks, cast(void*) limit, &limitHook) != SULFUR_STATUS_SUCCESS)
+    bool limitHookInstalled = false;
+    if (options.frames != 0)
     {
-        stderr.writeln("bluelava-player: unable to install the frame limit.");
-        return 1;
+        GC.addRoot(cast(void*) limit);
+        if (context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0,
+            &stopAfterTicks, cast(void*) limit, &limitHook) != SULFUR_STATUS_SUCCESS)
+        {
+            GC.removeRoot(cast(void*) limit);
+            stderr.writeln("bluelava-player: unable to install the frame limit.");
+            return 1;
+        }
+        limitHookInstalled = true;
+    }
+    scope (exit)
+    {
+        if (limitHookInstalled)
+        {
+            cast(void) context.removeRuntimeHook(limitHook);
+            GC.removeRoot(cast(void*) limit);
+        }
     }
 
     sulfur_status status = context.run();
@@ -813,6 +995,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     string effectiveContentRoot = options.contentRoot;
     string effectiveModRoot;
     bool effectiveDevTrust = false;
+    DevelopmentLiveSession liveSession;
 
     if (isDevMode)
     {
@@ -831,12 +1014,18 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         effectiveContentRoot = cooked.contentRoot;
         effectiveModRoot = cooked.modRoot;
         effectiveDevTrust = cooked.developmentTrustEnabled || options.devTrust;
+        liveSession = cooked.liveSession;
     }
     else
     {
         if (options.devTrust)
         {
             stderr.writeln("bluelava-player: --dev-trust is only permitted in development mode (--project).");
+            return 1;
+        }
+        if (options.noLiveReload || options.hasLiveReloadInterval)
+        {
+            stderr.writeln("bluelava-player: live reload options are only permitted in development mode (--project).");
             return 1;
         }
         if (effectiveContentRoot.length != 0)
@@ -961,5 +1150,5 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         if (scripting !is null)
             cast(void) context.modules().deactivateModule(gameplayScriptingModuleIdentifier);
     }
-    return runLocalAuthority(context, options, game.manifest, scripting);
+    return runLocalAuthority(context, options, game.manifest, scripting, liveSession);
 }

@@ -14,8 +14,11 @@ import bluelava.core.shader_model;
 import bluelava.core.system : SystemExecutionMode, SystemPhase;
 import bluelava.core.trust : ExecutableKind;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
+import bluelava.modules.cutscene.api;
+import bluelava.modules.graphics.api : PaneBounds;
 import bluelava.modules.input.api;
 import bluelava.modules.ui.api;
+import bluelava.modules.video.presentation_api : VideoFit, VideoPlacement;
 import bluelava.wardrobe.native.bson;
 import std.algorithm.searching : endsWith;
 import std.array : split;
@@ -859,6 +862,1336 @@ public bool parseShaderDefinitionJson(string jsonText, string fallbackId,
     catch (Exception ex)
     {
         error = "Failed to parse shader definition JSON: " ~ ex.msg;
+        return false;
+    }
+}
+
+private bool parseStrictEnum(T)(string raw, out T value, string fieldName, out string error)
+{
+    string lower = raw.toLower();
+    static foreach (member; __traits(allMembers, T))
+    {
+        if (raw == member || lower == member.toLower())
+        {
+            value = __traits(getMember, T, member);
+            error = null;
+            return true;
+        }
+    }
+    error = "Invalid " ~ fieldName ~ " value '" ~ raw ~ "'";
+    return false;
+}
+
+private const(JSONValue)* lookupAny(const ref JSONValue obj, string primary, string secondary = null)
+{
+    if (obj.type != JSONType.object)
+    {
+        return null;
+    }
+    if (auto p = primary in obj)
+    {
+        return p;
+    }
+    if (secondary.length != 0)
+    {
+        return secondary in obj;
+    }
+    return null;
+}
+
+private bool readOptStr(const ref JSONValue obj, string key, ref string dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type != JSONType.string)
+    {
+        error = "Field '" ~ key ~ "' must be a string";
+        return false;
+    }
+    dest = p.str;
+    return true;
+}
+
+private bool readOptBool(const ref JSONValue obj, string key, ref bool dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type == JSONType.true_)
+    {
+        dest = true;
+        return true;
+    }
+    if (p.type == JSONType.false_)
+    {
+        dest = false;
+        return true;
+    }
+    error = "Field '" ~ key ~ "' must be a boolean";
+    return false;
+}
+
+private bool readOptDouble(const ref JSONValue obj, string key, ref double dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type == JSONType.float_)
+    {
+        dest = p.floating;
+        return true;
+    }
+    if (p.type == JSONType.integer)
+    {
+        dest = cast(double) p.integer;
+        return true;
+    }
+    if (p.type == JSONType.uinteger)
+    {
+        dest = cast(double) p.uinteger;
+        return true;
+    }
+    error = "Field '" ~ key ~ "' must be a number";
+    return false;
+}
+
+private bool readOptInt(const ref JSONValue obj, string key, ref long dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type == JSONType.integer)
+    {
+        dest = p.integer;
+        return true;
+    }
+    if (p.type == JSONType.uinteger)
+    {
+        dest = cast(long) p.uinteger;
+        return true;
+    }
+    error = "Field '" ~ key ~ "' must be an integer";
+    return false;
+}
+
+private bool readOptUlong(const ref JSONValue obj, string key, ref ulong dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type == JSONType.uinteger)
+    {
+        dest = p.uinteger;
+        return true;
+    }
+    if (p.type == JSONType.integer && p.integer >= 0)
+    {
+        dest = cast(ulong) p.integer;
+        return true;
+    }
+    error = "Field '" ~ key ~ "' must be a non-negative integer";
+    return false;
+}
+
+private bool readOptEnum(T)(const ref JSONValue obj, string key, ref T dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type != JSONType.string)
+    {
+        error = "Field '" ~ key ~ "' must be a string";
+        return false;
+    }
+    return parseStrictEnum!T(p.str, dest, key, error);
+}
+
+private bool readOptStrArray(const ref JSONValue obj, string key, ref string[] dest, out string error,
+    string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type != JSONType.array)
+    {
+        error = "Field '" ~ key ~ "' must be an array of strings";
+        return false;
+    }
+    string[] items;
+    foreach (ref item; p.array)
+    {
+        if (item.type != JSONType.string)
+        {
+            error = "Elements of '" ~ key ~ "' must be strings";
+            return false;
+        }
+        items ~= item.str;
+    }
+    dest = items;
+    return true;
+}
+
+private bool parseInputModifierMask(const ref JSONValue val, out uint mask, string fieldName,
+    out string error)
+{
+    mask = 0;
+    if (val.type == JSONType.uinteger)
+    {
+        mask = cast(uint) val.uinteger;
+        return true;
+    }
+    if (val.type == JSONType.integer && val.integer >= 0)
+    {
+        mask = cast(uint) val.integer;
+        return true;
+    }
+    if (val.type == JSONType.array)
+    {
+        foreach (ref item; val.array)
+        {
+            if (item.type != JSONType.string)
+            {
+                error = "Elements of '" ~ fieldName ~ "' must be modifier names";
+                return false;
+            }
+            InputModifier mod;
+            if (!parseStrictEnum!InputModifier(item.str, mod, fieldName, error))
+            {
+                return false;
+            }
+            mask |= cast(uint) mod;
+        }
+        return true;
+    }
+    error = "Field '" ~ fieldName ~ "' must be an unsigned integer or array of modifier names";
+    return false;
+}
+
+private bool parseInputControlMatchJson(const ref JSONValue val, out InputControlMatch match,
+    string fieldName, out string error)
+{
+    match = InputControlMatch.init;
+    if (val.type == JSONType.string)
+    {
+        match.control = val.str;
+        return true;
+    }
+    if (val.type != JSONType.object)
+    {
+        error = "Control match '" ~ fieldName ~ "' must be an object or control name string";
+        return false;
+    }
+    if (!readOptEnum!InputDeviceClassification(val, "deviceClass", match.deviceClass, error) ||
+        !readOptStr(val, "persistentDeviceId", match.persistentDeviceId, error) ||
+        !readOptEnum!InputControlKind(val, "controlKind", match.controlKind, error) ||
+        !readOptStr(val, "control", match.control, error))
+    {
+        return false;
+    }
+    ulong meaningVal = match.meaning;
+    if (!readOptUlong(val, "meaning", meaningVal, error))
+    {
+        return false;
+    }
+    match.meaning = cast(uint) meaningVal;
+    if (auto nc = "nativeCode" in val)
+    {
+        ulong nativeVal = 0;
+        if (!readOptUlong(val, "nativeCode", nativeVal, error))
+        {
+            return false;
+        }
+        match.hasNativeCode = true;
+        match.nativeCode = cast(uint) nativeVal;
+    }
+    return true;
+}
+
+/// Parses an editable input definition JSON file (`input/*.json`) into an `InputDefinitionDocument`.
+public bool parseInputDefinitionJson(string jsonText, string fallbackId,
+    out InputDefinitionDocument def, out string error)
+{
+    def = InputDefinitionDocument.init;
+    try
+    {
+        JSONValue root = parseJSON(jsonText);
+        if (root.type != JSONType.object)
+        {
+            error = "Input definition source file must be a JSON object";
+            return false;
+        }
+        def.identifier = fallbackId;
+        if (!readOptStr(root, "identifier", def.identifier, error) ||
+            !readOptStr(root, "origin", def.origin, error))
+        {
+            return false;
+        }
+
+        if (auto ctxs = "contexts" in root)
+        {
+            if (ctxs.type != JSONType.array)
+            {
+                error = "Field 'contexts' must be an array";
+                return false;
+            }
+            foreach (ref item; ctxs.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each entry in 'contexts' must be a JSON object";
+                    return false;
+                }
+                InputContextDefinition ctx;
+                long priority = ctx.priority;
+                if (!readOptStr(item, "identifier", ctx.identifier, error) ||
+                    !readOptStr(item, "displayName", ctx.displayName, error) ||
+                    !readOptStr(item, "description", ctx.description, error) ||
+                    !readOptInt(item, "priority", priority, error) ||
+                    !readOptBool(item, "consumesMatchedInputs", ctx.consumesMatchedInputs, error) ||
+                    !readOptBool(item, "blocksLowerContexts", ctx.blocksLowerContexts, error) ||
+                    !readOptBool(item, "activeByDefault", ctx.activeByDefault, error) ||
+                    !readOptBool(item, "globalContext", ctx.globalContext, error))
+                {
+                    return false;
+                }
+                ctx.priority = cast(int) priority;
+                def.contexts ~= ctx;
+            }
+        }
+
+        if (auto acts = "actions" in root)
+        {
+            if (acts.type != JSONType.array)
+            {
+                error = "Field 'actions' must be an array";
+                return false;
+            }
+            foreach (ref item; acts.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each entry in 'actions' must be a JSON object";
+                    return false;
+                }
+                InputActionDefinition act;
+                if (!readOptStr(item, "identifier", act.identifier, error) ||
+                    !readOptStr(item, "displayName", act.displayName, error) ||
+                    !readOptStr(item, "description", act.description, error) ||
+                    !readOptEnum!InputActionValueKind(item, "valueKind", act.valueKind, error) ||
+                    !readOptStr(item, "contextIdentifier", act.contextIdentifier, error, "context") ||
+                    !readOptBool(item, "globalAction", act.globalAction, error) ||
+                    !readOptBool(item, "allowDuringTextInput", act.allowDuringTextInput, error) ||
+                    !readOptBool(item, "consumeInput", act.consumeInput, error) ||
+                    !readOptBool(item, "enabled", act.enabled, error) ||
+                    !readOptDouble(item, "repeatDelaySeconds", act.repeatDelaySeconds, error) ||
+                    !readOptDouble(item, "repeatIntervalSeconds", act.repeatIntervalSeconds, error))
+                {
+                    return false;
+                }
+                def.actions ~= act;
+            }
+        }
+
+        if (auto binds = "bindings" in root)
+        {
+            if (binds.type != JSONType.array)
+            {
+                error = "Field 'bindings' must be an array";
+                return false;
+            }
+            foreach (ref item; binds.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each entry in 'bindings' must be a JSON object";
+                    return false;
+                }
+                InputBindingDefinition b;
+                if (!readOptStr(item, "identifier", b.identifier, error) ||
+                    !readOptStr(item, "action", b.action, error) ||
+                    !readOptStr(item, "context", b.context, error) ||
+                    !readOptEnum!InputBindingKind(item, "kind", b.kind, error) ||
+                    !readOptEnum!InputBindingAxis(item, "targetAxis", b.targetAxis, error) ||
+                    !readOptEnum!InputInterpretation(item, "interpretation", b.interpretation, error) ||
+                    !readOptDouble(item, "deadZone", b.deadZone, error) ||
+                    !readOptDouble(item, "sensitivity", b.sensitivity, error) ||
+                    !readOptDouble(item, "scale", b.scale, error) ||
+                    !readOptBool(item, "invert", b.invert, error) ||
+                    !readOptDouble(item, "activationThreshold", b.activationThreshold, error) ||
+                    !readOptBool(item, "repeatEnabled", b.repeatEnabled, error) ||
+                    !readOptDouble(item, "repeatDelaySeconds", b.repeatDelaySeconds, error) ||
+                    !readOptDouble(item, "repeatIntervalSeconds", b.repeatIntervalSeconds, error) ||
+                    !readOptBool(item, "normalizeComposite", b.normalizeComposite, error) ||
+                    !readOptBool(item, "allowRebind", b.allowRebind, error) ||
+                    !readOptStr(item, "sourceOrigin", b.sourceOrigin, error))
+                {
+                    return false;
+                }
+                if (auto p = "primary" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.primary, "primary", error))
+                        return false;
+                }
+                if (auto p = "negative" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.negative, "negative", error))
+                        return false;
+                }
+                if (auto p = "up" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.up, "up", error))
+                        return false;
+                }
+                if (auto p = "down" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.down, "down", error))
+                        return false;
+                }
+                if (auto p = "left" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.left, "left", error))
+                        return false;
+                }
+                if (auto p = "right" in item)
+                {
+                    if (!parseInputControlMatchJson(*p, b.right, "right", error))
+                        return false;
+                }
+                if (auto p = "chordControls" in item)
+                {
+                    if (p.type != JSONType.array)
+                    {
+                        error = "Field 'chordControls' must be an array";
+                        return false;
+                    }
+                    foreach (ref ch; p.array)
+                    {
+                        InputControlMatch cm;
+                        if (!parseInputControlMatchJson(ch, cm, "chordControls", error))
+                            return false;
+                        b.chordControls ~= cm;
+                    }
+                }
+                if (auto p = "requiredModifiers" in item)
+                {
+                    if (!parseInputModifierMask(*p, b.requiredModifiers, "requiredModifiers", error))
+                        return false;
+                }
+                if (auto p = "forbiddenModifiers" in item)
+                {
+                    if (!parseInputModifierMask(*p, b.forbiddenModifiers, "forbiddenModifiers", error))
+                        return false;
+                }
+                def.bindings ~= b;
+            }
+        }
+
+        error = null;
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = "Failed to parse input definition JSON: " ~ ex.msg;
+        return false;
+    }
+}
+
+private bool parseUiSizeJson(const ref JSONValue val, out UiSize size, string fieldName, out string error)
+{
+    size = UiSize.init;
+    if (val.type == JSONType.float_ || val.type == JSONType.integer || val.type == JSONType.uinteger)
+    {
+        size.mode = UiSizeMode.fixed;
+        size.value = val.type == JSONType.float_ ? val.floating
+            : (val.type == JSONType.uinteger ? cast(double) val.uinteger : cast(double) val.integer);
+        return true;
+    }
+    if (val.type != JSONType.object)
+    {
+        error = "Field '" ~ fieldName ~ "' must be a size object or number";
+        return false;
+    }
+    return readOptEnum!UiSizeMode(val, "mode", size.mode, error) &&
+        readOptDouble(val, "value", size.value, error);
+}
+
+private bool parseUiControlArrayJson(const ref JSONValue obj, string key, ref UiControlDescription[] dest,
+    out string error, string aliasKey = null)
+{
+    auto p = lookupAny(obj, key, aliasKey);
+    if (p is null)
+    {
+        return true;
+    }
+    if (p.type != JSONType.array)
+    {
+        error = "Field '" ~ key ~ "' must be an array of UI controls";
+        return false;
+    }
+    foreach (ref childVal; p.array)
+    {
+        UiControlDescription child;
+        if (!parseUiControlJson(childVal, child, error))
+        {
+            return false;
+        }
+        dest ~= child;
+    }
+    return true;
+}
+
+private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescription c, out string error)
+{
+    c = UiControlDescription.init;
+    if (obj.type != JSONType.object)
+    {
+        error = "UI control description must be a JSON object";
+        return false;
+    }
+    auto kindPtr = "kind" in obj;
+    if (kindPtr is null || kindPtr.type != JSONType.string)
+    {
+        error = "UI control requires a string 'kind' field";
+        return false;
+    }
+    if (!parseStrictEnum!UiControlKind(kindPtr.str, c.kind, "kind", error))
+    {
+        return false;
+    }
+
+    if (!readOptStr(obj, "identifier", c.identifier, error, "id") ||
+        !readOptStr(obj, "text", c.text, error) ||
+        !readOptStr(obj, "icon", c.icon, error) ||
+        !readOptStr(obj, "image", c.image, error) ||
+        !readOptStr(obj, "skin", c.skin, error) ||
+        !readOptBool(obj, "enabled", c.enabled, error) ||
+        !readOptBool(obj, "visible", c.visible, error) ||
+        !readOptBool(obj, "selected", c.selected, error) ||
+        !readOptDouble(obj, "gap", c.gap, error) ||
+        !readOptDouble(obj, "padding", c.padding, error) ||
+        !readOptDouble(obj, "minimum", c.minimum, error, "min") ||
+        !readOptDouble(obj, "maximum", c.maximum, error, "max") ||
+        !readOptDouble(obj, "step", c.step, error) ||
+        !readOptDouble(obj, "value", c.value, error, "val") ||
+        !readOptBool(obj, "connectedButtons", c.connectedButtons, error, "connected") ||
+        !readOptBool(obj, "isCard", c.isCard, error, "card") ||
+        !readOptEnum!UiOverflow(obj, "overflow", c.overflow, error) ||
+        !readOptBool(obj, "toggle", c.toggle, error) ||
+        !readOptBool(obj, "defaultAction", c.defaultAction, error) ||
+        !readOptStr(obj, "selectionGroup", c.selectionGroup, error, "group") ||
+        !readOptBool(obj, "threeState", c.threeState, error) ||
+        !readOptStr(obj, "accessibilityName", c.accessibilityName, error, "a11yName") ||
+        !readOptStr(obj, "accessibilityDescription", c.accessibilityDescription, error, "a11yDesc"))
+    {
+        return false;
+    }
+
+    if (auto p = "placement" in obj)
+    {
+        if (p.type != JSONType.object)
+        {
+            error = "Field 'placement' must be a JSON object";
+            return false;
+        }
+        if (auto w = lookupAny(*p, "width", "w"))
+        {
+            if (!parseUiSizeJson(*w, c.placement.width, "placement.width", error))
+                return false;
+        }
+        if (auto h = lookupAny(*p, "height", "h"))
+        {
+            if (!parseUiSizeJson(*h, c.placement.height, "placement.height", error))
+                return false;
+        }
+        if (!readOptBool(*p, "absolute", c.placement.absolute, error, "abs") ||
+            !readOptDouble(*p, "x", c.placement.x, error) ||
+            !readOptDouble(*p, "y", c.placement.y, error) ||
+            !readOptDouble(*p, "shrink", c.placement.shrink, error) ||
+            !readOptBool(*p, "reserveHidden", c.placement.reserveHidden, error))
+        {
+            return false;
+        }
+        if (auto ah = lookupAny(*p, "horizontal", "ah"))
+        {
+            if (ah.type != JSONType.string)
+            {
+                error = "Field 'placement.horizontal' must be a string";
+                return false;
+            }
+            if (!parseStrictEnum!UiAlignment(ah.str, c.placement.horizontal, "placement.horizontal", error))
+                return false;
+            c.placement.alignHorizontal = true;
+        }
+        if (auto av = lookupAny(*p, "vertical", "av"))
+        {
+            if (av.type != JSONType.string)
+            {
+                error = "Field 'placement.vertical' must be a string";
+                return false;
+            }
+            if (!parseStrictEnum!UiAlignment(av.str, c.placement.vertical, "placement.vertical", error))
+                return false;
+            c.placement.alignVertical = true;
+        }
+    }
+
+    if (auto sl = "slider" in obj)
+    {
+        if (sl.type != JSONType.object)
+        {
+            error = "Field 'slider' must be a JSON object";
+            return false;
+        }
+        ulong ticks = c.tickCount;
+        if (!readOptEnum!UiSliderOrientation(*sl, "orientation", c.sliderOrientation, error, "sliderOrientation") ||
+            !readOptBool(*sl, "reversed", c.reversed, error) ||
+            !readOptEnum!UiSliderUpdateMode(*sl, "updateMode", c.sliderUpdateMode, error, "sliderUpdateMode") ||
+            !readOptEnum!UiSliderTrackClick(*sl, "trackClick", c.sliderTrackClick, error, "sliderTrackClick") ||
+            !readOptUlong(*sl, "tickCount", ticks, error, "ticks") ||
+            !readOptBool(*sl, "tickLabels", c.tickLabels, error) ||
+            !readOptBool(*sl, "showValueDisplay", c.showValueDisplay, error, "showValue"))
+        {
+            return false;
+        }
+        c.tickCount = cast(uint) ticks;
+    }
+
+    if (auto tf = "textField" in obj)
+    {
+        if (tf.type != JSONType.object)
+        {
+            error = "Field 'textField' must be a JSON object";
+            return false;
+        }
+        ulong maxChars = c.textField.maxCharacters;
+        if (!readOptBool(*tf, "multiline", c.textField.multiline, error) ||
+            !readOptBool(*tf, "readOnly", c.textField.readOnly, error) ||
+            !readOptUlong(*tf, "maxCharacters", maxChars, error, "maxChars") ||
+            !readOptStr(*tf, "placeholder", c.textField.placeholder, error) ||
+            !readOptEnum!UiTextWrap(*tf, "wrap", c.textField.wrap, error) ||
+            !readOptEnum!UiTextPurpose(*tf, "purpose", c.textField.purpose, error) ||
+            !readOptBool(*tf, "password", c.textField.password, error))
+        {
+            return false;
+        }
+        c.textField.maxCharacters = cast(size_t) maxChars;
+    }
+
+    if (auto dd = "dropdown" in obj)
+    {
+        if (dd.type != JSONType.object)
+        {
+            error = "Field 'dropdown' must be a JSON object";
+            return false;
+        }
+        if (!readOptEnum!UiDropdownKind(*dd, "kind", c.dropdownKind, error, "dropdownKind") ||
+            !readOptBool(*dd, "allowEmptySelection", c.allowEmptySelection, error, "allowEmpty") ||
+            !readOptBool(*dd, "allowCustomValue", c.allowCustomValue, error, "allowCustom") ||
+            !readOptBool(*dd, "asyncItems", c.asyncItems, error, "async") ||
+            !readOptUlong(*dd, "selectedItemId", c.selectedItemId, error, "selected"))
+        {
+            return false;
+        }
+        if (auto items = lookupAny(*dd, "items", "dropdownItems"))
+        {
+            if (items.type != JSONType.array)
+            {
+                error = "Field 'dropdown.items' must be an array";
+                return false;
+            }
+            foreach (ref it; items.array)
+            {
+                if (it.type != JSONType.object)
+                {
+                    error = "Each dropdown item must be a JSON object";
+                    return false;
+                }
+                UiDropdownItem di;
+                ulong flags = 0;
+                if (!readOptUlong(it, "id", di.id, error) ||
+                    !readOptUlong(it, "parentId", di.parentId, error, "parent") ||
+                    !readOptUlong(it, "value", di.value, error) ||
+                    !readOptStr(it, "label", di.label, error) ||
+                    !readOptStr(it, "shortcut", di.shortcut, error) ||
+                    !readOptStr(it, "icon", di.icon, error) ||
+                    !readOptUlong(it, "flags", flags, error))
+                {
+                    return false;
+                }
+                di.flags = cast(uint) flags;
+                c.dropdownItems ~= di;
+            }
+        }
+    }
+
+    if (auto md = "modal" in obj)
+    {
+        if (md.type != JSONType.object)
+        {
+            error = "Field 'modal' must be a JSON object";
+            return false;
+        }
+        if (!readOptEnum!UiModalVariant(*md, "variant", c.modal.variant, error) ||
+            !readOptStr(*md, "title", c.modal.title, error) ||
+            !readOptStr(*md, "text", c.modal.text, error) ||
+            !readOptBool(*md, "blocking", c.modal.blocking, error) ||
+            !readOptBool(*md, "passive", c.modal.passive, error) ||
+            !readOptBool(*md, "dimBackground", c.modal.dimBackground, error, "dim") ||
+            !readOptBool(*md, "openInitially", c.modal.openInitially, error, "open") ||
+            !readOptEnum!UiModalPosition(*md, "position", c.modal.position, error, "pos") ||
+            !readOptStr(*md, "anchor", c.modalAnchorControl, error, "modalAnchorControl"))
+        {
+            return false;
+        }
+        if (auto acts = lookupAny(*md, "actions", "modalActions"))
+        {
+            if (acts.type != JSONType.array)
+            {
+                error = "Field 'modal.actions' must be an array";
+                return false;
+            }
+            foreach (ref a; acts.array)
+            {
+                if (a.type != JSONType.object)
+                {
+                    error = "Each modal action must be a JSON object";
+                    return false;
+                }
+                UiModalActionDescription ma;
+                if (!readOptUlong(a, "id", ma.id, error) ||
+                    !readOptStr(a, "label", ma.label, error) ||
+                    !readOptBool(a, "defaultAction", ma.defaultAction, error, "default") ||
+                    !readOptBool(a, "cancel", ma.cancel, error) ||
+                    !readOptBool(a, "closes", ma.closes, error))
+                {
+                    return false;
+                }
+                c.modalActions ~= ma;
+            }
+        }
+    }
+
+    if (auto col = "collection" in obj)
+    {
+        if (col.type != JSONType.object)
+        {
+            error = "Field 'collection' must be a JSON object";
+            return false;
+        }
+        if (!readOptBool(*col, "tree", c.collection.tree, error) ||
+            !readOptBool(*col, "horizontal", c.collection.horizontal, error) ||
+            !readOptBool(*col, "multiple", c.collection.multiple, error) ||
+            !readOptBool(*col, "allowEmpty", c.collection.allowEmpty, error) ||
+            !readOptBool(*col, "dragReorder", c.collection.dragReorder, error))
+        {
+            return false;
+        }
+        if (auto items = lookupAny(*col, "items", "collectionItems"))
+        {
+            if (items.type != JSONType.array)
+            {
+                error = "Field 'collection.items' must be an array";
+                return false;
+            }
+            foreach (ref it; items.array)
+            {
+                if (it.type != JSONType.object)
+                {
+                    error = "Each collection item must be a JSON object";
+                    return false;
+                }
+                UiCollectionItem ci;
+                ulong flags = 0;
+                if (!readOptUlong(it, "id", ci.id, error) ||
+                    !readOptUlong(it, "parentId", ci.parentId, error, "parent") ||
+                    !readOptStr(it, "text", ci.text, error) ||
+                    !readOptUlong(it, "flags", flags, error))
+                {
+                    return false;
+                }
+                ci.flags = cast(uint) flags;
+                c.collectionItems ~= ci;
+            }
+        }
+    }
+
+    if (auto pr = "progress" in obj)
+    {
+        if (pr.type != JSONType.object)
+        {
+            error = "Field 'progress' must be a JSON object";
+            return false;
+        }
+        if (!readOptEnum!UiProgressMode(*pr, "mode", c.progress.mode, error) ||
+            !readOptEnum!UiProgressState(*pr, "state", c.progress.state, error) ||
+            !readOptDouble(*pr, "minimum", c.progress.minimum, error, "min") ||
+            !readOptDouble(*pr, "maximum", c.progress.maximum, error, "max") ||
+            !readOptDouble(*pr, "value", c.progress.value, error, "val") ||
+            !readOptBool(*pr, "running", c.progress.running, error))
+        {
+            return false;
+        }
+    }
+
+    if (auto tb = "tabs" in obj)
+    {
+        if (tb.type != JSONType.object)
+        {
+            error = "Field 'tabs' must be a JSON object";
+            return false;
+        }
+        if (!readOptEnum!UiPaneEdge(*tb, "edge", c.tabs.edge, error))
+        {
+            return false;
+        }
+        if (auto items = lookupAny(*tb, "items", "tabItems"))
+        {
+            if (items.type != JSONType.array)
+            {
+                error = "Field 'tabs.items' must be an array";
+                return false;
+            }
+            foreach (ref it; items.array)
+            {
+                if (it.type != JSONType.object)
+                {
+                    error = "Each tab item must be a JSON object";
+                    return false;
+                }
+                UiTabItemConfig ti;
+                if (!readOptStr(it, "label", ti.label, error) ||
+                    !readOptStr(it, "icon", ti.icon, error) ||
+                    !readOptBool(it, "disabled", ti.disabled, error) ||
+                    !readOptBool(it, "closable", ti.closable, error))
+                {
+                    return false;
+                }
+                c.tabItems ~= ti;
+            }
+        }
+    }
+
+    if (auto sp = "splitter" in obj)
+    {
+        if (sp.type != JSONType.object)
+        {
+            error = "Field 'splitter' must be a JSON object";
+            return false;
+        }
+        if (!readOptStr(*sp, "first", c.splitterFirst, error, "splitterFirst") ||
+            !readOptStr(*sp, "second", c.splitterSecond, error, "splitterSecond") ||
+            !readOptBool(*sp, "collapsible", c.splitter.collapsible, error))
+        {
+            return false;
+        }
+    }
+
+    if (auto sb = "scrollbar" in obj)
+    {
+        if (sb.type != JSONType.object)
+        {
+            error = "Field 'scrollbar' must be a JSON object";
+            return false;
+        }
+        if (!readOptBool(*sb, "vertical", c.scrollbarVertical, error, "scrollbarVertical") ||
+            !readOptStr(*sb, "target", c.scrollbarTarget, error, "scrollbarTarget"))
+        {
+            return false;
+        }
+    }
+
+    return parseUiControlArrayJson(obj, "children", c.children, error) &&
+        parseUiControlArrayJson(obj, "modalHeader", c.modalHeader, error, "header") &&
+        parseUiControlArrayJson(obj, "modalBody", c.modalBody, error, "body") &&
+        parseUiControlArrayJson(obj, "modalFooter", c.modalFooter, error, "footer");
+}
+
+private bool parseUiDefinitionValueJson(const ref JSONValue val, out UiDefinitionValue outVal,
+    out string error)
+{
+    outVal = UiDefinitionValue.init;
+    if (val.type == JSONType.true_ || val.type == JSONType.false_)
+    {
+        outVal.kind = UiDefinitionValueKind.boolean;
+        outVal.booleanValue = val.type == JSONType.true_;
+        return true;
+    }
+    if (val.type == JSONType.integer)
+    {
+        outVal.kind = UiDefinitionValueKind.signedInteger;
+        outVal.signedValue = val.integer;
+        return true;
+    }
+    if (val.type == JSONType.uinteger)
+    {
+        outVal.kind = UiDefinitionValueKind.unsignedInteger;
+        outVal.unsignedValue = val.uinteger;
+        return true;
+    }
+    if (val.type == JSONType.float_)
+    {
+        outVal.kind = UiDefinitionValueKind.floatingPoint;
+        outVal.floatingValue = val.floating;
+        return true;
+    }
+    if (val.type == JSONType.string)
+    {
+        outVal.kind = UiDefinitionValueKind.stringValue;
+        outVal.stringValue = val.str;
+        return true;
+    }
+    if (val.type != JSONType.object)
+    {
+        error = "Field 'activationValue' must be a primitive value or typed {kind, value} object";
+        return false;
+    }
+    if (!readOptEnum!UiDefinitionValueKind(val, "kind", outVal.kind, error))
+    {
+        return false;
+    }
+    final switch (outVal.kind)
+    {
+        case UiDefinitionValueKind.none:
+            return true;
+        case UiDefinitionValueKind.boolean:
+            return readOptBool(val, "value", outVal.booleanValue, error, "val");
+        case UiDefinitionValueKind.signedInteger:
+            return readOptInt(val, "value", outVal.signedValue, error, "val");
+        case UiDefinitionValueKind.unsignedInteger:
+            return readOptUlong(val, "value", outVal.unsignedValue, error, "val");
+        case UiDefinitionValueKind.floatingPoint:
+            return readOptDouble(val, "value", outVal.floatingValue, error, "val");
+        case UiDefinitionValueKind.stringValue:
+        case UiDefinitionValueKind.enumeration:
+            return readOptStr(val, "value", outVal.stringValue, error, "val");
+    }
+}
+
+/// Parses an editable UI definition JSON file (`ui/*.json`) into a `UiDefinition`.
+public bool parseUiDefinitionJson(string jsonText, string fallbackId,
+    out UiDefinition def, out string error)
+{
+    def = UiDefinition.init;
+    try
+    {
+        JSONValue root = parseJSON(jsonText);
+        if (root.type != JSONType.object)
+        {
+            error = "UI definition source file must be a JSON object";
+            return false;
+        }
+        def.identifier = fallbackId;
+        if (!readOptStr(root, "identifier", def.identifier, error, "id") ||
+            !readOptStr(root, "displayName", def.displayName, error) ||
+            !readOptStr(root, "description", def.description, error) ||
+            !readOptStr(root, "theme", def.theme, error) ||
+            !readOptStr(root, "domainIdentifier", def.domainIdentifier, error, "domain") ||
+            !readOptStr(root, "presentationIdentifier", def.presentationIdentifier, error, "presentation") ||
+            !readOptStrArray(root, "scripts", def.scripts, error))
+        {
+            return false;
+        }
+
+        auto rootCtrl = "root" in root;
+        if (rootCtrl is null)
+        {
+            error = "UI definition requires a 'root' control object";
+            return false;
+        }
+        if (!parseUiControlJson(*rootCtrl, def.root, error))
+        {
+            return false;
+        }
+
+        if (auto grps = lookupAny(root, "selectionGroups", "groups"))
+        {
+            if (grps.type != JSONType.array)
+            {
+                error = "Field 'selectionGroups' must be an array";
+                return false;
+            }
+            foreach (ref gd; grps.array)
+            {
+                if (gd.type != JSONType.object)
+                {
+                    error = "Each selection group must be a JSON object";
+                    return false;
+                }
+                UiSelectionGroupDescription g;
+                if (!readOptStr(gd, "identifier", g.identifier, error, "id") ||
+                    !readOptEnum!UiSelectionPolicy(gd, "policy", g.policy, error) ||
+                    !readOptBool(gd, "multiple", g.multiple, error) ||
+                    !readOptEnum!UiSelectionArrows(gd, "navigationArrows", g.navigationArrows, error) ||
+                    !readOptBool(gd, "wrapNavigation", g.wrapNavigation, error))
+                {
+                    return false;
+                }
+                def.selectionGroups ~= g;
+            }
+        }
+
+        if (auto binds = "bindings" in root)
+        {
+            if (binds.type != JSONType.array)
+            {
+                error = "Field 'bindings' must be an array";
+                return false;
+            }
+            foreach (ref bd; binds.array)
+            {
+                if (bd.type != JSONType.object)
+                {
+                    error = "Each UI binding must be a JSON object";
+                    return false;
+                }
+                UiDefinitionBinding b;
+                if (!readOptStr(bd, "controlIdentifier", b.controlIdentifier, error, "control") ||
+                    !readOptEnum!UiDefinitionBindingTargetKind(bd, "targetKind", b.targetKind, error) ||
+                    !readOptStr(bd, "domainIdentifier", b.domainIdentifier, error, "domain") ||
+                    !readOptUlong(bd, "entity", b.entity, error) ||
+                    !readOptStr(bd, "entityName", b.entityName, error) ||
+                    !readOptStr(bd, "componentType", b.componentType, error, "component") ||
+                    !readOptStr(bd, "property", b.property, error) ||
+                    !readOptStr(bd, "settingIdentifier", b.settingIdentifier, error, "setting") ||
+                    !readOptEnum!UiDefinitionBindingDirection(bd, "direction", b.direction, error) ||
+                    !readOptEnum!UiDefinitionBindingProperty(bd, "controlProperty", b.controlProperty, error, "controlProp"))
+                {
+                    return false;
+                }
+                if (auto av = lookupAny(bd, "activationValue", "activation"))
+                {
+                    if (!parseUiDefinitionValueJson(*av, b.activationValue, error))
+                        return false;
+                }
+                def.bindings ~= b;
+            }
+        }
+
+        if (auto acts = "actions" in root)
+        {
+            if (acts.type != JSONType.array)
+            {
+                error = "Field 'actions' must be an array";
+                return false;
+            }
+            foreach (ref ad; acts.array)
+            {
+                if (ad.type != JSONType.object)
+                {
+                    error = "Each UI action wiring must be a JSON object";
+                    return false;
+                }
+                UiDefinitionAction a;
+                if (!readOptStr(ad, "controlIdentifier", a.controlIdentifier, error, "control") ||
+                    !readOptStr(ad, "actionIdentifier", a.actionIdentifier, error, "action") ||
+                    !readOptEnum!UiEventKind(ad, "triggerEvent", a.triggerEvent, error, "event") ||
+                    !readOptDouble(ad, "scalarValue", a.scalarValue, error, "val") ||
+                    !readOptUlong(ad, "owner", a.owner, error) ||
+                    !readOptBool(ad, "useControlValue", a.useControlValue, error, "useValue"))
+                {
+                    return false;
+                }
+                def.actions ~= a;
+            }
+        }
+
+        if (auto hds = lookupAny(root, "scriptHandlers", "handlers"))
+        {
+            if (hds.type != JSONType.array)
+            {
+                error = "Field 'scriptHandlers' must be an array";
+                return false;
+            }
+            foreach (ref hd; hds.array)
+            {
+                if (hd.type != JSONType.object)
+                {
+                    error = "Each UI script handler must be a JSON object";
+                    return false;
+                }
+                UiDefinitionHandler h;
+                if (!readOptStr(hd, "controlIdentifier", h.controlIdentifier, error, "control") ||
+                    !readOptStr(hd, "handlerFunction", h.handlerFunction, error, "handler") ||
+                    !readOptEnum!UiEventKind(hd, "triggerEvent", h.triggerEvent, error, "event") ||
+                    !readOptStr(hd, "scriptIdentifier", h.scriptIdentifier, error, "script"))
+                {
+                    return false;
+                }
+                def.scriptHandlers ~= h;
+            }
+        }
+
+        error = null;
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = "Failed to parse UI definition JSON: " ~ ex.msg;
+        return false;
+    }
+}
+
+private bool parseCutsceneCueJson(const ref JSONValue obj, out CutsceneCue cue, out string error)
+{
+    cue = CutsceneCue.init;
+    if (obj.type != JSONType.object)
+    {
+        error = "Cutscene cue must be a JSON object";
+        return false;
+    }
+    auto kindPtr = "kind" in obj;
+    if (kindPtr is null || kindPtr.type != JSONType.string)
+    {
+        error = "Cutscene cue requires a string 'kind' field";
+        return false;
+    }
+    if (!parseStrictEnum!CutsceneCueKind(kindPtr.str, cue.kind, "kind", error))
+    {
+        return false;
+    }
+    ulong cameraVal = cue.camera;
+    if (!readOptStr(obj, "identifier", cue.identifier, error) ||
+        !readOptUlong(obj, "startNanoseconds", cue.startNanoseconds, error) ||
+        !readOptUlong(obj, "durationNanoseconds", cue.durationNanoseconds, error) ||
+        !readOptStrArray(obj, "after", cue.after, error) ||
+        !readOptStr(obj, "resource", cue.resource, error) ||
+        !readOptStr(obj, "target", cue.target, error) ||
+        !readOptUlong(obj, "entity", cue.entity, error) ||
+        !readOptBool(obj, "muted", cue.muted, error) ||
+        !readOptBool(obj, "authoritative", cue.authoritative, error) ||
+        !readOptBool(obj, "once", cue.once, error) ||
+        !readOptBool(obj, "retain", cue.retain, error) ||
+        !readOptUlong(obj, "camera", cameraVal, error) ||
+        !readOptUlong(obj, "fadeInNanoseconds", cue.fadeInNanoseconds, error) ||
+        !readOptUlong(obj, "fadeOutNanoseconds", cue.fadeOutNanoseconds, error))
+    {
+        return false;
+    }
+    cue.camera = cast(uint) cameraVal;
+
+    if (auto caps = "captions" in obj)
+    {
+        if (caps.type != JSONType.array)
+        {
+            error = "Field 'captions' must be an array";
+            return false;
+        }
+        foreach (ref item; caps.array)
+        {
+            if (item.type != JSONType.object)
+            {
+                error = "Each caption entry must be a JSON object";
+                return false;
+            }
+            CaptionText cap;
+            if (!readOptStr(item, "language", cap.language, error) ||
+                !readOptStr(item, "text", cap.text, error) ||
+                !readOptStr(item, "speaker", cap.speaker, error) ||
+                !readOptBool(item, "accessibility", cap.accessibility, error))
+            {
+                return false;
+            }
+            cue.captions ~= cap;
+        }
+    }
+
+    if (auto vals = "values" in obj)
+    {
+        if (vals.type != JSONType.array)
+        {
+            error = "Field 'values' must be an array of numbers";
+            return false;
+        }
+        foreach (ref v; vals.array)
+        {
+            if (v.type == JSONType.float_)
+            {
+                cue.values ~= v.floating;
+            }
+            else if (v.type == JSONType.integer)
+            {
+                cue.values ~= cast(double) v.integer;
+            }
+            else if (v.type == JSONType.uinteger)
+            {
+                cue.values ~= cast(double) v.uinteger;
+            }
+            else
+            {
+                error = "Elements of 'values' must be numbers";
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/// Parses an editable cutscene definition JSON file (`cutscene/*.json`) into a `CutsceneDefinition`.
+public bool parseCutsceneDefinitionJson(string jsonText, string fallbackId,
+    out CutsceneDefinition def, out string error)
+{
+    def = CutsceneDefinition.init;
+    try
+    {
+        JSONValue root = parseJSON(jsonText);
+        if (root.type != JSONType.object)
+        {
+            error = "Cutscene definition source file must be a JSON object";
+            return false;
+        }
+        def.identifier = fallbackId;
+        long stacking = def.stackingOrder;
+        if (!readOptStr(root, "identifier", def.identifier, error) ||
+            !readOptEnum!CutsceneSkip(root, "skip", def.skip, error) ||
+            !readOptUlong(root, "skipAfterNanoseconds", def.skipAfterNanoseconds, error) ||
+            !readOptBool(root, "seekable", def.seekable, error) ||
+            !readOptBool(root, "persistProgress", def.persistProgress, error) ||
+            !readOptBool(root, "pauseCinematicDomain", def.pauseCinematicDomain, error) ||
+            !readOptBool(root, "driveManualDomain", def.driveManualDomain, error) ||
+            !readOptStrArray(root, "pausedDomains", def.pausedDomains, error) ||
+            !readOptStrArray(root, "suspendedSystems", def.suspendedSystems, error) ||
+            !readOptStrArray(root, "activeInputContexts", def.activeInputContexts, error) ||
+            !readOptStrArray(root, "suppressedInputContexts", def.suppressedInputContexts, error) ||
+            !readOptStr(root, "skipAction", def.skipAction, error) ||
+            !readOptStr(root, "pauseAction", def.pauseAction, error) ||
+            !readOptStr(root, "resumeAction", def.resumeAction, error) ||
+            !readOptStr(root, "nextAction", def.nextAction, error) ||
+            !readOptBool(root, "fullWindow", def.fullWindow, error) ||
+            !readOptInt(root, "stackingOrder", stacking, error) ||
+            !readOptStr(root, "captionParent", def.captionParent, error) ||
+            !readOptStr(root, "nextCutscene", def.nextCutscene, error))
+        {
+            return false;
+        }
+        def.stackingOrder = cast(int) stacking;
+
+        if (auto segs = "segments" in root)
+        {
+            if (segs.type != JSONType.array)
+            {
+                error = "Field 'segments' must be an array";
+                return false;
+            }
+            foreach (ref item; segs.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each cutscene segment must be a JSON object";
+                    return false;
+                }
+                CutsceneSegment seg;
+                if (!readOptStr(item, "identifier", seg.identifier, error) ||
+                    !readOptUlong(item, "durationNanoseconds", seg.durationNanoseconds, error) ||
+                    !readOptBool(item, "skippable", seg.skippable, error))
+                {
+                    return false;
+                }
+                if (auto cues = "cues" in item)
+                {
+                    if (cues.type != JSONType.array)
+                    {
+                        error = "Field 'cues' must be an array";
+                        return false;
+                    }
+                    foreach (ref cueVal; cues.array)
+                    {
+                        CutsceneCue cue;
+                        if (!parseCutsceneCueJson(cueVal, cue, error))
+                            return false;
+                        seg.cues ~= cue;
+                    }
+                }
+                def.segments ~= seg;
+            }
+        }
+
+        if (auto comp = "completion" in root)
+        {
+            if (comp.type != JSONType.array)
+            {
+                error = "Field 'completion' must be an array";
+                return false;
+            }
+            foreach (ref cueVal; comp.array)
+            {
+                CutsceneCue cue;
+                if (!parseCutsceneCueJson(cueVal, cue, error))
+                    return false;
+                def.completion ~= cue;
+            }
+        }
+
+        if (auto boundsVal = "bounds" in root)
+        {
+            if (boundsVal.type != JSONType.object)
+            {
+                error = "Field 'bounds' must be a JSON object";
+                return false;
+            }
+            long bx = def.bounds.x;
+            long by = def.bounds.y;
+            ulong bw = def.bounds.width;
+            ulong bh = def.bounds.height;
+            if (!readOptInt(*boundsVal, "x", bx, error) ||
+                !readOptInt(*boundsVal, "y", by, error) ||
+                !readOptUlong(*boundsVal, "width", bw, error) ||
+                !readOptUlong(*boundsVal, "height", bh, error))
+            {
+                return false;
+            }
+            def.bounds = PaneBounds(cast(int) bx, cast(int) by, cast(uint) bw, cast(uint) bh);
+        }
+
+        if (auto vpVal = "videoPlacement" in root)
+        {
+            if (vpVal.type != JSONType.object)
+            {
+                error = "Field 'videoPlacement' must be a JSON object";
+                return false;
+            }
+            double hAlign = def.videoPlacement.horizontalAlignment;
+            double vAlign = def.videoPlacement.verticalAlignment;
+            double opacity = def.videoPlacement.opacity;
+            if (!readOptEnum!VideoFit(*vpVal, "fit", def.videoPlacement.fit, error) ||
+                !readOptDouble(*vpVal, "horizontalAlignment", hAlign, error) ||
+                !readOptDouble(*vpVal, "verticalAlignment", vAlign, error) ||
+                !readOptDouble(*vpVal, "opacity", opacity, error))
+            {
+                return false;
+            }
+            def.videoPlacement.horizontalAlignment = cast(float) hAlign;
+            def.videoPlacement.verticalAlignment = cast(float) vAlign;
+            def.videoPlacement.opacity = cast(float) opacity;
+        }
+
+        error = null;
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = "Failed to parse cutscene definition JSON: " ~ ex.msg;
         return false;
     }
 }
