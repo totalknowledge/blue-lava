@@ -94,6 +94,28 @@ struct GraphicsGeometryBuffers
 
 enum GraphicsTextureFormat { rgba8, rgba32Float }
 
+enum GraphicsPresentationPreference : uint
+{
+    vsync = 0,
+    lowLatency = 1,
+    allowTearing = 2,
+}
+
+enum GraphicsPresentationMode : uint
+{
+    unconfigured = 0,
+    queued = 1,
+    latest = 2,
+    immediate = 3,
+}
+
+struct GraphicsPresentationInfo
+{
+    GraphicsPresentationPreference requested = GraphicsPresentationPreference.vsync;
+    GraphicsPresentationMode effective = GraphicsPresentationMode.unconfigured;
+    bool changePending;
+}
+
 enum GraphicsBufferUsage : uint
 {
     storage = 1 << 0,
@@ -160,4 +182,8 @@ interface GraphicsCapability
     bool destroyTexture(GraphicsTextureHandle texture);
     GraphicsGeometryHandle createGeometry(GraphicsGeometryBuffers buffers);
     bool destroyGeometry(GraphicsGeometryHandle geometry);
+
+    bool setTargetPresentationPreference(GraphicsHandle target,
+        GraphicsPresentationPreference preference);
+    bool targetPresentationInfo(GraphicsHandle target, out GraphicsPresentationInfo info);
 }

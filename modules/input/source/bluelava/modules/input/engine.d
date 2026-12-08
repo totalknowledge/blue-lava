@@ -606,7 +606,20 @@ final class InputActionEngine
             if (valid != InputStatus.success)
                 return valid;
         }
+        auto previous = id in overrides;
+        InputBindingOverride previousValue;
+        if (previous !is null)
+            previousValue = *previous;
+        bool hadOverride = previous !is null;
         overrides[id] = copy;
+        if (preferenceStore !is null && saveUserPreferences(failure) != InputStatus.success)
+        {
+            if (hadOverride)
+                overrides[id] = previousValue;
+            else
+                overrides.remove(id);
+            return failure.status;
+        }
         cancelBindingForAllOwners(id, 0);
         rebuildEffectiveBindings();
         return InputStatus.success;
@@ -614,32 +627,31 @@ final class InputActionEngine
 
     InputStatus restoreDefaultBindings(string actionIdentifier = null)
     {
-        if (actionIdentifier.length == 0)
+        import std.algorithm.searching : any;
+        if (!rebindingAllowed())
+            return InputStatus.unauthorized;
+        auto previous = overrides.dup;
+        foreach (id, ref entry; previous)
         {
-            overrides.clear();
-            cancelAllActiveActions(0);
-        }
-        else
-        {
-            string[] toRemove;
-            foreach (id, ref ov; overrides)
-            {
-                if (ov.action == actionIdentifier || ov.binding.action == actionIdentifier)
-                    toRemove ~= id;
-                else
-                {
-                    foreach (ref def; defaultBindings)
-                    {
-                        if (def.identifier == id && def.action == actionIdentifier)
-                            toRemove ~= id;
-                    }
-                }
-            }
-            foreach (id; toRemove)
+            if (actionIdentifier.length == 0 || entry.action == actionIdentifier ||
+                entry.binding.action == actionIdentifier ||
+                defaultBindings.any!(binding => binding.identifier == id && binding.action == actionIdentifier))
             {
                 overrides.remove(id);
-                cancelBindingForAllOwners(id, 0);
             }
+        }
+        if (previous.length == overrides.length)
+            return InputStatus.success;
+        InputFailure failure;
+        if (preferenceStore !is null && saveUserPreferences(failure) != InputStatus.success)
+        {
+            overrides = previous;
+            return failure.status;
+        }
+        foreach (id; previous.byKey)
+        {
+            if ((id in overrides) is null)
+                cancelBindingForAllOwners(id, 0);
         }
         rebuildEffectiveBindings();
         return InputStatus.success;
@@ -685,6 +697,9 @@ final class InputActionEngine
 
     InputStatus applyUserPreferences(const InputUserPreferences preferences, out InputFailure failure)
     {
+        auto attachedStore = preferenceStore;
+        preferenceStore = null;
+        scope (exit) preferenceStore = attachedStore;
         foreach (ov; preferences.overrides)
         {
             InputStatus st = setBindingOverride(ov, failure);

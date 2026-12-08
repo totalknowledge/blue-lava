@@ -6,6 +6,15 @@ module bluelava.modules.ui.api;
 import std.conv : to;
 import std.math : isFinite;
 
+/// Optional capability extension for runtime UI and text scaling preferences.
+interface UiScaleAccess
+{
+    UiStatus setUiScale(double scale);
+    double uiScale();
+    UiStatus setTextScale(double scale);
+    double textScale();
+}
+
 enum uiCapability = "bluelava.ui";
 
 /// Identifies a control of one UI provider. Zero is never valid.
@@ -995,6 +1004,8 @@ enum UiDefinitionBindingTargetKind
     configuration,
     userPreference,
     scriptValue,
+    pendingPreference,
+    effectiveSetting,
 }
 
 enum UiDefinitionBindingProperty

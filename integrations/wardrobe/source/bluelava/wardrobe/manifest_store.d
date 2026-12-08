@@ -13,7 +13,7 @@ import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
     ContentOverridePolicy, ContentPackageKind, GameManifest, PackageConflict,
     PackageDependency, PackageSignatureMetadata, SessionManifestConfig,
-    StartupPrefabInstance, StartupUiInterface;
+    SettingsPresetDefinition, StartupPrefabInstance, StartupUiInterface;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
@@ -326,12 +326,33 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
             BsonEntry("overridableScopes", encodeScopes(setting.overridableScopes)),
             BsonEntry("allowedEnvironments", encodeEnvironments(setting.allowedEnvironments)),
             BsonEntry("circumstance", BsonValue.fromInt32(cast(int) setting.circumstance)),
+            BsonEntry("category", BsonValue.fromString(setting.category)),
+            BsonEntry("allowedValues", encodeStringList(setting.allowedValues)),
+            BsonEntry("requiresRestart", BsonValue.fromBool(setting.requiresRestart)),
+            BsonEntry("requiresResourceRecreation", BsonValue.fromBool(setting.requiresResourceRecreation)),
         ]);
         if (setting.hasDefault && !setting.confidential)
         {
             settingDoc.set("defaultValue", encodePropertyValue(setting.defaultValue));
         }
         settingsArray ~= settingDoc;
+    }
+
+    BsonValue[] presets;
+    foreach (ref preset; manifest.settingPresets)
+    {
+        BsonValue[] entries;
+        foreach (ref entry; preset.entries)
+            entries ~= BsonValue.makeDocument([
+                BsonEntry("identifier", BsonValue.fromString(entry.identifier)),
+                BsonEntry("value", encodePropertyValue(entry.value)),
+            ]);
+        presets ~= BsonValue.makeDocument([
+            BsonEntry("identifier", BsonValue.fromString(preset.identifier)),
+            BsonEntry("displayName", BsonValue.fromString(preset.displayName)),
+            BsonEntry("category", BsonValue.fromString(preset.category)),
+            BsonEntry("entries", BsonValue.fromArray(entries)),
+        ]);
     }
 
     BsonValue doc = BsonValue.makeDocument([
@@ -355,6 +376,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("startupDomains", BsonValue.fromArray(domainsArray)),
         BsonEntry("startupInstances", BsonValue.fromArray(instancesArray)),
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
+        BsonEntry("settingPresets", BsonValue.fromArray(presets)),
     ]);
     if (manifest.startupCutscene.resource.length != 0)
     {
@@ -840,6 +862,9 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             setting.hasMaximum = bsonBool(item, "hasMaximum");
             setting.maximum = bsonFloat(item, "maximum");
             setting.confidential = bsonBool(item, "confidential");
+            setting.category = bsonStr(item, "category");
+            setting.requiresRestart = bsonBool(item, "requiresRestart");
+            setting.requiresResourceRecreation = bsonBool(item, "requiresResourceRecreation");
             setting.circumstance = cast(ConfigurationCircumstance) bsonInt(item, "circumstance");
             BsonValue sub;
             if (item.tryGet("defaultValue", sub))
@@ -854,7 +879,30 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             {
                 setting.allowedEnvironments = decodeEnvironments(sub);
             }
+            if (item.tryGet("allowedValues", sub))
+                setting.allowedValues = decodeStringList(sub);
             manifest.settings ~= setting;
+        }
+    }
+    if (record.tryGet("settingPresets", field) && field.kind == BsonKind.array)
+    {
+        foreach (ref item; field.arrayValues)
+        {
+            SettingsPresetDefinition preset;
+            preset.identifier = bsonStr(item, "identifier");
+            preset.displayName = bsonStr(item, "displayName");
+            preset.category = bsonStr(item, "category", "graphics");
+            BsonValue entries;
+            if (item.tryGet("entries", entries) && entries.kind == BsonKind.array)
+            {
+                foreach (ref entry; entries.arrayValues)
+                {
+                    BsonValue value;
+                    if (entry.tryGet("value", value))
+                        preset.entries ~= ConfigurationEntry(bsonStr(entry, "identifier"), decodePropertyValue(value));
+                }
+            }
+            manifest.settingPresets ~= preset;
         }
     }
     if (record.tryGet("persistence", field) && field.kind == BsonKind.document)

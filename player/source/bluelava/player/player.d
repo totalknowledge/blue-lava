@@ -348,12 +348,10 @@ bool adoptGameDatabase(EngineContext context, GameDatabase game, out string erro
 private bool openUserConfigDatabase(string path, out WardrobeResourceProvider provider,
     out bool writable, out string error)
 {
-    import std.file : exists;
     writable = false;
     if (exists(path))
     {
-        string rwError;
-        provider = WardrobeResourceProvider.open(path, WARDROBE_READ_WRITE, rwError);
+        provider = WardrobeResourceProvider.open(path, WARDROBE_READ_WRITE, error);
         if (provider !is null)
         {
             writable = true;
@@ -506,19 +504,31 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         [ConfigurationScope.gameDeveloper, ConfigurationScope.officialContent], environment, error))
         return false;
 
+    WardrobeResourceProvider preferences;
     if (options.userConfigPath.length != 0)
     {
-        WardrobeResourceProvider preferences;
-        bool ignoredWritable;
-        if (!openUserConfigDatabase(options.userConfigPath, preferences, ignoredWritable, error))
+        bool writable;
+        if (!openUserConfigDatabase(options.userConfigPath, preferences, writable, error))
         {
             error = "unable to open the user configuration '" ~ options.userConfigPath ~ "': " ~ error;
             return false;
         }
-        scope (exit) preferences.destroy();
-        if (!applyStoredConfiguration(context.configuration(), preferences,
-            [ConfigurationScope.userPreferences], environment, error))
+        if (!context.resources().add("user-config", preferences))
+        {
+            preferences.destroy();
+            error = "unable to register the user configuration provider";
             return false;
+        }
+        ConfigurationLayer layer;
+        if (!preferences.loadUserPreferences(layer, error))
+            return false;
+        ManifestStatus applied = context.configuration().applyLayer(layer, environment);
+        if (applied != ManifestStatus.success)
+        {
+            error = "unable to apply user preferences: " ~ applied.to!string;
+            return false;
+        }
+        context.configuration().setUserPreferenceStore(preferences);
     }
 
     foreach (capability; game.manifest.optionalCapabilities)
@@ -528,7 +538,7 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
                 "' is not available in this environment.");
     }
 
-    if (!applyGameInputDefinitions(context, options, game, error))
+    if (!applyGameInputDefinitions(context, options, game, error, preferences))
         return false;
     if (!applyGameStartupInterfaces(context, game, error))
         return false;
@@ -570,7 +580,7 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
 /// Loads game-defined input definitions and user-specific binding overrides before gameplay
 /// scripts start. Headless runs without an active input capability skip cleanly.
 bool applyGameInputDefinitions(EngineContext context, const PlayerOptions options,
-    GameDatabase game, out string error)
+    GameDatabase game, out string error, WardrobeResourceProvider preferences = null)
 {
     auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
     if (inputCap is null)
@@ -586,21 +596,8 @@ bool applyGameInputDefinitions(EngineContext context, const PlayerOptions option
         }
     }
 
-    if (options.userConfigPath.length != 0)
+    if (preferences !is null)
     {
-        WardrobeResourceProvider preferences;
-        bool writable;
-        if (!openUserConfigDatabase(options.userConfigPath, preferences, writable, error))
-        {
-            error = "unable to open user input preferences '" ~ options.userConfigPath ~ "': " ~ error;
-            return false;
-        }
-        bool adopted = false;
-        scope (exit)
-        {
-            if (!adopted)
-                preferences.destroy();
-        }
         InputUserPreferences userPrefs;
         if (!preferences.loadInputUserPreferences(game.manifest.identifier, userPrefs, error))
         {
@@ -616,11 +613,7 @@ bool applyGameInputDefinitions(EngineContext context, const PlayerOptions option
                 return false;
             }
         }
-        if (writable && context.resources().add("user-config", preferences))
-        {
-            adopted = true;
-            inputCap.setUserPreferenceStore(preferences, game.manifest.identifier);
-        }
+        inputCap.setUserPreferenceStore(preferences, game.manifest.identifier);
     }
     return true;
 }

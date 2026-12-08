@@ -190,7 +190,26 @@ final class EngineContext
         import bluelava.core.scripting : registerScriptingSettings;
         registerScriptingSettings(configurationManager);
         registerPersistenceSettings(configurationManager);
+        registerRuntimeSettings(configurationManager);
         ContentPackageManager.registerPreferenceSettings(configurationManager);
+        configurationManager.setEventEmitter((const ref ConfigurationChangedEvent ev) {
+            if (!destroyed && nativeRuntime !is null)
+            {
+                ConfigurationChangedEvent copy = ev;
+                copy.contextIdentifier = instanceIdentifier;
+                cast(void) enqueueEvent(&configurationChangedEventType, &copy);
+            }
+        });
+        configurationManager.addChangeListener((const string[] changed) {
+            import std.algorithm.searching : canFind;
+            if (!destroyed && changed.canFind(settingRuntimeFrameRateLimit))
+            {
+                applyConfiguredFrameRateLimit();
+            }
+        });
+        double initialFrameRate;
+        if (frameRateLimit(initialFrameRate) == SULFUR_STATUS_SUCCESS)
+            configurationManager.setEffectiveValue(settingRuntimeFrameRateLimit, makeFloat(initialFrameRate));
         prefabRegistry = new PrefabRegistry(typeRegistry);
         persistenceManager = new PersistenceManager(this);
         sessionManager = new GameSessionManager(this);
@@ -760,6 +779,49 @@ final class EngineContext
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return sulfur_runtime_request_render(nativeRuntime);
+    }
+
+    /// Sets the Sulfur Runtime's presentation frame rate limit (0 disables the limit) without
+    /// changing domain fixed/variable simulation timing, and updates effective setting state.
+    sulfur_status setFrameRateLimit(double framesPerSecond)
+    {
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_status status = sulfur_runtime_set_frame_rate_limit(nativeRuntime, framesPerSecond);
+        if (status == SULFUR_STATUS_SUCCESS && configurationManager !is null)
+        {
+            double effective = framesPerSecond;
+            cast(void) sulfur_runtime_get_frame_rate_limit(nativeRuntime, &effective);
+            PropertyValue effVal;
+            effVal.kind = PropertyValueKind.floatingPoint;
+            effVal.floatingValue = effective;
+            configurationManager.setEffectiveValue(settingRuntimeFrameRateLimit, effVal);
+        }
+        return status;
+    }
+
+    /// Reads the Sulfur Runtime's effective frame rate limit (0 means unlimited).
+    sulfur_status frameRateLimit(out double framesPerSecond)
+    {
+        framesPerSecond = 0.0;
+        if (destroyed || nativeRuntime is null)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return sulfur_runtime_get_frame_rate_limit(nativeRuntime, &framesPerSecond);
+    }
+
+    private void applyConfiguredFrameRateLimit()
+    {
+        PropertyValue val;
+        if (configurationManager !is null &&
+            configurationManager.get(settingRuntimeFrameRateLimit, val) &&
+            val.kind == PropertyValueKind.floatingPoint)
+        {
+            cast(void) setFrameRateLimit(val.floatingValue);
+        }
     }
 
     private bool systemClock;

@@ -4,13 +4,13 @@
 module bluelava.core.scripting;
 
 import bluelava.core.component : ComponentStatus;
-import bluelava.core.configuration : ConfigurationManager;
+import bluelava.core.configuration : ConfigurationManager, SettingRuntimeState, SettingsApplyResult, makeBool, makeFloat, makeString;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainStatus;
 import bluelava.core.entity : Entity, EntityConfig, EntityStatus;
 import bluelava.core.entity_model : EntityOperationOutcome;
-import bluelava.core.manifest : ConfigurationEntry, ConfigurationSettingPolicy, ManifestStatus;
+import bluelava.core.manifest : ConfigurationEntry, ConfigurationSettingPolicy, ConfigurationScope, ManifestStatus;
 import bluelava.core.system : SystemDescriptor, SystemStatus, validateSystemDescriptor;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeDescriptor;
 import bluelava.sulfur.native;
@@ -61,6 +61,7 @@ enum ScriptApiSurface
     cutscene,
     /// Authorized game session management (new game, continue, load/save, pause/resume, menu, exit).
     session,
+    settings,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as
@@ -886,6 +887,210 @@ final class ScriptApi
                 &scriptCallTrampoline!(ScriptApi, "componentSet", setName), self);
         }}
         return functions;
+    }
+
+    package ScriptFunction[] settingsFunctions()
+    {
+        void* self = cast(void*) this;
+        return [
+            ScriptFunction(ScriptApiSurface.settings, "settings_list",
+                new ScriptSignature([], SULFUR_EMBED_ARRAY),
+                &scriptCallTrampoline!(ScriptApi, "settingsList", "settings_list"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_get",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_MAP),
+                &scriptCallTrampoline!(ScriptApi, "settingsGet", "settings_get"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_set", null,
+                &scriptCallTrampoline!(ScriptApi, "settingsSet", "settings_set"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_stage", null,
+                &scriptCallTrampoline!(ScriptApi, "settingsStage", "settings_stage"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_apply", new ScriptSignature(),
+                &scriptCallTrampoline!(ScriptApi, "settingsApply", "settings_apply"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_cancel", new ScriptSignature(),
+                &scriptCallTrampoline!(ScriptApi, "settingsCancel", "settings_cancel"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_restore",
+                new ScriptSignature([SULFUR_EMBED_STRING]),
+                &scriptCallTrampoline!(ScriptApi, "settingsRestore", "settings_restore"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_presets",
+                new ScriptSignature([], SULFUR_EMBED_ARRAY),
+                &scriptCallTrampoline!(ScriptApi, "settingsPresets", "settings_presets"), self),
+            ScriptFunction(ScriptApiSurface.settings, "settings_preset",
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_I64], SULFUR_EMBED_NULL, 1),
+                &scriptCallTrampoline!(ScriptApi, "settingsPreset", "settings_preset"), self),
+        ];
+    }
+
+    sulfur_status settingsList(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        PropertyValue[] settings;
+        foreach (id; engine.configuration().settingIdentifiers())
+        {
+            ConfigurationSettingPolicy policy;
+            if (engine.configuration().lookupPolicy(id, policy) && !policy.confidential)
+                settings ~= makeString(id);
+        }
+        PropertyValue result;
+        result.kind = PropertyValueKind.array;
+        result.arrayValue = settings.idup;
+        return returnSettingValue(call, result);
+    }
+
+    sulfur_status settingsGet(ref ScriptCall call)
+    {
+        string id;
+        if (!call.expectArguments(1) || !call.text(0, id))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto configuration = engine.configuration();
+        ConfigurationSettingPolicy policy;
+        SettingRuntimeState state;
+        if (!configuration.lookupPolicy(id, policy) || policy.confidential ||
+            !configuration.settingState(id, state))
+            return call.failRuntime("setting is unavailable: " ~ id);
+        auto fields = [
+            PropertyMapEntry("category", makeString(policy.category)),
+            PropertyMapEntry("displayName", makeString(policy.displayName)),
+            PropertyMapEntry("description", makeString(policy.description)),
+            PropertyMapEntry("requiresRestart", makeBool(state.requiresRestart)),
+            PropertyMapEntry("requiresResourceRecreation", makeBool(state.requiresResourceRecreation)),
+            PropertyMapEntry("pendingRestart", makeBool(state.pendingRestart)),
+            PropertyMapEntry("pendingResourceRecreation", makeBool(state.pendingResourceRecreation)),
+        ];
+        if (state.requested.kind != PropertyValueKind.unsupported)
+            fields ~= PropertyMapEntry("requested", state.requested);
+        if (state.effective.kind != PropertyValueKind.unsupported)
+            fields ~= PropertyMapEntry("effective", state.effective);
+        if (policy.hasDefault)
+            fields ~= PropertyMapEntry("default", policy.defaultValue);
+        if (policy.hasMinimum)
+            fields ~= PropertyMapEntry("minimum", makeFloat(policy.minimum));
+        if (policy.hasMaximum)
+            fields ~= PropertyMapEntry("maximum", makeFloat(policy.maximum));
+        if (policy.allowedValues.length != 0)
+        {
+            PropertyValue values;
+            values.kind = PropertyValueKind.array;
+            PropertyValue[] allowed;
+            foreach (allowedValue; policy.allowedValues)
+                allowed ~= makeString(allowedValue);
+            values.arrayValue = allowed.idup;
+            fields ~= PropertyMapEntry("allowedValues", values);
+        }
+        if (state.hasPendingChange)
+            fields ~= PropertyMapEntry("pending", state.pendingValue);
+        PropertyValue result;
+        result.kind = PropertyValueKind.map;
+        result.mapValue = fields.idup;
+        return returnSettingValue(call, result);
+    }
+
+    alias settingsSet = settingsWrite!false;
+    alias settingsStage = settingsWrite!true;
+
+    private sulfur_status settingsWrite(bool stage)(ref ScriptCall call)
+    {
+        string id;
+        if (!call.expectArguments(2) || !call.text(0, id))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto configuration = engine.configuration();
+        ConfigurationSettingPolicy policy;
+        if (!configuration.lookupPolicy(id, policy) || policy.confidential)
+            return call.failRuntime("setting is unavailable: " ~ id);
+        PropertyValue value;
+        value.kind = policy.valueKind;
+        if (!propertyArgument(call, 1, value))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto environment = engine.modules().actualExecutionEnvironment();
+        static if (stage)
+        {
+            auto status = configuration.stageUserPreference(id, value, environment);
+            return status == ManifestStatus.success ? call.returnNothing() : call.failRuntime(to!string(status));
+        }
+        else
+        {
+            return settingsOutcome(call, configuration.setUserPreference(id, value, environment));
+        }
+    }
+
+    sulfur_status settingsApply(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return settingsOutcome(call, engine.configuration().applyPendingChanges(
+            engine.modules().actualExecutionEnvironment()));
+    }
+
+    sulfur_status settingsCancel(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        engine.configuration().cancelPendingChanges();
+        return call.returnNothing();
+    }
+
+    sulfur_status settingsRestore(ref ScriptCall call)
+    {
+        string id;
+        if (!call.expectArguments(1) || !call.text(0, id))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        import std.algorithm.searching : canFind;
+        ConfigurationSettingPolicy policy;
+        if (!engine.configuration().lookupPolicy(id, policy) || policy.confidential ||
+            !policy.overridableScopes.canFind(ConfigurationScope.userPreferences))
+            return call.failRuntime("setting cannot be restored by the user: " ~ id);
+        return settingsOutcome(call, engine.configuration().restoreDefault(id));
+    }
+
+    sulfur_status settingsPresets(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        PropertyValue[] presets;
+        foreach (ref preset; engine.configuration().presets())
+        {
+            PropertyValue item;
+            item.kind = PropertyValueKind.map;
+            item.mapValue = [
+                PropertyMapEntry("identifier", makeString(preset.identifier)),
+                PropertyMapEntry("displayName", makeString(preset.displayName)),
+                PropertyMapEntry("category", makeString(preset.category)),
+            ].idup;
+            presets ~= item;
+        }
+        PropertyValue result;
+        result.kind = PropertyValueKind.array;
+        result.arrayValue = presets.idup;
+        return returnSettingValue(call, result);
+    }
+
+    sulfur_status settingsPreset(ref ScriptCall call)
+    {
+        string id;
+        long stage;
+        if (call.arguments.length < 1 || call.arguments.length > 2 || !call.text(0, id) ||
+            (call.arguments.length == 2 && !call.integer(1, stage)))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return settingsOutcome(call, engine.configuration().applyPreset(id,
+            engine.modules().actualExecutionEnvironment(), stage != 0));
+    }
+
+    private sulfur_status returnSettingValue(ref ScriptCall call, ref PropertyValue value)
+    {
+        if (call.result is null)
+            return SULFUR_STATUS_SUCCESS;
+        sulfur_embed_value encoded;
+        if (!propertyToEmbed(value, encoded))
+            return call.failRuntime("unsupported settings value");
+        return retainValue(&encoded, call.result);
+    }
+
+    private static sulfur_status settingsOutcome(ref ScriptCall call, SettingsApplyResult result)
+    {
+        if (!result.ok())
+            return call.failRuntime(to!string(result.status) ~ ": " ~ result.failedSetting);
+        if (result.persistenceError.length != 0)
+            return call.failRuntime(result.persistenceError);
+        return call.returnNothing();
     }
 
     /// Resolves a script domain argument, a positive `Domain.id()`.

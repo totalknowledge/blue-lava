@@ -203,6 +203,20 @@ unittest
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60, "the box is not drawn in the center");
     assert(pixel(modules.graphics, surface, 0, 0) == [0, 0, 255, 255]);
 
+    auto configuration = modules.context.configuration();
+    PropertyValue scale;
+    scale.kind = PropertyValueKind.floatingPoint;
+    scale.floatingValue = 0.5;
+    assert(configuration.setUserPreference(settingGraphicsRenderScale, scale).ok());
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
+    assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
+    assert(pixel(modules.graphics, surface, 0, 0) == [0, 0, 255, 255]);
+    PropertyValue effective;
+    assert(configuration.effectiveValue(settingGraphicsRenderScale, effective) &&
+        effective.floatingValue == 0.5);
+    assert(configuration.restoreDefault(settingGraphicsRenderScale).ok());
+
     auto input = cast(SulfurScenePresentationInput) modules.presentation;
     auto graphics = cast(GraphicsCapability) modules.graphics;
     assert(graphics.resizeOffscreenTarget(surface, GraphicsExtent(4 * targetSide, targetSide)));

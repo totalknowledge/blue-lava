@@ -4,6 +4,7 @@
 module bluelava.wardrobe.resource;
 
 public import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
+import bluelava.core.configuration : UserPreferenceStore, runtimeUserPreferenceSource;
 import bluelava.core.content_package : PackageActivationPreferences;
 import bluelava.core.content_verification : SignedContentManifest;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
@@ -64,7 +65,7 @@ private BsonValue makeFilterCommand(string op, string filterKind,
 
 /// Wardrobe-backed BSON resource, dynamic module, manifest, configuration, prefab, input, and UI store.
 final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderDefinitionProvider,
-    ScriptDefinitionProvider, InputDefinitionProvider, InputUserPreferenceStore, UiDefinitionProvider, CutsceneDefinitionProvider
+    ScriptDefinitionProvider, InputDefinitionProvider, InputUserPreferenceStore, UserPreferenceStore, UiDefinitionProvider, CutsceneDefinitionProvider
 {
     private WardrobeNativeClient client;
     private bool destroyed;
@@ -582,6 +583,62 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
             return false;
         }
         return true;
+    }
+
+    bool loadUserPreferences(out ConfigurationLayer layer, out string error)
+    {
+        import std.algorithm.sorting : sort;
+
+        ConfigurationLayer[] layers;
+        if (!readAllConfigurations(layers, error))
+            return false;
+        foreach (ref stored; layers)
+        {
+            if (stored.scopeLevel != ConfigurationScope.userPreferences)
+            {
+                error = "Configuration layer '" ~ stored.sourceIdentifier ~
+                    "' does not belong in the user preferences database.";
+                return false;
+            }
+        }
+        foreach (ref stored; layers)
+        {
+            if (stored.sourceIdentifier == runtimeUserPreferenceSource)
+            {
+                layer = stored;
+                return true;
+            }
+        }
+
+        layer.scopeLevel = ConfigurationScope.userPreferences;
+        layer.sourceIdentifier = runtimeUserPreferenceSource;
+        size_t[string] entryIndices;
+        layers.sort!((left, right) => left.sourceIdentifier < right.sourceIdentifier);
+        foreach (ref stored; layers)
+        {
+            foreach (ref entry; stored.entries)
+            {
+                if (auto index = entry.identifier in entryIndices)
+                    layer.entries[*index] = entry;
+                else
+                {
+                    entryIndices[entry.identifier] = layer.entries.length;
+                    layer.entries ~= entry;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool saveUserPreferences(const ConfigurationLayer layer, out string error)
+    {
+        if (layer.scopeLevel != ConfigurationScope.userPreferences ||
+            layer.sourceIdentifier != runtimeUserPreferenceSource)
+        {
+            error = "Invalid runtime user preference layer.";
+            return false;
+        }
+        return upsertConfiguration(layer, error);
     }
 
     bool upsertConfiguration(const ConfigurationLayer layer, out string error)

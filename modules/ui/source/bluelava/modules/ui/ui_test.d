@@ -1007,6 +1007,21 @@ unittest
     PropertyValue volNow;
     assert(fixture.context.configuration().get("audio.masterVolume", volNow) && volNow.floatingValue == 0.35);
 
+    auto stagedSlider = fixture.control(UiControlKind.slider, "staged_volume");
+    UiBindingDescription staged;
+    staged.control = stagedSlider;
+    staged.target.targetKind = UiDefinitionBindingTargetKind.pendingPreference;
+    staged.target.settingIdentifier = "audio.masterVolume";
+    staged.direction = UiBindingDirection.both;
+    UiBindingHandle stagedHandle;
+    assert(fixture.bindings.bind(staged, stagedHandle) == UiBindingStatus.success);
+    fixture.ui.userChanges(stagedSlider, UiControlChangeKind.valueChanged, 0.55);
+    auto settings = fixture.context.configuration();
+    assert(settings.hasPendingChanges());
+    assert(settings.get("audio.masterVolume", volNow) && volNow.floatingValue == 0.35);
+    assert(settings.applyPendingChanges().ok());
+    assert(settings.get("audio.masterVolume", volNow) && volNow.floatingValue == 0.55);
+
     UiBindingDescription unauthBind;
     unauthBind.control = volSlider1;
     unauthBind.target.targetKind = UiDefinitionBindingTargetKind.userPreference;

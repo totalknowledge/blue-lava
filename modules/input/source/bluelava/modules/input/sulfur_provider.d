@@ -111,8 +111,8 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         if (appStatus == SULFUR_STATUS_SUCCESS || appStatus == SULFUR_STATUS_RESOURCE_BUSY)
             applicationBackendInitialized = true;
 
-        // Priority 150 observer runs before UI (100) and Window/Scene pane routing (50) and always
-        // returns CONTINUE: tracks device lifecycle, focus/sync, safe releases, and global actions.
+        // Priority 150 observes lifecycle and global actions before UI and pane routing.
+        // Binding capture consumes input here before any action mapper sees it.
         if (context.registerEvent(&sulfur_input_event_type, 150, &observeInputEvent,
             cast(void*) this, &observerSubscription) != SULFUR_STATUS_SUCCESS)
         {
@@ -151,6 +151,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
 
     void shutdownModule()
     {
+        cancelBindingCapture();
         if (repeatHookAdded)
         {
             cast(void) context.removeRuntimeHook(repeatHook);
@@ -598,6 +599,185 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         return engine.saveUserPreferences(failure);
     }
 
+    // -------------------------------------------------------------------------
+    // Interactive binding capture
+    // -------------------------------------------------------------------------
+
+    private bool captureActive;
+    private InputCaptureRequest captureRequest;
+    private InputCaptureResult captureResult;
+    private sulfur_event_timer captureTimer;
+
+    InputStatus beginBindingCapture(const InputCaptureRequest request, out InputFailure failure)
+    {
+        import std.math : isFinite;
+        if (captureActive)
+        {
+            failure = InputFailure(InputStatus.conflict, request.bindingIdentifier,
+                "a binding capture is already active");
+            return failure.status;
+        }
+        if (!engine.rebindingAllowed())
+        {
+            failure = InputFailure(InputStatus.unauthorized, request.bindingIdentifier,
+                "input rebinding is disabled by configuration");
+            return failure.status;
+        }
+        if (!isFinite(request.axisThreshold) || request.axisThreshold <= 0.0 ||
+            (request.applyImmediately && request.bindingIdentifier.length == 0))
+        {
+            failure = InputFailure(InputStatus.invalidDefinition, request.bindingIdentifier,
+                "capture requires a positive axis threshold and a binding identifier for immediate application");
+            return failure.status;
+        }
+        if (!request.allowKeyboard && !request.allowMouse && !request.allowController)
+        {
+            failure = InputFailure(InputStatus.invalidDefinition, request.bindingIdentifier,
+                "at least one input device class must be enabled for capture");
+            return failure.status;
+        }
+        if (request.timeoutNanoseconds != 0 &&
+            sulfur_event_loop_after(context.eventLoop(), request.timeoutNanoseconds,
+                &expireCapture, cast(void*) this, &captureTimer) != SULFUR_STATUS_SUCCESS)
+        {
+            failure = InputFailure(InputStatus.unavailable, request.bindingIdentifier,
+                "unable to schedule binding capture timeout");
+            return failure.status;
+        }
+        captureRequest = request;
+        captureActive = true;
+        captureResult = InputCaptureResult.init;
+        captureResult.state = InputCaptureState.capturing;
+        captureResult.action = request.action;
+        captureResult.context = request.context;
+        captureResult.bindingIdentifier = request.bindingIdentifier;
+        if (request.suppressGameplayActions)
+            engine.cancelAllActiveActions(0);
+        failure = InputFailure.init;
+        return InputStatus.success;
+    }
+
+    void cancelBindingCapture()
+    {
+        if (!captureActive)
+            return;
+        finishCapture(InputCaptureState.cancelled, sulfur_event_loop_now_ns(context.eventLoop()));
+    }
+
+    private void finishCapture(InputCaptureState state, ulong timestamp)
+    {
+        if (captureTimer != 0)
+        {
+            cast(void) sulfur_event_loop_cancel_timer(context.eventLoop(), captureTimer);
+            captureTimer = 0;
+        }
+        captureActive = false;
+        captureResult.state = state;
+        captureResult.timestampNanoseconds = timestamp;
+    }
+
+    private static extern(C) void expireCapture(void* user)
+    {
+        auto self = cast(SulfurInputModule) user;
+        self.captureTimer = 0;
+        self.finishCapture(InputCaptureState.timedOut, sulfur_event_loop_now_ns(self.context.eventLoop()));
+    }
+
+    InputCaptureResult bindingCaptureState()
+    {
+        return captureResult;
+    }
+
+    private bool deviceAllowedForCapture(InputDeviceClassification devClass) const
+    {
+        switch (devClass)
+        {
+            case InputDeviceClassification.keyboard:
+                return captureRequest.allowKeyboard;
+            case InputDeviceClassification.pointer:
+                return captureRequest.allowMouse;
+            case InputDeviceClassification.controller:
+                return captureRequest.allowController;
+            default:
+                return false;
+        }
+    }
+
+    private bool tryConsumeForCapture(const InputDeviceInfo devInfo, const InputControlInfo ctrlInfo,
+        InputControlEventKind ctrlKind, double value, uint modifiers, ulong timestampNs)
+    {
+        if (!captureActive)
+            return false;
+
+        import std.math : fabs;
+        bool isButtonPress = ctrlKind == InputControlEventKind.keyPressed ||
+            ctrlKind == InputControlEventKind.buttonPressed;
+        bool isAxisTrigger = (ctrlKind == InputControlEventKind.absoluteChanged ||
+            ctrlKind == InputControlEventKind.relativeChanged) &&
+            fabs(value) >= captureRequest.axisThreshold;
+
+        if (!isButtonPress && !isAxisTrigger)
+            return captureRequest.suppressGameplayActions;
+
+        if (isButtonPress && captureRequest.cancelControl.length != 0 &&
+            ctrlInfo.logicalName == captureRequest.cancelControl)
+        {
+            finishCapture(InputCaptureState.cancelled, timestampNs);
+            return true;
+        }
+
+        import std.algorithm.searching : canFind;
+        enum modifierKeys = ["key.left_shift", "key.right_shift", "key.left_ctrl",
+            "key.right_ctrl", "key.left_alt", "key.right_alt", "key.left_meta", "key.right_meta"];
+        if (!deviceAllowedForCapture(devInfo.classification) ||
+            (captureRequest.captureModifiers && modifierKeys.canFind(ctrlInfo.logicalName)))
+            return captureRequest.suppressGameplayActions;
+
+        InputControlMatch match;
+        match.deviceClass = devInfo.classification;
+        match.controlKind = ctrlInfo.kind;
+        match.control = ctrlInfo.logicalName;
+        match.meaning = ctrlInfo.meaning;
+        match.nativeCode = ctrlInfo.nativeCode;
+        match.hasNativeCode = ctrlInfo.meaning == 0 && ctrlInfo.nativeCode != 0;
+
+        finishCapture(InputCaptureState.captured, timestampNs);
+        captureResult.capturedControl = match;
+        enum chordModifiers = InputModifier.shift | InputModifier.control | InputModifier.alt | InputModifier.superKey;
+        captureResult.modifiers = captureRequest.captureModifiers ? modifiers & chordModifiers : 0;
+
+        if (captureRequest.applyImmediately && captureRequest.bindingIdentifier.length != 0)
+        {
+            InputBindingDefinition updated;
+            bool found = false;
+            foreach (ref existing; engine.bindings())
+            {
+                if (existing.identifier == captureRequest.bindingIdentifier)
+                {
+                    updated = existing;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                updated.identifier = captureRequest.bindingIdentifier;
+                updated.action = captureRequest.action;
+                updated.context = captureRequest.context;
+            }
+            updated.primary = match;
+            updated.requiredModifiers = captureResult.modifiers;
+            InputBindingOverride ov;
+            ov.bindingIdentifier = updated.identifier;
+            ov.action = updated.action;
+            ov.context = updated.context;
+            ov.binding = updated;
+            captureResult.applicationStatus = engine.setBindingOverride(ov, captureResult.applicationFailure);
+        }
+
+        return true;
+    }
+
     bool actionState(string actionIdentifier, out InputActionState state,
         InputOwnerId owner = InputOwnerId.init)
     {
@@ -613,6 +793,8 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     InputStatus triggerAction(string actionIdentifier, InputActionValue value,
         InputOwnerId owner = InputOwnerId.init, ulong timestampNanoseconds = 0)
     {
+        if (captureActive && captureRequest.suppressGameplayActions)
+            return InputStatus.unavailable;
         return engine.triggerAction(actionIdentifier, value, owner, timestampNanoseconds);
     }
 
@@ -678,10 +860,10 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         unsynchronizedDevices.clear();
     }
 
-    private void dispatchNativeEvent(const(sulfur_input_event)* ev, bool globalOnly)
+    private bool dispatchNativeEvent(const(sulfur_input_event)* ev, bool globalOnly)
     {
         if (input is null || ev is null)
-            return;
+            return false;
 
         if (globalOnly)
         {
@@ -712,11 +894,16 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
                 else if (ev.kind == SULFUR_INPUT_CAPABILITIES_CHANGED)
                     devEv.kind = InputDeviceEventKind.capabilitiesChanged;
                 else if (ev.kind == SULFUR_INPUT_FOCUS_CHANGED)
+                {
                     devEv.kind = InputDeviceEventKind.focusChanged;
+                    if (!ev.focused && ev.window_id != 0)
+                        cancelBindingCapture();
+                }
                 else if (ev.kind == SULFUR_INPUT_STATE_SYNCHRONIZED)
                 {
                     devEv.kind = InputDeviceEventKind.stateSynchronized;
-                    reconcileWithSulfur(ev.monotonic_ns);
+                    if (!captureActive || !captureRequest.suppressGameplayActions)
+                        reconcileWithSulfur(ev.monotonic_ns);
                 }
                 else
                 {
@@ -725,7 +912,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
                         unsynchronizedDevices[ev.device_id] = true;
                 }
                 engine.notifyDeviceEvent(devEv);
-                return;
+                return false;
             default:
                 break;
             }
@@ -733,7 +920,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
 
         InputControlEventKind ctrlKind;
         if (!toControlEventKind(ev.kind, ctrlKind))
-            return;
+            return false;
 
         InputDeviceInfo devInfo;
         if (!deviceInfo(InputDeviceHandle(ev.device_id), devInfo))
@@ -764,9 +951,14 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
             ctrlInfo.logicalName = "gesture." ~ to!string(ev.control_index);
         }
 
+        if (globalOnly && tryConsumeForCapture(devInfo, ctrlInfo, ctrlKind, ev.value, ev.modifiers,
+            ev.monotonic_ns))
+            return true;
+
         const bool textSession = hasActiveSulfurTextSession(ev.window_id);
         cast(void) engine.processControlEvent(devInfo, ctrlInfo, ctrlKind, ev.value, ev.x, ev.y,
             ev.modifiers, ev.contact_id, ev.monotonic_ns, globalOnly, textSession);
+        return false;
     }
 
     private static extern(C) sulfur_event_flow observeInputEvent(const(void)* payload, void* user)
@@ -774,7 +966,8 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         try
         {
             auto self = cast(SulfurInputModule) user;
-            self.dispatchNativeEvent(cast(const(sulfur_input_event)*) payload, true);
+            if (self.dispatchNativeEvent(cast(const(sulfur_input_event)*) payload, true))
+                return SULFUR_EVENT_STOP;
         }
         catch (Exception)
         {
@@ -817,7 +1010,11 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         {
             auto self = cast(SulfurInputModule) user;
             if (frame !is null)
-                self.engine.advanceRepeats(frame.elapsed_ns);
+            {
+                if (!self.captureActive || !self.captureRequest.suppressGameplayActions)
+                    self.engine.advanceRepeats(frame.elapsed_ns);
+
+            }
         }
         catch (Exception)
         {

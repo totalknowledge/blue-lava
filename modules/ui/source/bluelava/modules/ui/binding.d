@@ -261,14 +261,17 @@ final class UiBindings : UiControlListener, UiEventListener
         }
 
         // Validate configuration/userPreference write permissions up front
+        if (edits && description.target.targetKind == UiDefinitionBindingTargetKind.effectiveSetting)
+            return UiBindingStatus.unsupportedDirection;
         if (edits && (description.target.targetKind == UiDefinitionBindingTargetKind.configuration ||
-            description.target.targetKind == UiDefinitionBindingTargetKind.userPreference))
+            description.target.targetKind == UiDefinitionBindingTargetKind.userPreference ||
+            description.target.targetKind == UiDefinitionBindingTargetKind.pendingPreference))
         {
             ConfigurationSettingPolicy policy;
             if (engine.configuration() is null ||
                 !engine.configuration().lookupPolicy(description.target.settingIdentifier, policy))
                 return UiBindingStatus.propertyNotFound;
-            if (description.target.targetKind == UiDefinitionBindingTargetKind.userPreference)
+            if (description.target.targetKind != UiDefinitionBindingTargetKind.configuration)
             {
                 bool allowed = false;
                 foreach (sc; policy.overridableScopes)
@@ -631,6 +634,19 @@ final class UiBindings : UiControlListener, UiEventListener
                 return UiBindingStatus.propertyNotFound;
             return UiBindingStatus.success;
 
+        case UiDefinitionBindingTargetKind.pendingPreference:
+            import bluelava.core.configuration : SettingRuntimeState;
+            SettingRuntimeState state;
+            if (!engine.configuration().settingState(target.settingIdentifier, state))
+                return UiBindingStatus.propertyNotFound;
+            value = state.hasPendingChange ? state.pendingValue : state.requested;
+            return value.kind == PropertyValueKind.unsupported
+                ? UiBindingStatus.propertyNotFound : UiBindingStatus.success;
+
+        case UiDefinitionBindingTargetKind.effectiveSetting:
+            return engine.configuration().effectiveValue(target.settingIdentifier, value)
+                ? UiBindingStatus.success : UiBindingStatus.propertyNotFound;
+
         case UiDefinitionBindingTargetKind.scriptValue:
             if (auto found = scriptKey(target) in scriptValues)
             {
@@ -686,6 +702,7 @@ final class UiBindings : UiControlListener, UiEventListener
 
         case UiDefinitionBindingTargetKind.configuration:
         case UiDefinitionBindingTargetKind.userPreference:
+        case UiDefinitionBindingTargetKind.pendingPreference:
             if (engine.configuration() is null)
                 return;
             ConfigurationSettingPolicy policy;
@@ -695,19 +712,42 @@ final class UiBindings : UiControlListener, UiEventListener
                 report(binding, "value rejected by configuration policy");
                 return;
             }
-            ConfigurationLayer layer;
-            layer.scopeLevel = target.targetKind == UiDefinitionBindingTargetKind.userPreference
-                ? ConfigurationScope.userPreferences : ConfigurationScope.runtimeState;
-            layer.sourceIdentifier = "ui.binding." ~ target.settingIdentifier;
-            layer.entries = [ConfigurationEntry(target.settingIdentifier, written)];
             auto env = engine.modules().actualExecutionEnvironment();
-            ManifestStatus st = engine.configuration().applyLayer(layer, env);
-            if (st != ManifestStatus.success)
+            if (target.targetKind == UiDefinitionBindingTargetKind.pendingPreference)
             {
-                report(binding, "configuration rejected override: " ~ to!string(st));
-                return;
+                auto status = engine.configuration().stageUserPreference(target.settingIdentifier, written, env);
+                if (status != ManifestStatus.success)
+                {
+                    report(binding, "configuration rejected override: " ~ to!string(status));
+                    return;
+                }
+            }
+            else if (target.targetKind == UiDefinitionBindingTargetKind.userPreference)
+            {
+                auto applyRes = engine.configuration().setUserPreference(
+                    target.settingIdentifier, written, env, false, true);
+                if (!applyRes.ok())
+                {
+                    report(binding, "configuration rejected override: " ~ to!string(applyRes.status));
+                    return;
+                }
+                if (applyRes.persistenceError.length != 0)
+                    report(binding, "user preference persistence failed: " ~ applyRes.persistenceError);
+            }
+            else
+            {
+                ManifestStatus st = engine.configuration().setRuntimeValue(
+                    target.settingIdentifier, written, env);
+                if (st != ManifestStatus.success)
+                {
+                    report(binding, "configuration rejected override: " ~ to!string(st));
+                    return;
+                }
             }
             break;
+
+        case UiDefinitionBindingTargetKind.effectiveSetting:
+            return;
 
         case UiDefinitionBindingTargetKind.scriptValue:
             scriptValues[scriptKey(target)] = written;

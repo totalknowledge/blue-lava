@@ -115,6 +115,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     private UiDefinition[string] definitionCache;
     private sulfur_event_subscription domainDestroyedSub;
     private bool domainDestroyedSubscribed;
+    private ulong configListenerHandle;
     private bool destroyed;
 
     this(EngineContext engine, UiCapability capability, UiBindings uiBindings = null)
@@ -134,6 +135,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         if (engine !is null && engine.configuration() !is null)
         {
             cast(void) registerUiSettings(engine.configuration());
+            configListenerHandle = engine.configuration().addChangeListener(&onUiConfigurationChanged);
             applyConfiguredPreferences();
         }
         if (ui !is null)
@@ -147,8 +149,22 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
     UiBindings uiBindings() { return bindings; }
 
+    private void onUiConfigurationChanged(const string[] changed)
+    {
+        import bluelava.core.configuration : settingUiAnimationsEnabled, settingUiReducedMotion,
+            settingUiScale, settingUiTextScale, settingUiTheme;
+        import std.algorithm.searching : canFind;
+        if (changed.canFind(settingUiTheme) || changed.canFind(settingUiAnimationsEnabled) ||
+            changed.canFind(settingUiReducedMotion) || changed.canFind(settingUiScale) ||
+            changed.canFind(settingUiTextScale))
+        {
+            applyConfiguredPreferences();
+        }
+    }
+
     void applyConfiguredPreferences()
     {
+        import bluelava.core.configuration : settingUiReducedMotion, settingUiScale, settingUiTextScale;
         if (engine is null || engine.configuration() is null || ui is null)
             return;
         PropertyValue val;
@@ -156,14 +172,61 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             (val.kind == PropertyValueKind.string || val.kind == PropertyValueKind.enumeration))
         {
             if (val.stringValue == "light")
-                cast(void) ui.setTheme(UiTheme.light);
+            {
+                if (ui.setTheme(UiTheme.light) == UiStatus.success)
+                    engine.configuration().setEffectiveValue(uiThemeSetting, val);
+            }
             else if (val.stringValue == "dark")
-                cast(void) ui.setTheme(UiTheme.dark);
+            {
+                if (ui.setTheme(UiTheme.dark) == UiStatus.success)
+                    engine.configuration().setEffectiveValue(uiThemeSetting, val);
+            }
         }
+
+        bool animations = true;
         if (engine.configuration().get(uiAnimationsEnabledSetting, val) &&
             val.kind == PropertyValueKind.boolean)
+            animations = val.booleanValue;
+        bool reducedMotion = false;
+        if (engine.configuration().get(settingUiReducedMotion, val) &&
+            val.kind == PropertyValueKind.boolean)
+            reducedMotion = val.booleanValue;
+        bool effectiveAnimations = animations && !reducedMotion;
+        if (ui.setAnimationsEnabled(effectiveAnimations) == UiStatus.success)
         {
-            cast(void) ui.setAnimationsEnabled(val.booleanValue);
+            PropertyValue effAnim, effMotion;
+            effAnim.kind = PropertyValueKind.boolean;
+            effAnim.booleanValue = effectiveAnimations;
+            effMotion.kind = PropertyValueKind.boolean;
+            effMotion.booleanValue = reducedMotion;
+            engine.configuration().setEffectiveValue(uiAnimationsEnabledSetting, effAnim);
+            engine.configuration().setEffectiveValue(settingUiReducedMotion, effMotion);
+        }
+
+        if (auto scaleAccess = cast(UiScaleAccess) ui)
+        {
+            if (engine.configuration().get(settingUiScale, val) &&
+                val.kind == PropertyValueKind.floatingPoint)
+            {
+                if (scaleAccess.setUiScale(val.floatingValue) == UiStatus.success)
+                {
+                    PropertyValue effScale;
+                    effScale.kind = PropertyValueKind.floatingPoint;
+                    effScale.floatingValue = scaleAccess.uiScale();
+                    engine.configuration().setEffectiveValue(settingUiScale, effScale);
+                }
+            }
+            if (engine.configuration().get(settingUiTextScale, val) &&
+                val.kind == PropertyValueKind.floatingPoint)
+            {
+                if (scaleAccess.setTextScale(val.floatingValue) == UiStatus.success)
+                {
+                    PropertyValue effText;
+                    effText.kind = PropertyValueKind.floatingPoint;
+                    effText.floatingValue = scaleAccess.textScale();
+                    engine.configuration().setEffectiveValue(settingUiTextScale, effText);
+                }
+            }
         }
     }
 
@@ -172,6 +235,11 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         if (destroyed)
             return;
         destroyed = true;
+        if (configListenerHandle != 0 && engine !is null && engine.configuration() !is null)
+        {
+            engine.configuration().removeChangeListener(configListenerHandle);
+            configListenerHandle = 0;
+        }
         if (domainDestroyedSubscribed && engine !is null && !engine.isDestroyed())
             cast(void) engine.unregisterEvent(domainDestroyedSub);
         domainDestroyedSubscribed = false;

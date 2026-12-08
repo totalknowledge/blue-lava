@@ -68,6 +68,12 @@ interface AudioCapability
     AudioStatus setGain(SoundHandle sound, float gain);
     AudioStatus state(SoundHandle sound, out SoundState state);
     AudioStatus setGroupGain(string domain, string group, float gain);
+    AudioStatus groupGain(string domain, string group, out float gain);
+    AudioStatus setGlobalGroupGain(string group, float gain);
+    AudioStatus setMasterGain(float gain);
+    AudioStatus masterGain(out float gain);
+    AudioStatus setMasterMuted(bool muted);
+    bool isMasterMuted();
     AudioStatus setGroup(SoundHandle sound, string group);
     AudioStatus setListener(string domain, AudioListenerComponent listener);
     AudioStatus setListenerEntity(EntityReference entity);

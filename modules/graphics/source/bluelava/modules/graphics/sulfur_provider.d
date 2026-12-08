@@ -340,6 +340,67 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         return true;
     }
 
+    bool setTargetPresentationPreference(GraphicsHandle target,
+        GraphicsPresentationPreference preference)
+    {
+        sulfur_graphics_presentation_preference nativePref;
+        final switch (preference)
+        {
+            case GraphicsPresentationPreference.vsync:
+                nativePref = SULFUR_PRESENTATION_VSYNC;
+                break;
+            case GraphicsPresentationPreference.lowLatency:
+                nativePref = SULFUR_PRESENTATION_LOW_LATENCY;
+                break;
+            case GraphicsPresentationPreference.allowTearing:
+                nativePref = SULFUR_PRESENTATION_ALLOW_TEARING;
+                break;
+        }
+        Surface surface = find(target);
+        if (surface !is null && surface.target !is null)
+        {
+            return sulfur_graphics_target_set_presentation_preference(surface.target, nativePref) ==
+                SULFUR_STATUS_SUCCESS;
+        }
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            if (window !is null && window.nativeWindow() !is null)
+            {
+                return sulfur_window_set_presentation_preference(window.nativeWindow(), nativePref) ==
+                    SULFUR_STATUS_SUCCESS;
+            }
+        }
+        return false;
+    }
+
+    bool targetPresentationInfo(GraphicsHandle target, out GraphicsPresentationInfo info)
+    {
+        sulfur_graphics_presentation_info raw;
+        Surface surface = find(target);
+        if (surface !is null && surface.target !is null)
+        {
+            if (sulfur_graphics_target_get_presentation_info(surface.target, &raw) != SULFUR_STATUS_SUCCESS)
+                return false;
+            info.requested = cast(GraphicsPresentationPreference) raw.requested;
+            info.effective = cast(GraphicsPresentationMode) raw.effective;
+            info.changePending = raw.change_pending;
+            return true;
+        }
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            if (window !is null && window.nativeWindow() !is null)
+            {
+                if (sulfur_window_get_presentation_info(window.nativeWindow(), &raw) != SULFUR_STATUS_SUCCESS)
+                    return false;
+                info.requested = cast(GraphicsPresentationPreference) raw.requested;
+                info.effective = cast(GraphicsPresentationMode) raw.effective;
+                info.changePending = raw.change_pending;
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool invalidate(GraphicsHandle handle)
     {
         Surface surface = find(handle);

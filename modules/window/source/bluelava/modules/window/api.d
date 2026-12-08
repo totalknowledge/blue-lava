@@ -19,9 +19,52 @@ struct WindowRequest
     bool developmentDiagnostics;
 }
 
+struct WindowDisplayInfo
+{
+    ulong id;
+    string name;
+    string description;
+    uint width;
+    uint height;
+    uint refreshMillihz;
+    uint scale;
+}
+
+enum WindowPresentationPreference : uint
+{
+    vsync = 0,
+    lowLatency = 1,
+    allowTearing = 2,
+}
+
+enum WindowPresentationMode : uint
+{
+    unconfigured = 0,
+    queued = 1,
+    latest = 2,
+    immediate = 3,
+}
+
+struct WindowPresentationInfo
+{
+    WindowPresentationPreference requested = WindowPresentationPreference.vsync;
+    WindowPresentationMode effective = WindowPresentationMode.unconfigured;
+    bool changePending;
+}
+
 interface WindowCapability
 {
     bool isOpen();
     bool closeRequested();
     void requestClose();
+
+    WindowDisplayInfo[] displays();
+    bool requestSize(uint width, uint height);
+    bool setFullscreen(bool fullscreen);
+    bool setFullscreenDisplay(ulong displayId);
+    bool setMaximized(bool maximized);
+    bool setPresentationPreference(WindowPresentationPreference preference);
+    bool presentationInfo(out WindowPresentationInfo info);
+    bool windowInfo(out uint width, out uint height, out bool fullscreen,
+        out bool maximized, out double displayScale);
 }

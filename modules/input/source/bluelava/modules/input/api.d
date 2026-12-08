@@ -413,6 +413,47 @@ struct InputUserPreferences
     InputBindingOverride[] overrides;
 }
 
+/// Lifecycle state of an interactive input binding capture session.
+enum InputCaptureState : uint
+{
+    idle = 0,
+    capturing = 1,
+    captured = 2,
+    cancelled = 3,
+    timedOut = 4,
+}
+
+/// Configuration for interactively capturing the next keyboard, mouse, or controller input.
+struct InputCaptureRequest
+{
+    string action;
+    string context;
+    string bindingIdentifier;
+    ulong timeoutNanoseconds = 10_000_000_000UL;
+    string cancelControl = "key.escape";
+    bool allowKeyboard = true;
+    bool allowMouse = true;
+    bool allowController = true;
+    bool captureModifiers = true;
+    bool suppressGameplayActions = true;
+    double axisThreshold = 0.5;
+    bool applyImmediately = false;
+}
+
+/// Result and current state of an interactive binding capture session.
+struct InputCaptureResult
+{
+    InputCaptureState state = InputCaptureState.idle;
+    string action;
+    string context;
+    string bindingIdentifier;
+    InputControlMatch capturedControl;
+    uint modifiers;
+    ulong timestampNanoseconds;
+    InputStatus applicationStatus;
+    InputFailure applicationFailure;
+}
+
 enum InputStatus
 {
     success,
@@ -962,6 +1003,11 @@ interface InputCapability
     InputStatus applyUserPreferences(const InputUserPreferences preferences, out InputFailure failure);
     void setUserPreferenceStore(InputUserPreferenceStore store, string gameIdentifier);
     InputStatus saveUserPreferences(out InputFailure failure);
+
+    // Interactive binding capture (keyboard, mouse, controller)
+    InputStatus beginBindingCapture(const InputCaptureRequest request, out InputFailure failure);
+    void cancelBindingCapture();
+    InputCaptureResult bindingCaptureState();
 
     // Action state queries (immediate and domain-step-latched)
     bool actionState(string actionIdentifier, out InputActionState state,

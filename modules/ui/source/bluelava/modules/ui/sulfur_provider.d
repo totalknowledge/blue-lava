@@ -56,6 +56,7 @@ private struct SulfurControl
     UiControlKind kind;
     string identifier;
     string cachedText;
+    sulfur_ui_style authoredStyle;
     UiControlHandle parent;
     UiControlHandle[] children;
 
@@ -109,11 +110,13 @@ private struct SulfurControl
 /// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
-    SulfurUiAccess, UiManagerAccess, UiCapability, PersistenceParticipant, SulfurUiTextureAccess
+    SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
     private sulfur_ui_context* ui;
+    private double uiScaleFactor = 1.0;
+    private double textScaleFactor = 1.0;
     private ulong windowIdentifier;
     private double logicalWidth;
     private double logicalHeight;
@@ -422,6 +425,52 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return result(sulfur_ui_set_animations_enabled(ui, enabled));
     }
 
+    UiStatus setUiScale(double scale)
+    {
+        import std.math : isFinite;
+        if (!isFinite(scale) || scale < 0.5 || scale > 3.0)
+            return UiStatus.invalidDescription;
+        uiScaleFactor = scale;
+        foreach (ref control; controls.byValue)
+        {
+            if (control.nativeControl() !is null)
+                cast(void) applyScaledStyle(control);
+        }
+        if (defaultPane !is null)
+            cast(void) sulfur_pane_invalidate(defaultPane);
+        if (context !is null)
+            cast(void) context.requestRender();
+        return UiStatus.success;
+    }
+
+    double uiScale()
+    {
+        return uiScaleFactor;
+    }
+
+    UiStatus setTextScale(double scale)
+    {
+        import std.math : isFinite;
+        if (!isFinite(scale) || scale < 0.5 || scale > 3.0)
+            return UiStatus.invalidDescription;
+        textScaleFactor = scale;
+        foreach (ref control; controls.byValue)
+        {
+            if (control.nativeControl() !is null)
+                cast(void) applyScaledStyle(control);
+        }
+        if (defaultPane !is null)
+            cast(void) sulfur_pane_invalidate(defaultPane);
+        if (context !is null)
+            cast(void) context.requestRender();
+        return UiStatus.success;
+    }
+
+    double textScale()
+    {
+        return textScaleFactor;
+    }
+
     UiStatus setText(UiControlHandle control, string text)
     {
         SulfurControl* found = control.value in controls;
@@ -654,8 +703,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl* found = control.value in controls;
         if (found is null || found.nativeControl() is null)
             return UiStatus.controlNotFound;
-        sulfur_ui_style nativeStyle = toNativeStyle(style);
-        return result(sulfur_ui_control_set_style(found.nativeControl(), &nativeStyle));
+        auto previous = found.authoredStyle;
+        found.authoredStyle = toNativeStyle(style);
+        auto status = applyScaledStyle(*found);
+        if (status != SULFUR_STATUS_SUCCESS)
+            found.authoredStyle = previous;
+        return result(status);
     }
 
     UiStatus setAccessibility(UiControlHandle control, string name, string description)
@@ -1913,10 +1966,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (status == SULFUR_STATUS_SUCCESS && description.hasIndicatorPlacement)
             status = sulfur_ui_control_set_indicator_placement(native,
                 cast(sulfur_ui_indicator_placement) description.indicatorPlacement);
-        if (status == SULFUR_STATUS_SUCCESS && description.hasStyle)
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (description.hasStyle || uiScaleFactor != 1.0 || textScaleFactor != 1.0))
         {
-            auto nativeStyle = toNativeStyle(description.style);
-            status = sulfur_ui_control_set_style(native, &nativeStyle);
+            if (description.hasStyle)
+                control.authoredStyle = toNativeStyle(description.style);
+            status = applyScaledStyle(control);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (description.accessibilityName.length != 0 ||
@@ -2254,6 +2309,36 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private static sulfur_ui_insets toNativeInsets(const UiInsets i)
     {
         return sulfur_ui_insets(i.left, i.top, i.right, i.bottom);
+    }
+
+    private sulfur_status applyScaledStyle(ref SulfurControl control)
+    {
+        auto style = control.authoredStyle;
+        double fontScale = uiScaleFactor * textScaleFactor;
+        auto normal = &style.states[0];
+        if (fontScale != 1.0 && !(normal.fields & UiStyleField.fontSize))
+        {
+            normal.fields |= UiStyleField.fontSize;
+            normal.values.font_size = UiStyleStateOverride.init.fontSize;
+        }
+        foreach (ref state; style.states)
+        {
+            if (state.fields & UiStyleField.fontSize)
+                state.values.font_size *= fontScale;
+            if (state.fields & UiStyleField.padding)
+            {
+                state.values.padding_x *= uiScaleFactor;
+                state.values.padding_y *= uiScaleFactor;
+            }
+            if (state.fields & UiStyleField.minSize)
+            {
+                state.values.min_width *= uiScaleFactor;
+                state.values.min_height *= uiScaleFactor;
+            }
+            if (state.fields & UiStyleField.gap)
+                state.values.gap *= uiScaleFactor;
+        }
+        return sulfur_ui_control_set_style(control.nativeControl(), &style);
     }
 
     private static sulfur_ui_style toNativeStyle(const UiStyle style)

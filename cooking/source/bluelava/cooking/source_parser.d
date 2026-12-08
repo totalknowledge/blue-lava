@@ -472,6 +472,16 @@ public bool parseManifestJson(string jsonText, out GameManifest manifest, out st
                     sp.description = jStr(item, "description");
                     sp.valueKind = parsePropKind(jStr(item, "valueKind", "string"));
                     sp.confidential = jBool(item, "confidential", false);
+                    sp.category = jStr(item, "category");
+                    sp.allowedValues = jStrList(item, "allowedValues");
+                    sp.hasMinimum = ("minimum" in item) !is null;
+                    sp.minimum = jFloat(item, "minimum");
+                    sp.hasMaximum = ("maximum" in item) !is null;
+                    sp.maximum = jFloat(item, "maximum");
+                    sp.requiresRestart = jBool(item, "requiresRestart", false);
+                    sp.requiresResourceRecreation = jBool(item, "requiresResourceRecreation", false);
+                    sp.circumstance = to!ConfigurationCircumstance(
+                        jStr(item, "circumstance", "any"));
                     if (auto dv = "defaultValue" in item)
                     {
                         sp.hasDefault = true;
@@ -486,6 +496,30 @@ public bool parseManifestJson(string jsonText, out GameManifest manifest, out st
                     foreach (envName; jStrList(item, "allowedEnvironments"))
                         sp.allowedEnvironments ~= parseEnv(envName);
                     manifest.settings ~= sp;
+                }
+            }
+        }
+        if (auto presets = "settingPresets" in root)
+        {
+            if (presets.type == JSONType.array)
+            {
+                foreach (ref item; presets.array)
+                {
+                    SettingsPresetDefinition preset;
+                    preset.identifier = jStr(item, "identifier");
+                    preset.displayName = jStr(item, "displayName", preset.identifier);
+                    preset.category = jStr(item, "category", "graphics");
+                    if (auto entries = "entries" in item)
+                    {
+                        if (entries.type != JSONType.object)
+                        {
+                            error = "Setting preset entries must be a JSON object.";
+                            return false;
+                        }
+                        foreach (key, ref value; entries.object)
+                            preset.entries ~= ConfigurationEntry(key, jsonToPropertyValue(value));
+                    }
+                    manifest.settingPresets ~= preset;
                 }
             }
         }

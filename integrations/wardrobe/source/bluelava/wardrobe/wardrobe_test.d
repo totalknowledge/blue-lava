@@ -926,6 +926,21 @@ unittest
     ov.binding = reboundJump;
     prefs.overrides = [ov];
     assert(userStore.saveInputUserPreferences(prefs, err), err);
+    import bluelava.core.configuration : runtimeUserPreferenceSource;
+    ConfigurationLayer legacy;
+    legacy.scopeLevel = ConfigurationScope.userPreferences;
+    legacy.sourceIdentifier = "legacy.preferences";
+    PropertyValue enabled;
+    enabled.kind = PropertyValueKind.boolean;
+    enabled.booleanValue = true;
+    legacy.entries = [ConfigurationEntry("accessibility.captions", enabled)];
+    assert(userStore.upsertConfiguration(legacy, err), err);
+    ConfigurationLayer loadedSettings;
+    assert(userStore.loadUserPreferences(loadedSettings, err), err);
+    assert(loadedSettings.sourceIdentifier == runtimeUserPreferenceSource);
+    assert(loadedSettings.entries.length == 1 && loadedSettings.entries[0].value.booleanValue);
+    loadedSettings.entries = [];
+    assert(userStore.saveUserPreferences(loadedSettings, err), err);
     userStore.destroy();
 
     WardrobeResourceProvider userReader = WardrobeResourceProvider.open(userLocation, WARDROBE_READ_WRITE, err);
@@ -935,6 +950,8 @@ unittest
     assert(userReader.loadInputUserPreferences(manifest.identifier, loadedPrefs, err), err);
     assert(loadedPrefs.overrides.length == 1);
     assert(loadedPrefs.overrides[0].action == "jump");
+    assert(userReader.loadUserPreferences(loadedSettings, err), err);
+    assert(loadedSettings.entries.length == 0);
     assert(loadedPrefs.overrides[0].binding.primary.control == "key.e");
 }
 

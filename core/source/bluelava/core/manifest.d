@@ -124,6 +124,24 @@ struct ConfigurationSettingPolicy
     ConfigurationScope[] overridableScopes;
     ModuleExecutionEnvironment[] allowedEnvironments;
     ConfigurationCircumstance circumstance = ConfigurationCircumstance.any;
+    /// Optional logical category (e.g. "window", "graphics", "audio", "ui", "accessibility").
+    string category;
+    /// Optional list of allowed string values when `valueKind == PropertyValueKind.string`.
+    string[] allowedValues;
+    /// True if changing this setting takes full effect only after restarting the application.
+    bool requiresRestart;
+    /// True if changing this setting requires recreating runtime resources (e.g. shadow atlas).
+    bool requiresResourceRecreation;
+}
+
+/// Game-defined preset mapping one named preset identifier to a bundle of setting values
+/// (such as graphics quality tiers).
+struct SettingsPresetDefinition
+{
+    string identifier;
+    string displayName;
+    string category = "graphics";
+    ConfigurationEntry[] entries;
 }
 
 /// One typed key-value assignment inside a configuration layer.
@@ -227,6 +245,7 @@ struct GameManifest
     DomainConfig[] startupDomains;
     StartupPrefabInstance[] startupInstances;
     ConfigurationSettingPolicy[] settings;
+    SettingsPresetDefinition[] settingPresets;
     string[] scripts;
     string[] inputDefinitions;
     StartupUiInterface[] startupInterfaces;
@@ -295,6 +314,11 @@ public bool validateSettingValue(const ConfigurationSettingPolicy policy,
     }
     if (value.kind == PropertyValueKind.floatingPoint &&
         (isNaN(value.floatingValue) || isInfinity(value.floatingValue)))
+    {
+        return false;
+    }
+    if (value.kind == PropertyValueKind.string && policy.allowedValues.length != 0 &&
+        !containsStringItem(policy.allowedValues, value.stringValue))
     {
         return false;
     }

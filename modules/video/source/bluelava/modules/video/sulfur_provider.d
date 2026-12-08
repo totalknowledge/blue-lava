@@ -52,6 +52,8 @@ private final class Playback
     sulfur_video_playback* native;
     sulfur_video_frame* frame;
     void delegate() releaseAudio;
+    void delegate() releaseRoute;
+    bool audioAllowed;
     ulong resourceVersion;
     ulong manualTime;
     bool pausedByDomain, restoredEnd, announcesStart;
@@ -72,6 +74,11 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
     private bool deliveringEvent;
     private const(PropertyValue)[] pendingRestore;
     private bool hasPendingRestore;
+    private ulong configListenerHandle;
+    private float configuredVideoGain = 1.0f;
+    private bool configuredVideoMuted = false;
+    private float configuredCutsceneGain = 1.0f;
+    private bool configuredCutsceneMuted = false;
 
     this(EngineContext engine) { this.engine = engine; }
 
@@ -82,9 +89,16 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
 
     bool initializeModule()
     {
-        return engine.types().register!VideoComponent(sulfurVideoModuleIdentifier) == TypeRegistrationStatus.success &&
+        if (engine.types().register!VideoComponent(sulfurVideoModuleIdentifier) != TypeRegistrationStatus.success ||
             engine.registerEvent(&domainDestroyedEventType, 0, &onDomainDestroyed, cast(void*) this,
-                &domainDestroyed) == SULFUR_STATUS_SUCCESS;
+                &domainDestroyed) != SULFUR_STATUS_SUCCESS)
+            return false;
+        if (engine.configuration() !is null)
+        {
+            configListenerHandle = engine.configuration().addChangeListener(&onVideoConfigurationChanged);
+            applyConfiguredVideoSettings();
+        }
+        return true;
     }
 
     bool startModule()
@@ -112,6 +126,11 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
 
     void destroyModule()
     {
+        if (configListenerHandle != 0 && engine !is null && engine.configuration() !is null)
+        {
+            engine.configuration().removeChangeListener(configListenerHandle);
+            configListenerHandle = 0;
+        }
         shutdownModule();
         if (domainDestroyed != 0)
             cast(void) engine.unregisterEvent(domainDestroyed);
@@ -137,7 +156,7 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
             return VideoStatus.invalidArgument;
         auto config = description.configuration;
         if (config.timing < VideoTiming.min || config.timing > VideoTiming.max ||
-            !isFinite(config.speed) || config.speed <= 0.0)
+            !isFinite(config.speed) || config.speed <= 0.0 || !isFinite(config.gain) || config.gain < 0.0f)
             return VideoStatus.invalidArgument;
 
         Domain domain;
@@ -167,24 +186,27 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
         auto bytes = source.bytes();
         sulfur_video_load_options options;
         PropertyValue output;
+        bool outputEnabled = true;
         if ((description.domain.length != 0 &&
             engine.configuration().get("bluelava.audio." ~ description.domain ~ ".output", output)) ||
             engine.configuration().get("bluelava.audio.output", output))
         {
             if (output.kind != PropertyValueKind.boolean)
                 return VideoStatus.invalidArgument;
-            config.muted = config.muted || !output.booleanValue;
+            outputEnabled = output.booleanValue;
+            config.muted = config.muted || !outputEnabled;
         }
         if (!config.muted && (config.timing != VideoTiming.realTime || !engine.usesSystemClock()))
             return VideoStatus.unsupported;
-        options.muted = config.muted;
+        bool audioAllowed = outputEnabled && config.timing == VideoTiming.realTime && engine.usesSystemClock();
+        options.muted = !audioAllowed;
         options.events = engine.eventContext();
         options.event_id = nextHandle;
         void delegate() releaseAudio;
         scope (exit)
             if (releaseAudio !is null)
                 releaseAudio();
-        if (!options.muted)
+        if (audioAllowed)
         {
             auto audio = cast(SulfurAudioContextAccess) engine.modules().capabilityProvider("bluelava.audio");
             if (audio !is null)
@@ -211,6 +233,42 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
         if (status != SULFUR_STATUS_SUCCESS)
             return mapStatus(status);
 
+        void delegate() releaseRoute;
+        string effectiveGroup = config.audioGroup.length != 0 ? config.audioGroup : "video";
+        if (audioAllowed && sulfur_video_playback_has_audio(native))
+        {
+            if (auto audioRoute = cast(SulfurAudioRouteAccess) engine.modules().capabilityProvider("bluelava.audio"))
+            {
+                sulfur_audio_renderer* renderer;
+                sulfur_audio_gain_bus* bus;
+                status = audioRoute.acquireAudioRoute(description.domain, effectiveGroup, renderer, bus, releaseRoute);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return mapStatus(status);
+                status = sulfur_video_playback_set_audio_route(native, renderer, bus);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    releaseRoute();
+                    return mapStatus(status);
+                }
+            }
+        }
+
+        float baseGain = config.gain;
+        bool isCutscene = effectiveGroup == "cutscene";
+        float effGain = baseGain * (isCutscene ? configuredCutsceneGain : configuredVideoGain);
+        bool effMuted = config.muted || (isCutscene ? configuredCutsceneMuted : configuredVideoMuted);
+        status = sulfur_video_playback_set_audio_gain(native, effGain);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_video_playback_set_muted(native, effMuted);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            sulfur_video_playback_destroy(native);
+            native = null;
+            if (releaseRoute !is null)
+                releaseRoute();
+            return mapStatus(status);
+        }
+
         auto playback = new Playback;
         playback.handle = VideoHandle(nextHandle++);
         playback.description = description;
@@ -218,6 +276,8 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
         playback.resourceVersion = source.resourceVersion();
         playback.native = native;
         playback.releaseAudio = releaseAudio;
+        playback.releaseRoute = releaseRoute;
+        playback.audioAllowed = audioAllowed;
         releaseAudio = null;
         instances[playback.handle.value] = playback;
         handle = playback.handle;
@@ -235,10 +295,119 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
         return VideoStatus.success;
     }
 
+    bool hasAudio(VideoHandle handle)
+    {
+        auto found = handle.value in instances;
+        if (found is null || (*found).native is null)
+            return false;
+        return sulfur_video_playback_has_audio((*found).native);
+    }
+
+    VideoStatus setAudioGain(VideoHandle handle, float gain)
+    {
+        if (!isFinite(gain) || gain < 0.0f)
+            return VideoStatus.invalidArgument;
+        auto playback = mutablePlayback(handle);
+        if (playback is null)
+            return VideoStatus.notFound;
+        bool isCutscene = playback.description.configuration.audioGroup == "cutscene";
+        float effGain = gain * (isCutscene ? configuredCutsceneGain : configuredVideoGain);
+        auto status = sulfur_video_playback_set_audio_gain(playback.native, effGain);
+        if (status == SULFUR_STATUS_SUCCESS)
+            playback.description.configuration.gain = gain;
+        return mapStatus(status);
+    }
+
+    VideoStatus audioGain(VideoHandle handle, out float gain)
+    {
+        gain = 1.0f;
+        auto found = handle.value in instances;
+        if (found is null || (*found).native is null)
+            return VideoStatus.notFound;
+        return mapStatus(sulfur_video_playback_get_audio_gain((*found).native, &gain));
+    }
+
+    VideoStatus setMuted(VideoHandle handle, bool muted)
+    {
+        auto playback = mutablePlayback(handle);
+        if (playback is null)
+            return VideoStatus.notFound;
+        bool isCutscene = playback.description.configuration.audioGroup == "cutscene";
+        bool effMuted = !playback.audioAllowed || muted || (isCutscene ? configuredCutsceneMuted : configuredVideoMuted);
+        auto status = sulfur_video_playback_set_muted(playback.native, effMuted);
+        if (status == SULFUR_STATUS_SUCCESS)
+            playback.description.configuration.muted = muted;
+        return mapStatus(status);
+    }
+
+    VideoStatus isMuted(VideoHandle handle, out bool muted)
+    {
+        muted = false;
+        auto found = handle.value in instances;
+        if (found is null || (*found).native is null)
+            return VideoStatus.notFound;
+        return mapStatus(sulfur_video_playback_get_muted((*found).native, &muted));
+    }
+
+    private void onVideoConfigurationChanged(const string[] changed)
+    {
+        import bluelava.core.configuration : settingCutsceneGain, settingCutsceneMuted,
+            settingVideoGain, settingVideoMuted;
+        import std.algorithm.searching : canFind;
+        if (changed.canFind(settingVideoGain) || changed.canFind(settingVideoMuted) ||
+            changed.canFind(settingCutsceneGain) || changed.canFind(settingCutsceneMuted))
+        {
+            applyConfiguredVideoSettings();
+        }
+    }
+
+    private void applyConfiguredVideoSettings()
+    {
+        import bluelava.core.configuration : settingCutsceneGain, settingCutsceneMuted,
+            settingVideoGain, settingVideoMuted;
+        if (engine is null || engine.configuration() is null)
+            return;
+        PropertyValue val;
+        if (engine.configuration().get(settingVideoGain, val) && val.kind == PropertyValueKind.floatingPoint)
+        {
+            configuredVideoGain = cast(float) val.floatingValue;
+            engine.configuration().setEffectiveValue(settingVideoGain, val);
+        }
+        if (engine.configuration().get(settingVideoMuted, val) && val.kind == PropertyValueKind.boolean)
+        {
+            configuredVideoMuted = val.booleanValue;
+            engine.configuration().setEffectiveValue(settingVideoMuted, val);
+        }
+        if (engine.configuration().get(settingCutsceneGain, val) && val.kind == PropertyValueKind.floatingPoint)
+        {
+            configuredCutsceneGain = cast(float) val.floatingValue;
+            engine.configuration().setEffectiveValue(settingCutsceneGain, val);
+        }
+        if (engine.configuration().get(settingCutsceneMuted, val) && val.kind == PropertyValueKind.boolean)
+        {
+            configuredCutsceneMuted = val.booleanValue;
+            engine.configuration().setEffectiveValue(settingCutsceneMuted, val);
+        }
+        foreach (playback; instances.byValue)
+        {
+            if (playback is null || playback.native is null)
+                continue;
+            bool isCutscene = playback.description.configuration.audioGroup == "cutscene";
+            float baseGain = playback.description.configuration.gain;
+            float effGain = baseGain * (isCutscene ? configuredCutsceneGain : configuredVideoGain);
+            bool effMuted = !playback.audioAllowed || playback.description.configuration.muted ||
+                (isCutscene ? configuredCutsceneMuted : configuredVideoMuted);
+            cast(void) sulfur_video_playback_set_audio_gain(playback.native, effGain);
+            cast(void) sulfur_video_playback_set_muted(playback.native, effMuted);
+        }
+    }
+
     private static void release(Playback playback)
     {
         sulfur_video_frame_release(playback.frame);
         sulfur_video_playback_destroy(playback.native);
+        if (playback.releaseRoute !is null)
+            playback.releaseRoute();
         if (playback.releaseAudio !is null)
             playback.releaseAudio();
     }

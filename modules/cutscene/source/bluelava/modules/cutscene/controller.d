@@ -52,6 +52,7 @@ private struct RunningCue
     bool delegate(bool paused) pause;
     bool delegate() healthy;
     bool delegate(ulong delta) advance;
+    bool delegate(float gain) gain;
 }
 
 private final class Sequence
@@ -90,6 +91,7 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
     private string[] chain;
     private PropertyValue pendingRestore;
     private bool hasPendingRestore;
+    private ulong configListener;
 
     this(EngineContext engine) { this.engine = engine; }
 
@@ -100,10 +102,51 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
 
     bool initializeModule()
     {
-        return engine.registerEvent(&inputActionEventType, 0, &onInput, cast(void*) this, &inputSubscription) ==
-            SULFUR_STATUS_SUCCESS &&
+        if (engine.registerEvent(&inputActionEventType, 0, &onInput, cast(void*) this, &inputSubscription) !=
+            SULFUR_STATUS_SUCCESS ||
             engine.registerEvent(&domainDestroyedEventType, 0, &onDomainDestroyed, cast(void*) this,
-                &domainSubscription) == SULFUR_STATUS_SUCCESS;
+                &domainSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        configListener = engine.configuration().addChangeListener(&updatePreferences);
+        return configListener != 0;
+    }
+
+    private void updatePreferences(const string[] changed)
+    {
+        import std.algorithm.searching : canFind;
+        if (current is null || current.cues.length == 0)
+            return;
+        bool audioChanged = changed.canFind(settingCutsceneGain) || changed.canFind(settingCutsceneMuted);
+        bool captionChanged = changed.canFind(settingSubtitlesEnabled) || changed.canFind(settingCaptionsEnabled) ||
+            changed.canFind(settingSubtitleLanguage) || changed.canFind(settingSubtitleScale);
+        if (!audioChanged && !captionChanged)
+            return;
+        auto sequence = current;
+        foreach (ref cue; sequence.definition.segments[sequence.segment].cues)
+        {
+            auto running = cue.identifier in sequence.cues;
+            if (running is null || running.complete)
+                continue;
+            if (audioChanged && running.gain !is null && !running.gain(configuredCutsceneGain()))
+            {
+                fail(sequence, "unable to update audio preferences for cue " ~ cue.identifier);
+                return;
+            }
+            if (captionChanged && cue.kind == CutsceneCueKind.caption)
+            {
+                if (running.cleanup !is null && !running.cleanup())
+                {
+                    fail(sequence, "unable to update caption preferences for cue " ~ cue.identifier);
+                    return;
+                }
+                running.cleanup = null;
+                if (!beginCaption(sequence, cue, *running))
+                {
+                    fail(sequence, "unable to update caption preferences for cue " ~ cue.identifier);
+                    return;
+                }
+            }
+        }
     }
 
     bool startModule()
@@ -128,6 +171,8 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
 
     void destroyModule()
     {
+        if (configListener != 0)
+            engine.configuration().removeChangeListener(configListener);
         if (hook != 0)
             cast(void) engine.removeRuntimeHook(hook);
         if (inputSubscription != 0)
@@ -789,6 +834,7 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
         description.resource = scopedResource(sequence, cue.resource);
         description.domain = sequence.request.domain;
         description.configuration.muted = cue.muted;
+        description.configuration.audioGroup = "cutscene";
         description.configuration.timing = sequence.request.manual ? VideoTiming.manual : VideoTiming.realTime;
         VideoHandle handle;
         if (video.create(description, handle) != VideoStatus.success)
@@ -972,8 +1018,8 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
             return false;
         SoundSourceComponent description;
         description.resource = scopedResource(sequence, cue.resource);
-        if (cue.target.length != 0)
-            description.group = cue.target;
+        description.group = cue.target.length != 0 ? cue.target : "cutscene";
+        description.gain = configuredCutsceneGain();
         SoundHandle sound;
         if (audio.createSound(sequence.request.domain, description, sound) != AudioStatus.success)
             return false;
@@ -987,25 +1033,47 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
             return status == AudioStatus.success || status == AudioStatus.notFound;
         };
         running.pause = (paused) => (paused ? audio.pause(sound) : audio.resume(sound)) == AudioStatus.success;
+        running.gain = (gain) => audio.setGain(sound, gain) == AudioStatus.success;
         return true;
+    }
+
+    private float configuredCutsceneGain()
+    {
+        PropertyValue value;
+        if (engine.configuration().get(settingCutsceneMuted, value) &&
+            value.kind == PropertyValueKind.boolean && value.booleanValue)
+            return 0.0f;
+        if (engine.configuration().get(settingCutsceneGain, value) && value.kind == PropertyValueKind.floatingPoint)
+            return cast(float) value.floatingValue;
+        return 1.0f;
     }
 
     private bool beginCaption(Sequence sequence, const(CutsceneCue) cue, ref RunningCue running)
     {
+        import bluelava.core.configuration : settingCaptionsEnabled, settingSubtitleLanguage,
+            settingSubtitleScale, settingSubtitlesEnabled;
         PropertyValue preference;
-        if (engine.configuration().get("bluelava.cutscene.subtitles", preference) &&
-            preference.kind == PropertyValueKind.boolean && !preference.booleanValue)
-            return true;
+        bool subtitles = true;
+        if ((engine.configuration().get("bluelava.cutscene.subtitles", preference) ||
+            engine.configuration().get(settingSubtitlesEnabled, preference)) &&
+            preference.kind == PropertyValueKind.boolean)
+            subtitles = preference.booleanValue;
         string language = "en";
-        if (engine.configuration().get("bluelava.cutscene.language", preference) && preference.kind == PropertyValueKind.string)
+        if (engine.configuration().get("bluelava.cutscene.language", preference) &&
+            preference.kind == PropertyValueKind.string && preference.stringValue.length != 0)
             language = preference.stringValue;
-        bool accessibility = engine.configuration().get("bluelava.cutscene.captions", preference) &&
-            preference.kind == PropertyValueKind.boolean && preference.booleanValue;
+        else if (engine.configuration().get(settingSubtitleLanguage, preference) &&
+            preference.kind == PropertyValueKind.string && preference.stringValue.length != 0)
+            language = preference.stringValue;
+        bool accessibility = (engine.configuration().get("bluelava.cutscene.captions", preference) &&
+            preference.kind == PropertyValueKind.boolean && preference.booleanValue) ||
+            (engine.configuration().get(settingCaptionsEnabled, preference) &&
+            preference.kind == PropertyValueKind.boolean && preference.booleanValue);
         string text;
         int quality = -1;
         foreach (localized; cue.captions)
         {
-            if (localized.accessibility && !accessibility)
+            if (localized.accessibility ? !accessibility : !subtitles)
                 continue;
             int rank = (localized.language == language ? 2 : 0) + (localized.accessibility ? 1 : 0);
             if (rank > quality)
@@ -1030,6 +1098,15 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
         UiControlDescription description;
         description.kind = UiControlKind.label;
         description.text = text;
+        if (engine.configuration().get(settingSubtitleScale, preference) &&
+            preference.kind == PropertyValueKind.floatingPoint && preference.floatingValue != 1.0)
+        {
+            UiStyleStateOverride style;
+            style.fields = UiStyleField.fontSize;
+            style.fontSize *= preference.floatingValue;
+            description.hasStyle = true;
+            description.style.states = [style];
+        }
         UiControlHandle control;
         UiFailure failure;
         if (ui.createControl(parent, description, control, failure) != UiStatus.success)

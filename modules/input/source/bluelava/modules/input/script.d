@@ -106,6 +106,31 @@ final class ScriptInputApi
                 new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_NULL, 1),
                 &scriptCallTrampoline!(ScriptInputApi, "restoreDefaults", "input_restore_defaults"), self),
 
+            ScriptFunction(ScriptApiSurface.input, "input_add_binding",
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_STRING, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING,
+                    SULFUR_EMBED_I64], SULFUR_EMBED_NULL, 1),
+                &scriptCallTrampoline!(ScriptInputApi, "addBinding", "input_add_binding"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_tune_binding",
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_F64, SULFUR_EMBED_F64,
+                    SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptInputApi, "tuneBinding", "input_tune_binding"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_binding_conflicts",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_ARRAY, 1),
+                &scriptCallTrampoline!(ScriptInputApi, "bindingConflicts", "input_binding_conflicts"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_remove_binding",
+                new ScriptSignature([SULFUR_EMBED_STRING]),
+                &scriptCallTrampoline!(ScriptInputApi, "removeBinding", "input_remove_binding"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_capture_begin",
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_I64, SULFUR_EMBED_I64],
+                    SULFUR_EMBED_NULL, 2),
+                &scriptCallTrampoline!(ScriptInputApi, "captureBegin", "input_capture_begin"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_capture_cancel", new ScriptSignature(),
+                &scriptCallTrampoline!(ScriptInputApi, "captureCancel", "input_capture_cancel"), self),
+            ScriptFunction(ScriptApiSurface.input, "input_capture_state",
+                new ScriptSignature([], SULFUR_EMBED_MAP),
+                &scriptCallTrampoline!(ScriptInputApi, "captureState", "input_capture_state"), self),
+
             // Device & control discovery
             ScriptFunction(ScriptApiSurface.input, "input_devices",
                 new ScriptSignature(null, SULFUR_EMBED_ARRAY),
@@ -425,13 +450,18 @@ final class ScriptInputApi
         {
             string kindStr = to!string(b.kind);
             string classStr = to!string(b.primary.deviceClass);
-            sulfur_embed_pair[6] pairs = [
+            sulfur_embed_pair[11] pairs = [
                 makeStrPair("identifier", b.identifier),
                 makeStrPair("action", b.action),
                 makeStrPair("context", b.context),
                 makeStrPair("kind", kindStr),
                 makeStrPair("device_class", classStr),
                 makeStrPair("control", b.primary.control),
+                makeIntPair("required_modifiers", b.requiredModifiers),
+                makeIntPair("forbidden_modifiers", b.forbiddenModifiers),
+                makeIntPair("invert", b.invert),
+                makeFloatPair("sensitivity", b.sensitivity),
+                makeFloatPair("dead_zone", b.deadZone),
             ];
             sulfur_embed_value map;
             map.kind = SULFUR_EMBED_MAP;
@@ -467,62 +497,216 @@ final class ScriptInputApi
 
     sulfur_status rebind(ref ScriptCall call)
     {
-        if (call.arguments.length < 4 || call.arguments.length > 5)
-            return call.fail(SULFUR_EMBED_ERROR_CONVERSION, "expects 4 or 5 arguments");
+        return configureControl(call, false);
+    }
+
+    sulfur_status addBinding(ref ScriptCall call)
+    {
+        return configureControl(call, true);
+    }
+
+    private sulfur_status configureControl(ref ScriptCall call, bool add)
+    {
         if (untrusted)
             return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot modify input bindings");
-        string bindingId, deviceClassStr, controlKindStr, controlName;
-        if (!call.text(0, bindingId) || !call.text(1, deviceClassStr) ||
-            !call.text(2, controlKindStr) || !call.text(3, controlName))
+        const size_t controlIndex = add ? 3 : 1;
+        string id, deviceClass, controlKind, controlName;
+        if (call.arguments.length < controlIndex + 3 || call.arguments.length > controlIndex + 4 ||
+            !call.text(0, id) || !call.text(controlIndex, deviceClass) ||
+            !call.text(controlIndex + 1, controlKind) || !call.text(controlIndex + 2, controlName))
             return SULFUR_STATUS_INVALID_ARGUMENT;
-        long modifiers = 0;
-        if (call.arguments.length == 5 && call.arguments[4].kind != SULFUR_EMBED_NULL &&
-            (!call.integer(4, modifiers) || modifiers < 0))
-            return call.failRuntime("modifiers must be non-negative");
-
-        InputDeviceClassification devClass;
-        InputControlKind ctrlKind;
+        InputBindingDefinition binding;
+        bool exists = findBinding(id, binding);
+        if (add)
+        {
+            if (exists)
+                return call.failRuntime("binding already exists: " ~ id);
+            binding.identifier = id;
+            if (!call.text(1, binding.action) || !call.text(2, binding.context))
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        else if (!exists)
+        {
+            return call.failRuntime("unknown binding: " ~ id);
+        }
         try
         {
-            devClass = to!InputDeviceClassification(deviceClassStr);
-            ctrlKind = to!InputControlKind(controlKindStr);
+            binding.primary.deviceClass = to!InputDeviceClassification(deviceClass);
+            binding.primary.controlKind = to!InputControlKind(controlKind);
         }
         catch (ConvException)
         {
             return call.failRuntime("unknown device class or control kind");
         }
+        binding.primary.control = controlName;
+        binding.primary.meaning = canonicalControlCode(controlName);
+        binding.primary.hasNativeCode = false;
+        if (call.arguments.length == controlIndex + 4 &&
+            call.arguments[controlIndex + 3].kind != SULFUR_EMBED_NULL)
+        {
+            long modifiers;
+            if (!call.integer(controlIndex + 3, modifiers) || modifiers < 0 || modifiers > uint.max)
+                return call.failRuntime("invalid modifier mask");
+            binding.requiredModifiers = cast(uint) modifiers;
+        }
+        return saveBinding(call, binding);
+    }
 
-        // Preserve existing binding properties (action, context, scale, deadZone, etc.) if found.
-        InputBindingDefinition updated;
-        bool found = false;
+    sulfur_status tuneBinding(ref ScriptCall call)
+    {
+        if (untrusted)
+            return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot modify input bindings");
+        string id;
+        double sensitivity, deadZone;
+        long invert, required, forbidden;
+        if (!call.expectArguments(6) || !call.text(0, id) || !call.floating(1, sensitivity) ||
+            !call.floating(2, deadZone) || !call.integer(3, invert) || !call.integer(4, required) ||
+            !call.integer(5, forbidden))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (sensitivity < 0 || required < 0 || required > uint.max || forbidden < 0 ||
+            forbidden > uint.max || (required & forbidden) != 0)
+            return call.failRuntime("invalid sensitivity or modifier mask");
+        InputBindingDefinition binding;
+        if (!findBinding(id, binding))
+            return call.failRuntime("unknown binding: " ~ id);
+        binding.sensitivity = sensitivity;
+        binding.deadZone = deadZone;
+        binding.invert = invert != 0;
+        binding.requiredModifiers = cast(uint) required;
+        binding.forbiddenModifiers = cast(uint) forbidden;
+        return saveBinding(call, binding);
+    }
+
+    sulfur_status bindingConflicts(ref ScriptCall call)
+    {
+        string contextId;
+        if (call.arguments.length > 1 || (call.arguments.length == 1 &&
+            call.arguments[0].kind != SULFUR_EMBED_NULL && !call.text(0, contextId)))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto conflicts = input.detectBindingConflicts(contextId);
+        auto items = new sulfur_embed_value[conflicts.length];
+        auto pairs = new sulfur_embed_pair[6][](conflicts.length);
+        foreach (i, ref conflict; conflicts)
+        {
+            pairs[i] = [
+                makeStrPair("context", conflict.context),
+                makeStrPair("first_binding", conflict.firstBinding),
+                makeStrPair("first_action", conflict.firstAction),
+                makeStrPair("second_binding", conflict.secondBinding),
+                makeStrPair("second_action", conflict.secondAction),
+                makeStrPair("control", conflict.control),
+            ];
+            items[i].kind = SULFUR_EMBED_MAP;
+            items[i].as.map.items = pairs[i].ptr;
+            items[i].as.map.count = pairs[i].length;
+        }
+        return retainArray(call, items);
+    }
+
+    sulfur_status removeBinding(ref ScriptCall call)
+    {
+        if (untrusted)
+            return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot modify input bindings");
+        string id;
+        if (!call.expectArguments(1) || !call.text(0, id))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        InputBindingDefinition binding;
+        if (!findBinding(id, binding))
+            return call.failRuntime("unknown binding: " ~ id);
+        return saveBinding(call, binding, true);
+    }
+
+    private bool findBinding(string id, out InputBindingDefinition binding)
+    {
         foreach (ref existing; input.bindings())
         {
-            if (existing.identifier == bindingId)
+            if (existing.identifier == id)
             {
-                updated = existing;
-                found = true;
-                break;
+                binding = existing;
+                return true;
             }
         }
-        if (!found)
-            return call.failRuntime("unknown binding '" ~ bindingId ~ "'");
+        return false;
+    }
 
-        updated.primary.deviceClass = devClass;
-        updated.primary.controlKind = ctrlKind;
-        updated.primary.control = controlName;
-        updated.primary.meaning = canonicalControlCode(controlName);
-        updated.primary.hasNativeCode = false;
-        updated.requiredModifiers = cast(uint) modifiers;
-
-        InputBindingOverride ov;
-        ov.bindingIdentifier = bindingId;
-        ov.action = updated.action;
-        ov.context = updated.context;
-        ov.binding = updated;
+    private sulfur_status saveBinding(ref ScriptCall call, InputBindingDefinition binding,
+        bool removed = false)
+    {
+        InputBindingOverride entry;
+        entry.bindingIdentifier = binding.identifier;
+        entry.action = binding.action;
+        entry.context = binding.context;
+        entry.removed = removed;
+        entry.binding = binding;
         InputFailure failure;
-        if (input.setBindingOverride(ov, failure) != InputStatus.success)
+        if (input.setBindingOverride(entry, failure) != InputStatus.success)
             return call.failRuntime(failure.describe());
         return call.returnNothing();
+    }
+
+    sulfur_status captureBegin(ref ScriptCall call)
+    {
+        if (untrusted)
+            return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot capture binding input");
+        InputCaptureRequest request;
+        if (call.arguments.length == 0 || call.arguments.length > 3 ||
+            !call.text(0, request.bindingIdentifier))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (request.bindingIdentifier.length != 0)
+        {
+            InputBindingDefinition binding;
+            if (!findBinding(request.bindingIdentifier, binding) || !binding.allowRebind)
+                return call.failRuntime("binding cannot be captured: " ~ request.bindingIdentifier);
+            request.action = binding.action;
+            request.context = binding.context;
+        }
+        if (call.arguments.length >= 2 && call.arguments[1].kind != SULFUR_EMBED_NULL)
+        {
+            long timeoutMs;
+            if (!call.integer(1, timeoutMs) || timeoutMs < 0 || cast(ulong) timeoutMs > ulong.max / 1_000_000)
+                return call.failRuntime("invalid capture timeout");
+            request.timeoutNanoseconds = cast(ulong) timeoutMs * 1_000_000;
+        }
+        if (call.arguments.length == 3 && call.arguments[2].kind != SULFUR_EMBED_NULL)
+        {
+            long applyImmediately;
+            if (!call.integer(2, applyImmediately))
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            request.applyImmediately = applyImmediately != 0;
+        }
+        InputFailure failure;
+        auto status = input.beginBindingCapture(request, failure);
+        return status == InputStatus.success ? call.returnNothing() : call.failRuntime(failure.describe());
+    }
+
+    sulfur_status captureCancel(ref ScriptCall call)
+    {
+        if (untrusted)
+            return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot cancel binding capture");
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        input.cancelBindingCapture();
+        return call.returnNothing();
+    }
+
+    sulfur_status captureState(ref ScriptCall call)
+    {
+        if (untrusted)
+            return call.fail(SULFUR_EMBED_ERROR_POLICY, "untrusted scripts cannot read binding capture");
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto capture = input.bindingCaptureState();
+        sulfur_embed_pair[8] pairs = [
+            makeStrPair("state", to!string(capture.state)),
+            makeStrPair("binding", capture.bindingIdentifier),
+            makeStrPair("device_class", to!string(capture.capturedControl.deviceClass)),
+            makeStrPair("control_kind", to!string(capture.capturedControl.controlKind)),
+            makeStrPair("control", capture.capturedControl.control),
+            makeIntPair("native_code", capture.capturedControl.hasNativeCode ? capture.capturedControl.nativeCode : -1L),
+            makeIntPair("modifiers", capture.modifiers),
+            makeStrPair("application_status", to!string(capture.applicationStatus)),
+        ];
+        return retainMap(call, pairs);
     }
 
     sulfur_status restoreDefaults(ref ScriptCall call)

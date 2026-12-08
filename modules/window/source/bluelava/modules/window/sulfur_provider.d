@@ -3,14 +3,17 @@
 
 module bluelava.modules.window.sulfur_provider;
 
+import bluelava.core.configuration;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.window.api;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle;
 import bluelava.sulfur.native;
+import std.algorithm.searching : canFind;
 import std.conv : to;
 import std.stdio : stderr;
-import std.string : toStringz;
+import std.string : fromStringz, toStringz;
 
 enum sulfurWindowModuleIdentifier = "bluelava.window.sulfur";
 
@@ -48,6 +51,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     private FrameRendererEntry[] frameRenderers;
     private size_t nextFrameRendererHandle = 1;
     private sulfur_graphics_color clearColor = sulfur_graphics_color(0.04f, 0.05f, 0.09f, 1.0f);
+    private ulong configListenerHandle;
 
     this(EngineContext context, WindowRequest request)
     {
@@ -89,6 +93,15 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             cast(void*) this, &renderHook) != SULFUR_STATUS_SUCCESS)
             return false;
         renderHookAdded = true;
+        if (context.configuration() !is null)
+        {
+            configListenerHandle = context.configuration().addChangeListener(&onConfigurationChanged);
+            PropertyValue unknownDisplay;
+            unknownDisplay.kind = PropertyValueKind.unsupported;
+            context.configuration().setEffectiveValue(settingWindowDisplay, unknownDisplay);
+            applyConfiguredWindowSettings();
+            syncEffectiveWindowSettings();
+        }
         return true;
     }
 
@@ -104,6 +117,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
 
     void shutdownModule()
     {
+        if (configListenerHandle != 0 && context !is null && context.configuration() !is null)
+        {
+            context.configuration().removeChangeListener(configListenerHandle);
+            configListenerHandle = 0;
+        }
         if (renderHookAdded)
         {
             cast(void) context.removeRuntimeHook(renderHook);
@@ -156,6 +174,255 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     {
         if (window !is null)
             cast(void) sulfur_window_request_close(window);
+    }
+
+    WindowDisplayInfo[] displays()
+    {
+        if (windowContext is null)
+            return null;
+        size_t count = sulfur_window_display_count(windowContext);
+        WindowDisplayInfo[] result;
+        result.reserve(count);
+        foreach (i; 0 .. count)
+        {
+            sulfur_window_display_info raw;
+            if (sulfur_window_get_display(windowContext, i, &raw) == SULFUR_STATUS_SUCCESS)
+            {
+                WindowDisplayInfo info;
+                info.id = raw.id;
+                info.name = raw.name.ptr.fromStringz.idup;
+                info.description = raw.description.ptr.fromStringz.idup;
+                info.width = raw.mode_width;
+                info.height = raw.mode_height;
+                info.refreshMillihz = raw.refresh_millihz;
+                info.scale = raw.scale;
+                result ~= info;
+            }
+        }
+        return result;
+    }
+
+    bool requestSize(uint width, uint height)
+    {
+        if (window is null || width == 0 || height == 0)
+            return false;
+        bool ok = sulfur_window_request_size(window, width, height) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+            syncEffectiveWindowSettings();
+        return ok;
+    }
+
+    bool setFullscreen(bool fullscreen)
+    {
+        if (window is null)
+            return false;
+        bool ok = sulfur_window_set_fullscreen(window, fullscreen) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+            syncEffectiveWindowSettings();
+        return ok;
+    }
+
+    bool setFullscreenDisplay(ulong displayId)
+    {
+        if (window is null)
+            return false;
+        bool ok = sulfur_window_set_fullscreen_display(window, displayId) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+            syncEffectiveWindowSettings();
+        return ok;
+    }
+
+    bool setMaximized(bool maximized)
+    {
+        if (window is null)
+            return false;
+        bool ok = sulfur_window_set_maximized(window, maximized) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+            syncEffectiveWindowSettings();
+        return ok;
+    }
+
+    bool setPresentationPreference(WindowPresentationPreference preference)
+    {
+        if (window is null)
+            return false;
+        sulfur_graphics_presentation_preference nativePref;
+        final switch (preference)
+        {
+            case WindowPresentationPreference.vsync:
+                nativePref = SULFUR_PRESENTATION_VSYNC;
+                break;
+            case WindowPresentationPreference.lowLatency:
+                nativePref = SULFUR_PRESENTATION_LOW_LATENCY;
+                break;
+            case WindowPresentationPreference.allowTearing:
+                nativePref = SULFUR_PRESENTATION_ALLOW_TEARING;
+                break;
+        }
+        bool ok = sulfur_window_set_presentation_preference(window, nativePref) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+            syncEffectivePresentationSettings();
+        return ok;
+    }
+
+    bool presentationInfo(out WindowPresentationInfo info)
+    {
+        if (window is null)
+            return false;
+        sulfur_graphics_presentation_info raw;
+        if (sulfur_window_get_presentation_info(window, &raw) != SULFUR_STATUS_SUCCESS)
+            return false;
+        info.requested = cast(WindowPresentationPreference) raw.requested;
+        info.effective = cast(WindowPresentationMode) raw.effective;
+        info.changePending = raw.change_pending;
+        return true;
+    }
+
+    bool windowInfo(out uint width, out uint height, out bool fullscreen,
+        out bool maximized, out double displayScale)
+    {
+        if (window is null)
+            return false;
+        sulfur_window_info raw;
+        if (sulfur_window_get_info(window, &raw) != SULFUR_STATUS_SUCCESS)
+            return false;
+        width = raw.width;
+        height = raw.height;
+        fullscreen = raw.fullscreen;
+        maximized = raw.maximized;
+        displayScale = raw.display_scale;
+        return true;
+    }
+
+    private void onConfigurationChanged(const string[] changed)
+    {
+        if (window is null)
+            return;
+        bool sizeChanged = changed.canFind(settingWindowWidth) || changed.canFind(settingWindowHeight);
+        if (sizeChanged)
+        {
+            PropertyValue wVal, hVal;
+            if (context.configuration().get(settingWindowWidth, wVal) &&
+                context.configuration().get(settingWindowHeight, hVal))
+            {
+                cast(void) requestSize(cast(uint) wVal.unsignedValue, cast(uint) hVal.unsignedValue);
+            }
+        }
+        if (changed.canFind(settingWindowDisplay))
+        {
+            PropertyValue dispVal;
+            if (context.configuration().get(settingWindowDisplay, dispVal))
+                cast(void) setFullscreenDisplay(dispVal.unsignedValue);
+        }
+        if (changed.canFind(settingWindowFullscreen))
+        {
+            PropertyValue fsVal;
+            if (context.configuration().get(settingWindowFullscreen, fsVal))
+                cast(void) setFullscreen(fsVal.booleanValue);
+        }
+        if (changed.canFind(settingWindowMaximized))
+        {
+            PropertyValue maxVal;
+            if (context.configuration().get(settingWindowMaximized, maxVal))
+                cast(void) setMaximized(maxVal.booleanValue);
+        }
+        if (changed.canFind(settingGraphicsPresentationMode) || changed.canFind(settingGraphicsVsync))
+        {
+            applyConfiguredPresentationPreference();
+        }
+    }
+
+    private void applyConfiguredWindowSettings()
+    {
+        if (window is null || context is null || context.configuration() is null)
+            return;
+        PropertyValue fsVal, maxVal, dispVal;
+        if (context.configuration().get(settingWindowDisplay, dispVal))
+            cast(void) sulfur_window_set_fullscreen_display(window, dispVal.unsignedValue);
+        if (context.configuration().get(settingWindowFullscreen, fsVal) && fsVal.booleanValue)
+            cast(void) sulfur_window_set_fullscreen(window, true);
+        if (context.configuration().get(settingWindowMaximized, maxVal) && maxVal.booleanValue)
+            cast(void) sulfur_window_set_maximized(window, true);
+        applyConfiguredPresentationPreference();
+    }
+
+    private void applyConfiguredPresentationPreference()
+    {
+        if (window is null || context is null || context.configuration() is null)
+            return;
+        WindowPresentationPreference pref = WindowPresentationPreference.vsync;
+        PropertyValue modeVal, vsyncVal;
+        bool hasMode = context.configuration().get(settingGraphicsPresentationMode, modeVal) &&
+            modeVal.kind == PropertyValueKind.string;
+        bool hasVsync = context.configuration().get(settingGraphicsVsync, vsyncVal) &&
+            vsyncVal.kind == PropertyValueKind.boolean;
+        if (hasMode && modeVal.stringValue == "allow_tearing")
+            pref = WindowPresentationPreference.allowTearing;
+        else if (hasMode && modeVal.stringValue == "low_latency")
+            pref = WindowPresentationPreference.lowLatency;
+        else if (hasVsync && !vsyncVal.booleanValue)
+            pref = WindowPresentationPreference.allowTearing;
+        cast(void) setPresentationPreference(pref);
+    }
+
+    private void syncEffectiveWindowSettings()
+    {
+        if (window is null || context is null || context.configuration() is null)
+            return;
+        sulfur_window_info info;
+        if (sulfur_window_get_info(window, &info) == SULFUR_STATUS_SUCCESS)
+        {
+            PropertyValue w, h, fs, mx;
+            w.kind = PropertyValueKind.unsignedInteger;
+            w.unsignedValue = info.width;
+            h.kind = PropertyValueKind.unsignedInteger;
+            h.unsignedValue = info.height;
+            fs.kind = PropertyValueKind.boolean;
+            fs.booleanValue = info.fullscreen;
+            mx.kind = PropertyValueKind.boolean;
+            mx.booleanValue = info.maximized;
+            context.configuration().setEffectiveValue(settingWindowWidth, w);
+            context.configuration().setEffectiveValue(settingWindowHeight, h);
+            context.configuration().setEffectiveValue(settingWindowFullscreen, fs);
+            context.configuration().setEffectiveValue(settingWindowMaximized, mx);
+        }
+        syncEffectivePresentationSettings();
+    }
+
+    private void syncEffectivePresentationSettings()
+    {
+        if (window is null || context is null || context.configuration() is null)
+            return;
+        WindowPresentationInfo pInfo;
+        if (!presentationInfo(pInfo))
+            return;
+        string modeName = "unconfigured";
+        bool effectiveVsync = true;
+        final switch (pInfo.effective)
+        {
+            case WindowPresentationMode.unconfigured:
+                modeName = "unconfigured";
+                break;
+            case WindowPresentationMode.queued:
+                modeName = "queued";
+                effectiveVsync = true;
+                break;
+            case WindowPresentationMode.latest:
+                modeName = "latest";
+                effectiveVsync = true;
+                break;
+            case WindowPresentationMode.immediate:
+                modeName = "immediate";
+                effectiveVsync = false;
+                break;
+        }
+        PropertyValue effMode, effVsync;
+        effMode.kind = PropertyValueKind.string;
+        effMode.stringValue = modeName;
+        effVsync.kind = PropertyValueKind.boolean;
+        effVsync.booleanValue = effectiveVsync;
+        context.configuration().setEffectiveValue(settingGraphicsPresentationMode, effMode);
+        context.configuration().setEffectiveValue(settingGraphicsVsync, effVsync);
     }
 
     sulfur_window_context* nativeWindowContext()
@@ -243,6 +510,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         if (status != SULFUR_STATUS_SUCCESS)
             return status == SULFUR_STATUS_DEVICE_LOST ? status : SULFUR_STATUS_SUCCESS;
 
+        syncEffectivePresentationSettings();
         sulfur_window_info info;
         double scale = sulfur_window_get_info(window, &info) == SULFUR_STATUS_SUCCESS
             ? info.display_scale : 1.0;
@@ -296,6 +564,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             const(sulfur_window_event)* event = cast(const(sulfur_window_event)*) payload;
             if (event.window == self.window && event.kind == SULFUR_WINDOW_CLOSE_REQUESTED)
                 cast(void) self.context.requestStop();
+            else if (event.window == self.window && event.kind == SULFUR_WINDOW_CONFIGURED)
+                self.syncEffectiveWindowSettings();
         }
         catch (Exception)
         {

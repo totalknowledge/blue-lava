@@ -153,7 +153,66 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             &presentHook) != SULFUR_STATUS_SUCCESS)
             return false;
         presentHookAdded = true;
+        if (context.configuration() !is null)
+        {
+            configListenerHandle = context.configuration().addChangeListener(&onGraphicsSettingsChanged);
+            applyConfiguredGraphicsSettings();
+        }
         return true;
+    }
+
+    private ulong configListenerHandle;
+    private double configuredRenderScale = 1.0;
+    private sulfur_graphics_geometry* scaleQuad;
+    private bool configuredShadowsEnabled = true;
+    private uint configuredShadowAtlasSize = 1024;
+    private bool hasConfiguredShadowOverride;
+
+    private void onGraphicsSettingsChanged(const string[] changed)
+    {
+        import bluelava.core.configuration : settingGraphicsRenderScale,
+            settingGraphicsShadowAtlasSize, settingGraphicsShadowsEnabled;
+        import std.algorithm.searching : canFind;
+        if (changed.canFind(settingGraphicsRenderScale) ||
+            changed.canFind(settingGraphicsShadowsEnabled) ||
+            changed.canFind(settingGraphicsShadowAtlasSize))
+        {
+            applyConfiguredGraphicsSettings();
+            if (graphics !is null)
+            {
+                foreach (pres; presentations)
+                    cast(void) graphics.invalidate(pres.surface);
+            }
+        }
+    }
+
+    private void applyConfiguredGraphicsSettings()
+    {
+        import bluelava.core.configuration : settingGraphicsRenderScale,
+            settingGraphicsShadowAtlasSize, settingGraphicsShadowsEnabled;
+        if (context is null || context.configuration() is null)
+            return;
+        PropertyValue val;
+        if (context.configuration().get(settingGraphicsRenderScale, val) &&
+            val.kind == PropertyValueKind.floatingPoint)
+        {
+            double clamped = val.floatingValue < 0.25 ? 0.25
+                : (val.floatingValue > 2.0 ? 2.0 : val.floatingValue);
+            configuredRenderScale = clamped;
+        }
+        if (context.configuration().get(settingGraphicsShadowsEnabled, val) &&
+            val.kind == PropertyValueKind.boolean)
+        {
+            configuredShadowsEnabled = val.booleanValue;
+            hasConfiguredShadowOverride = true;
+
+        }
+        if (context.configuration().get(settingGraphicsShadowAtlasSize, val) &&
+            val.kind == PropertyValueKind.unsignedInteger)
+        {
+            configuredShadowAtlasSize = cast(uint) val.unsignedValue;
+            hasConfiguredShadowOverride = true;
+        }
     }
 
     bool startModule()
@@ -170,6 +229,11 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
     /// then its renderer.
     void shutdownModule()
     {
+        if (configListenerHandle != 0 && context !is null && context.configuration() !is null)
+        {
+            context.configuration().removeChangeListener(configListenerHandle);
+            configListenerHandle = 0;
+        }
         if (viewportHookAdded)
         {
             cast(void) context.removeRuntimeHook(viewportHook);
@@ -193,6 +257,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         foreach_reverse (presentation; presentations)
             cast(void) release(presentation, false);
         presentations = null;
+        sulfur_graphics_geometry_destroy(scaleQuad);
+        scaleQuad = null;
         documentInput = null;
         scene = null;
         graphics = null;
@@ -732,7 +798,15 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         command.depth.write = true;
         command.depth.cull = sulfur_graphics_cull_mode.SULFUR_GRAPHICS_CULL_BACK;
         command.draw_background = presentation.description.drawBackground;
-        command.shadow_atlas_size = presentation.description.shadowAtlasSize;
+        uint effectiveShadowAtlas = presentation.description.shadowAtlasSize;
+        if (hasConfiguredShadowOverride)
+        {
+            if (!configuredShadowsEnabled)
+                effectiveShadowAtlas = 0;
+            else if (effectiveShadowAtlas != 0 || configuredShadowAtlasSize != 1024)
+                effectiveShadowAtlas = configuredShadowAtlasSize;
+        }
+        command.shadow_atlas_size = effectiveShadowAtlas;
         uint camera = cameraOccurrence(presentation.nativeInstance, presentation.description.camera);
         status = sulfur_graphics_scene_camera_prepare(presentation.nativeInstance, camera,
             cast(float) extent.width / cast(float) extent.height, &command.camera);
@@ -741,11 +815,13 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             recordDrawFailure(status, "unable to prepare camera occurrence " ~ camera.to!string);
             return;
         }
-        if (presentation.description.postProcessShaders.length == 0)
+        if (presentation.description.postProcessShaders.length == 0 && configuredRenderScale == 1.0)
         {
             status = sulfur_graphics_scene_renderer_draw(presentation.renderer, target, &command);
             if (status != SULFUR_STATUS_SUCCESS)
                 recordDrawFailure(status, "unable to draw the scene");
+            else
+                markGraphicsSettingsApplied(presentation, command.shadow_atlas_size);
             return;
         }
         drawPostProcessed(presentation, target, frame, command);
@@ -759,8 +835,11 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         if (!acquirePostProcess(presentation))
             return;
         GraphicsExtent extent = frame.extent();
-        uint width = cast(uint)(extent.width * frame.scale() + 0.5);
-        uint height = cast(uint)(extent.height * frame.scale() + 0.5);
+        double combinedScale = frame.scale() * configuredRenderScale;
+        uint width = cast(uint)(extent.width * combinedScale + 0.5);
+        uint height = cast(uint)(extent.height * combinedScale + 0.5);
+        if (width == 0) width = 1;
+        if (height == 0) height = 1;
         size_t needed = presentation.postProcess.length > 1 ? 2 : 1;
         foreach (index; 0 .. needed)
         {
@@ -772,7 +851,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
                     : sulfur_graphics_target_resize(presentation.intermediates[index], width, height);
             if (status != SULFUR_STATUS_SUCCESS)
             {
-                recordDrawFailure(status, "unable to create a post-processing target");
+                recordDrawFailure(status, "unable to allocate the scaled scene target");
                 return;
             }
         }
@@ -792,6 +871,16 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         if (status != SULFUR_STATUS_SUCCESS)
         {
             recordDrawFailure(status, "unable to draw the scene for post-processing");
+            return;
+        }
+
+        if (presentation.postProcess.length == 0)
+        {
+            status = drawScaledOutput(source, target, extent);
+            if (status != SULFUR_STATUS_SUCCESS)
+                recordDrawFailure(status, "unable to present the scaled scene");
+            else
+                markGraphicsSettingsApplied(presentation, command.shadow_atlas_size);
             return;
         }
 
@@ -842,6 +931,63 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             }
             source = destination;
         }
+        markGraphicsSettingsApplied(presentation, command.shadow_atlas_size);
+    }
+
+    private sulfur_status drawScaledOutput(sulfur_graphics_target* source,
+        sulfur_graphics_target* target, GraphicsExtent extent)
+    {
+        if (scaleQuad is null)
+        {
+            immutable float[8] corners = [0, 0, 1, 0, 1, 1, 0, 1];
+            immutable uint[6] indices = [0, 1, 2, 0, 2, 3];
+            sulfur_graphics_geometry_desc quad;
+            quad.positions = corners.ptr;
+            quad.position_components = 2;
+            quad.vertex_count = 4;
+            quad.texcoords = corners.ptr;
+            quad.indices = indices.ptr;
+            quad.index_count = 6;
+            quad.topology = SULFUR_GRAPHICS_TRIANGLES;
+            auto created = sulfur_graphics_geometry_create(graphicsAccess.nativeGraphics(), &quad, &scaleQuad);
+            if (created != SULFUR_STATUS_SUCCESS)
+                return created;
+        }
+        sulfur_graphics_texture* texture;
+        auto status = sulfur_graphics_target_get_texture(source, &texture);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        status = sulfur_graphics_push_state(target);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+
+        auto mapping = sulfur_transform_2d_to_mat4f(
+            sulfur_transform_2d_matrix_f64(extent.width, 0, 0, extent.height, 0, 0));
+        status = sulfur_graphics_apply_transform(target, mapping);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_graphics_draw_textured(target, scaleQuad, texture, null,
+                SULFUR_GRAPHICS_FILTER_LINEAR, sulfur_graphics_color(1, 1, 1, 1));
+        auto restored = sulfur_graphics_pop_state(target);
+        return status == SULFUR_STATUS_SUCCESS ? restored : status;
+    }
+
+    private void markGraphicsSettingsApplied(Presentation presentation, uint shadowAtlasSize)
+    {
+        if (presentations.length == 0 || presentations[0] !is presentation)
+            return;
+        import bluelava.core.configuration : settingGraphicsRenderScale, settingGraphicsShadowAtlasSize,
+            settingGraphicsShadowsEnabled;
+        PropertyValue renderScale, atlasSize, shadows;
+        renderScale.kind = PropertyValueKind.floatingPoint;
+        renderScale.floatingValue = configuredRenderScale;
+        atlasSize.kind = PropertyValueKind.unsignedInteger;
+        atlasSize.unsignedValue = shadowAtlasSize;
+        shadows.kind = PropertyValueKind.boolean;
+        shadows.booleanValue = shadowAtlasSize != 0;
+        context.configuration().setEffectiveValue(settingGraphicsShadowsEnabled, shadows);
+        context.configuration().setEffectiveValue(settingGraphicsRenderScale, renderScale);
+        context.configuration().setEffectiveValue(settingGraphicsShadowAtlasSize, atlasSize);
+        context.configuration().clearPendingResourceRecreation(settingGraphicsShadowAtlasSize);
     }
 
     /// Acquires the presentation's post-processing shaders once. Each receives the frame it processes

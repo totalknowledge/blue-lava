@@ -27,6 +27,8 @@ struct VideoConfiguration
     double speed = 1.0;
     bool looping;
     ulong loopStartNanoseconds, loopEndNanoseconds;
+    float gain = 1.0f;
+    string audioGroup = "video";
 }
 
 struct VideoDescription
@@ -77,6 +79,11 @@ interface VideoCapability
     VideoStatus advance(VideoHandle handle, ulong deltaNanoseconds);
     VideoStatus setSpeed(VideoHandle handle, double speed);
     VideoStatus setLoop(VideoHandle handle, bool enabled, ulong startNanoseconds, ulong endNanoseconds);
+    bool hasAudio(VideoHandle handle);
+    VideoStatus setAudioGain(VideoHandle handle, float gain);
+    VideoStatus audioGain(VideoHandle handle, out float gain);
+    VideoStatus setMuted(VideoHandle handle, bool muted);
+    VideoStatus isMuted(VideoHandle handle, out bool muted);
     VideoStatus inspect(VideoHandle handle, out VideoPlayback playback);
     VideoStatus forEntity(EntityReference entity, out VideoHandle handle);
 }

@@ -11,6 +11,14 @@ interface SulfurAudioContextAccess
     sulfur_status acquireAudioContext(out sulfur_audio_context* audio, out void delegate() release);
 }
 
+/// Exposes a borrowed Sulfur audio renderer and gain bus so media capabilities (e.g. Video)
+/// route audio through the existing Audio capability's master and group volume controls.
+interface SulfurAudioRouteAccess
+{
+    sulfur_status acquireAudioRoute(string domain, string group,
+        out sulfur_audio_renderer* renderer, out sulfur_audio_gain_bus* bus, out void delegate() release);
+}
+
 interface SulfurUiTextureAccess
 {
     sulfur_status setControlTexture(ulong identifier, sulfur_graphics_texture* texture,

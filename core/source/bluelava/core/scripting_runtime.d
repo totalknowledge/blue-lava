@@ -30,6 +30,18 @@ import bluelava.sulfur.native;
 import std.conv : to;
 import std.string : fromStringz, toStringz;
 
+private extern(C) sulfur_status convertSettingsChanged(const(void)* data, void*,
+    sulfur_embed_value* argument) nothrow
+{
+    import bluelava.core.configuration : ConfigurationChangedEvent;
+    if (data is null || argument is null)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    auto change = cast(const(ConfigurationChangedEvent)*) data;
+    argument.kind = SULFUR_EMBED_U64;
+    argument.as.u64 = change.revision;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 /// Loads a game's scripts into a context Core created for one parallel script system. Core
 /// calls it on the thread that created the `ScriptRuntime`; the Player or Server loads the same
 /// sources it loads into `ScriptRuntime.context()`, so the system's callback name resolves.
@@ -132,6 +144,15 @@ final class ScriptRuntime
             created.additionalEvents[event.name] = event;
         }
         ScriptFunction[] functions = created.api.functions() ~ created.functions() ~ additionalFunctions;
+        if (config.surfaceEnabled(ScriptApiSurface.settings) && worker.length == 0 &&
+            config.mode != ScriptExecutionModeSelection.sandboxed &&
+            config.profile != SULFUR_EXECUTION_GAME_MOD && config.profile != SULFUR_EXECUTION_X3D)
+        {
+            functions ~= created.api.settingsFunctions();
+            import bluelava.core.configuration : configurationChangedEventType;
+            created.additionalEvents["settings_changed"] = ScriptEvent(ScriptApiSurface.settings,
+                "settings_changed", &configurationChangedEventType, &convertSettingsChanged);
+        }
         ScriptExecutionPolicy policy;
         sulfur_status status = buildScriptExecutionPolicy(config, functions, policy,
             worker.length == 0 ? SULFUR_EXECUTION_FINITE : SULFUR_EXECUTION_PERSISTENT);

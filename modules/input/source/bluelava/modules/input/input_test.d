@@ -89,6 +89,7 @@ private final class InMemoryPrefStore : InputUserPreferenceStore
             o.binding.context = ov.binding.context;
             o.binding.kind = ov.binding.kind;
             o.binding.primary = ov.binding.primary;
+            o.binding.requiredModifiers = ov.binding.requiredModifiers;
             o.binding.chordControls = ov.binding.chordControls.dup;
             copy.overrides ~= o;
         }
@@ -97,10 +98,20 @@ private final class InMemoryPrefStore : InputUserPreferenceStore
     }
 }
 
-private InputCapability activateHeadlessInput(out EngineContext context)
+private extern(C) ulong inputTestClock(void* user)
+{
+    return *cast(ulong*) user;
+}
+
+private InputCapability activateHeadlessInput(out EngineContext context, ulong* time = null)
 {
     EngineConfig cfg;
     cfg.mode = EngineExecutionMode.manual;
+    if (time !is null)
+    {
+        cfg.clock = &inputTestClock;
+        cfg.clockUser = time;
+    }
     context = EngineContext.create(cfg);
     assert(context !is null);
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
@@ -346,7 +357,8 @@ unittest
 unittest
 {
     EngineContext context;
-    InputCapability input = activateHeadlessInput(context);
+    ulong time = 1_000_000;
+    InputCapability input = activateHeadlessInput(context, &time);
     scope (exit) context.destroy();
 
     InputFailure failure;
@@ -430,11 +442,56 @@ unittest
     ov.binding.primary.control = "key.enter";
     assert(input.setBindingOverride(ov, failure) == InputStatus.success);
     assert(input.detectBindingConflicts("play").length == 0);
-    assert(input.saveUserPreferences(failure) == InputStatus.success);
     assert("test-game" in store.saved && store.saved["test-game"].overrides.length == 1);
 
     assert(input.restoreDefaultBindings("fire") == InputStatus.success);
     assert(input.detectBindingConflicts("play").length == 1);
+
+    assert(store.saved["test-game"].overrides.length == 0);
+    InputCaptureRequest capture;
+    capture.bindingIdentifier = b.identifier;
+    capture.applyImmediately = true;
+    assert(input.beginBindingCapture(capture, failure) == InputStatus.success);
+    assert(input.triggerAction("fire", InputActionValue.makeDigital(true)) == InputStatus.unavailable);
+    assert(input.injectControlEvent(kb, 0, InputControlEventKind.keyPressed, 1.0, 0, 0,
+        InputModifier.shift, 0, 500) == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    auto captured = input.bindingCaptureState();
+    assert(captured.state == InputCaptureState.captured);
+    assert(captured.capturedControl.control == "key.space");
+    assert(captured.modifiers == InputModifier.shift);
+    assert(captured.applicationStatus == InputStatus.success, captured.applicationFailure.describe());
+    assert(store.saved["test-game"].overrides[0].binding.requiredModifiers == InputModifier.shift);
+    InputActionState suppressed;
+    assert(input.actionState("fire", suppressed) && !suppressed.active);
+    assert(input.beginBindingCapture(capture, failure) == InputStatus.success);
+    input.cancelBindingCapture();
+    assert(input.bindingCaptureState().state == InputCaptureState.cancelled);
+
+    capture.applyImmediately = false;
+    foreach (deviceClass; [InputDeviceClassification.pointer, InputDeviceClassification.controller])
+    {
+        InputDeviceInfo deviceInfo;
+        deviceInfo.classification = deviceClass;
+        deviceInfo.name = "Virtual capture test";
+        InputDeviceHandle device;
+        string controlName = deviceClass == InputDeviceClassification.pointer ? "pointer.left" : "controller.south";
+        uint code = deviceClass == InputDeviceClassification.pointer ? 272 : 304;
+        assert(input.registerVirtualDevice(deviceInfo,
+            [InputControlInfo(0, InputControlKind.button, 0, code, code, controlName, 0, 1)], device) ==
+            InputStatus.success);
+        assert(input.beginBindingCapture(capture, failure) == InputStatus.success);
+        assert(input.injectControlEvent(device, 0, InputControlEventKind.buttonPressed, 1.0) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+        assert(input.bindingCaptureState().state == InputCaptureState.captured);
+        assert(input.bindingCaptureState().capturedControl.deviceClass == deviceClass);
+    }
+    capture.timeoutNanoseconds = 100_000;
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    assert(input.beginBindingCapture(capture, failure) == InputStatus.success);
+    time += capture.timeoutNanoseconds;
+    assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(input.bindingCaptureState().state == InputCaptureState.timedOut);
 
     // Disabling rebinding in ConfigurationManager blocks rebinding
     ConfigurationLayer lockLayer;
@@ -477,6 +534,15 @@ unittest
     cfg.languages[ScriptLanguage.javascript] = true;
     cfg.surfaces[ScriptApiSurface.input] = true;
     cfg.surfaces[ScriptApiSurface.event] = true;
+    cfg.surfaces[ScriptApiSurface.settings] = true;
+
+    SettingsPresetDefinition preset;
+    preset.identifier = "reduced";
+    PropertyValue renderScale;
+    renderScale.kind = PropertyValueKind.floatingPoint;
+    renderScale.floatingValue = 0.5;
+    preset.entries = [ConfigurationEntry(settingGraphicsRenderScale, renderScale)];
+    assert(context.configuration().registerPreset(preset) == ManifestStatus.success);
 
     auto bindingProvider = cast(ScriptBindingProvider) context.modules().activeModule(sulfurInputModuleIdentifier);
     assert(bindingProvider !is null);
@@ -498,6 +564,29 @@ unittest
         function setup() {
             bluelava.event_on("input_action", "onAction");
             return bluelava.input_action_count();
+        }
+        function configure() {
+            bluelava.settings_stage("runtime.frameRateLimit", 60);
+            const staged = bluelava.settings_get("runtime.frameRateLimit");
+            if (staged.requested !== 0 || staged.pending !== 60) return 0;
+            bluelava.settings_cancel();
+            if ("pending" in bluelava.settings_get("runtime.frameRateLimit")) return 0;
+            bluelava.settings_stage("runtime.frameRateLimit", 60);
+            bluelava.settings_apply();
+            const applied = bluelava.settings_get("runtime.frameRateLimit");
+            if (applied.requested !== 60 || Math.abs(applied.effective - 60) > 0.001) return 0;
+            bluelava.settings_restore("runtime.frameRateLimit");
+            bluelava.settings_stage("graphics.qualityPreset", "reduced");
+            if (bluelava.settings_get("graphics.renderScale").pending !== 0.5) return 0;
+            bluelava.settings_apply();
+            if (bluelava.settings_get("graphics.renderScale").requested !== 0.5) return 0;
+            bluelava.input_add_binding("jump.alt", "jump", "game", "keyboard", "key", "key.space");
+            if (bluelava.input_binding_conflicts("game").length !== 1) return 0;
+            bluelava.input_tune_binding("jump.alt", 1.5, 0.2, 1, 1, 0);
+            const alternative = bluelava.input_bindings("jump").find(item => item.identifier === "jump.alt");
+            if (!alternative || alternative.sensitivity !== 1.5 || alternative.invert !== 1) return 0;
+            bluelava.input_remove_binding("jump.alt");
+            return bluelava.input_binding_count("jump") === 1 ? 1 : 0;
         }
         function check() {
             return receivedAction === "jump" && receivedActive === 1 && bluelava.input_action_active("jump") === 1 ? 1 : 0;
@@ -527,6 +616,8 @@ unittest
     assert(callJs(runtime.context(), "setup", res) == SULFUR_STATUS_SUCCESS);
     assert(res.kind == SULFUR_EMBED_I64 && res.as.i64 == 1);
 
+    assert(callJs(runtime.context(), "configure", res) == SULFUR_STATUS_SUCCESS);
+    assert(res.kind == SULFUR_EMBED_I64 && res.as.i64 == 1);
     assert(input.triggerAction("jump", InputActionValue.makeDigital(true)) == InputStatus.success);
     assert(callJs(runtime.context(), "check", res) == SULFUR_STATUS_SUCCESS);
     assert(res.kind == SULFUR_EMBED_I64 && res.as.i64 == 1);
