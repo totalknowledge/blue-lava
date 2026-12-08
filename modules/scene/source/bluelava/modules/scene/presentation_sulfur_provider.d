@@ -6,6 +6,8 @@ module bluelava.modules.scene.presentation_sulfur_provider;
 import bluelava.core.context : EngineContext;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
@@ -49,7 +51,7 @@ interface SulfurScenePresentationInput
 /// alternating between two offscreen targets, the last writing the surface. Shader execution
 /// stays in Sulfur.
 final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability,
-    SulfurScenePresentationInput
+    SulfurScenePresentationInput, PersistenceParticipant
 {
     private static final class Presentation
     {
@@ -1189,6 +1191,140 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurScenePresentationModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [sulfurSceneModuleIdentifier, sulfurGraphicsModuleIdentifier]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        foreach (pres; presentations)
+        {
+            if (pres is null) continue;
+            PropertyValue[] ppShaders;
+            foreach (s; pres.description.postProcessShaders)
+            {
+                context.recordRequiredResource(s);
+                ppShaders ~= propString(s);
+            }
+            PropertyValue[] ppParams;
+            foreach (ref block; pres.postProcessParameters)
+            {
+                ppParams ~= propBytes(block.bytes);
+            }
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "scene_presentation:" ~ pres.handle.value.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(pres.handle.value)),
+                    PropertyMapEntry("camera", propUint(pres.description.camera.value)),
+                    PropertyMapEntry("clearR", propFloat(pres.description.clearColor[0])),
+                    PropertyMapEntry("clearG", propFloat(pres.description.clearColor[1])),
+                    PropertyMapEntry("clearB", propFloat(pres.description.clearColor[2])),
+                    PropertyMapEntry("clearA", propFloat(pres.description.clearColor[3])),
+                    PropertyMapEntry("drawBackground", propBool(pres.description.drawBackground)),
+                    PropertyMapEntry("shadowAtlasSize", propUint(pres.description.shadowAtlasSize)),
+                    PropertyMapEntry("postProcessShaders", propArray(ppShaders)),
+                    PropertyMapEntry("postProcessParams", propArray(ppParams)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed scene presentation persistence entry";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            ulong handleVal = propMapUint(entry.payload, "handle", 0);
+            Presentation pres = find(ScenePresentationHandle(handleVal));
+            if (pres is null && presentations.length == 1)
+            {
+                pres = presentations[0];
+            }
+            if (pres is null) continue;
+
+            pres.description.clearColor = [
+                cast(float) propMapFloat(entry.payload, "clearR", pres.description.clearColor[0]),
+                cast(float) propMapFloat(entry.payload, "clearG", pres.description.clearColor[1]),
+                cast(float) propMapFloat(entry.payload, "clearB", pres.description.clearColor[2]),
+                cast(float) propMapFloat(entry.payload, "clearA", pres.description.clearColor[3]),
+            ];
+            pres.description.drawBackground = propMapBool(entry.payload, "drawBackground", pres.description.drawBackground);
+            pres.description.shadowAtlasSize = cast(uint) propMapUint(entry.payload, "shadowAtlasSize", pres.description.shadowAtlasSize);
+
+            SceneNode cam = SceneNode(cast(uint) propMapUint(entry.payload, "camera", boundViewpoint.value));
+            ScenePresentationFailure failure;
+            cast(void) selectCamera(pres.handle, cam, failure);
+
+            PropertyValue ppParams;
+            if (propMapGet(entry.payload, "postProcessParams", ppParams) &&
+                ppParams.kind == PropertyValueKind.array)
+            {
+                foreach (i, ref item; ppParams.arrayValue)
+                {
+                    if (i < pres.postProcessParameters.length &&
+                        item.kind == PropertyValueKind.bytes)
+                    {
+                        cast(void) pres.postProcessParameters[i].restoreBytes(item.bytesValue);
+                    }
+                }
+            }
+            if (graphics !is null)
+            {
+                cast(void) graphics.invalidate(pres.surface);
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
     }
 }
 

@@ -54,10 +54,29 @@ struct PropertyMapEntry
     PropertyValue value;
 }
 
+/// Persistence eligibility metadata for a registered property.
+enum PropertyPersistence : uint
+{
+    persistent = 0,
+    transient = 1,
+    runtimeOnly = 2,
+    reconstructedFromResource = 3,
+}
+
+/// Stable reference semantics carried by a registered property.
+enum PropertyReferenceKind : uint
+{
+    none = 0,
+    entity = 1,
+    resource = 2,
+}
+
 alias PropertyRead = bool function(void* instance, out PropertyValue value);
 alias PropertyWrite = bool function(void* instance, const PropertyValue value);
 alias PropertyValidate = bool function(const(void)* instance,
     const PropertyValue value);
+alias TypeSerialize = bool function(const(void)* instance, out PropertyValue value);
+alias TypeDeserialize = bool function(void* instance, const PropertyValue value);
 alias TypeConstruct = void* function();
 alias TypeDestroy = void function(void* instance);
 alias TypeInitPlacement = void function(void* instance);
@@ -73,6 +92,8 @@ struct PropertyDescriptor
     bool readable;
     bool writable;
     bool editable;
+    PropertyPersistence persistence = PropertyPersistence.persistent;
+    PropertyReferenceKind referenceKind = PropertyReferenceKind.none;
     bool hasDefault;
     PropertyValue defaultValue;
     bool hasMinimum;
@@ -94,6 +115,7 @@ struct TypeDescriptor
     string owningModule;
     TypeCategory category;
     uint typeVersion;
+    uint schemaVersion = 1;
     size_t size;
     size_t alignment;
     PropertyDescriptor[] properties;
@@ -101,6 +123,8 @@ struct TypeDescriptor
     TypeDestroy destroy;
     TypeInitPlacement initPlacement;
     TypeDestructPlacement destructPlacement;
+    TypeSerialize serialize;
+    TypeDeserialize deserialize;
 }
 
 /// D user-defined attributes.
@@ -111,6 +135,18 @@ struct Editable { }
 struct Minimum { double value; }
 struct Maximum { double value; }
 struct ReadOnly { }
+struct Persistent { }
+struct Transient { }
+struct RuntimeOnly { }
+struct ReconstructedFromResource { }
+struct EntityRef { }
+struct ResourceRef { }
+struct SchemaVersion { uint value; }
+struct CustomSerializer
+{
+    TypeSerialize serialize;
+    TypeDeserialize deserialize;
+}
 struct CustomValidation
 {
     PropertyValidate operation;
@@ -280,6 +316,19 @@ private bool readField(T, string fieldName)(void* instance, out PropertyValue va
     {
         value.booleanValue = field;
     }
+    else static if (is(typeof(field) == enum))
+    {
+        static if (isUnsigned!(typeof(field)))
+        {
+            value.unsignedValue = cast(ulong) field;
+            value.signedValue = cast(long) field;
+        }
+        else
+        {
+            value.signedValue = cast(long) field;
+            value.unsignedValue = cast(ulong) field;
+        }
+    }
     else static if (is(typeof(field) : ulong) && isUnsigned!(typeof(field)))
     {
         value.unsignedValue = cast(ulong) field;
@@ -322,6 +371,34 @@ private bool writeField(T, string fieldName)(void* instance,
     {
         if (value.kind != PropertyValueKind.boolean) return false;
         *field = value.booleanValue;
+    }
+    else static if (is(typeof(*field) == enum))
+    {
+        if (value.kind == PropertyValueKind.enumeration)
+        {
+            static if (isUnsigned!(typeof(*field)))
+            {
+                *field = cast(typeof(*field)) (value.unsignedValue != 0 || value.signedValue == 0
+                    ? value.unsignedValue
+                    : cast(ulong) value.signedValue);
+            }
+            else
+            {
+                *field = cast(typeof(*field)) value.signedValue;
+            }
+        }
+        else if (value.kind == PropertyValueKind.unsignedInteger)
+        {
+            *field = cast(typeof(*field)) value.unsignedValue;
+        }
+        else if (value.kind == PropertyValueKind.signedInteger)
+        {
+            *field = cast(typeof(*field)) value.signedValue;
+        }
+        else
+        {
+            return false;
+        }
     }
     else static if (is(typeof(*field) : ulong) && isUnsigned!(typeof(*field)))
     {
@@ -428,6 +505,8 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
 
     bool isEditable;
     bool isReadOnly;
+    PropertyPersistence persistence = PropertyPersistence.persistent;
+    PropertyReferenceKind referenceKind = PropertyReferenceKind.none;
     PropertyValidate customValidator;
     foreach (attribute; __traits(getAttributes, __traits(getMember, T, fieldName)))
     {
@@ -438,6 +517,30 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
         static if (is(typeof(attribute) == ReadOnly) || is(attribute == ReadOnly))
         {
             isReadOnly = true;
+        }
+        static if (is(typeof(attribute) == Persistent) || is(attribute == Persistent))
+        {
+            persistence = PropertyPersistence.persistent;
+        }
+        static if (is(typeof(attribute) == Transient) || is(attribute == Transient))
+        {
+            persistence = PropertyPersistence.transient;
+        }
+        static if (is(typeof(attribute) == RuntimeOnly) || is(attribute == RuntimeOnly))
+        {
+            persistence = PropertyPersistence.runtimeOnly;
+        }
+        static if (is(typeof(attribute) == ReconstructedFromResource) || is(attribute == ReconstructedFromResource))
+        {
+            persistence = PropertyPersistence.reconstructedFromResource;
+        }
+        static if (is(typeof(attribute) == EntityRef) || is(attribute == EntityRef))
+        {
+            referenceKind = PropertyReferenceKind.entity;
+        }
+        static if (is(typeof(attribute) == ResourceRef) || is(attribute == ResourceRef))
+        {
+            referenceKind = PropertyReferenceKind.resource;
         }
         static if (is(typeof(attribute) == Property))
         {
@@ -459,9 +562,16 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
         }
     }
 
+    if (descriptor.valueKind == PropertyValueKind.unsupported)
+    {
+        persistence = PropertyPersistence.runtimeOnly;
+    }
+
     descriptor.readable = true;
     descriptor.writable = !isReadOnly;
     descriptor.editable = isEditable;
+    descriptor.persistence = persistence;
+    descriptor.referenceKind = referenceKind;
     T defaults;
     mixin("Field fieldDefault = defaults." ~ fieldName ~ ";");
     descriptor.hasDefault = true;
@@ -508,6 +618,7 @@ TypeDescriptor generateTypeDescriptor(T)(string owningModule)
     descriptor.alignment = T.alignof;
     descriptor.category = TypeCategory.structuredType;
     descriptor.typeVersion = 1;
+    descriptor.schemaVersion = 1;
 
     foreach (attribute; __traits(getAttributes, T))
     {
@@ -521,6 +632,15 @@ TypeDescriptor generateTypeDescriptor(T)(string owningModule)
         {
             descriptor.identifier = attribute.identifier;
             descriptor.category = TypeCategory.configuration;
+        }
+        static if (is(typeof(attribute) == SchemaVersion))
+        {
+            descriptor.schemaVersion = attribute.value;
+        }
+        static if (is(typeof(attribute) == CustomSerializer))
+        {
+            descriptor.serialize = attribute.serialize;
+            descriptor.deserialize = attribute.deserialize;
         }
     }
 

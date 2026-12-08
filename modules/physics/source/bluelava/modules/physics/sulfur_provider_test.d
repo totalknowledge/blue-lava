@@ -235,3 +235,73 @@ unittest
     assert(!hit.entity.isValid());
     assert(physics.state(references[1], variableState) == PhysicsStatus.success);
 }
+
+unittest
+{
+    // Section 10 & 21: Physics PersistenceParticipant captures and restores live body pose,
+    // velocity, sleeping state, and domain gravity without serializing native solver memory.
+    import bluelava.core.persistence;
+    import std.math : abs;
+
+    auto engine = EngineContext.create();
+    scope (exit) engine.destroy();
+    engine.persistence().setLocalAuthority(true);
+
+    assert(engine.modules().registerDescriptor(sulfurPhysicsModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([physicsCapability]) == ModuleActivationStatus.success);
+    auto physics = cast(PhysicsCapability) engine.modules().capabilityProvider(physicsCapability);
+
+    auto store = new MemoryPersistenceStorageProvider("phys-saves");
+    assert(engine.persistence().registerStorageProvider("phys-saves", store) == PersistenceStatus.success);
+
+    PersistenceScopeDefinition sc;
+    sc.identifier = "phys-world";
+    sc.providerIdentifier = "phys-saves";
+    assert(engine.persistence().registerScope(sc) == PersistenceStatus.success);
+
+    DomainConfig cfg;
+    cfg.identifier = "phys";
+    cfg.name = "Physics";
+    cfg.description = "Physics persistence domain";
+    cfg.stepMode = DomainStepMode.fixed;
+    cfg.fixedDeltaNanoseconds = 10_000_000;
+    Domain dom;
+    assert(engine.domains().create(cfg, dom) == DomainStatus.success);
+
+    Entity e;
+    assert(dom.entities().create(EntityConfig(42, "Ball"), e) == EntityStatus.success);
+    RigidBodyComponent rb;
+    rb.motion = PhysicsMotion.dynamicBody;
+    rb.mass = 2.0;
+    rb.y = 5.0;
+    dom.components().attach!RigidBodyComponent(e.reference(), rb);
+    dom.components().attach!ColliderComponent(e.reference());
+    assert(dom.start() == DomainStatus.success);
+
+    assert(physics.setGravity(dom.id(), PhysicsVector(0, -4.0, 0)) == PhysicsStatus.success);
+    assert(dom.advanceRealTime(50_000_000) == 5);
+
+    PhysicsState captured;
+    assert(physics.state(e.reference(), captured) == PhysicsStatus.success);
+    assert(captured.velocity.y < 0);
+
+    // Save checkpoint via Core PersistenceManager (auto-discovers SulfurPhysicsModule participant!).
+    PersistenceResult saved = engine.persistence().checkpointScope("phys-world", "cp-phys");
+    assert(saved.ok(), saved.error);
+
+    // Advance further & alter gravity, then restore checkpoint!
+    assert(physics.setGravity(dom.id(), PhysicsVector(0, 10.0, 0)) == PhysicsStatus.success);
+    assert(dom.advanceRealTime(50_000_000) == 5);
+    PhysicsState diverged;
+    assert(physics.state(e.reference(), diverged) == PhysicsStatus.success);
+    assert(abs(diverged.pose.position.y - captured.pose.position.y) > 1e-4);
+
+    PersistenceResult restored = engine.persistence().restoreScope("phys-world", "cp-phys");
+    assert(restored.ok(), restored.error);
+
+    PhysicsState afterRestore;
+    assert(physics.state(e.reference(), afterRestore) == PhysicsStatus.success);
+    assert(abs(afterRestore.pose.position.y - captured.pose.position.y) < 1e-6);
+    assert(abs(afterRestore.velocity.y - captured.velocity.y) < 1e-6);
+}

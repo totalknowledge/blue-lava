@@ -5,6 +5,8 @@ module bluelava.modules.graphics.sulfur_provider;
 
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.graphics.api;
 version (BlueLavaGraphicsWindowPanes)
     import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
@@ -48,7 +50,7 @@ interface SulfurGraphicsFrame
 /// without it: it links no Sulfur Window library, never borrows a window context, and creates no
 /// panes, so headless applications render offscreen targets without a display server.
 final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapability,
-    SulfurGraphicsAccess
+    SulfurGraphicsAccess, PersistenceParticipant
 {
     private static final class Surface
     {
@@ -677,6 +679,142 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             self.paneFailure = SULFUR_STATUS_SUCCESS;
             return status;
         }
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurGraphicsModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreDomainsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        import std.conv : to;
+        error = null;
+        // Persist explicitly requested generated graphics buffer contents and surface config metadata;
+        // never serialize native Vulkan device/pipeline/target handles.
+        foreach (id, buf; buffers)
+        {
+            if (buf is null) continue;
+            sulfur_buffer_info info;
+            if (sulfur_buffer_get_info(buf, &info) != SULFUR_STATUS_SUCCESS || info.size == 0)
+                continue;
+            auto bytes = new ubyte[cast(size_t) info.size];
+            if (!readBuffer(GraphicsBufferHandle(id), 0, bytes))
+                continue;
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "graphics_buffer:" ~ id.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(id)),
+                    PropertyMapEntry("byteSize", propUint(info.size)),
+                    PropertyMapEntry("usage", propUint(info.usage)),
+                    PropertyMapEntry("bytes", propBytes(bytes)),
+                ]));
+        }
+        foreach (surface; surfaces)
+        {
+            if (surface is null) continue;
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "graphics_surface:" ~ surface.handle.value.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(surface.handle.value)),
+                    PropertyMapEntry("width", propUint(surface.extent.width)),
+                    PropertyMapEntry("height", propUint(surface.extent.height)),
+                    PropertyMapEntry("redrawEveryFrame", propBool(surface.redrawEveryFrame)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed graphics persistence entry";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.recordKey.length > 16 && entry.recordKey[0 .. 16] == "graphics_buffer:")
+            {
+                ulong id = propMapUint(entry.payload, "handle", 0);
+                PropertyValue bytesVal;
+                if (propMapGet(entry.payload, "bytes", bytesVal) &&
+                    bytesVal.kind == PropertyValueKind.bytes &&
+                    (id in buffers) !is null)
+                {
+                    cast(void) writeBuffer(GraphicsBufferHandle(id), 0, bytesVal.bytesValue);
+                }
+            }
+            else if (entry.recordKey.length > 17 && entry.recordKey[0 .. 17] == "graphics_surface:")
+            {
+                ulong id = propMapUint(entry.payload, "handle", 0);
+                uint w = cast(uint) propMapUint(entry.payload, "width", 0);
+                uint h = cast(uint) propMapUint(entry.payload, "height", 0);
+                foreach (surface; surfaces)
+                {
+                    if (surface !is null && surface.handle.value == id)
+                    {
+                        surface.redrawEveryFrame = propMapBool(entry.payload, "redrawEveryFrame",
+                            surface.redrawEveryFrame);
+                        if (surface.target !is null && w > 0 && h > 0 &&
+                            (w != surface.extent.width || h != surface.extent.height))
+                        {
+                            cast(void) resizeOffscreenTarget(surface.handle, GraphicsExtent(w, h));
+                        }
+                        surface.invalidated = true;
+                        break;
+                    }
+                }
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        foreach (surface; surfaces)
+        {
+            if (surface !is null) surface.invalidated = true;
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
     }
 }
 

@@ -7,7 +7,9 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
 import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api;
 import bluelava.modules.input.engine : InputActionEngine;
 import bluelava.modules.input.script : ScriptInputApi, inputScriptEvents;
@@ -29,7 +31,7 @@ interface SulfurInputAccess
 /// absent), reconciles device/control/focus/sync state, and coordinates game-defined actions,
 /// contexts, bindings, and domain stepping through `InputActionEngine`.
 final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, ScriptBindingProvider,
-    SulfurInputAccess, InputCapability
+    SulfurInputAccess, InputCapability, PersistenceParticipant
 {
     private EngineContext context;
     private InputActionEngine engine;
@@ -1007,6 +1009,152 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         case InputControlEventKind.pointerEntered: return SULFUR_INPUT_POINTER_ENTERED;
         case InputControlEventKind.pointerLeft: return SULFUR_INPUT_POINTER_LEFT;
         }
+    }
+
+    // --- PersistenceParticipant ---
+    // Persists game-specific action context state ONLY when explicitly requested by policy.
+    // Never restores physical keys or buttons as being held.
+
+    override string participantIdentifier() const { return sulfurInputModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreDomainsParticipantId]; }
+
+    private static bool explicitlyRequested(const PersistencePolicy policy)
+    {
+        foreach (ref rule; policy.participantRules)
+        {
+            if (rule.include && persistencePatternMatches(rule.target, sulfurInputModuleIdentifier))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        if (!explicitlyRequested(context.policy) || engine is null)
+        {
+            return PersistenceStatus.success;
+        }
+
+        // Capture active contexts for default owner (0) and action enabled flags.
+        PropertyValue[] activeCtxVals;
+        foreach (ctxId; engine.activeContexts(InputOwnerId(0)))
+        {
+            activeCtxVals ~= propString(ctxId);
+        }
+        PropertyValue[] actionStateVals;
+        foreach (actionDef; engine.actions())
+        {
+            actionStateVals ~= propMap([
+                PropertyMapEntry("action", propString(actionDef.identifier)),
+                PropertyMapEntry("enabled", propBool(engine.isActionEnabled(actionDef.identifier))),
+            ]);
+        }
+        entries ~= PersistenceEntry(participantIdentifier(), "input_contexts:default",
+            persistenceSchemaVersion(), false, propMap([
+                PropertyMapEntry("owner", propUint(0)),
+                PropertyMapEntry("activeContexts", propArray(activeCtxVals)),
+                PropertyMapEntry("actions", propArray(actionStateVals)),
+            ]));
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed input persistence entry";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        if (engine is null)
+        {
+            error = null;
+            return PersistenceStatus.success;
+        }
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            InputOwnerId owner = InputOwnerId(propMapUint(entry.payload, "owner", 0));
+            // Deactivate currently active contexts for this owner, then activate restored ones.
+            foreach (existing; engine.activeContexts(owner))
+            {
+                cast(void) engine.deactivateContext(existing, owner);
+            }
+            PropertyValue ctxArr;
+            if (propMapGet(entry.payload, "activeContexts", ctxArr) &&
+                ctxArr.kind == PropertyValueKind.array)
+            {
+                foreach (ref item; ctxArr.arrayValue)
+                {
+                    if (item.kind == PropertyValueKind.string && item.stringValue.length != 0)
+                    {
+                        cast(void) engine.activateContext(item.stringValue, owner);
+                    }
+                }
+            }
+            PropertyValue actArr;
+            if (propMapGet(entry.payload, "actions", actArr) &&
+                actArr.kind == PropertyValueKind.array)
+            {
+                foreach (ref item; actArr.arrayValue)
+                {
+                    string actId = propMapString(item, "action");
+                    bool en = propMapBool(item, "enabled", true);
+                    if (actId.length != 0)
+                    {
+                        cast(void) engine.setActionEnabled(actId, en);
+                    }
+                }
+            }
+        }
+        // Never restore physical keys/buttons as held: reconcile live state cleanly.
+        reconcileAllState();
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        reconcileAllState();
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
     }
 }
 

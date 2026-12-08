@@ -503,3 +503,107 @@ unittest
     assert(destroyed == SULFUR_STATUS_SUCCESS);
     assert(domain.systems().count() == 0);
 }
+
+unittest
+{
+    // Section 11 & 20: Script persistence API (authorized scope discovery, explicit script data,
+    // save/restore, lifecycle event notification, and unauthorized scope denial).
+    import bluelava.core.persistence;
+    import bluelava.core.scripting_persistence : persistenceScriptEvents, ScriptPersistenceApi;
+
+    auto ctx = EngineContext.create();
+    assert(ctx !is null);
+    scope (exit) ctx.destroy();
+    ctx.persistence().setLocalAuthority(true);
+
+    auto store = new MemoryPersistenceStorageProvider("script-saves");
+    assert(ctx.persistence().registerStorageProvider("script-saves", store) == PersistenceStatus.success);
+
+    PersistenceScopeDefinition allowedScope;
+    allowedScope.identifier = "player-data";
+    allowedScope.providerIdentifier = "script-saves";
+    allowedScope.allowScriptRead = true;
+    allowedScope.allowScriptWrite = true;
+    allowedScope.allowScriptSave = true;
+    allowedScope.allowScriptRestore = true;
+    assert(ctx.persistence().registerScope(allowedScope) == PersistenceStatus.success);
+
+    PersistenceScopeDefinition secretScope;
+    secretScope.identifier = "server-secret";
+    secretScope.providerIdentifier = "script-saves";
+    secretScope.authority = PersistenceAuthority.authoritativeServer;
+    secretScope.allowScriptRead = false;
+    secretScope.allowScriptWrite = false;
+    secretScope.allowScriptSave = false;
+    secretScope.allowScriptRestore = false;
+    assert(ctx.persistence().registerScope(secretScope) == PersistenceStatus.success);
+    assert(ctx.persistence().setGameData("server-secret", "token", propString("classified")) == PersistenceStatus.success);
+
+    ScriptingConfig cfg;
+    cfg.languages[ScriptLanguage.javascript] = true;
+    cfg.surfaces[ScriptApiSurface.persistence] = true;
+    cfg.surfaces[ScriptApiSurface.event] = true;
+
+    auto persistApi = new ScriptPersistenceApi(ctx, "quest-script");
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_config.init,
+        persistApi.functions(), runtime, diagnostic, persistenceScriptEvents()) == SULFUR_STATUS_SUCCESS);
+    scope (exit) cast(void) runtime.destroy();
+
+    enum string js = `
+        var eventsSeen = 0;
+        function onPersistEvent(ev) { eventsSeen += 1; }
+        function runPersistenceTest() {
+            if (bluelava.persistence_scope_count() !== 1) return "bad-scope-count";
+            if (bluelava.persistence_scope_at(0) !== "player-data") return "bad-scope-name";
+            bluelava.event_on("persistence_lifecycle", onPersistEvent);
+
+            bluelava.persistence_set_integer("player-data", "coins", 75);
+            bluelava.persistence_script_set_text("player-data", "questStage", "bridge-crossed");
+            var seq = bluelava.persistence_checkpoint("player-data", "cp-1");
+            if (seq < 1) return "bad-seq";
+
+            // Mutate then restore!
+            bluelava.persistence_set_integer("player-data", "coins", 0);
+            bluelava.persistence_script_set_text("player-data", "questStage", "reset");
+            bluelava.persistence_restore("player-data", "cp-1");
+
+            if (bluelava.persistence_get_integer("player-data", "coins") !== 75) return "coins-not-restored";
+            if (bluelava.persistence_script_get_text("player-data", "questStage") !== "bridge-crossed")
+                return "script-state-not-restored";
+            if (bluelava.persistence_save_count("player-data", "checkpoint") !== 1) return "bad-save-count";
+            if (bluelava.persistence_save_at("player-data", "checkpoint", 0) !== "cp-1") return "bad-save-name";
+
+            // Unauthorized scope MUST be rejected!
+            var denied = false;
+            try {
+                bluelava.persistence_get_text("server-secret", "token");
+            } catch (e) {
+                denied = true;
+            }
+            if (!denied) return "secret-read-allowed";
+
+            var saveDenied = false;
+            try {
+                bluelava.persistence_save("server-secret", "hack", "save");
+            } catch (e) {
+                saveDenied = true;
+            }
+            if (!saveDenied) return "secret-save-allowed";
+
+            return eventsSeen > 0 ? "ok" : "no-events";
+        }
+    `;
+    assert(evaluateScript(runtime.context(), js) == SULFUR_STATUS_SUCCESS);
+
+    sulfur_embed_request callReq;
+    callReq.operation = SULFUR_EMBED_CALL;
+    callReq.as.call.name = "runPersistenceTest";
+    sulfur_embed_value resVal;
+    assert(sulfur_embed_execute(runtime.context(), &callReq, &resVal) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_embed_value_release(&resVal);
+    assert(resVal.kind == SULFUR_EMBED_STRING);
+    string outcome = resVal.as.string.data[0 .. resVal.as.string.size].idup;
+    assert(outcome == "ok", outcome);
+}

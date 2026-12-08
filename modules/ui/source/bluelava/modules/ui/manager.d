@@ -8,9 +8,10 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.manifest : ConfigurationScope, ConfigurationSettingPolicy, ManifestStatus;
+import bluelava.core.persistence;
 import bluelava.core.resource : ResourceId, ResourceProvider;
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
-import bluelava.core.types : PropertyValue, PropertyValueKind;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api : InputActionValue, InputCapability, InputOwnerId, inputCapability;
 import bluelava.modules.ui.api;
 import bluelava.modules.ui.binding;
@@ -75,7 +76,7 @@ interface UiManagerAccess
 /// Library-neutral manager for Wardrobe-stored `UiDefinition`s and independent interface instances.
 /// Coordinates `UiCapability`, `UiBindings`, `InputCapability` (for UI-generated gameplay actions),
 /// `ResourceProviderRegistry`, `ContentTrust`, and domain destruction cleanup.
-final class UiInterfaceManager : UiEventListener
+final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 {
     private static struct ActionWiring
     {
@@ -808,5 +809,248 @@ final class UiInterfaceManager : UiEventListener
         {
         }
         return SULFUR_EVENT_CONTINUE;
+    }
+
+    // --- PersistenceParticipant ---
+    // Persists explicitly selected game-relevant UI state (selected options, tabs, values,
+    // scroll/pane preferences, expanded/selected collection items) and reconstructs interfaces
+    // through existing UI definitions rather than serializing native control hierarchies.
+
+    override string participantIdentifier() const { return "bluelava.ui.state"; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreComponentsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        if (destroyed || ui is null) return PersistenceStatus.success;
+
+        foreach (ref inst; instances.byValue)
+        {
+            if (inst.domainIdentifier.length != 0 && !context.permitsDomain(inst.domainIdentifier))
+                continue;
+            if (inst.definitionResource.length != 0)
+            {
+                context.recordRequiredResource(inst.definitionResource);
+            }
+
+            PropertyValue[] controlStates;
+            foreach (localId, ctrlHandle; inst.localControls)
+            {
+                UiControlKind kind;
+                if (ui.controlKind(ctrlHandle, kind) != UiStatus.success) continue;
+
+                PropertyMapEntry[] fields;
+                fields ~= PropertyMapEntry("localId", propString(localId));
+                fields ~= PropertyMapEntry("kind", propInt(cast(long) kind));
+
+                double numVal = 0.0;
+                if (kind == UiControlKind.checkbox || kind == UiControlKind.slider ||
+                    kind == UiControlKind.toggleSwitch || kind == UiControlKind.radioButton ||
+                    kind == UiControlKind.progress)
+                {
+                    if (ui.value(ctrlHandle, numVal) == UiStatus.success)
+                    {
+                        fields ~= PropertyMapEntry("value", propFloat(numVal));
+                    }
+                }
+                else if (kind == UiControlKind.textField)
+                {
+                    string txt;
+                    if (ui.text(ctrlHandle, txt) == UiStatus.success)
+                    {
+                        fields ~= PropertyMapEntry("text", propString(txt));
+                    }
+                }
+                else if (kind == UiControlKind.tabs)
+                {
+                    UiControlHandle selTab = ui.selectedTab(ctrlHandle);
+                    if (auto tabLocalId = selTab.value in inst.localIdByHandle)
+                    {
+                        fields ~= PropertyMapEntry("selectedTab", propString(*tabLocalId));
+                    }
+                }
+                else if (kind == UiControlKind.dropdown)
+                {
+                    UiDropdownChoice choice;
+                    if (ui.dropdownSelection(ctrlHandle, choice) == UiStatus.success)
+                    {
+                        fields ~= PropertyMapEntry("selectedItem", propUint(choice.itemId));
+                    }
+                }
+                else if (kind == UiControlKind.collection)
+                {
+                    PropertyValue[] selIds;
+                    foreach (sid; ui.collectionSelectedItems(ctrlHandle))
+                    {
+                        selIds ~= propUint(sid);
+                    }
+                    fields ~= PropertyMapEntry("selectedItems", propArray(selIds));
+                }
+                else if (kind == UiControlKind.column || kind == UiControlKind.row)
+                {
+                    double sx = 0, sy = 0, mx = 0, my = 0;
+                    if (ui.getPaneScroll(ctrlHandle, sx, sy, mx, my) == UiStatus.success &&
+                        (sx != 0 || sy != 0))
+                    {
+                        fields ~= PropertyMapEntry("scrollX", propFloat(sx));
+                        fields ~= PropertyMapEntry("scrollY", propFloat(sy));
+                    }
+                }
+
+                if (fields.length > 2)
+                {
+                    controlStates ~= propMap(fields);
+                }
+            }
+
+            string keyName = inst.instanceIdentifier.length != 0
+                ? inst.instanceIdentifier : inst.definitionIdentifier;
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "ui_interface:" ~ keyName,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("definitionResource", propString(inst.definitionResource)),
+                    PropertyMapEntry("definitionIdentifier", propString(inst.definitionIdentifier)),
+                    PropertyMapEntry("instanceIdentifier", propString(inst.instanceIdentifier)),
+                    PropertyMapEntry("domainIdentifier", propString(inst.domainIdentifier)),
+                    PropertyMapEntry("visible", propBool(inst.visible)),
+                    PropertyMapEntry("enabled", propBool(inst.enabled)),
+                    PropertyMapEntry("controls", propArray(controlStates)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed UI persistence entry";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        if (destroyed || ui is null)
+        {
+            error = null;
+            return PersistenceStatus.success;
+        }
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            string instId = propMapString(entry.payload, "instanceIdentifier");
+            string defRes = propMapString(entry.payload, "definitionResource");
+            string domId = propMapString(entry.payload, "domainIdentifier");
+            bool vis = propMapBool(entry.payload, "visible", true);
+            bool en = propMapBool(entry.payload, "enabled", true);
+
+            UiInterfaceHandle handle = instId.length != 0 ? findInterface(instId) : UiInterfaceHandle.init;
+            if (!handle.isValid() && defRes.length != 0)
+            {
+                UiInstantiateOptions opts;
+                opts.instanceIdentifier = instId;
+                opts.domainIdentifier = domId;
+                opts.visible = vis;
+                opts.enabled = en;
+                UiFailure failure;
+                cast(void) instantiateResource(defRes, opts, handle, failure);
+            }
+            if (!handle.isValid()) continue;
+
+            cast(void) setInterfaceVisible(handle, vis);
+            cast(void) setInterfaceEnabled(handle, en);
+
+            PropertyValue ctrls;
+            if (!propMapGet(entry.payload, "controls", ctrls) || ctrls.kind != PropertyValueKind.array)
+                continue;
+            foreach (ref item; ctrls.arrayValue)
+            {
+                string localId = propMapString(item, "localId");
+                if (localId.length == 0) continue;
+                UiControlHandle ctrl = findControlInInterface(handle, localId);
+                if (!ctrl.isValid()) continue;
+                auto kind = cast(UiControlKind) propMapInt(item, "kind", 0);
+                PropertyValue f;
+                if ((kind == UiControlKind.checkbox || kind == UiControlKind.slider ||
+                     kind == UiControlKind.toggleSwitch || kind == UiControlKind.radioButton ||
+                     kind == UiControlKind.progress) && propMapGet(item, "value", f))
+                {
+                    cast(void) ui.setValue(ctrl, propMapFloat(item, "value", 0.0));
+                }
+                else if (kind == UiControlKind.textField && propMapGet(item, "text", f))
+                {
+                    cast(void) ui.setText(ctrl, propMapString(item, "text"));
+                }
+                else if (kind == UiControlKind.tabs && propMapGet(item, "selectedTab", f))
+                {
+                    string tabLocalId = propMapString(item, "selectedTab");
+                    if (tabLocalId.length != 0)
+                    {
+                        UiControlHandle tabPane = findControlInInterface(handle, tabLocalId);
+                        if (tabPane.isValid())
+                            cast(void) ui.selectTab(ctrl, tabPane);
+                    }
+                }
+                else if (kind == UiControlKind.dropdown && propMapGet(item, "selectedItem", f))
+                {
+                    cast(void) ui.selectDropdownItem(ctrl, propMapUint(item, "selectedItem", 0));
+                }
+                else if (kind == UiControlKind.collection && propMapGet(item, "selectedItems", f) &&
+                         f.kind == PropertyValueKind.array)
+                {
+                    foreach (existingSel; ui.collectionSelectedItems(ctrl))
+                        cast(void) ui.selectCollectionItem(ctrl, existingSel, false);
+                    foreach (ref sid; f.arrayValue)
+                        cast(void) ui.selectCollectionItem(ctrl, sid.unsignedValue, true);
+                }
+                else if ((kind == UiControlKind.column || kind == UiControlKind.row) &&
+                         (propMapGet(item, "scrollX", f) || propMapGet(item, "scrollY", f)))
+                {
+                    cast(void) ui.setPaneScroll(ctrl,
+                        propMapFloat(item, "scrollX", 0.0),
+                        propMapFloat(item, "scrollY", 0.0));
+                }
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
     }
 }

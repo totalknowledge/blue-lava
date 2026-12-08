@@ -63,7 +63,10 @@ struct DomainConfig
     @Editable
     ulong updateIntervalNanoseconds = 16_666_667;
 
+    @Editable
     ulong maxElapsedNanoseconds = 250_000_000;
+
+    @Editable
     uint maxFixedSteps = 64;
 
     DomainStepMode stepMode = DomainStepMode.variable;

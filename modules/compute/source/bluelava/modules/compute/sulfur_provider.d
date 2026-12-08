@@ -9,7 +9,9 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.domain_types : DomainLifecycleState;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.compute.api;
 import bluelava.modules.shader.api;
 import bluelava.modules.shader.resource : loadShaderSource, ShaderSource, ShaderSourceAccess;
@@ -185,13 +187,14 @@ private bool enableFeature(ref sulfur_compute_capabilities features, string name
 /// keeps buffers where they are processed and moves them when that changes. Due workloads run from
 /// one runtime hook, one synchronous `sulfur_compute_execute` each, in creation order. Blue Lava adds
 /// no queue, pipeline management or device logic; placement, transfers and synchronization are Sulfur's.
-final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability, MathCapability
+final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability, MathCapability, PersistenceParticipant
 {
     private static final class Buffer
     {
         ComputeBufferHandle handle;
         sulfur_buffer* native;
         ulong byteSize;
+        ComputeBufferUsage usage = ComputeBufferUsage.storage;
         uint workloads;
     }
 
@@ -200,6 +203,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         ComputeWorkloadHandle handle;
         string programResource;
         ResourceHandle program;
+        ComputeBufferBinding[] sourceBindings;
         sulfur_compute_buffer_binding[] bindings;
         Buffer[] buffers;
         ShaderParameterBlock parameters;
@@ -342,6 +346,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         if (status != SULFUR_STATUS_SUCCESS)
             return fail(failure, ComputeStatus.failed, "Sulfur could not create the buffer: " ~ statusText(status));
         buffer.byteSize = description.byteSize;
+        buffer.usage = description.usage;
         buffer.handle = ComputeBufferHandle(nextHandle++);
         buffers ~= buffer;
         handle = buffer.handle;
@@ -816,6 +821,257 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         {
             return SULFUR_STATUS_COMPUTE_FAILED;
         }
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurComputeModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreDomainsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        // Synchronize in-flight compute batches and math workloads before buffer readback.
+        foreach (id; executions.keys)
+        {
+            auto st = finishExecution(id);
+            if (st != SULFUR_STATUS_SUCCESS)
+            {
+                error = "Failed to synchronize in-flight compute batch before capture";
+                return PersistenceStatus.captureFailed;
+            }
+        }
+        foreach (id, mw; mathWorkloads)
+        {
+            if (mw !is null && mw.native !is null)
+            {
+                cast(void) sulfur_scheduler_native_job_join(mw.native, null);
+            }
+        }
+
+        foreach (buf; buffers)
+        {
+            if (buf is null || buf.native is null) continue;
+            auto data = new ubyte[cast(size_t) buf.byteSize];
+            ComputeFailure failure;
+            if (readBuffer(buf.handle, 0, data, failure) != ComputeStatus.success)
+            {
+                error = "Failed to read back compute buffer " ~ buf.handle.value.to!string ~ ": " ~ failure.reason;
+                return PersistenceStatus.captureFailed;
+            }
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "compute_buffer:" ~ buf.handle.value.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(buf.handle.value)),
+                    PropertyMapEntry("byteSize", propUint(buf.byteSize)),
+                    PropertyMapEntry("usage", propInt(cast(long) buf.usage)),
+                    PropertyMapEntry("bytes", propBytes(data)),
+                ]));
+        }
+
+        foreach (wl; workloads)
+        {
+            if (wl is null) continue;
+            string domName = wl.domain is null ? "" : wl.domain.identifier();
+            if (domName.length != 0 && !context.permitsDomain(domName)) continue;
+            context.recordRequiredResource(wl.programResource);
+
+            PropertyValue[] bindingVals;
+            foreach (i, ref b; wl.bindings)
+            {
+                ulong bufHandle = i < wl.buffers.length && wl.buffers[i] !is null
+                    ? wl.buffers[i].handle.value : 0;
+                bindingVals ~= propMap([
+                    PropertyMapEntry("binding", propUint(b.binding)),
+                    PropertyMapEntry("bufferHandle", propUint(bufHandle)),
+                    PropertyMapEntry("offset", propUint(b.offset)),
+                    PropertyMapEntry("size", propUint(b.size)),
+                ]);
+            }
+            PropertyValue[] paramBytes;
+            if (wl.parameters.bytes.length != 0)
+            {
+                paramBytes ~= propBytes(wl.parameters.bytes);
+            }
+
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "compute_workload:" ~ wl.handle.value.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(wl.handle.value)),
+                    PropertyMapEntry("program", propString(wl.programResource)),
+                    PropertyMapEntry("domain", propString(domName)),
+                    PropertyMapEntry("schedule", propInt(cast(long) wl.schedule)),
+                    PropertyMapEntry("wgX", propUint(wl.workgroups[0])),
+                    PropertyMapEntry("wgY", propUint(wl.workgroups[1])),
+                    PropertyMapEntry("wgZ", propUint(wl.workgroups[2])),
+                    PropertyMapEntry("dispatches", propUint(wl.dispatches)),
+                    PropertyMapEntry("bindings", propArray(bindingVals)),
+                    PropertyMapEntry("parameterBytes", wl.parameters.bytes.length == 0
+                        ? propBytes(null) : propBytes(wl.parameters.bytes)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed compute persistence entry '" ~ entry.recordKey ~ "'";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        // Map saved buffer handles to live restored buffers.
+        ComputeBufferHandle[ulong] restoredBuffers;
+
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.recordKey.length > 15 && entry.recordKey[0 .. 15] == "compute_buffer:")
+            {
+                ulong oldHandle = propMapUint(entry.payload, "handle", 0);
+                ulong byteSize = propMapUint(entry.payload, "byteSize", 0);
+                auto usage = cast(ComputeBufferUsage) propMapInt(entry.payload, "usage", 0);
+                if (byteSize == 0) continue;
+
+                // Reuse matching existing buffer handle if same size, otherwise create fresh.
+                ComputeBufferHandle targetHandle;
+                Buffer existing = findBuffer(ComputeBufferHandle(oldHandle));
+                ComputeFailure failure;
+                if (existing !is null && existing.byteSize == byteSize)
+                {
+                    targetHandle = existing.handle;
+                }
+                else
+                {
+                    if (createBuffer(ComputeBufferDescription(byteSize, usage),
+                            targetHandle, failure) != ComputeStatus.success)
+                    {
+                        error = "Failed to restore compute buffer: " ~ failure.reason;
+                        return PersistenceStatus.restoreFailed;
+                    }
+                }
+                PropertyValue bytesVal;
+                if (propMapGet(entry.payload, "bytes", bytesVal) &&
+                    bytesVal.kind == PropertyValueKind.bytes &&
+                    bytesVal.bytesValue.length == byteSize)
+                {
+                    if (writeBuffer(targetHandle, 0, bytesVal.bytesValue, failure) != ComputeStatus.success)
+                    {
+                        error = "Failed to write restored compute buffer bytes: " ~ failure.reason;
+                        return PersistenceStatus.restoreFailed;
+                    }
+                }
+                restoredBuffers[oldHandle] = targetHandle;
+            }
+        }
+
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.recordKey.length > 17 && entry.recordKey[0 .. 17] == "compute_workload:")
+            {
+                ulong oldHandle = propMapUint(entry.payload, "handle", 0);
+                Workload existing = findWorkload(ComputeWorkloadHandle(oldHandle));
+                PropertyValue paramBytesVal;
+                bool hasParamBytes = propMapGet(entry.payload, "parameterBytes", paramBytesVal) &&
+                    paramBytesVal.kind == PropertyValueKind.bytes;
+                ulong savedDispatches = propMapUint(entry.payload, "dispatches", 0);
+
+                if (existing !is null)
+                {
+                    if (hasParamBytes)
+                    {
+                        cast(void) existing.parameters.restoreBytes(paramBytesVal.bytesValue);
+                    }
+                    existing.dispatches = savedDispatches;
+                    continue;
+                }
+
+                ComputeWorkloadDescription desc;
+                desc.program = propMapString(entry.payload, "program");
+                desc.domain = propMapString(entry.payload, "domain");
+                desc.schedule = cast(ComputeSchedule) propMapInt(entry.payload, "schedule", 0);
+                desc.workgroups = [
+                    cast(uint) propMapUint(entry.payload, "wgX", 1),
+                    cast(uint) propMapUint(entry.payload, "wgY", 1),
+                    cast(uint) propMapUint(entry.payload, "wgZ", 1),
+                ];
+                PropertyValue bindingsVal;
+                if (propMapGet(entry.payload, "bindings", bindingsVal) &&
+                    bindingsVal.kind == PropertyValueKind.array)
+                {
+                    foreach (ref item; bindingsVal.arrayValue)
+                    {
+                        ulong oldBuf = propMapUint(item, "bufferHandle", 0);
+                        auto mapped = oldBuf in restoredBuffers;
+                        if (mapped is null) continue;
+                        desc.bindings ~= ComputeBufferBinding(
+                            cast(uint) propMapUint(item, "binding", 0),
+                            *mapped,
+                            propMapUint(item, "offset", 0),
+                            propMapUint(item, "size", 0));
+                    }
+                }
+                ComputeWorkloadHandle createdHandle;
+                ComputeFailure failure;
+                if (createWorkload(desc, createdHandle, failure) != ComputeStatus.success)
+                {
+                    error = "Failed to reconstruct compute workload '" ~ desc.program ~ "': " ~ failure.reason;
+                    return PersistenceStatus.restoreFailed;
+                }
+                if (Workload created = findWorkload(createdHandle))
+                {
+                    if (hasParamBytes)
+                    {
+                        cast(void) created.parameters.restoreBytes(paramBytesVal.bytesValue);
+                    }
+                    created.dispatches = savedDispatches;
+                }
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
     }
 }
 

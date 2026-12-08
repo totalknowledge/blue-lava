@@ -5,6 +5,7 @@ module bluelava.modules.ui.sulfur_provider;
 
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
 import bluelava.core.resource_cache : ResourceHandle;
 import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.input.api : InputCapability, inputCapability;
@@ -108,7 +109,7 @@ private struct SulfurControl
 /// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
-    SulfurUiAccess, UiManagerAccess, UiCapability
+    SulfurUiAccess, UiManagerAccess, UiCapability, PersistenceParticipant
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -2818,6 +2819,71 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
         catch (Exception) {}
         return SULFUR_EVENT_CONTINUE;
+    }
+
+    // --- PersistenceParticipant (delegated to library-neutral UiInterfaceManager) ---
+
+    override string participantIdentifier() const { return sulfurUiModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreComponentsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        auto mgr = uiManager();
+        if (mgr is null)
+        {
+            error = null;
+            return PersistenceStatus.success;
+        }
+        PersistenceStatus st = mgr.captureState(context, entries, error);
+        foreach (ref e; entries) e.participantIdentifier = participantIdentifier();
+        return st;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        auto mgr = uiManager();
+        if (mgr is null) { error = null; return PersistenceStatus.success; }
+        return mgr.validateState(context, entries, error);
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        auto mgr = uiManager();
+        if (mgr is null) { error = null; return PersistenceStatus.success; }
+        return mgr.restoreState(context, entries, error);
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        auto mgr = uiManager();
+        if (mgr is null) { error = null; return PersistenceStatus.success; }
+        return mgr.reconstructTransient(context, error);
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
+        if (managerInstance !is null) managerInstance.releasePersistenceResources();
     }
 }
 

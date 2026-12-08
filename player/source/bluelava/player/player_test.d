@@ -2395,3 +2395,133 @@ unittest
         assert(context.modules().capabilityProvider(uiCapability) is null);
     }
 }
+
+unittest
+{
+    // Section 19 & 21: End-to-end Player persistence activation (CLI options, Wardrobe save store,
+    // single-player local authority, shutdown persistence, and --load-save restoring without
+    // duplicating startup prefabs, in headless mode).
+    import bluelava.core.persistence;
+    import bluelava.player.player : activatePersistenceStores;
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+
+    // 1. Verify Player CLI option parsing for persistence flags.
+    PlayerOptions parsed;
+    string parseErr;
+    assert(parsePlayerOptions([
+        "--headless",
+        "--save-store", "saves=/tmp/s.wdb",
+        "--load-save", "world=slot-1",
+        "--no-local-authority",
+        "--new-game",
+    ], parsed, parseErr), parseErr);
+    assert(parsed.saveStores["saves"] == "/tmp/s.wdb");
+    assert(parsed.loadSaves.length == 1);
+    assert(parsed.loadSaves[0].scopeIdentifier == "world");
+    assert(parsed.loadSaves[0].saveIdentifier == "slot-1");
+    assert(!parsed.localAuthority);
+    assert(parsed.newGame);
+
+    // 2. Build a real Wardrobe game database with startup prefab, persistence scope, and
+    //    lifecycleShutdown trigger, then run headless Player for Session 1 (save on shutdown)
+    //    and Session 2 (--load-save restoring persisted state without duplicating startup prefab!).
+    string root = buildPath(tempDir(), "bluelava-player-persist-" ~ randomUUID().toString());
+    mkdirRecurse(root);
+    scope (exit) rmdirRecurse(root);
+    string gamePath = buildPath(root, "game.wdb");
+    string savePath = buildPath(root, "saves.wdb");
+
+    string err;
+    {
+        auto writer = WardrobeResourceProvider.open(gamePath, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+
+        Prefab heroPrefab;
+        heroPrefab.identifier = "hero";
+        heroPrefab.displayName = "Hero";
+        PrefabEntityTemplate heroTmpl;
+        heroTmpl.localId = "hero";
+        heroTmpl.name = "Hero";
+        heroTmpl.tags = ["player"];
+        heroPrefab.entities = [heroTmpl];
+        assert(writer.upsertPrefab(heroPrefab, err), err);
+
+        GameManifest manifest;
+        manifest.identifier = "player-persist-demo";
+        manifest.title = "Player Persistence Demo";
+        manifest.description = "Headless player persistence round-trip";
+        manifest.author = "Blue Lava";
+        manifest.license = "MIT";
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.client];
+
+        DomainConfig domCfg;
+        domCfg.identifier = "world";
+        domCfg.name = "World";
+        domCfg.description = "Main game world";
+        domCfg.stepMode = DomainStepMode.fixed;
+        domCfg.fixedDeltaNanoseconds = 10_000_000;
+        domCfg.maxElapsedNanoseconds = 80_000_000;
+        domCfg.maxFixedSteps = 4;
+        manifest.startupDomains = [domCfg];
+        manifest.startupInstances = [StartupPrefabInstance("world", "hero")];
+
+        PersistencePolicy shutPolicy;
+        shutPolicy.identifier = "shutdown-policy";
+        shutPolicy.mode = PersistenceOperationMode.checkpoint;
+        shutPolicy.triggers = [PersistenceTriggerKind.lifecycleShutdown];
+        manifest.persistence.policies = [shutPolicy];
+
+        PersistenceScopeDefinition worldScope;
+        worldScope.identifier = "campaign";
+        worldScope.providerIdentifier = "saves";
+        worldScope.authority = PersistenceAuthority.authoritativeServer;
+        worldScope.policyIdentifiers = ["shutdown-policy"];
+        manifest.persistence.scopes = [worldScope];
+        manifest.persistence.defaultActiveScopes = ["campaign"];
+
+        assert(writer.upsertManifest(manifest, err), err);
+        writer.destroy();
+
+        auto ck = WardrobeResourceProvider.open(gamePath, WARDROBE_READ_WRITE, err);
+        assert(ck !is null, err);
+        ck.destroy();
+    }
+
+    // Session 1: Run headless Player (2 frames) -> instantiates startup prefab, advances simulation,
+    //            and triggers shutdown save to saves.wdb!
+    PlayerOptions run1;
+    run1.headless = true;
+    run1.gamePath = gamePath;
+    run1.saveStores["saves"] = savePath;
+    run1.frames = 2;
+    assert(runPlayer(run1, &registerHeadlessProviders) == 0);
+
+    // Session 2: Restore the "shutdown" save through applyGame with --load-save!
+    // Verify restored domain has exactly 1 hero entity (startup prefab NOT duplicated!),
+    // preserved simulation time > 0, and preserved DomainConfig (maxElapsedNanoseconds/maxFixedSteps).
+    GameDatabase game;
+    assert(openGameDatabase(gamePath, null, game, err), err);
+    PlayerOptions run2;
+    run2.headless = true;
+    run2.gamePath = gamePath;
+    run2.saveStores["saves"] = savePath;
+    run2.loadSaves = [PlayerSaveSelection("campaign", "shutdown")];
+
+    auto ctx2 = createPlayerContext(run2, game.manifest.title, &registerHeadlessProviders);
+    assert(ctx2 !is null);
+    scope (exit) ctx2.destroy();
+    assert(adoptGameDatabase(ctx2, game, err), err);
+    assert(activatePersistenceStores(ctx2, run2, err), err);
+    assert(applyGame(ctx2, run2, game, err), err);
+
+    Domain worldDom;
+    assert(ctx2.domains().lookup("world", worldDom));
+    assert(worldDom.maxElapsedNanoseconds() == 80_000_000);
+    assert(worldDom.maxFixedSteps() == 4);
+    assert(worldDom.elapsedSimulationNanoseconds() > 0);
+    assert(worldDom.entities().count() == 1); // No duplicate startup hero entity!
+}

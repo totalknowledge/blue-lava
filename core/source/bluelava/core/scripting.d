@@ -53,6 +53,8 @@ enum ScriptApiSurface
     /// Input action queries, contexts, bindings, and device discovery, served by the Input
     /// module's script functions (`bluelava.modules.input.script`) over the `bluelava.input` capability.
     input,
+    /// Authorized persistence scope discovery, game/script data access, and save/restore requests.
+    persistence,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as

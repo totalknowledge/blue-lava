@@ -159,7 +159,7 @@ same property representation.
 
 ## Wardrobe
 
-Wardrobe remains optional. Its public `wardrobe-client.h` is consumed through `wardrobe_bindings.c` and the precompiled Wardrobe client library. `WardrobeResourceProvider` executes canonical BSON commands (`wardrobe_cabi_execute_bson`) using native BSON binary (`0x05`) payloads for resources and dynamic native modules, existence queries (`ReturnShape::Exists`), metadata projections, and structured `GameManifest` and `ConfigurationLayer` records.
+Wardrobe remains optional. Its public `wardrobe-client.h` is consumed through `wardrobe_bindings.c` and the precompiled Wardrobe client library. `WardrobeResourceProvider` executes canonical BSON commands (`wardrobe_execute_bson`) using native BSON binary (`0x05`) payloads for resources and dynamic native modules, existence queries (`ReturnShape::Exists`), metadata projections, and structured `GameManifest` and `ConfigurationLayer` records.
 
 ## Build and test
 

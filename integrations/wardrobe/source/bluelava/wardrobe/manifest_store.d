@@ -17,6 +17,9 @@ import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderDrawB
     ShaderTextureBinding, validateShaderDefinition;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
+import bluelava.core.persistence_model : PersistenceAuthority, PersistenceManifestConfig,
+    PersistenceMissingPolicy, PersistenceOperationMode, PersistencePolicy,
+    PersistenceRule, PersistenceScopeDefinition, PersistenceTriggerKind;
 import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, TrustTier;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.wardrobe.native.bson;
@@ -90,7 +93,7 @@ private ModuleVersion decodeVersion(const BsonValue doc)
         cast(uint) bsonInt(doc, "patch"));
 }
 
-private BsonValue encodePropertyValue(const PropertyValue prop)
+package BsonValue encodePropertyValue(const PropertyValue prop)
 {
     BsonValue doc = BsonValue.makeDocument([
         BsonEntry("kind", BsonValue.fromInt32(cast(int) prop.kind)),
@@ -101,8 +104,11 @@ private BsonValue encodePropertyValue(const PropertyValue prop)
             doc.set("value", BsonValue.fromBool(prop.booleanValue));
             break;
         case PropertyValueKind.signedInteger:
-        case PropertyValueKind.enumeration:
             doc.set("value", BsonValue.fromInt64(prop.signedValue));
+            break;
+        case PropertyValueKind.enumeration:
+            doc.set("value", BsonValue.fromInt64(prop.signedValue != 0 || prop.unsignedValue == 0
+                ? prop.signedValue : cast(long) prop.unsignedValue));
             break;
         case PropertyValueKind.unsignedInteger:
             doc.set("value", BsonValue.fromInt64(cast(long) prop.unsignedValue));
@@ -135,7 +141,7 @@ private BsonValue encodePropertyValue(const PropertyValue prop)
     return doc;
 }
 
-private PropertyValue decodePropertyValue(const BsonValue doc)
+package PropertyValue decodePropertyValue(const BsonValue doc)
 {
     PropertyValue prop;
     BsonValue kindField;
@@ -156,8 +162,11 @@ private PropertyValue decodePropertyValue(const BsonValue doc)
             prop.booleanValue = valField.boolValue;
             break;
         case PropertyValueKind.signedInteger:
+            prop.signedValue = valField.intValue;
+            break;
         case PropertyValueKind.enumeration:
             prop.signedValue = valField.intValue;
+            prop.unsignedValue = cast(ulong) valField.intValue;
             break;
         case PropertyValueKind.unsignedInteger:
             prop.unsignedValue = cast(ulong) valField.intValue;
@@ -266,7 +275,7 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
     BsonValue[] domainsArray;
     foreach (dom; manifest.startupDomains)
     {
-        domainsArray ~= BsonValue.makeDocument([
+        BsonValue domDoc = BsonValue.makeDocument([
             BsonEntry("identifier", BsonValue.fromString(dom.identifier)),
             BsonEntry("name", BsonValue.fromString(dom.name)),
             BsonEntry("description", BsonValue.fromString(dom.description)),
@@ -276,6 +285,15 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
             BsonEntry("scripts", encodeStringList(dom.scripts)),
             BsonEntry("stepMode", BsonValue.fromInt32(cast(int) dom.stepMode)),
         ]);
+        if (dom.maxElapsedNanoseconds != DomainConfig.init.maxElapsedNanoseconds)
+        {
+            domDoc.set("maxElapsedNanoseconds", BsonValue.fromInt64(cast(long) dom.maxElapsedNanoseconds));
+        }
+        if (dom.maxFixedSteps != DomainConfig.init.maxFixedSteps)
+        {
+            domDoc.set("maxFixedSteps", BsonValue.fromInt64(cast(long) dom.maxFixedSteps));
+        }
+        domainsArray ~= domDoc;
     }
 
     BsonValue[] instancesArray;
@@ -356,7 +374,193 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         }
         doc.set("startupInterfaces", BsonValue.fromArray(uiArray));
     }
+    if (!manifest.persistence.isEmpty())
+    {
+        doc.set("persistence", encodePersistenceManifestConfig(manifest.persistence));
+    }
     return doc;
+}
+
+private BsonValue encodePersistenceRules(const PersistenceRule[] rules)
+{
+    BsonValue[] arr;
+    foreach (ref r; rules)
+    {
+        BsonValue item = BsonValue.makeDocument([
+            BsonEntry("target", BsonValue.fromString(r.target)),
+        ]);
+        if (!r.include) item.set("include", BsonValue.fromBool(false));
+        if (r.overrideMetadata) item.set("overrideMetadata", BsonValue.fromBool(true));
+        arr ~= item;
+    }
+    return BsonValue.fromArray(arr);
+}
+
+private PersistenceRule[] decodePersistenceRules(const BsonValue val)
+{
+    PersistenceRule[] rules;
+    if (val.kind != BsonKind.array) return rules;
+    foreach (ref item; val.arrayValues)
+    {
+        PersistenceRule r;
+        r.target = bsonStr(item, "target");
+        r.include = bsonBool(item, "include", true);
+        r.overrideMetadata = bsonBool(item, "overrideMetadata", false);
+        rules ~= r;
+    }
+    return rules;
+}
+
+private BsonValue encodePersistenceManifestConfig(const PersistenceManifestConfig cfg)
+{
+    BsonValue doc = BsonValue.makeDocument();
+    if (cfg.scopes.length != 0)
+    {
+        BsonValue[] scopeArr;
+        foreach (ref s; cfg.scopes)
+        {
+            BsonValue item = BsonValue.makeDocument([
+                BsonEntry("identifier", BsonValue.fromString(s.identifier)),
+            ]);
+            if (s.displayName.length != 0) item.set("displayName", BsonValue.fromString(s.displayName));
+            if (s.providerIdentifier.length != 0) item.set("providerIdentifier", BsonValue.fromString(s.providerIdentifier));
+            if (s.partitionKey.length != 0) item.set("partitionKey", BsonValue.fromString(s.partitionKey));
+            if (s.instanceKey.length != 0) item.set("instanceKey", BsonValue.fromString(s.instanceKey));
+            if (s.allowedEnvironments.length != 0) item.set("allowedEnvironments", encodeEnvironments(s.allowedEnvironments));
+            if (s.authority != PersistenceAuthority.sharedLocal) item.set("authority", BsonValue.fromInt32(cast(int) s.authority));
+            if (s.allowClientWrite) item.set("allowClientWrite", BsonValue.fromBool(true));
+            if (s.allowScriptRead) item.set("allowScriptRead", BsonValue.fromBool(true));
+            if (s.allowScriptWrite) item.set("allowScriptWrite", BsonValue.fromBool(true));
+            if (s.allowScriptSave) item.set("allowScriptSave", BsonValue.fromBool(true));
+            if (s.allowScriptRestore) item.set("allowScriptRestore", BsonValue.fromBool(true));
+            if (s.policyIdentifiers.length != 0) item.set("policyIdentifiers", encodeStringList(s.policyIdentifiers));
+            if (s.relatedScopes.length != 0) item.set("relatedScopes", encodeStringList(s.relatedScopes));
+            if (s.requiredParticipants.length != 0) item.set("requiredParticipants", encodeStringList(s.requiredParticipants));
+            if (s.missingPolicy != PersistenceMissingPolicy.fail) item.set("missingPolicy", BsonValue.fromInt32(cast(int) s.missingPolicy));
+            scopeArr ~= item;
+        }
+        doc.set("scopes", BsonValue.fromArray(scopeArr));
+    }
+    if (cfg.policies.length != 0)
+    {
+        BsonValue[] polArr;
+        foreach (ref p; cfg.policies)
+        {
+            BsonValue item = BsonValue.makeDocument([
+                BsonEntry("identifier", BsonValue.fromString(p.identifier)),
+            ]);
+            if (p.scopes.length != 0) item.set("scopes", encodeStringList(p.scopes));
+            if (p.destinationProvider.length != 0) item.set("destinationProvider", BsonValue.fromString(p.destinationProvider));
+            if (p.requiredAuthority != PersistenceAuthority.sharedLocal) item.set("requiredAuthority", BsonValue.fromInt32(cast(int) p.requiredAuthority));
+            if (p.allowedEnvironments.length != 0) item.set("allowedEnvironments", encodeEnvironments(p.allowedEnvironments));
+            if (p.mode != PersistenceOperationMode.checkpoint) item.set("mode", BsonValue.fromInt32(cast(int) p.mode));
+            if (p.triggers.length != 0)
+            {
+                BsonValue[] tArr;
+                foreach (t; p.triggers) tArr ~= BsonValue.fromInt32(cast(int) t);
+                item.set("triggers", BsonValue.fromArray(tArr));
+            }
+            if (p.periodicIntervalNanoseconds != 0) item.set("periodicIntervalNanoseconds", BsonValue.fromInt64(cast(long) p.periodicIntervalNanoseconds));
+            if (p.domainRules.length != 0) item.set("domainRules", encodePersistenceRules(p.domainRules));
+            if (p.entityTagRules.length != 0) item.set("entityTagRules", encodePersistenceRules(p.entityTagRules));
+            if (p.entityDefinitionRules.length != 0) item.set("entityDefinitionRules", encodePersistenceRules(p.entityDefinitionRules));
+            if (p.componentRules.length != 0) item.set("componentRules", encodePersistenceRules(p.componentRules));
+            if (p.propertyRules.length != 0) item.set("propertyRules", encodePersistenceRules(p.propertyRules));
+            if (p.participantRules.length != 0) item.set("participantRules", encodePersistenceRules(p.participantRules));
+            if (p.gameDataRules.length != 0) item.set("gameDataRules", encodePersistenceRules(p.gameDataRules));
+            if (!p.includeDomains) item.set("includeDomains", BsonValue.fromBool(false));
+            if (!p.includeEntities) item.set("includeEntities", BsonValue.fromBool(false));
+            if (!p.includeComponents) item.set("includeComponents", BsonValue.fromBool(false));
+            if (!p.includeSystems) item.set("includeSystems", BsonValue.fromBool(false));
+            if (!p.includeGameData) item.set("includeGameData", BsonValue.fromBool(false));
+            if (!p.includeCapabilities) item.set("includeCapabilities", BsonValue.fromBool(false));
+            if (p.maxRetainedSaves != 0) item.set("maxRetainedSaves", BsonValue.fromInt64(p.maxRetainedSaves));
+            if (p.maxRetainedAutosaves != 0) item.set("maxRetainedAutosaves", BsonValue.fromInt64(p.maxRetainedAutosaves));
+            if (p.maxRetainedCheckpoints != 0) item.set("maxRetainedCheckpoints", BsonValue.fromInt64(p.maxRetainedCheckpoints));
+            polArr ~= item;
+        }
+        doc.set("policies", BsonValue.fromArray(polArr));
+    }
+    if (cfg.defaultActiveScopes.length != 0)
+        doc.set("defaultActiveScopes", encodeStringList(cfg.defaultActiveScopes));
+    if (cfg.participants.length != 0)
+        doc.set("participants", encodeStringList(cfg.participants));
+    if (cfg.defaultSaveCategory.length != 0 && cfg.defaultSaveCategory != "save")
+        doc.set("defaultSaveCategory", BsonValue.fromString(cfg.defaultSaveCategory));
+    return doc;
+}
+
+private PersistenceManifestConfig decodePersistenceManifestConfig(const BsonValue doc)
+{
+    PersistenceManifestConfig cfg;
+    if (doc.kind != BsonKind.document) return cfg;
+    BsonValue f;
+    if (doc.tryGet("scopes", f) && f.kind == BsonKind.array)
+    {
+        foreach (ref item; f.arrayValues)
+        {
+            PersistenceScopeDefinition s;
+            s.identifier = bsonStr(item, "identifier");
+            s.displayName = bsonStr(item, "displayName");
+            s.providerIdentifier = bsonStr(item, "providerIdentifier");
+            s.partitionKey = bsonStr(item, "partitionKey");
+            s.instanceKey = bsonStr(item, "instanceKey");
+            BsonValue sub;
+            if (item.tryGet("allowedEnvironments", sub)) s.allowedEnvironments = decodeEnvironments(sub);
+            s.authority = cast(PersistenceAuthority) bsonInt(item, "authority", cast(long) PersistenceAuthority.sharedLocal);
+            s.allowClientWrite = bsonBool(item, "allowClientWrite");
+            s.allowScriptRead = bsonBool(item, "allowScriptRead");
+            s.allowScriptWrite = bsonBool(item, "allowScriptWrite");
+            s.allowScriptSave = bsonBool(item, "allowScriptSave");
+            s.allowScriptRestore = bsonBool(item, "allowScriptRestore");
+            if (item.tryGet("policyIdentifiers", sub)) s.policyIdentifiers = decodeStringList(sub);
+            if (item.tryGet("relatedScopes", sub)) s.relatedScopes = decodeStringList(sub);
+            if (item.tryGet("requiredParticipants", sub)) s.requiredParticipants = decodeStringList(sub);
+            s.missingPolicy = cast(PersistenceMissingPolicy) bsonInt(item, "missingPolicy", cast(long) PersistenceMissingPolicy.fail);
+            cfg.scopes ~= s;
+        }
+    }
+    if (doc.tryGet("policies", f) && f.kind == BsonKind.array)
+    {
+        foreach (ref item; f.arrayValues)
+        {
+            PersistencePolicy p;
+            p.identifier = bsonStr(item, "identifier");
+            BsonValue sub;
+            if (item.tryGet("scopes", sub)) p.scopes = decodeStringList(sub);
+            p.destinationProvider = bsonStr(item, "destinationProvider");
+            p.requiredAuthority = cast(PersistenceAuthority) bsonInt(item, "requiredAuthority", cast(long) PersistenceAuthority.sharedLocal);
+            if (item.tryGet("allowedEnvironments", sub)) p.allowedEnvironments = decodeEnvironments(sub);
+            p.mode = cast(PersistenceOperationMode) bsonInt(item, "mode", cast(long) PersistenceOperationMode.checkpoint);
+            if (item.tryGet("triggers", sub) && sub.kind == BsonKind.array)
+            {
+                foreach (ref t; sub.arrayValues)
+                    p.triggers ~= cast(PersistenceTriggerKind) t.intValue;
+            }
+            p.periodicIntervalNanoseconds = cast(ulong) bsonInt(item, "periodicIntervalNanoseconds", 0);
+            if (item.tryGet("domainRules", sub)) p.domainRules = decodePersistenceRules(sub);
+            if (item.tryGet("entityTagRules", sub)) p.entityTagRules = decodePersistenceRules(sub);
+            if (item.tryGet("entityDefinitionRules", sub)) p.entityDefinitionRules = decodePersistenceRules(sub);
+            if (item.tryGet("componentRules", sub)) p.componentRules = decodePersistenceRules(sub);
+            if (item.tryGet("propertyRules", sub)) p.propertyRules = decodePersistenceRules(sub);
+            if (item.tryGet("participantRules", sub)) p.participantRules = decodePersistenceRules(sub);
+            if (item.tryGet("gameDataRules", sub)) p.gameDataRules = decodePersistenceRules(sub);
+            p.includeDomains = bsonBool(item, "includeDomains", true);
+            p.includeEntities = bsonBool(item, "includeEntities", true);
+            p.includeComponents = bsonBool(item, "includeComponents", true);
+            p.includeSystems = bsonBool(item, "includeSystems", true);
+            p.includeGameData = bsonBool(item, "includeGameData", true);
+            p.includeCapabilities = bsonBool(item, "includeCapabilities", true);
+            p.maxRetainedSaves = cast(uint) bsonInt(item, "maxRetainedSaves", 0);
+            p.maxRetainedAutosaves = cast(uint) bsonInt(item, "maxRetainedAutosaves", 0);
+            p.maxRetainedCheckpoints = cast(uint) bsonInt(item, "maxRetainedCheckpoints", 0);
+            cfg.policies ~= p;
+        }
+    }
+    if (doc.tryGet("defaultActiveScopes", f)) cfg.defaultActiveScopes = decodeStringList(f);
+    if (doc.tryGet("participants", f)) cfg.participants = decodeStringList(f);
+    cfg.defaultSaveCategory = bsonStr(doc, "defaultSaveCategory", "save");
+    return cfg;
 }
 
 package bool decodeGameManifestRecord(const BsonValue record, out GameManifest manifest, out string error)
@@ -444,6 +648,10 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             dom.timeScale = bsonFloat(item, "timeScale", 1.0);
             dom.fixedDeltaNanoseconds = cast(ulong) bsonInt(item, "fixedDeltaNanoseconds", 16_666_667);
             dom.updateIntervalNanoseconds = cast(ulong) bsonInt(item, "updateIntervalNanoseconds", 16_666_667);
+            dom.maxElapsedNanoseconds = cast(ulong) bsonInt(item, "maxElapsedNanoseconds",
+                cast(long) DomainConfig.init.maxElapsedNanoseconds);
+            dom.maxFixedSteps = cast(uint) bsonInt(item, "maxFixedSteps",
+                cast(long) DomainConfig.init.maxFixedSteps);
             dom.stepMode = cast(DomainStepMode) bsonInt(item, "stepMode");
             manifest.startupDomains ~= dom;
         }
@@ -510,6 +718,10 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
             }
             manifest.settings ~= setting;
         }
+    }
+    if (record.tryGet("persistence", field) && field.kind == BsonKind.document)
+    {
+        manifest.persistence = decodePersistenceManifestConfig(field);
     }
     return true;
 }

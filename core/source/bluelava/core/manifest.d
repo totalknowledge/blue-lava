@@ -3,10 +3,12 @@
 
 module bluelava.core.manifest;
 
-import bluelava.core.domain : DomainConfig, DomainStepMode;
+import bluelava.core.domain : DomainConfig, DomainStepMode, validateDomainConfig;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion,
     ModuleDependency, ModuleEngineCompatibility, ModuleExecutionEnvironment,
     ModuleVersion;
+import bluelava.core.persistence_model : PersistenceManifestConfig,
+    validatePersistenceManifestConfig;
 import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import std.math : isInfinity, isNaN;
 
@@ -52,6 +54,7 @@ enum ManifestStatus
     startupInstantiationFailed,
     invalidInputDefinition,
     invalidStartupInterface,
+    invalidPersistenceConfig,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -129,6 +132,7 @@ struct GameManifest
     string[] scripts;
     string[] inputDefinitions;
     StartupUiInterface[] startupInterfaces;
+    PersistenceManifestConfig persistence;
 }
 
 public bool isDistributableScope(ConfigurationScope scopeLevel)
@@ -287,16 +291,7 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
     bool[string] seenDomains;
     foreach (dom; manifest.startupDomains)
     {
-        if (!validIdentifier(dom.identifier) || dom.name.length == 0 ||
-            dom.description.length == 0 || (dom.identifier in seenDomains) !is null)
-        {
-            return ManifestStatus.invalidDomainDeclaration;
-        }
-        if (dom.stepMode == DomainStepMode.fixed && dom.fixedDeltaNanoseconds == 0)
-        {
-            return ManifestStatus.invalidDomainDeclaration;
-        }
-        if (dom.stepMode == DomainStepMode.variable && dom.updateIntervalNanoseconds == 0)
+        if (!validateDomainConfig(dom) || (dom.identifier in seenDomains) !is null)
         {
             return ManifestStatus.invalidDomainDeclaration;
         }
@@ -388,6 +383,15 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
             return ManifestStatus.invalidSettingValue;
         }
         seenSettings[setting.identifier] = true;
+    }
+
+    if (!manifest.persistence.isEmpty())
+    {
+        string persistenceErr;
+        if (!validatePersistenceManifestConfig(manifest.persistence, persistenceErr))
+        {
+            return ManifestStatus.invalidPersistenceConfig;
+        }
     }
 
     return ManifestStatus.success;

@@ -693,18 +693,28 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
         (cast(void) identifier);
     }
 
-    void destroy()
+    bool closeChecked(out string error)
     {
         if (destroyed)
         {
-            return;
+            error = null;
+            return true;
         }
         destroyed = true;
         if (client !is null)
         {
-            client.close();
+            WardrobeNativeClient closing = client;
             client = null;
+            return closing.closeChecked(error);
         }
+        error = null;
+        return true;
+    }
+
+    void destroy()
+    {
+        string ignored;
+        cast(void) closeChecked(ignored);
     }
 
     private bool upsertPointerRecord(string pointer, BsonValue payload, out string error)

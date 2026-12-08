@@ -17,9 +17,11 @@ import bluelava.player.options;
 import bluelava.core.native_modules : NativeLibrary;
 import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
     NativeModuleCandidate, NativeModuleSource, TrustTier;
-import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
+import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration,
+    openGameDatabase, openPersistenceDatabase;
 import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
 import bluelava.wardrobe.native : WARDROBE_READ_ONLY, WARDROBE_READ_WRITE;
+import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import std.conv : to;
 import std.stdio : stderr;
@@ -302,13 +304,40 @@ bool registerNativeModules(EngineContext context, const PlayerOptions options, G
     return true;
 }
 
+/// Opens and registers host-configured Wardrobe persistence stores and sets execution authority.
+bool activatePersistenceStores(EngineContext context, const PlayerOptions options, out string error)
+{
+    context.persistence().setLocalAuthority(options.localAuthority);
+    PersistenceAuthority maxAuth = options.localAuthority
+        ? PersistenceAuthority.authoritativeServer
+        : PersistenceAuthority.localClient;
+    foreach (destId, path; options.saveStores)
+    {
+        WardrobePersistenceStorageProvider store;
+        if (!openPersistenceDatabase(path, PersistenceAccessMode.readWrite, destId, store, error))
+        {
+            error = "unable to open persistence store '" ~ destId ~ "' at '" ~ path ~ "': " ~ error;
+            return false;
+        }
+        PersistenceStatus st = context.persistence().registerStorageProvider(destId, store, maxAuth, true);
+        if (st != PersistenceStatus.success)
+        {
+            store.destroy();
+            error = "unable to register persistence store '" ~ destId ~ "': " ~ st.to!string ~ ".";
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Binds the game's manifest, activates its modules and capabilities, and applies configuration
 /// from the game database and then from the user's preferences database.
 bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
     out string error)
 {
+    bool restoreRequested = !options.newGame && options.loadSaves.length != 0;
     ManifestFailure failure;
-    if (context.applyManifest(game.manifest, failure) != ManifestStatus.success)
+    if (context.applyManifest(game.manifest, failure, true, true, !restoreRequested) != ManifestStatus.success)
     {
         error = "unable to apply the manifest '" ~ game.manifest.identifier ~ "' from '" ~
             options.gamePath ~ "': " ~ failure.describe() ~ ".";
@@ -346,6 +375,38 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         return false;
     if (!applyGameStartupInterfaces(context, game, error))
         return false;
+
+    if (restoreRequested)
+    {
+        foreach (sel; options.loadSaves)
+        {
+            PersistenceResult res = context.persistence().restoreScope(
+                sel.scopeIdentifier, sel.saveIdentifier);
+            if (!res.ok())
+            {
+                error = "unable to restore save '" ~ sel.saveIdentifier ~ "' for scope '" ~
+                    sel.scopeIdentifier ~ "': " ~ res.error;
+                return false;
+            }
+        }
+        // Instantiate startup prefabs only for domains that were not restored from saved state.
+        foreach (instance; game.manifest.startupInstances)
+        {
+            if (context.persistence().isDomainRestored(instance.domainIdentifier))
+                continue;
+            Domain target;
+            if (!context.domains().lookup(instance.domainIdentifier, target))
+                continue;
+            PrefabInstantiationResult prefRes;
+            if (context.prefabs().instantiate(target, instance.prefabIdentifier, prefRes) !=
+                PrefabStatus.success)
+            {
+                error = "unable to instantiate startup prefab '" ~ instance.prefabIdentifier ~
+                    "' in domain '" ~ instance.domainIdentifier ~ "': " ~ prefRes.describe();
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -465,6 +526,12 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
             stderr.writeln("bluelava-player: startup domain '", config.identifier, "' does not exist.");
             return 1;
         }
+        if (domain.state() == DomainLifecycleState.running ||
+            domain.state() == DomainLifecycleState.paused)
+        {
+            started ~= domain;
+            continue;
+        }
         DomainStatus startStatus = domain.start();
         if (startStatus != DomainStatus.success)
         {
@@ -507,6 +574,15 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         }
     }
     bool stopped = true;
+    PersistenceResult shutdownSave = context.persistence().executeTrigger(
+        PersistenceTriggerKind.lifecycleShutdown);
+    context.persistence().waitPendingAsync();
+    if (!shutdownSave.ok())
+    {
+        stderr.writeln("bluelava-player: shutdown persistence failed for scope '",
+            shutdownSave.scopeIdentifier, "': ", shutdownSave.error);
+        stopped = false;
+    }
     foreach_reverse (domain; started)
     {
         if (domain.state() == DomainLifecycleState.running || domain.state() == DomainLifecycleState.paused)
@@ -587,6 +663,12 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
                 "' is not a registered provider of '", capability, "'.");
             return 1;
         }
+    }
+
+    if (!activatePersistenceStores(context, options, error))
+    {
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
     }
 
     if (hasGame && !applyGame(context, options, game, error))

@@ -9,9 +9,10 @@ import bluelava.core.context : EngineContext;
 import bluelava.core.component_pool : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState,
-    EntityLifecycleEvent, EntityLifecycleEventKind, entityLifecycleEventType;
+    EntityLifecycleEvent, EntityLifecycleEventKind, entityLifecycleEventType, PersistentEntityId;
 import bluelava.core.module_descriptors;
-import bluelava.core.types : PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
+import bluelava.core.persistence;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.modules.physics.api;
 public import bluelava.modules.physics.events;
 import bluelava.sulfur.native;
@@ -274,12 +275,21 @@ version (BlueLavaPhysicsScene)
     }
 }
 
-private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability
+private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability, PersistenceParticipant
 {
+    private struct PendingBodyRestore
+    {
+        string domainName;
+        ulong entityId;
+        PhysicsState state;
+    }
+
     private EngineContext engine;
     private sulfur_physics_context* native;
     private World[ulong] worlds;
     private sulfur_event_subscription entitySubscription, componentSubscription;
+    private PhysicsVector[string] pendingGravityRestore;
+    private PendingBodyRestore[] pendingBodyRestores;
     version (BlueLavaPhysicsScene)
         private sulfur_event_subscription sceneDestroying;
 
@@ -1215,6 +1225,196 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         }
         result = nearest;
         return PhysicsStatus.success;
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurPhysicsModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreRelationshipsParticipantId, "bluelava.scene.sulfur"]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        import std.conv : to;
+        error = null;
+        foreach (world; worlds.byValue)
+        {
+            if (world is null || world.domain is null || world.native is null) continue;
+            string domName = world.domain.identifier();
+            if (!context.permitsDomain(domName)) continue;
+
+            sulfur_physics_world_config cfg;
+            if (sulfur_physics_world_get_config(world.native, &cfg) == SULFUR_STATUS_SUCCESS)
+            {
+                entries ~= PersistenceEntry(participantIdentifier(), "physics_world:" ~ domName,
+                    persistenceSchemaVersion(), false, propMap([
+                        PropertyMapEntry("domain", propString(domName)),
+                        PropertyMapEntry("gravityX", propFloat(cfg.gravity.x)),
+                        PropertyMapEntry("gravityY", propFloat(cfg.gravity.y)),
+                        PropertyMapEntry("gravityZ", propFloat(cfg.gravity.z)),
+                    ]));
+            }
+
+            foreach (eid, ref b; world.bodies)
+            {
+                Entity ent;
+                if (!world.domain.entities().lookup(eid, ent)) continue;
+                if (!context.permitsEntity(ent)) continue;
+                PhysicsState ps;
+                if (state(b.entity, ps) != PhysicsStatus.success) continue;
+                entries ~= PersistenceEntry(participantIdentifier(),
+                    "physics_body:" ~ domName ~ ":" ~ eid.to!string,
+                    persistenceSchemaVersion(), false, propMap([
+                        PropertyMapEntry("domain", propString(domName)),
+                        PropertyMapEntry("entityId", propUint(eid)),
+                        PropertyMapEntry("motion", propInt(cast(long) ps.motion)),
+                        PropertyMapEntry("x", propFloat(ps.pose.position.x)),
+                        PropertyMapEntry("y", propFloat(ps.pose.position.y)),
+                        PropertyMapEntry("z", propFloat(ps.pose.position.z)),
+                        PropertyMapEntry("rx", propFloat(ps.pose.rotationX)),
+                        PropertyMapEntry("ry", propFloat(ps.pose.rotationY)),
+                        PropertyMapEntry("rz", propFloat(ps.pose.rotationZ)),
+                        PropertyMapEntry("rw", propFloat(ps.pose.rotationW)),
+                        PropertyMapEntry("vx", propFloat(ps.velocity.x)),
+                        PropertyMapEntry("vy", propFloat(ps.velocity.y)),
+                        PropertyMapEntry("vz", propFloat(ps.velocity.z)),
+                        PropertyMapEntry("ax", propFloat(ps.angularVelocity.x)),
+                        PropertyMapEntry("ay", propFloat(ps.angularVelocity.y)),
+                        PropertyMapEntry("az", propFloat(ps.angularVelocity.z)),
+                        PropertyMapEntry("sleeping", propBool(ps.sleeping)),
+                    ]));
+            }
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map ||
+                propMapString(entry.payload, "domain").length == 0)
+            {
+                error = "Malformed physics persistence entry '" ~ entry.recordKey ~ "'";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        pendingGravityRestore.clear();
+        pendingBodyRestores = null;
+
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            string domName = propMapString(entry.payload, "domain");
+            if (entry.recordKey.length > 14 && entry.recordKey[0 .. 14] == "physics_world:")
+            {
+                pendingGravityRestore[domName] = PhysicsVector(
+                    propMapFloat(entry.payload, "gravityX", 0.0),
+                    propMapFloat(entry.payload, "gravityY", -9.81),
+                    propMapFloat(entry.payload, "gravityZ", 0.0));
+            }
+            else if (entry.recordKey.length > 13 && entry.recordKey[0 .. 13] == "physics_body:")
+            {
+                ulong eid = propMapUint(entry.payload, "entityId", 0);
+                if (eid == 0) continue;
+                PhysicsState ps;
+                ps.motion = cast(PhysicsMotion) propMapInt(entry.payload, "motion", 0);
+                ps.pose = PhysicsPose(
+                    PhysicsVector(
+                        propMapFloat(entry.payload, "x", 0.0),
+                        propMapFloat(entry.payload, "y", 0.0),
+                        propMapFloat(entry.payload, "z", 0.0)),
+                    propMapFloat(entry.payload, "rx", 0.0),
+                    propMapFloat(entry.payload, "ry", 0.0),
+                    propMapFloat(entry.payload, "rz", 0.0),
+                    propMapFloat(entry.payload, "rw", 1.0));
+                ps.velocity = PhysicsVector(
+                    propMapFloat(entry.payload, "vx", 0.0),
+                    propMapFloat(entry.payload, "vy", 0.0),
+                    propMapFloat(entry.payload, "vz", 0.0));
+                ps.angularVelocity = PhysicsVector(
+                    propMapFloat(entry.payload, "ax", 0.0),
+                    propMapFloat(entry.payload, "ay", 0.0),
+                    propMapFloat(entry.payload, "az", 0.0));
+                ps.sleeping = propMapBool(entry.payload, "sleeping", false);
+                pendingBodyRestores ~= PendingBodyRestore(domName, eid, ps);
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        foreach (world; worlds.byValue)
+        {
+            if (world !is null && world.native !is null)
+            {
+                cast(void) synchronize(world);
+            }
+        }
+        foreach (domName, grav; pendingGravityRestore)
+        {
+            Domain dom;
+            if (engine.domains().lookup(domName, dom))
+            {
+                cast(void) setGravity(dom.id(), grav);
+            }
+        }
+        foreach (ref item; pendingBodyRestores)
+        {
+            EntityReference liveRef;
+            if (!context.resolveEntityReference(PersistentEntityId(item.domainName, item.entityId), liveRef))
+            {
+                continue;
+            }
+            if (auto w = worldFor(liveRef.domainIdentifier))
+            {
+                cast(void) synchronize(w);
+            }
+            cast(void) restoreState(liveRef, item.state);
+            if (!item.state.sleeping && item.state.motion == PhysicsMotion.dynamicBody)
+            {
+                cast(void) setSleeping(liveRef, false);
+            }
+        }
+        pendingGravityRestore.clear();
+        pendingBodyRestores = null;
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
+        pendingGravityRestore.clear();
+        pendingBodyRestores = null;
     }
 }
 

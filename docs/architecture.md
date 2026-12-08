@@ -68,7 +68,7 @@ The module registry validates required, optional and capability dependencies, tr
 
 Each `EngineContext` owns an independent `ConfigurationManager` and `GameManifest` binding (`bluelava.core.manifest`). Manifests declare engine compatibility, execution environments, module/capability requirements, startup domains, and authoritative setting policies (`ConfigurationSettingPolicy`) enforcing scoped overrides (`engineDefaults`, `gameDeveloper`, `officialContent`, `modification`, `userPreferences`, `deployment`, `runtimeState`), circumstance restrictions, and secret/confidential setting isolation.
 
-`WardrobeResourceProvider` (`bluelava.wardrobe.resource`) executes canonical BSON commands (`wardrobe_cabi_execute_bson`) with native BSON Binary (`0x05`) payloads to store and retrieve binary resources, resource dependency metadata, dynamically loaded native modules (`@module:*`), game manifests (`@manifest:*`), scoped persistent configuration layers (`@configuration:*`), input definitions (`@input:*`), user input binding overrides (`@input_preference:*`), and UI definitions (`@ui:*`) across independent Wardrobe databases while keeping live runtime state in memory.
+`WardrobeResourceProvider` (`bluelava.wardrobe.resource`) executes canonical BSON commands (`wardrobe_execute_bson`) with native BSON Binary (`0x05`) payloads to store and retrieve binary resources, resource dependency metadata, dynamically loaded native modules (`@module:*`), game manifests (`@manifest:*`), scoped persistent configuration layers (`@configuration:*`), input definitions (`@input:*`), user input binding overrides (`@input_preference:*`), and UI definitions (`@ui:*`) across independent Wardrobe databases while keeping live runtime state in memory.
 
 ## Input and UI architecture
 

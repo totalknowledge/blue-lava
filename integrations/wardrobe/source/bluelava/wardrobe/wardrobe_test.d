@@ -65,7 +65,8 @@ unittest
 
     WardrobeNativeClient writer = WardrobeNativeClient.open(target, WARDROBE_READ_WRITE);
     assert(writer !is null);
-    assert(writer.execute(`{"status":"Databases"}`) != null);
+    string statusResponse = writer.execute(`{"status":"Wardrobes"}`);
+    assert(statusResponse !is null && statusResponse.indexOf(`"status"`) >= 0, statusResponse);
 
     immutable(ubyte)[] pngWithZeroes = [0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0x00, 0x0A];
     BsonValue payload = BsonValue.makeDocument([
@@ -935,4 +936,441 @@ unittest
     assert(loadedPrefs.overrides.length == 1);
     assert(loadedPrefs.overrides[0].action == "jump");
     assert(loadedPrefs.overrides[0].binding.primary.control == "key.e");
+}
+
+unittest
+{
+    // Section 8, 13, 17, 18: WardrobePersistenceStorageProvider (checkpoints, incremental tombstones,
+    // binary payloads without Base64, interrupted-write crash safety, multi-scope isolation) +
+    // DomainConfig (maxElapsedNanoseconds, maxFixedSteps) and GameManifest.persistence round-trip.
+    import bluelava.core.context : EngineContext;
+    import bluelava.core.domain : Domain, DomainConfig, DomainStatus, DomainStepMode;
+    import bluelava.core.entity_model : Entity, EntityConfig, EntityStatus;
+    import bluelava.core.persistence;
+    import bluelava.wardrobe.game_database : openGameDatabase, openPersistenceDatabase;
+    import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+
+    string root = buildPath(tempDir(), "bluelava-wardrobe-persist-" ~ randomUUID().toString());
+    mkdirRecurse(root);
+    scope (exit) rmdirRecurse(root);
+
+    string gameDbPath = buildPath(root, "game.wdb");
+    string saveDbPath = buildPath(root, "saves.wdb");
+    string err;
+
+    // 1. Round-trip DomainConfig (maxElapsedNanoseconds, maxFixedSteps) + GameManifest.persistence
+    //    through a read-only installed game database!
+    {
+        auto writer = WardrobeResourceProvider.open(gameDbPath, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+        GameManifest m;
+        m.identifier = "persist-test-game";
+        m.title = "Persistence Test Game";
+        m.description = "Tests simulation config and persistence manifest storage";
+        m.author = "Blue Lava";
+        m.license = "MIT";
+        m.gameVersion = ModuleVersion(1, 0, 0);
+        m.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+        m.supportedEnvironments = [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.client];
+
+        DomainConfig dom;
+        dom.identifier = "physics-sim";
+        dom.name = "Physics Simulation";
+        dom.description = "Custom clamped fixed-step domain";
+        dom.stepMode = DomainStepMode.fixed;
+        dom.fixedDeltaNanoseconds = 8_333_333;
+        dom.maxElapsedNanoseconds = 50_000_000;
+        dom.maxFixedSteps = 8;
+        dom.timeScale = 1.25;
+        m.startupDomains = [dom];
+
+        PersistencePolicy pol;
+        pol.identifier = "checkpoint-policy";
+        pol.mode = PersistenceOperationMode.checkpoint;
+        pol.maxRetainedSaves = 4;
+        pol.triggers = [PersistenceTriggerKind.lifecycleShutdown];
+        m.persistence.policies = [pol];
+
+        PersistenceScopeDefinition sc;
+        sc.identifier = "world";
+        sc.providerIdentifier = "saves";
+        sc.authority = PersistenceAuthority.authoritativeServer;
+        sc.allowScriptRead = true;
+        sc.allowScriptWrite = true;
+        sc.allowScriptSave = true;
+        sc.policyIdentifiers = ["checkpoint-policy"];
+        m.persistence.scopes = [sc];
+        m.persistence.defaultActiveScopes = ["world"];
+
+        assert(writer.upsertManifest(m, err), err);
+        writer.destroy();
+
+        // Checkpoint WAL for read-only open (wardrobe-requests/001).
+        auto ck = WardrobeResourceProvider.open(gameDbPath, WARDROBE_READ_WRITE, err);
+        assert(ck !is null, err);
+        ck.destroy();
+    }
+
+    GameDatabase game;
+    assert(openGameDatabase(gameDbPath, null, game, err), err);
+    scope (exit) game.content.destroy();
+    assert(game.manifest.startupDomains.length == 1);
+    assert(game.manifest.startupDomains[0].maxElapsedNanoseconds == 50_000_000);
+    assert(game.manifest.startupDomains[0].maxFixedSteps == 8);
+    assert(game.manifest.startupDomains[0].fixedDeltaNanoseconds == 8_333_333);
+    assert(game.manifest.persistence.scopes.length == 1);
+    assert(game.manifest.persistence.scopes[0].identifier == "world");
+    assert(game.manifest.persistence.policies.length == 1);
+    assert(game.manifest.persistence.policies[0].maxRetainedSaves == 4);
+
+    // 2. WardrobePersistenceStorageProvider full checkpoint, binary BSON, incremental tombstone,
+    //    and interrupted write preserving prior valid state!
+    auto ctx = EngineContext.create();
+    scope (exit) ctx.destroy();
+    ctx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    ctx.persistence().setLocalAuthority(true);
+
+    WardrobePersistenceStorageProvider saveStore;
+    assert(openPersistenceDatabase(saveDbPath, PersistenceAccessMode.readWrite, "saves", saveStore, err), err);
+    assert(ctx.persistence().registerStorageProvider("saves", saveStore) == PersistenceStatus.success);
+    assert(ctx.applyManifest(game.manifest) == ManifestStatus.success);
+
+    // Store raw binary bytes with embedded NULs (native BSON binary, NO Base64).
+    immutable ubyte[] rawBytes = [0x00, 0x01, 0xFE, 0x00, 0x7F, 0xFF];
+    assert(ctx.persistence().setGameData("world", "blob", propBytes(rawBytes)) == PersistenceStatus.success);
+    assert(ctx.persistence().setGameData("world", "stage", propString("level-1")) == PersistenceStatus.success);
+
+    Domain dom;
+    assert(ctx.domains().lookup("physics-sim", dom));
+    Entity e1, e2;
+    assert(dom.entities().create(EntityConfig(1, "Alpha"), e1) == EntityStatus.success);
+    assert(dom.entities().create(EntityConfig(2, "Beta"), e2) == EntityStatus.success);
+
+    assert(ctx.persistence().checkpointScope("world", "slot-a").ok());
+
+    // Simulate interrupted overwrite of slot-a AFTER writing nextRev entries BEFORE manifest commit!
+    assert(ctx.persistence().setGameData("world", "stage", propString("interrupted-level")) == PersistenceStatus.success);
+    saveStore.failAfterEntriesBeforeManifestCommit = true;
+    PersistenceResult interrupted = ctx.persistence().checkpointScope("world", "slot-a");
+    assert(!interrupted.ok() && interrupted.status == PersistenceStatus.storageError);
+
+    // Verify previous committed slot-a ("level-1") is 100% intact!
+    assert(ctx.persistence().restoreScope("world", "slot-a").ok());
+    PropertyValue stageVal, blobVal;
+    assert(ctx.persistence().getGameData("world", "stage", stageVal) && stageVal.stringValue == "level-1");
+    assert(ctx.persistence().getGameData("world", "blob", blobVal) && blobVal.bytesValue == rawBytes);
+
+    // Verify incremental update + tombstone deletion persists cleanly across DB reopen!
+    assert(ctx.persistence().updateScopeIncremental("world", "live").ok());
+    assert(dom.entities().destroy(2) == EntityStatus.success);
+    assert(ctx.persistence().deleteGameData("world", "blob") == PersistenceStatus.success);
+    assert(ctx.persistence().setGameData("world", "stage", propString("level-2")) == PersistenceStatus.success);
+    assert(ctx.persistence().updateScopeIncremental("world", "live").ok());
+
+    ctx.persistence().unregisterStorageProvider("saves");
+
+    // Reopen saves.wdb in a fresh context and restore "live"!
+    auto ctx2 = EngineContext.create();
+    scope (exit) ctx2.destroy();
+    ctx2.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    ctx2.persistence().setLocalAuthority(true);
+
+    WardrobePersistenceStorageProvider saveStore2;
+    assert(openPersistenceDatabase(saveDbPath, PersistenceAccessMode.readWrite, "saves", saveStore2, err), err);
+    assert(ctx2.persistence().registerStorageProvider("saves", saveStore2) == PersistenceStatus.success);
+    assert(ctx2.persistence().applyManifestConfig(game.manifest.persistence, err) == PersistenceStatus.success);
+    assert(ctx2.persistence().restoreScope("world", "live").ok());
+
+    Domain dom2;
+    assert(ctx2.domains().lookup("physics-sim", dom2));
+    assert(dom2.maxElapsedNanoseconds() == 50_000_000);
+    assert(dom2.maxFixedSteps() == 8);
+    Entity r1, r2;
+    assert(dom2.entities().lookup(1, r1));
+    assert(!dom2.entities().lookup(2, r2)); // Deleted entity stayed deleted across Wardrobe reopen!
+    PropertyValue s2, b2;
+    assert(ctx2.persistence().getGameData("world", "stage", s2) && s2.stringValue == "level-2");
+    assert(!ctx2.persistence().getGameData("world", "blob", b2)); // Deleted key stayed deleted!
+}
+
+unittest
+{
+    // New Wardrobe C API: dual BSON + UTF-8 JSON intake, atomic command batches,
+    // interactive transactions (isolation, commit, rollback), checked close, shared
+    // concurrent read-only readers, and WardrobePersistenceStorageProvider transactional
+    // rollback & atomic multi-scope saves.
+    import bluelava.core.context : EngineContext;
+    import bluelava.core.persistence;
+    import bluelava.wardrobe.game_database : openPersistenceDatabase;
+    import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+
+    string root = buildPath(tempDir(), "bluelava-wardrobe-tx-api-" ~ randomUUID().toString());
+    mkdirRecurse(root);
+    scope (exit) rmdirRecurse(root);
+
+    string apiDbPath = buildPath(root, "api.wdb");
+    string persistDbPath = buildPath(root, "persist.wdb");
+    string err;
+
+    // 1. Dual BSON + JSON intake, atomic batches, interactive transactions, and checked close.
+    {
+        auto client = WardrobeNativeClient.open(apiDbPath, WARDROBE_READ_WRITE, err);
+        assert(client !is null, err);
+
+        // 1a. Direct RUDIC upsert with raw BSON payload + BSON filter (native binary with embedded NULs).
+        immutable ubyte[] binPayload = [0x00, 0x7B, 0xFF, 0x00, 0x42];
+        BsonValue docBson = BsonValue.makeDocument([
+            BsonEntry("_id", BsonValue.fromString("rec-bson")),
+            BsonEntry("kind", BsonValue.fromString("dual")),
+            BsonEntry("blob", BsonValue.fromBinary(binPayload, 0x00)),
+        ]);
+        BsonValue drawerFilter = BsonValue.makeDocument([
+            BsonEntry("Drawer", BsonValue.fromString("item")),
+        ]);
+        immutable(ubyte)[] docBytes, filterBytes;
+        assert(encodeBsonDocument(docBson, docBytes));
+        assert(encodeBsonDocument(drawerFilter, filterBytes));
+
+        BsonValue res;
+        assert(client.upsert(docBytes, filterBytes, null, res, err), err);
+        assert(res.hasKey("upsert"));
+
+        // 1b. Same receiving upsert API accepting UTF-8 JSON bytes for payload & filter!
+        auto jsonPayload = cast(const(ubyte)[]) `{"_id":"rec-json","kind":"dual","value":42}`;
+        auto jsonFilter = cast(const(ubyte)[]) `{"Drawer":"item"}`;
+        assert(client.upsert(jsonPayload, jsonFilter, null, res, err), err);
+        assert(res.hasKey("upsert"));
+
+        // 1c. Count & read with both BSON and JSON filter bytes return identical counts.
+        assert(client.count(filterBytes, null, res, err), err);
+        BsonValue countVal;
+        assert(res.tryGet("count", countVal) && countVal.intValue == 2);
+
+        assert(client.count(jsonFilter, null, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 2);
+
+        // executeJsonToBsonDocument feeds JSON into wardrobe_execute_bson and decodes BSON result.
+        assert(client.executeJsonToBsonDocument(
+            `{"count":{"filter":{"Drawer":"item"},"options":{}}}`, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 2);
+
+        // Verify raw binary round-tripped cleanly via direct read with JSON pointer filter.
+        assert(client.read(cast(const(ubyte)[]) `{"Pointer":"@item:rec-bson"}`, null, res, err), err);
+        BsonValue readEnv, recDoc, blobField;
+        assert(res.tryGet("read", readEnv) && readEnv.tryGet("Record", recDoc));
+        assert(recDoc.tryGet("blob", blobField) && blobField.kind == BsonKind.binary);
+        assert(blobField.binaryValue == binPayload);
+
+        // 1d. Atomic command batch (BSON documents) commits multiple writes together.
+        BsonValue[] batchCmds = [
+            BsonValue.makeDocument([
+                BsonEntry("upsert", BsonValue.makeDocument([
+                    BsonEntry("payload", BsonValue.makeDocument([
+                        BsonEntry("_id", BsonValue.fromString("b1")),
+                        BsonEntry("tag", BsonValue.fromString("batch")),
+                    ])),
+                    BsonEntry("filter", BsonValue.makeDocument([
+                        BsonEntry("Drawer", BsonValue.fromString("batch_drawer")),
+                    ])),
+                    BsonEntry("options", BsonValue.makeDocument()),
+                ])),
+            ]),
+            BsonValue.makeDocument([
+                BsonEntry("upsert", BsonValue.makeDocument([
+                    BsonEntry("payload", BsonValue.makeDocument([
+                        BsonEntry("_id", BsonValue.fromString("b2")),
+                        BsonEntry("tag", BsonValue.fromString("batch")),
+                    ])),
+                    BsonEntry("filter", BsonValue.makeDocument([
+                        BsonEntry("Drawer", BsonValue.fromString("batch_drawer")),
+                    ])),
+                    BsonEntry("options", BsonValue.makeDocument()),
+                ])),
+            ]),
+        ];
+        assert(client.executeBatchDocuments(batchCmds, res, err), err);
+        assert(res.hasKey("batch"));
+
+        // Atomic batch accepting UTF-8 JSON bytes!
+        immutable(ubyte)[] batchJsonResBytes;
+        assert(client.executeBatch(
+            cast(const(ubyte)[]) `[{"count":{"filter":{"Drawer":"batch_drawer"},"options":{}}}]`,
+            batchJsonResBytes, err), err);
+        BsonValue batchJsonRes;
+        assert(decodeBsonDocument(batchJsonResBytes, batchJsonRes));
+        assert(batchJsonRes.hasKey("batch"));
+
+        // 1e. Interactive transaction: isolation, commit, and rollback!
+        string tx1;
+        assert(client.beginTransaction(tx1, err), err);
+        assert(tx1.length != 0);
+
+        // Stage a write using JSON bytes via wardrobe_transaction_execute_bson!
+        immutable(ubyte)[] txStageBytes;
+        assert(client.executeInTransactionBson(tx1,
+            cast(const(ubyte)[]) `{"upsert":{"payload":{"_id":"t1","name":"committed"},"filter":{"Drawer":"tx_drawer"},"options":{}}}`,
+            txStageBytes, err), err);
+
+        // Outside the transaction, count is 0 (isolated); inside, count is 1!
+        assert(client.count(cast(const(ubyte)[]) `{"Drawer":"tx_drawer"}`, null, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 0);
+
+        BsonValue txCountCmd = BsonValue.makeDocument([
+            BsonEntry("count", BsonValue.makeDocument([
+                BsonEntry("filter", BsonValue.makeDocument([
+                    BsonEntry("Drawer", BsonValue.fromString("tx_drawer")),
+                ])),
+                BsonEntry("options", BsonValue.makeDocument()),
+            ])),
+        ]);
+        assert(client.executeInTransactionDocument(tx1, txCountCmd, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 1);
+
+        assert(client.commitTransaction(tx1, err), err);
+        assert(client.count(cast(const(ubyte)[]) `{"Drawer":"tx_drawer"}`, null, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 1);
+
+        // Rollback discards staged writes completely.
+        string tx2;
+        assert(client.beginTransaction(tx2, err), err);
+        assert(client.executeInTransactionBson(tx2,
+            cast(const(ubyte)[]) `{"upsert":{"payload":{"_id":"t2","name":"discarded"},"filter":{"Drawer":"tx_drawer"},"options":{}}}`,
+            txStageBytes, err), err);
+        assert(client.rollbackTransaction(tx2, err), err);
+        assert(client.count(cast(const(ubyte)[]) `{"Drawer":"tx_drawer"}`, null, res, err), err);
+        assert(res.tryGet("count", countVal) && countVal.intValue == 1);
+
+        // 1f. Checked close syncs and checkpoints so read-only open succeeds immediately.
+        assert(client.closeChecked(err), err);
+    }
+
+    // 2. Shared concurrent read-only readers open immediately WITHOUT any read-write reopen!
+    {
+        auto readerA = WardrobeNativeClient.open(apiDbPath, WARDROBE_READ_ONLY, err);
+        assert(readerA !is null, err);
+        scope (exit) readerA.close();
+
+        auto readerB = WardrobeNativeClient.open(apiDbPath, WARDROBE_READ_ONLY, err);
+        assert(readerB !is null, err);
+        scope (exit) readerB.close();
+
+        BsonValue resA, resB, countA, countB;
+        assert(readerA.count(cast(const(ubyte)[]) `{"Drawer":"item"}`, null, resA, err), err);
+        assert(readerB.count(cast(const(ubyte)[]) `{"Drawer":"tx_drawer"}`, null, resB, err), err);
+        assert(resA.tryGet("count", countA) && countA.intValue == 2);
+        assert(resB.tryGet("count", countB) && countB.intValue == 1);
+    }
+
+    // 3. WardrobePersistenceStorageProvider true transactional rollback (zero orphaned entries),
+    //    atomic multi-scope saves (`saveScopesAtomic`), atomic batch delete, and checked close.
+    {
+        auto ctx = EngineContext.create();
+        scope (exit) ctx.destroy();
+        ctx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+        ctx.persistence().setLocalAuthority(true);
+
+        WardrobePersistenceStorageProvider store;
+        assert(openPersistenceDatabase(persistDbPath, PersistenceAccessMode.readWrite,
+            "saves", store, err), err);
+        auto caps = store.capabilities();
+        assert(caps.multiRecordTransactions);
+        assert(caps.atomicBatch);
+        assert(caps.atomicSingleRecord);
+        assert(caps.binaryPayloads);
+
+        assert(ctx.persistence().registerStorageProvider("saves", store) == PersistenceStatus.success);
+
+        PersistencePolicy cpPol;
+        cpPol.identifier = "cp";
+        cpPol.mode = PersistenceOperationMode.checkpoint;
+        assert(ctx.persistence().registerPolicy(cpPol) == PersistenceStatus.success);
+
+        PersistenceScopeDefinition worldScope;
+        worldScope.identifier = "world";
+        worldScope.providerIdentifier = "saves";
+        worldScope.authority = PersistenceAuthority.authoritativeServer;
+        worldScope.policyIdentifiers = ["cp"];
+        assert(ctx.persistence().registerScope(worldScope) == PersistenceStatus.success);
+
+        PersistenceScopeDefinition charScope;
+        charScope.identifier = "character";
+        charScope.providerIdentifier = "saves";
+        charScope.authority = PersistenceAuthority.authoritativeServer;
+        charScope.policyIdentifiers = ["cp"];
+        assert(ctx.persistence().registerScope(charScope) == PersistenceStatus.success);
+
+        assert(ctx.persistence().activateScope("world") == PersistenceStatus.success);
+        assert(ctx.persistence().activateScope("character") == PersistenceStatus.success);
+
+        assert(ctx.persistence().setGameData("world", "chapter", propInt(1)) == PersistenceStatus.success);
+        assert(ctx.persistence().setGameData("character", "gold", propInt(100)) == PersistenceStatus.success);
+
+        // Atomic multi-scope save commits BOTH world and character inside one Wardrobe transaction!
+        PersistenceResult atomicOk = ctx.persistence().saveScopesAtomic(
+            ["world", "character"], "joint-slot");
+        assert(atomicOk.ok(), atomicOk.error);
+        assert(atomicOk.scopeOutcomes.length == 2);
+
+        // Capture exact `save_entry` count after commit.
+        BsonValue countRes, countField;
+        assert(store.nativeClient().count(
+            cast(const(ubyte)[]) `{"Drawer":"save_entry"}`, null, countRes, err), err);
+        assert(countRes.tryGet("count", countField));
+        long committedEntryCount = countField.intValue;
+        assert(committedEntryCount > 0);
+
+        // Now mutate BOTH scopes and inject a failure AFTER entries are staged BEFORE commit:
+        // Wardrobe rolls back the entire transaction -> NEITHER scope changes AND zero orphaned entries!
+        assert(ctx.persistence().setGameData("world", "chapter", propInt(99)) == PersistenceStatus.success);
+        assert(ctx.persistence().setGameData("character", "gold", propInt(9999)) == PersistenceStatus.success);
+        store.failAfterEntriesBeforeManifestCommit = true;
+        PersistenceResult atomicRolledBack = ctx.persistence().saveScopesAtomic(
+            ["world", "character"], "joint-slot");
+        assert(!atomicRolledBack.ok() && atomicRolledBack.status == PersistenceStatus.storageError);
+
+        // Zero orphaned entries leaked into `save_entry` drawer!
+        assert(store.nativeClient().count(
+            cast(const(ubyte)[]) `{"Drawer":"save_entry"}`, null, countRes, err), err);
+        assert(countRes.tryGet("count", countField));
+        assert(countField.intValue == committedEntryCount);
+
+        // Restoring both scopes recovers the exact pre-rollback state (1 and 100)!
+        assert(ctx.persistence().restoreScope("world", "joint-slot").ok());
+        assert(ctx.persistence().restoreScope("character", "joint-slot").ok());
+        PropertyValue vChap, vGold;
+        assert(ctx.persistence().getGameData("world", "chapter", vChap) && vChap.signedValue == 1);
+        assert(ctx.persistence().getGameData("character", "gold", vGold) && vGold.signedValue == 100);
+
+        // Atomic batch delete removes manifest + all entries cleanly.
+        assert(ctx.persistence().deleteSave("character", "joint-slot", err) == PersistenceStatus.success, err);
+        assert(ctx.persistence().deleteSave("world", "joint-slot", err) == PersistenceStatus.success, err);
+        assert(store.nativeClient().count(
+            cast(const(ubyte)[]) `{"Drawer":"save_manifest"}`, null, countRes, err), err);
+        assert(countRes.tryGet("count", countField) && countField.intValue == 0);
+        assert(store.nativeClient().count(
+            cast(const(ubyte)[]) `{"Drawer":"save_entry"}`, null, countRes, err), err);
+        assert(countRes.tryGet("count", countField) && countField.intValue == 0);
+
+        // Save once more and close via checked close, then verify immediate concurrent read-only opens.
+        assert(ctx.persistence().saveScopesAtomic(["world", "character"], "final-slot").ok());
+        assert(store.close(err) == PersistenceStatus.success, err);
+    }
+
+    {
+        WardrobePersistenceStorageProvider ro1, ro2;
+        assert(openPersistenceDatabase(persistDbPath, PersistenceAccessMode.readOnly, "ro1", ro1, err), err);
+        scope (exit) ro1.destroy();
+        assert(openPersistenceDatabase(persistDbPath, PersistenceAccessMode.readOnly, "ro2", ro2, err), err);
+        scope (exit) ro2.destroy();
+        PersistenceRecordMetadata[] saves1, saves2;
+        assert(ro1.listSaves("", "", "", saves1, err) == PersistenceStatus.success, err);
+        assert(ro2.listSaves("", "", "", saves2, err) == PersistenceStatus.success, err);
+        assert(saves1.length == 2 && saves2.length == 2);
+    }
 }

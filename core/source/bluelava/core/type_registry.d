@@ -254,6 +254,30 @@ final class TypeRegistry
         return TypeRegistrationStatus.propertyNotFound;
     }
 
+    TypeRegistrationStatus serializeType(string typeIdentifier, const(void)* instance,
+        out PropertyValue serialized)
+    {
+        TypeDescriptor* descriptor = typeIdentifier in descriptors;
+        if (descriptor is null) return TypeRegistrationStatus.typeNotFound;
+        if (instance is null) return TypeRegistrationStatus.invalidInstance;
+        if (descriptor.serialize is null) return TypeRegistrationStatus.propertyNotFound;
+        return descriptor.serialize(instance, serialized)
+            ? TypeRegistrationStatus.success
+            : TypeRegistrationStatus.invalidValue;
+    }
+
+    TypeRegistrationStatus deserializeType(string typeIdentifier, void* instance,
+        const PropertyValue serialized)
+    {
+        TypeDescriptor* descriptor = typeIdentifier in descriptors;
+        if (descriptor is null) return TypeRegistrationStatus.typeNotFound;
+        if (instance is null) return TypeRegistrationStatus.invalidInstance;
+        if (descriptor.deserialize is null) return TypeRegistrationStatus.propertyNotFound;
+        return descriptor.deserialize(instance, serialized)
+            ? TypeRegistrationStatus.success
+            : TypeRegistrationStatus.validationFailed;
+    }
+
     TypeRegistrationStatus registerNative(const NativeTypeDescriptor nativeDescriptor)
     {
         if (nativeDescriptor.structure_size != 0 &&

@@ -90,6 +90,8 @@ final class Domain
     ulong fixedRemainderNanoseconds() const { return fixedAccumulatorNanoseconds; }
     ulong variableRemainderNanoseconds() const { return variableAccumulatorNanoseconds; }
     double timeScale() const { return configuration.timeScale; }
+    ulong maxElapsedNanoseconds() const { return configuration.maxElapsedNanoseconds; }
+    uint maxFixedSteps() const { return configuration.maxFixedSteps; }
     DomainStatus lastStatus() const { return lastOperationStatus; }
     string lastFailedModule() const { return failedModuleName; }
 
@@ -135,6 +137,30 @@ final class Domain
         return DomainStatus.success;
     }
 
+    DomainStatus setMaxElapsedNanoseconds(ulong value)
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        configuration.maxElapsedNanoseconds = value;
+        return DomainStatus.success;
+    }
+
+    DomainStatus setMaxFixedSteps(uint value)
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        if (configuration.stepMode == DomainStepMode.fixed && value == 0)
+        {
+            return DomainStatus.invalidConfiguration;
+        }
+        configuration.maxFixedSteps = value;
+        return DomainStatus.success;
+    }
+
     DomainStatus setStepMode(DomainStepMode mode)
     {
         if (lifecycleState == DomainLifecycleState.destroyed)
@@ -148,6 +174,42 @@ final class Domain
             return DomainStatus.invalidConfiguration;
         }
         configuration.stepMode = mode;
+        return DomainStatus.success;
+    }
+
+    DomainStatus applyRestoredConfig(const DomainConfig candidate)
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        if (candidate.identifier != configuration.identifier || !validateDomainConfig(candidate))
+        {
+            return DomainStatus.invalidConfiguration;
+        }
+        configuration.name = candidate.name;
+        configuration.description = candidate.description;
+        configuration.timeScale = candidate.timeScale;
+        configuration.fixedDeltaNanoseconds = candidate.fixedDeltaNanoseconds;
+        configuration.updateIntervalNanoseconds = candidate.updateIntervalNanoseconds;
+        configuration.maxElapsedNanoseconds = candidate.maxElapsedNanoseconds;
+        configuration.maxFixedSteps = candidate.maxFixedSteps;
+        configuration.stepMode = candidate.stepMode;
+        configuration.scripts = candidate.scripts.dup;
+        return DomainStatus.success;
+    }
+
+    DomainStatus restoreTimingState(ulong elapsedReal, ulong simNanoseconds,
+        ulong fixedRemainder, ulong variableRemainder)
+    {
+        if (lifecycleState == DomainLifecycleState.destroyed)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        elapsedRealNanoseconds = elapsedReal;
+        simulationNanoseconds = simNanoseconds;
+        fixedAccumulatorNanoseconds = fixedRemainder;
+        variableAccumulatorNanoseconds = variableRemainder;
         return DomainStatus.success;
     }
 

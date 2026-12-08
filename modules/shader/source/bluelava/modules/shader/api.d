@@ -117,6 +117,16 @@ struct ShaderParameterBlock
         return block;
     }
 
+    /// Replaces the parameter block bytes when `data` matches the block size.
+    bool restoreBytes(const(ubyte)[] data)
+    {
+        if (data.length != block.length)
+            return false;
+        if (block.length != 0)
+            block[] = data[];
+        return true;
+    }
+
     /// Writes all `count` values of the parameter named `name`.
     ShaderStatus set(const ref ShaderDefinition definition, string name, const(double)[] values,
         out ShaderFailure failure)

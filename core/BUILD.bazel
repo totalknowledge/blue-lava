@@ -21,6 +21,11 @@ d_library(
         "source/bluelava/core/system.d",
         "source/bluelava/core/prefab_model.d",
         "source/bluelava/core/prefab.d",
+        "source/bluelava/core/persistence_model.d",
+        "source/bluelava/core/persistence_storage.d",
+        "source/bluelava/core/persistence_participant.d",
+        "source/bluelava/core/persistence_core_participants.d",
+        "source/bluelava/core/persistence.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/domain_manager.d",
         "source/bluelava/core/resource.d",
@@ -67,6 +72,12 @@ d_test(
         "source/bluelava/core/system.d",
         "source/bluelava/core/prefab_model.d",
         "source/bluelava/core/prefab.d",
+        "source/bluelava/core/persistence_model.d",
+        "source/bluelava/core/persistence_storage.d",
+        "source/bluelava/core/persistence_participant.d",
+        "source/bluelava/core/persistence_core_participants.d",
+        "source/bluelava/core/persistence.d",
+        "source/bluelava/core/persistence_test.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/prefab_test.d",
         "source/bluelava/core/system_test.d",
@@ -118,7 +129,10 @@ d_test(
 # links; the runtime library itself links only Sulfur Embed.
 d_library(
     name = "bluelava_scripting_runtime",
-    srcs = ["source/bluelava/core/scripting_runtime.d"],
+    srcs = [
+        "source/bluelava/core/scripting_persistence.d",
+        "source/bluelava/core/scripting_runtime.d",
+    ],
     imports = ["source"],
     deps = [
         ":bluelava_core",
@@ -130,6 +144,7 @@ d_library(
 d_test(
     name = "bluelava_scripting_runtime_test",
     srcs = [
+        "source/bluelava/core/scripting_persistence.d",
         "source/bluelava/core/scripting_runtime.d",
         "source/bluelava/core/scripting_runtime_test.d",
     ],

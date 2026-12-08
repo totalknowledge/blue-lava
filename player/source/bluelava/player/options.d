@@ -16,6 +16,10 @@ enum playerUsage = `Usage: bluelava-player [options]
   --game PATH                Load the game from the Wardrobe database at PATH (read-only).
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
+  --save-store ID=PATH       Mount a writable Wardrobe persistence store for destination ID. Repeat for more.
+  --load-save SCOPE=SAVE     Restore SAVE for persistence scope SCOPE at startup. Repeat for more.
+  --new-game                 Start a new game without restoring saved state.
+  --no-local-authority       Disable local authoritative persistence (client-only persistence mode).
   --module PATH              Load a native module from PATH. Repeat for more.
   --allow-mod ID             Authorize the native modules, scripts and shaders of public mod ID.
                              Overrides the user preferences database. Repeat for more.
@@ -42,6 +46,12 @@ immutable string[] defaultClientCapabilities = [windowCapability, inputCapabilit
 /// Vulkan device; request it with --capability to render offscreen targets.
 immutable string[] defaultHeadlessCapabilities = [sceneCapability];
 
+struct PlayerSaveSelection
+{
+    string scopeIdentifier;
+    string saveIdentifier;
+}
+
 struct PlayerOptions
 {
     bool showHelp;
@@ -57,6 +67,10 @@ struct PlayerOptions
     string gamePath;
     string manifestIdentifier;
     string userConfigPath;
+    string[string] saveStores;
+    PlayerSaveSelection[] loadSaves;
+    bool newGame;
+    bool localAuthority = true;
     string[] modulePaths;
     string[] allowedMods;
     string[] deniedMods;
@@ -90,11 +104,22 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             options.noScripts = true;
             continue;
         }
+        if (argument == "--new-game")
+        {
+            options.newGame = true;
+            continue;
+        }
+        if (argument == "--no-local-authority")
+        {
+            options.localAuthority = false;
+            continue;
+        }
 
         if (argument != "--frames" && argument != "--title" && argument != "--icon" &&
             argument != "--resources" && argument != "--size" &&
             argument != "--capability" && argument != "--provider" &&
             argument != "--game" && argument != "--manifest" && argument != "--user-config" &&
+            argument != "--save-store" && argument != "--load-save" &&
             argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
         {
             error = "Unknown option '" ~ argument ~ "'.";
@@ -167,6 +192,26 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             else if (argument == "--user-config")
             {
                 options.userConfigPath = value;
+            }
+            else if (argument == "--save-store")
+            {
+                auto parts = value.findSplit("=");
+                if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
+                {
+                    error = "--save-store must look like saves=/path/to/saves.wdb.";
+                    return false;
+                }
+                options.saveStores[parts[0]] = parts[2];
+            }
+            else if (argument == "--load-save")
+            {
+                auto parts = value.findSplit("=");
+                if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
+                {
+                    error = "--load-save must look like world=slot-1.";
+                    return false;
+                }
+                options.loadSaves ~= PlayerSaveSelection(parts[0], parts[2]);
             }
             else if (argument == "--module")
             {

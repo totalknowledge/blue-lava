@@ -8,11 +8,12 @@ import bluelava.modules.audio.script : ScriptAudioApi, audioScriptEvents;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainLifecycleState;
-import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState;
+import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState, PersistentEntityId;
 import bluelava.core.module_descriptors;
+import bluelava.core.persistence;
 import bluelava.core.resource : ResourceProviderRegistry;
 import bluelava.core.resource_cache : ResourceHandle, ResourceLoadContext, ResourceLoader;
-import bluelava.core.types : PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.modules.audio.api;
 import bluelava.modules.scene.api : SceneCapability, SceneInstanceHandle, SceneNode, sceneCapability;
 public import bluelava.modules.audio.events;
@@ -112,6 +113,7 @@ private final class DomainAudio
     ulong frame;
     ulong[ulong] entitySounds;
     sulfur_audio_gain_bus*[string] groups;
+    float[string] groupGains;
     EntityReference listenerEntity;
     bool manualListener;
     bool motionReady;
@@ -136,6 +138,7 @@ private final class Voice
     sulfur_audio_element* element;
     sulfur_audio_source* stream;
     sulfur_audio_decoder* decoder;
+    float gain = 1.0f;
     bool looping;
     bool feed;
     version (BlueLavaAudioScene)
@@ -147,8 +150,26 @@ private final class Voice
 }
 
 private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
-    SulfurSceneAudioAccess
+    SulfurSceneAudioAccess, PersistenceParticipant
 {
+    private struct PendingVoiceRestore
+    {
+        string domain;
+        ulong entityId;
+        SoundSourceComponent description;
+        PlaybackState playbackState;
+        ulong frame;
+    }
+
+    private struct PendingDomainAudioRestore
+    {
+        string domain;
+        float[string] groupGains;
+        bool manualListener;
+        ulong listenerEntityId;
+        double lx, ly, lz, rx, ry, rz, rw;
+    }
+
     private EngineContext engine;
     private DomainAudio[string] domains;
     private Voice[ulong] voices;
@@ -158,6 +179,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     private sulfur_audio_layout layout;
     private sulfur_audio_format format;
     private sulfur_runtime_hook outputHook;
+    private PendingDomainAudioRestore[] pendingDomainRestores;
+    private PendingVoiceRestore[] pendingVoiceRestores;
     version (BlueLavaAudioScene)
         private sulfur_event_subscription sceneDestroying;
 
@@ -593,7 +616,11 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     AudioStatus setGain(SoundHandle handle, float gain)
     {
         auto voice = voiceFor(handle);
-        return voice is null ? AudioStatus.notFound : statusOf(sulfur_audio_sound_set_gain(voice.sound, gain));
+        if (voice is null) return AudioStatus.notFound;
+        auto status = sulfur_audio_sound_set_gain(voice.sound, gain);
+        if (status == SULFUR_STATUS_SUCCESS)
+            voice.gain = gain;
+        return statusOf(status);
     }
 
     AudioStatus state(SoundHandle handle, out SoundState state)
@@ -620,11 +647,18 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             return AudioStatus.invalid;
         auto audio = *found;
         if (group == "master")
-            return statusOf(sulfur_audio_renderer_set_output_gain(audio.renderer, gain));
+        {
+            auto st = sulfur_audio_renderer_set_output_gain(audio.renderer, gain);
+            if (st == SULFUR_STATUS_SUCCESS)
+                audio.groupGains[group] = gain;
+            return statusOf(st);
+        }
         sulfur_audio_gain_bus* bus;
         auto status = groupBus(audio, group, bus);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_renderer_set_gain_bus_gain(audio.renderer, bus, gain);
+        if (status == SULFUR_STATUS_SUCCESS)
+            audio.groupGains[group] = gain;
         return statusOf(status);
     }
 
@@ -1092,5 +1126,250 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 return status;
         }
         return SULFUR_STATUS_SUCCESS;
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurAudioModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreRelationshipsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        import std.conv : to;
+        error = null;
+        foreach (domName, audio; domains)
+        {
+            if (audio is null || !context.permitsDomain(domName)) continue;
+
+            PropertyMapEntry[] gainEntries;
+            foreach (grp, val; audio.groupGains)
+            {
+                gainEntries ~= PropertyMapEntry(grp, propFloat(val));
+            }
+            entries ~= PersistenceEntry(participantIdentifier(), "audio_domain:" ~ domName,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("domain", propString(domName)),
+                    PropertyMapEntry("groupGains", propMap(gainEntries)),
+                    PropertyMapEntry("manualListener", propBool(audio.manualListener)),
+                    PropertyMapEntry("listenerEntityId", propUint(audio.listenerEntity.entityIdentifier)),
+                    PropertyMapEntry("lx", propFloat(audio.listener.position.x)),
+                    PropertyMapEntry("ly", propFloat(audio.listener.position.y)),
+                    PropertyMapEntry("lz", propFloat(audio.listener.position.z)),
+                    PropertyMapEntry("rx", propFloat(audio.listener.orientation.x)),
+                    PropertyMapEntry("ry", propFloat(audio.listener.orientation.y)),
+                    PropertyMapEntry("rz", propFloat(audio.listener.orientation.z)),
+                    PropertyMapEntry("rw", propFloat(audio.listener.orientation.w)),
+                ]));
+        }
+
+        foreach (vid, voice; voices)
+        {
+            if (voice is null || voice.domain is null) continue;
+            string domName = voice.domain.name;
+            if (!context.permitsDomain(domName)) continue;
+            if (voice.entity.isValid() && voice.domain.domain !is null)
+            {
+                Entity ent;
+                if (voice.domain.domain.entities().lookup(voice.entity.entityIdentifier, ent) &&
+                    !context.permitsEntity(ent))
+                {
+                    continue;
+                }
+            }
+            SoundState st;
+            if (state(SoundHandle(vid), st) != AudioStatus.success) continue;
+            context.recordRequiredResource(voice.description.resource);
+            float actualGain = voice.gain;
+            sulfur_audio_sound_get_gain(voice.sound, &actualGain);
+
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "audio_voice:" ~ domName ~ ":" ~ vid.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("domain", propString(domName)),
+                    PropertyMapEntry("entityId", propUint(voice.entity.entityIdentifier)),
+                    PropertyMapEntry("resource", propString(voice.description.resource)),
+                    PropertyMapEntry("group", propString(voice.group)),
+                    PropertyMapEntry("gain", propFloat(actualGain)),
+                    PropertyMapEntry("looping", propBool(voice.looping)),
+                    PropertyMapEntry("spatial", propBool(voice.description.spatial)),
+                    PropertyMapEntry("streaming", propBool(voice.description.streaming)),
+                    PropertyMapEntry("x", propFloat(voice.description.x)),
+                    PropertyMapEntry("y", propFloat(voice.description.y)),
+                    PropertyMapEntry("z", propFloat(voice.description.z)),
+                    PropertyMapEntry("playbackState", propInt(cast(long) st.state)),
+                    PropertyMapEntry("frame", propUint(st.frame)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map ||
+                propMapString(entry.payload, "domain").length == 0)
+            {
+                error = "Malformed audio persistence entry '" ~ entry.recordKey ~ "'";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        pendingDomainRestores = null;
+        pendingVoiceRestores = null;
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            string domName = propMapString(entry.payload, "domain");
+            if (entry.recordKey.length > 13 && entry.recordKey[0 .. 13] == "audio_domain:")
+            {
+                PendingDomainAudioRestore dr;
+                dr.domain = domName;
+                dr.manualListener = propMapBool(entry.payload, "manualListener", false);
+                dr.listenerEntityId = propMapUint(entry.payload, "listenerEntityId", 0);
+                dr.lx = propMapFloat(entry.payload, "lx", 0.0);
+                dr.ly = propMapFloat(entry.payload, "ly", 0.0);
+                dr.lz = propMapFloat(entry.payload, "lz", 0.0);
+                dr.rx = propMapFloat(entry.payload, "rx", 0.0);
+                dr.ry = propMapFloat(entry.payload, "ry", 0.0);
+                dr.rz = propMapFloat(entry.payload, "rz", 0.0);
+                dr.rw = propMapFloat(entry.payload, "rw", 1.0);
+                PropertyValue gainsMap;
+                if (propMapGet(entry.payload, "groupGains", gainsMap) &&
+                    gainsMap.kind == PropertyValueKind.map)
+                {
+                    foreach (ref g; gainsMap.mapValue)
+                    {
+                        dr.groupGains[g.key] = cast(float) g.value.floatingValue;
+                    }
+                }
+                pendingDomainRestores ~= dr;
+            }
+            else if (entry.recordKey.length > 12 && entry.recordKey[0 .. 12] == "audio_voice:")
+            {
+                PendingVoiceRestore vr;
+                vr.domain = domName;
+                vr.entityId = propMapUint(entry.payload, "entityId", 0);
+                vr.description.resource = propMapString(entry.payload, "resource");
+                vr.description.group = propMapString(entry.payload, "group", "effects");
+                vr.description.gain = cast(float) propMapFloat(entry.payload, "gain", 1.0);
+                vr.description.looping = propMapBool(entry.payload, "looping", false);
+                vr.description.spatial = propMapBool(entry.payload, "spatial", false);
+                vr.description.streaming = propMapBool(entry.payload, "streaming", false);
+                vr.description.autoplay = false;
+                vr.description.x = propMapFloat(entry.payload, "x", 0.0);
+                vr.description.y = propMapFloat(entry.payload, "y", 0.0);
+                vr.description.z = propMapFloat(entry.payload, "z", 0.0);
+                vr.playbackState = cast(PlaybackState) propMapInt(entry.payload, "playbackState", 0);
+                vr.frame = propMapUint(entry.payload, "frame", 0);
+                pendingVoiceRestores ~= vr;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        foreach (ref dr; pendingDomainRestores)
+        {
+            foreach (grp, val; dr.groupGains)
+            {
+                cast(void) setGroupGain(dr.domain, grp, val);
+            }
+            if (dr.manualListener)
+            {
+                AudioListenerComponent lp;
+                lp.enabled = true;
+                lp.x = dr.lx; lp.y = dr.ly; lp.z = dr.lz;
+                lp.rotationX = dr.rx; lp.rotationY = dr.ry; lp.rotationZ = dr.rz; lp.rotationW = dr.rw;
+                cast(void) setListener(dr.domain, lp);
+            }
+            else if (dr.listenerEntityId != 0)
+            {
+                EntityReference liveRef;
+                if (context.resolveEntityReference(PersistentEntityId(dr.domain, dr.listenerEntityId), liveRef))
+                {
+                    cast(void) setListenerEntity(liveRef);
+                }
+            }
+        }
+
+        foreach (ref vr; pendingVoiceRestores)
+        {
+            SoundHandle handle;
+            if (vr.entityId != 0)
+            {
+                EntityReference liveRef;
+                if (!context.resolveEntityReference(PersistentEntityId(vr.domain, vr.entityId), liveRef))
+                    continue;
+                if (soundFor(liveRef, handle) != AudioStatus.success)
+                    continue;
+            }
+            else
+            {
+                if (createSound(vr.domain, vr.description, handle) != AudioStatus.success)
+                    continue;
+            }
+            cast(void) setGain(handle, vr.description.gain);
+            cast(void) setLooping(handle, vr.description.looping);
+            if (vr.description.group.length != 0)
+            {
+                cast(void) setGroup(handle, vr.description.group);
+            }
+            if (vr.playbackState == PlaybackState.playing)
+            {
+                cast(void) play(handle);
+                if (vr.frame > 0) cast(void) seek(handle, vr.frame);
+            }
+            else if (vr.playbackState == PlaybackState.paused)
+            {
+                cast(void) play(handle);
+                if (vr.frame > 0) cast(void) seek(handle, vr.frame);
+                cast(void) pause(handle);
+            }
+            else
+            {
+                cast(void) stop(handle);
+            }
+        }
+
+        pendingDomainRestores = null;
+        pendingVoiceRestores = null;
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
+        pendingDomainRestores = null;
+        pendingVoiceRestores = null;
     }
 }

@@ -7,7 +7,9 @@ import bluelava.core.configuration : ConfigurationManager;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope, GameManifest, ManifestStatus,
     validateGameManifest;
 import bluelava.core.module_descriptors : ModuleExecutionEnvironment;
+import bluelava.core.persistence_model : PersistenceAccessMode;
 import bluelava.wardrobe.native : WARDROBE_READ_ONLY;
+import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import std.algorithm.searching : canFind;
 import std.algorithm.sorting : sort;
@@ -110,4 +112,14 @@ bool applyStoredConfiguration(ConfigurationManager configuration, WardrobeResour
         }
     }
     return true;
+}
+
+/// Opens a Wardrobe database as a neutral PersistenceStorageProvider for Player or Server use.
+bool openPersistenceDatabase(string target, PersistenceAccessMode mode,
+    string destinationIdentifier, out WardrobePersistenceStorageProvider provider,
+    out string error)
+{
+    provider = WardrobePersistenceStorageProvider.openDatabase(target, mode,
+        destinationIdentifier, error);
+    return provider !is null;
 }

@@ -9,8 +9,9 @@ import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEven
 import bluelava.core.context : EngineContext, EngineExecutionMode;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.domain_types : DomainLifecycleState, DomainStepMode;
-import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReference, EntityStatus;
-import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
+import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReference, EntityStatus, PersistentEntityId;
+import bluelava.core.persistence;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.module_descriptors;
 import bluelava.core.resource : ResourceProviderRegistry;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
@@ -330,8 +331,27 @@ private string describeConvention(SceneConvention convention)
 /// followed through Core's component lifecycle events. Component edits are applied in the prepare
 /// phase, before evaluation.
 final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, SceneCapability, SulfurSceneAccess, SulfurSceneDocumentAccess,
-    SceneEntityAssociation
+    SceneEntityAssociation, PersistenceParticipant
 {
+    private struct LightColorOverride
+    {
+        bool applied;
+        float red = 1, green = 1, blue = 1;
+    }
+
+    private struct PendingEntitySceneRestore
+    {
+        string domain;
+        ulong entityId;
+        bool hasAnimation;
+        string animationName;
+        bool animationLoop;
+        double animationTime;
+        float animationWeight = 1.0f;
+        bool animationPaused;
+        LightColorOverride lightColor;
+    }
+
     private static final class Instance
     {
         SceneInstanceHandle handle;
@@ -434,8 +454,11 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         /// The clip the entity plays in its representation's scene, alongside other entities' clips.
         SceneInstanceHandle animationInstance;
         uint animation = noDocumentAnimation;
+        string animationName;
+        bool animationLoop;
         /// The clip the entity plays in the scene mounted for it; null when it plays none.
         MountedAnimation mountedAnimation;
+        LightColorOverride lightColor;
 
         bool holdsAny() const
         {
@@ -463,6 +486,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private DomainInstances[] domains;
     private Instance[] pendingLoads;
     private ulong nextHandle = 1;
+    private PendingEntitySceneRestore[] pendingEntityRestores;
     private sulfur_runtime_hook evaluationHook;
     private bool evaluationHookAdded;
     private sulfur_runtime_hook readinessHook;
@@ -1209,6 +1233,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             if (status != SULFUR_STATUS_SUCCESS)
                 return fail(failure, SceneStatus.failed, statusText(status));
             ++changed;
+        }
+        if (changed != 0)
+        {
+            if (auto entRecord = sceneEntity(entity))
+            {
+                entRecord.lightColor = LightColorOverride(true, red, green, blue);
+            }
         }
         return changed != 0 ? SceneStatus.success
             : fail(failure, SceneStatus.lightNotFound, "the entity's representation holds no light");
@@ -2246,6 +2277,329 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private static extern(C) void notifyDeferredLoad(void* user)
     {
         cast(void) sulfur_runtime_request_render(cast(sulfur_runtime*) user);
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurSceneModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [coreRelationshipsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        foreach (domRec; domains)
+        {
+            if (domRec is null || domRec.domain is null) continue;
+            string domName = domRec.domain.identifier();
+            if (!context.permitsDomain(domName)) continue;
+
+            if (domRec.convention.isSpecified() || domRec.convention.unitMeters > 0)
+            {
+                entries ~= PersistenceEntry(participantIdentifier(),
+                    "scene_domain:" ~ domName,
+                    persistenceSchemaVersion(), false, propMap([
+                        PropertyMapEntry("domain", propString(domName)),
+                        PropertyMapEntry("rightAxis", propInt(cast(long) domRec.convention.axes.right)),
+                        PropertyMapEntry("upAxis", propInt(cast(long) domRec.convention.axes.up)),
+                        PropertyMapEntry("frontAxis", propInt(cast(long) domRec.convention.axes.front)),
+                        PropertyMapEntry("unitMeters", propFloat(domRec.convention.unitMeters)),
+                    ]));
+            }
+
+            foreach (inst; domRec.instances)
+            {
+                if (inst is null || inst.native is null) continue;
+                // Record standalone (non-entity-owned) instances; entity instances restore via SceneInstanceComponent.
+                bool entityOwned = false;
+                foreach (se; sceneEntities.byValue)
+                {
+                    if (se !is null && se.instance == inst.handle)
+                    {
+                        entityOwned = true;
+                        break;
+                    }
+                }
+                context.recordRequiredResource(inst.resource);
+                if (!entityOwned)
+                {
+                    sulfur_mat4d rootMat;
+                    sulfur_vec3d t = sulfur_vec3d(0, 0, 0);
+                    sulfur_quatd r = sulfur_quatd(0, 0, 0, 1);
+                    sulfur_vec3d s = sulfur_vec3d(1, 1, 1);
+                    if (sulfur_scene_instance_get_root_f64(inst.native, &rootMat) == SULFUR_STATUS_SUCCESS)
+                    {
+                        cast(void) sulfur_transform_decompose_trs_f64(rootMat, &t, &r, &s);
+                    }
+                    entries ~= PersistenceEntry(participantIdentifier(),
+                        "scene_instance:" ~ domName ~ ":" ~ inst.handle.value.to!string,
+                        persistenceSchemaVersion(), false, propMap([
+                            PropertyMapEntry("domain", propString(domName)),
+                            PropertyMapEntry("handle", propUint(inst.handle.value)),
+                            PropertyMapEntry("resource", propString(inst.resource)),
+                            PropertyMapEntry("audioEnabled", propBool(inst.audioEnabled)),
+                            PropertyMapEntry("tx", propFloat(t.x)),
+                            PropertyMapEntry("ty", propFloat(t.y)),
+                            PropertyMapEntry("tz", propFloat(t.z)),
+                            PropertyMapEntry("rx", propFloat(r.x)),
+                            PropertyMapEntry("ry", propFloat(r.y)),
+                            PropertyMapEntry("rz", propFloat(r.z)),
+                            PropertyMapEntry("rw", propFloat(r.w)),
+                            PropertyMapEntry("sx", propFloat(s.x)),
+                            PropertyMapEntry("sy", propFloat(s.y)),
+                            PropertyMapEntry("sz", propFloat(s.z)),
+                        ]));
+                }
+            }
+        }
+
+        foreach (ekey, se; sceneEntities)
+        {
+            if (se is null || se.domain is null) continue;
+            string domName = se.domain.identifier();
+            if (!context.permitsDomain(domName)) continue;
+            Entity ent;
+            if (!se.domain.entities().lookup(ekey.entity, ent) || !context.permitsEntity(ent))
+                continue;
+
+            bool hasAnim = false;
+            string animName;
+            bool animLoop = false;
+            double animTime = 0.0;
+            float animWeight = 1.0f;
+            bool animPaused = false;
+
+            if (se.mountedAnimation !is null && se.mountedAnimation.clip !is null)
+            {
+                hasAnim = true;
+                animName = se.mountedAnimation.clip.name is null
+                    ? se.animationName : se.mountedAnimation.clip.name.fromStringz.idup;
+                animLoop = se.mountedAnimation.playback.loop;
+                animTime = se.mountedAnimation.playback.time;
+                animPaused = se.mountedAnimation.playback.paused;
+            }
+            else if (se.animation != noDocumentAnimation && se.animationInstance.isValid())
+            {
+                Instance inst = find(se.animationInstance);
+                if (inst !is null && inst.behavior !is null)
+                {
+                    sulfur_animation_playback pb;
+                    float w = 1.0f;
+                    if (sulfur_scene_document_runtime_get_animation(inst.behavior, se.animation, &pb, &w) ==
+                        SULFUR_STATUS_SUCCESS)
+                    {
+                        hasAnim = true;
+                        animLoop = pb.loop;
+                        animTime = pb.time;
+                        animWeight = w;
+                        animPaused = pb.paused;
+                        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(inst.native);
+                        if (asset !is null && se.animation < asset.clip_count &&
+                            asset.clips[se.animation].name !is null)
+                        {
+                            animName = asset.clips[se.animation].name.fromStringz.idup;
+                        }
+                        else
+                        {
+                            animName = se.animationName;
+                        }
+                    }
+                }
+            }
+
+            if (!hasAnim && !se.lightColor.applied) continue;
+
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "scene_entity:" ~ domName ~ ":" ~ ekey.entity.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("domain", propString(domName)),
+                    PropertyMapEntry("entityId", propUint(ekey.entity)),
+                    PropertyMapEntry("hasAnimation", propBool(hasAnim)),
+                    PropertyMapEntry("animationName", propString(animName)),
+                    PropertyMapEntry("animationLoop", propBool(animLoop)),
+                    PropertyMapEntry("animationTime", propFloat(animTime)),
+                    PropertyMapEntry("animationWeight", propFloat(animWeight)),
+                    PropertyMapEntry("animationPaused", propBool(animPaused)),
+                    PropertyMapEntry("hasLightColor", propBool(se.lightColor.applied)),
+                    PropertyMapEntry("lightR", propFloat(se.lightColor.red)),
+                    PropertyMapEntry("lightG", propFloat(se.lightColor.green)),
+                    PropertyMapEntry("lightB", propFloat(se.lightColor.blue)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map ||
+                propMapString(entry.payload, "domain").length == 0)
+            {
+                error = "Malformed scene persistence entry '" ~ entry.recordKey ~ "'";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        pendingEntityRestores = null;
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            string domName = propMapString(entry.payload, "domain");
+            if (entry.recordKey.length > 13 && entry.recordKey[0 .. 13] == "scene_domain:")
+            {
+                SceneConvention conv;
+                conv.axes.right = cast(SceneAxis) propMapInt(entry.payload, "rightAxis", 0);
+                conv.axes.up = cast(SceneAxis) propMapInt(entry.payload, "upAxis", 0);
+                conv.axes.front = cast(SceneAxis) propMapInt(entry.payload, "frontAxis", 0);
+                conv.unitMeters = propMapFloat(entry.payload, "unitMeters", 0.0);
+                SceneFailure failure;
+                cast(void) setDomainConvention(domName, conv, failure);
+            }
+            else if (entry.recordKey.length > 15 && entry.recordKey[0 .. 15] == "scene_instance:")
+            {
+                string res = propMapString(entry.payload, "resource");
+                if (res.length == 0) continue;
+                SceneInstanceHandle instHandle;
+                SceneFailure failure;
+                if (createInstance(domName, res, instHandle, failure) == SceneStatus.success)
+                {
+                    cast(void) setDocumentAudioEnabled(instHandle,
+                        propMapBool(entry.payload, "audioEnabled", true), failure);
+                    if (auto inst = find(instHandle))
+                    {
+                        if (inst.native !is null)
+                        {
+                            sulfur_mat4d rotMat;
+                            if (sulfur_transform_from_quat_f64(sulfur_quatd(
+                                    propMapFloat(entry.payload, "rx", 0),
+                                    propMapFloat(entry.payload, "ry", 0),
+                                    propMapFloat(entry.payload, "rz", 0),
+                                    propMapFloat(entry.payload, "rw", 1)), &rotMat) == SULFUR_STATUS_SUCCESS)
+                            {
+                                sulfur_mat4d rootMat = sulfur_transform_compose_f64(
+                                    sulfur_transform_translation_f64(sulfur_vec3d(
+                                        propMapFloat(entry.payload, "tx", 0),
+                                        propMapFloat(entry.payload, "ty", 0),
+                                        propMapFloat(entry.payload, "tz", 0))),
+                                    sulfur_transform_compose_f64(rotMat, sulfur_transform_scale_f64(sulfur_vec3d(
+                                        propMapFloat(entry.payload, "sx", 1),
+                                        propMapFloat(entry.payload, "sy", 1),
+                                        propMapFloat(entry.payload, "sz", 1)))));
+                                cast(void) sulfur_scene_instance_set_root_f64(inst.native, rootMat);
+                            }
+                        }
+                    }
+                }
+            }
+            else if (entry.recordKey.length > 13 && entry.recordKey[0 .. 13] == "scene_entity:")
+            {
+                PendingEntitySceneRestore pr;
+                pr.domain = domName;
+                pr.entityId = propMapUint(entry.payload, "entityId", 0);
+                pr.hasAnimation = propMapBool(entry.payload, "hasAnimation", false);
+                pr.animationName = propMapString(entry.payload, "animationName");
+                pr.animationLoop = propMapBool(entry.payload, "animationLoop", false);
+                pr.animationTime = propMapFloat(entry.payload, "animationTime", 0.0);
+                pr.animationWeight = cast(float) propMapFloat(entry.payload, "animationWeight", 1.0);
+                pr.animationPaused = propMapBool(entry.payload, "animationPaused", false);
+                pr.lightColor = LightColorOverride(
+                    propMapBool(entry.payload, "hasLightColor", false),
+                    cast(float) propMapFloat(entry.payload, "lightR", 1.0),
+                    cast(float) propMapFloat(entry.payload, "lightG", 1.0),
+                    cast(float) propMapFloat(entry.payload, "lightB", 1.0));
+                pendingEntityRestores ~= pr;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        refreshAssociations();
+        foreach (ref pr; pendingEntityRestores)
+        {
+            EntityReference liveRef;
+            if (!context.resolveEntityReference(PersistentEntityId(pr.domain, pr.entityId), liveRef))
+                continue;
+            SceneFailure failure;
+            if (pr.hasAnimation && pr.animationName.length != 0)
+            {
+                if (playAnimation(liveRef, pr.animationName, pr.animationLoop, failure) == SceneStatus.success)
+                {
+                    if (auto se = sceneEntity(liveRef))
+                    {
+                        se.animationName = pr.animationName;
+                        se.animationLoop = pr.animationLoop;
+                        if (se.mountedAnimation !is null)
+                        {
+                            se.mountedAnimation.playback.time = pr.animationTime;
+                            se.mountedAnimation.playback.paused = pr.animationPaused;
+                        }
+                        else if (se.animation != noDocumentAnimation && se.animationInstance.isValid())
+                        {
+                            if (auto inst = find(se.animationInstance))
+                            {
+                                if (inst.behavior !is null)
+                                {
+                                    sulfur_animation_playback pb;
+                                    float existingW;
+                                    if (sulfur_scene_document_runtime_get_animation(inst.behavior,
+                                            se.animation, &pb, &existingW) == SULFUR_STATUS_SUCCESS)
+                                    {
+                                        pb.time = pr.animationTime;
+                                        pb.paused = pr.animationPaused;
+                                        pb.loop = pr.animationLoop;
+                                        cast(void) sulfur_scene_document_runtime_set_animation(
+                                            inst.behavior, se.animation, &pb, pr.animationWeight);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (pr.lightColor.applied)
+            {
+                cast(void) setLightColor(liveRef, pr.lightColor.red, pr.lightColor.green,
+                    pr.lightColor.blue, failure);
+            }
+        }
+        pendingEntityRestores = null;
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
+        pendingEntityRestores = null;
     }
 }
 

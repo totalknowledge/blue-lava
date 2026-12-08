@@ -13,6 +13,7 @@ public import bluelava.core.resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
+public import bluelava.core.persistence;
 public import bluelava.core.resource_cache;
 public import bluelava.core.shader_model;
 public import bluelava.core.trust : ContentOrigin, ContentTrust;
@@ -116,6 +117,7 @@ final class EngineContext
     private ResourceProviderRegistry resourceProviders;
     private ConfigurationManager configurationManager;
     private PrefabRegistry prefabRegistry;
+    private PersistenceManager persistenceManager;
     private ContentTrust executionTrust;
     private ResourceCache resourceCacheInstance;
     private sulfur_runtime_hook resourceCacheHook;
@@ -166,6 +168,7 @@ final class EngineContext
             context.destroy();
             return null;
         }
+        context.persistenceManager.installRuntimeHook();
         return context;
     }
 
@@ -181,7 +184,9 @@ final class EngineContext
         configurationManager = new ConfigurationManager();
         import bluelava.core.scripting : registerScriptingSettings;
         registerScriptingSettings(configurationManager);
+        registerPersistenceSettings(configurationManager);
         prefabRegistry = new PrefabRegistry(typeRegistry);
+        persistenceManager = new PersistenceManager(this);
         executionTrust = new ContentTrust();
     }
 
@@ -225,6 +230,12 @@ final class EngineContext
         return prefabRegistry;
     }
 
+    /// Context-owned persistence coordinator for scopes, policies, participants, and storage providers.
+    PersistenceManager persistence()
+    {
+        return persistenceManager;
+    }
+
     /// The context's execution trust policy and the content origins of its resource providers,
     /// consulted before executable content read through a provider runs.
     ContentTrust contentTrust()
@@ -248,17 +259,20 @@ final class EngineContext
 
     ManifestStatus applyManifest(GameManifest gameManifest,
         bool activateRequiredModules = true,
-        bool createStartupDomains = true)
+        bool createStartupDomains = true,
+        bool instantiateStartupInstances = true)
     {
         ManifestFailure ignored;
-        return applyManifest(gameManifest, ignored, activateRequiredModules, createStartupDomains);
+        return applyManifest(gameManifest, ignored, activateRequiredModules,
+            createStartupDomains, instantiateStartupInstances);
     }
 
     /// Binds the manifest, activates its modules and creates and populates its startup domains.
     /// On failure `failure` records which domain, prefab, module or capability failed and why.
     ManifestStatus applyManifest(GameManifest gameManifest, out ManifestFailure failure,
         bool activateRequiredModules = true,
-        bool createStartupDomains = true)
+        bool createStartupDomains = true,
+        bool instantiateStartupInstances = true)
     {
         if (destroyed)
         {
@@ -272,6 +286,17 @@ final class EngineContext
         {
             failure.status = bound;
             return bound;
+        }
+
+        if (!gameManifest.persistence.isEmpty() && persistenceManager !is null)
+        {
+            string persistenceError;
+            if (persistenceManager.applyManifestConfig(gameManifest.persistence, persistenceError) !=
+                PersistenceStatus.success)
+            {
+                failure.status = ManifestStatus.invalidPersistenceConfig;
+                return failure.status;
+            }
         }
 
         if (activateRequiredModules)
@@ -305,24 +330,32 @@ final class EngineContext
                 }
             }
 
-            // Instances go only into domains this call created, so applying a manifest again
-            // does not duplicate startup content.
-            foreach (instance; gameManifest.startupInstances)
+            // Instances go only into newly created, non-restored domains, so applying a manifest
+            // again or restoring a saved game does not duplicate startup content.
+            if (instantiateStartupInstances)
             {
-                Domain* target = instance.domainIdentifier in createdDomains;
-                if (target is null)
+                foreach (instance; gameManifest.startupInstances)
                 {
-                    continue;
-                }
-                PrefabInstantiationResult result;
-                if (prefabRegistry.instantiate(*target, instance.prefabIdentifier, result) !=
-                    PrefabStatus.success)
-                {
-                    failure.status = ManifestStatus.startupInstantiationFailed;
-                    failure.domainIdentifier = instance.domainIdentifier;
-                    failure.prefabIdentifier = instance.prefabIdentifier;
-                    failure.prefab = result;
-                    return failure.status;
+                    if (persistenceManager !is null &&
+                        persistenceManager.isDomainRestored(instance.domainIdentifier))
+                    {
+                        continue;
+                    }
+                    Domain* target = instance.domainIdentifier in createdDomains;
+                    if (target is null)
+                    {
+                        continue;
+                    }
+                    PrefabInstantiationResult result;
+                    if (prefabRegistry.instantiate(*target, instance.prefabIdentifier, result) !=
+                        PrefabStatus.success)
+                    {
+                        failure.status = ManifestStatus.startupInstantiationFailed;
+                        failure.domainIdentifier = instance.domainIdentifier;
+                        failure.prefabIdentifier = instance.prefabIdentifier;
+                        failure.prefab = result;
+                        return failure.status;
+                    }
                 }
             }
         }
@@ -608,6 +641,10 @@ final class EngineContext
         destroying = true;
         scope (exit) destroyed = true;
 
+        if (persistenceManager !is null)
+        {
+            persistenceManager.detachRuntimeHooksAndDrain();
+        }
         if (domainManager !is null)
         {
             domainManager.shutdownAndDestroy();
@@ -615,6 +652,11 @@ final class EngineContext
         if (moduleRegistry !is null)
         {
             moduleRegistry.deactivateAll();
+        }
+        if (persistenceManager !is null)
+        {
+            persistenceManager.closeAndDestroy();
+            persistenceManager = null;
         }
         if (resourceCacheInstance !is null)
         {

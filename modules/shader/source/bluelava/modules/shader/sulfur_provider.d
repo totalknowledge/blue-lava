@@ -8,9 +8,10 @@ import bluelava.modules.shader.script : ScriptShaderApi;
 import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
-import bluelava.core.entity_model : EntityReference;
+import bluelava.core.entity_model : EntityReference, PersistentEntityId;
 import bluelava.core.module_descriptors;
-import bluelava.core.types : TypeRegistrationStatus, componentIdentifierOf;
+import bluelava.core.persistence;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
 import bluelava.modules.graphics.api : GraphicsCapability, GraphicsDrawBufferBinding, GraphicsBufferUsage, GraphicsTextureHandle;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, sulfurGraphicsModuleIdentifier;
@@ -42,8 +43,14 @@ enum int shaderAssociationPriority = -120;
 /// to its renderers through `sulfur_graphics_scene_renderer_set_occurrence_shader`. Pipelines,
 /// descriptor sets and shader execution stay in Sulfur.
 final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ShaderEntityAssociation,
-    SulfurShaderAccess, GraphicsShaderWorkloads
+    SulfurShaderAccess, GraphicsShaderWorkloads, PersistenceParticipant
 {
+    private struct PendingEntityShaderRestore
+    {
+        string domain;
+        ulong entityId;
+        immutable(ubyte)[] parameterBytes;
+    }
     private static struct EntityKey
     {
         ulong domain;
@@ -79,6 +86,7 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
     private bool componentSubscribed;
     private sulfur_runtime_hook associationHook;
     private bool associationHookAdded;
+    private PendingEntityShaderRestore[] pendingEntityRestores;
 
     private this(EngineContext context, ShaderProgramLibrary library, SulfurGraphicsShaderLoader graphicsShaders)
     {
@@ -557,6 +565,148 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+    }
+
+    // --- PersistenceParticipant ---
+
+    override string participantIdentifier() const { return sulfurShaderModuleIdentifier; }
+    override uint persistenceSchemaVersion() const { return 1; }
+    override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
+    override string[] applicableScopes() const { return null; }
+    override string[] restoreDependencies() const { return [sulfurGraphicsModuleIdentifier, coreComponentsParticipantId]; }
+
+    override PersistenceStatus captureState(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string error)
+    {
+        import std.conv : to;
+        error = null;
+        foreach (ekey, rec; shaderEntities)
+        {
+            if (rec is null || rec.domain is null) continue;
+            string domName = rec.domain.identifier();
+            if (!context.permitsDomain(domName)) continue;
+            context.recordRequiredResource(rec.shader);
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "shader_entity:" ~ domName ~ ":" ~ ekey.entity.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("domain", propString(domName)),
+                    PropertyMapEntry("entityId", propUint(ekey.entity)),
+                    PropertyMapEntry("shader", propString(rec.shader)),
+                    PropertyMapEntry("section", propInt(rec.section)),
+                    PropertyMapEntry("parameterBytes", propBytes(rec.parameters.bytes)),
+                ]));
+        }
+        foreach (cid, gc; graphicsCompute)
+        {
+            if (gc is null) continue;
+            string defId = gc.program.definition().identifier;
+            context.recordRequiredResource(defId);
+            entries ~= PersistenceEntry(participantIdentifier(),
+                "shader_compute:" ~ cid.to!string,
+                persistenceSchemaVersion(), false, propMap([
+                    PropertyMapEntry("handle", propUint(cid)),
+                    PropertyMapEntry("shader", propString(defId)),
+                    PropertyMapEntry("parameterBytes", propBytes(gc.parameters.bytes)),
+                ]));
+        }
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus captureIncremental(ref PersistenceCaptureContext context,
+        out PersistenceEntry[] entries, out string[] deletedKeys, out string error)
+    {
+        deletedKeys = null;
+        return captureState(context, entries, error);
+    }
+
+    override PersistenceStatus validateState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.payload.kind != PropertyValueKind.map)
+            {
+                error = "Malformed shader persistence entry";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus restoreState(ref PersistenceRestoreContext context,
+        const PersistenceEntry[] entries, out string error)
+    {
+        pendingEntityRestores = null;
+        foreach (ref entry; entries)
+        {
+            if (entry.deleted) continue;
+            if (entry.recordKey.length > 14 && entry.recordKey[0 .. 14] == "shader_entity:")
+            {
+                string domName = propMapString(entry.payload, "domain");
+                ulong eid = propMapUint(entry.payload, "entityId", 0);
+                PropertyValue pBytes;
+                if (propMapGet(entry.payload, "parameterBytes", pBytes) &&
+                    pBytes.kind == PropertyValueKind.bytes && eid != 0)
+                {
+                    pendingEntityRestores ~= PendingEntityShaderRestore(domName, eid, pBytes.bytesValue);
+                }
+            }
+            else if (entry.recordKey.length > 15 && entry.recordKey[0 .. 15] == "shader_compute:")
+            {
+                ulong cid = propMapUint(entry.payload, "handle", 0);
+                PropertyValue pBytes;
+                if (propMapGet(entry.payload, "parameterBytes", pBytes) &&
+                    pBytes.kind == PropertyValueKind.bytes)
+                {
+                    if (auto gc = cid in graphicsCompute)
+                    {
+                        if (*gc !is null)
+                        {
+                            cast(void) (*gc).parameters.restoreBytes(pBytes.bytesValue);
+                        }
+                    }
+                }
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
+        out string error)
+    {
+        foreach (rec; shaderEntities.byValue)
+        {
+            if (rec !is null) refresh(rec);
+        }
+        foreach (ref pr; pendingEntityRestores)
+        {
+            EntityReference liveRef;
+            if (!context.resolveEntityReference(PersistentEntityId(pr.domain, pr.entityId), liveRef))
+                continue;
+            auto rec = EntityKey(liveRef.domainIdentifier, liveRef.entityIdentifier) in shaderEntities;
+            if (rec !is null && *rec !is null)
+            {
+                cast(void) (*rec).parameters.restoreBytes(pr.parameterBytes);
+            }
+        }
+        pendingEntityRestores = null;
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    override PersistenceStatus migrateState(uint fromVersion, uint toVersion,
+        ref PersistenceEntry[] entries, out string error)
+    {
+        error = null;
+        return fromVersion == toVersion ? PersistenceStatus.success : PersistenceStatus.migrationFailed;
+    }
+
+    override void releasePersistenceResources()
+    {
+        pendingEntityRestores = null;
     }
 }
 

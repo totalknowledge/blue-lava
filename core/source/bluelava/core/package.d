@@ -17,6 +17,7 @@ public import bluelava.core.builtin_resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
+public import bluelava.core.persistence;
 public import bluelava.core.scripting;
 
 /// Blue Lava library package version information.
