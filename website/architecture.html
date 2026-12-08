@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Architecture | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html" aria-current=page>Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Engine</p><h1 id="architecture">Architecture</h1>
+<p>A Blue Lava application chooses capabilities. Core resolves and coordinates them, then optional providers perform the selected work with Sulfur or another implementation.</p>
+<p><a href="engine-internals.html">Engine internals</a> · <a href="scripting.html">Scripting</a> · <a href="api/index.html">D API reference</a></p>
+<h2 id="runtime-ownership">Runtime ownership</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Responsibility</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core</td>
+<td>Engine contexts, domains, entity identity, components, systems, prefabs, module activation, and resource coordination.</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td>Player</td>
+<td>Generic application runtime for loading a game database, applying its manifest and settings, and starting the local simulation. Windowed and headless builds are available.</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td>Server</td>
+<td>Dedicated headless game sessions, authoritative gameplay, replication, and persistent worlds.</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>Designer</td>
+<td>Graphical authoring and inspection of the real runtime, driven by the same component metadata used by games.</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>Builder</td>
+<td>Validation, asset processing, script compilation, and game distribution composition.</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>Patcher</td>
+<td>Controlled installation, updates, verification, repair, and migrations.</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>Optional modules</td>
+<td>Scene, presentation, input, UI, Graphics shaders, specialized Compute, and other capabilities. A provider implements a capability for the applications that request it.</td>
+<td>Varies by capability</td>
+</tr>
+</tbody>
+</table>
+<h2 id="domains-and-providers">Domains and providers</h2>
+<p>An <code>EngineContext</code> owns one Sulfur Runtime and independent registries. A domain has its own simulation time, lifecycle, gameplay entities, components, and systems. A domain can run independently of presentation, and a single context may own several domains.</p>
+<p>A module descriptor declares its supported environments, dependencies, provided capabilities, and factory. A game's manifest determines which capabilities activate. Applications and gameplay reach the active provider through its capability interface. The registry keeps providers alive while a domain retains their resources and tears them down in dependency order.</p>
+<p>Blue Lava distinguishes gameplay entities from Sulfur scene occurrences. A scene occurrence can visualize an entity, while the gameplay identity remains stable across asset and renderer changes.</p>
+<h2 id="foundation-boundaries">Foundation boundaries</h2>
+<p>Sulfur owns general-purpose execution, Math and physics, Graphics, scene evaluation, and language infrastructure. Blue Lava consumes its public C API through D ImportC. Wardrobe owns durable object and binary storage. Blue Lava’s optional Wardrobe integration uses structured BSON, while active simulation state stays in memory.</p>
+<p>The <code>builtin://</code> provider resolves bundled resources such as the default window icon. Installed games use the read-only <code>game://</code> provider. Other providers can use the same cache and resolution interfaces. <a href="sulfur-integration.html">Resource and SDK integration guide</a></p>
+<h3 id="math-scheduler-compute-and-graphics">Math, Scheduler, Compute, and Graphics</h3>
+<p>Math is the interface for numerical processing, scientific workloads, and simulation algorithms. Its operations are device-agnostic. For eligible Math workloads, Sulfur Scheduler automatically selects and distributes work across available CPU and accelerator resources. Compute independently exposes low-level program execution for specialized workloads. Graphics owns rendering and the execution of graphics-related shaders, including shader dispatches used in a rendering pipeline.</p>
+<h2 id="design-records">Design records</h2>
+<p>See the <a href="https://github.com/totalknowledge/blue-lava/blob/main/ARCHITECTURE.md">repository architecture decisions</a> for ownership, execution order, and decisions awaiting review. See <a href="foundations.html">Foundations</a> for the native and storage APIs.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#architecture">Architecture</a><ul>
+<li><a href="#runtime-ownership">Runtime ownership</a></li>
+<li><a href="#domains-and-providers">Domains and providers</a></li>
+<li><a href="#foundation-boundaries">Foundation boundaries</a><ul>
+<li><a href="#math-scheduler-compute-and-graphics">Math, Scheduler, Compute, and Graphics</a></li>
+</ul>
+</li>
+<li><a href="#design-records">Design records</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html" aria-current=page>Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

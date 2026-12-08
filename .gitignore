@@ -9,27 +9,12 @@
 # Bazel
 /bazel-*
 
-# Legacy DUB migration artifacts
-.dub/
-dub.selections.json
-
 # Build output
-/build/
+build/
 /dist/
+/examples/frontier/bundle/
 /bin/
 /lib/
-/website/__pycache__/
-
-# Compiled artifacts
-*.o
-*.obj
-*.a
-*.so
-*.so.*
-*.dll
-*.dylib
-*.exe
-*.pdb
 
 # Compiled executables and libraries
 *.o
@@ -50,15 +35,6 @@ dub.selections.json
 # Editor configuration
 /.vscode/
 /.idea/
-
-# Dependency and build caches
-.external/
-vendor/
-third_party/
-
-# DUB generated and build output
-build/
-build-*/
 
 # IDE and editor state
 *.code-workspace

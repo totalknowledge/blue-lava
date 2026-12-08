@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Scripting | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="scripting">Scripting</h1>
+<p>Blue Lava Core exposes a language-independent engine API to scripts. Sulfur Embed provides the
+interpreters, language adapters, execution contexts, and value conversion.</p>
+<h2 id="ownership">Ownership</h2>
+<table>
+<thead>
+<tr>
+<th>Owner</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sulfur Embed (<code>&lt;sulfur/embed.h&gt;</code>, <code>&lt;sulfur/embed/*.h&gt;</code>)</td>
+<td>Language execution; the WebAssembly, JavaScript, Python and Java adapters; adapter discovery; execution contexts (<code>sulfur_embed_context_open</code>) and their thread handoff; native function binding (<code>sulfur_embed_register_typed_binding</code>, <code>sulfur_embed_register_bindings</code>); value conversion; script event, timer and Runtime-hook registration.</td>
+</tr>
+<tr>
+<td>Sulfur execution policy (<code>&lt;sulfur/execution_policy.h&gt;</code>)</td>
+<td>The permission model: profiles, trusted/restricted/sandboxed modes, limits and grants. Sulfur enforces <code>SULFUR_EXECUTION_BINDING</code> grants when bindings are registered.</td>
+</tr>
+<tr>
+<td>Blue Lava Core (<code>bluelava.core.scripting*</code>)</td>
+<td>The engine API surface (domains, entities, components, systems, gameplay events, resources), the scripting configuration settings and their mapping onto Sulfur's execution policy, and ownership of the system and event registrations scripts make.</td>
+</tr>
+<tr>
+<td>Application host</td>
+<td>Register content providers and trust origins, activate the game capabilities, and start <code>GameplayScripting</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="modules-and-targets">Modules and targets</h2>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>Target</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bluelava.core.scripting</code></td>
+<td><code>//core:bluelava_core</code></td>
+<td><code>ScriptLanguage</code>, <code>ScriptApiSurface</code>, <code>ScriptingConfig</code>, setting registration and resolution, <code>buildScriptExecutionPolicy</code>, <code>permittedScriptFunctions</code>, <code>ScriptFunction</code>, <code>ScriptCall</code>, <code>scriptCallTrampoline</code>, and <code>ScriptApi</code> (domain, entity and component functions). Links only <code>libsulfur-core</code> (execution policy); Embed types come from headers.</td>
+</tr>
+<tr>
+<td><code>bluelava.core.scripting_runtime</code></td>
+<td><code>//core:bluelava_scripting_runtime</code></td>
+<td><code>ScriptRuntime</code>: one Sulfur Embed context bound to an <code>EngineContext</code>, plus the system and event functions. Also hosts Wardrobe-backed gameplay orchestration through Core interfaces. Sulfur finds the linked language adapters and runs sandbox workers.</td>
+</tr>
+<tr>
+<td><code>bluelava.core.scripting_resource</code></td>
+<td><code>//core:bluelava_scripting_resource</code></td>
+<td><code>ScriptResourceApi</code>: resource functions served through <code>ResourceCache</code>.</td>
+</tr>
+<tr>
+<td><code>bluelava.modules.ui.script</code></td>
+<td><code>//modules/ui:ui_binding</code></td>
+<td><code>ScriptUiApi</code>: UI functions served through the active <code>bluelava.ui</code> provider and <code>UiBindings</code>.</td>
+</tr>
+<tr>
+<td><code>bluelava.modules.scene.script</code>, <code>bluelava.modules.shader.script</code></td>
+<td><code>//modules/scene:scene_script</code>, <code>//modules/shader:shader_script</code></td>
+<td>Entity animation, scene lights, and shader or compute parameters.</td>
+</tr>
+<tr>
+<td><code>bluelava.modules.physics.script</code>, <code>bluelava.modules.audio.script</code></td>
+<td><code>//modules/physics:physics_script</code>, <code>//modules/audio:audio_script</code></td>
+<td>Entity-based physics and sound operations, including optional event subscriptions, in current development sources.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="api-surface">API surface</h2>
+<p>All functions are registered in the binding space <code>bluelava</code>. Sulfur qualifies each as
+<code>bluelava.&lt;name&gt;</code>; that qualified name is what policy grants refer to. In JavaScript the
+functions are available as <code>bluelava.&lt;name&gt;(...)</code> and as the <code>bluelava</code> native module; in
+Python as the <code>bluelava</code> module; in WebAssembly as imports from module <code>bluelava</code>.</p>
+<p>Domains are addressed by their numeric <code>Domain.id()</code>, entities by their in-domain identifier.
+Predicates return <code>1</code> or <code>0</code> so the same result works as a WebAssembly integer. Functions with
+a fixed list of parameter types are registered with <code>sulfur_embed_register_typed_binding</code>, so
+Sulfur marshals them the same way for every language, WebAssembly included. Functions that take
+optional arguments or values of any type are registered untyped and are available only in
+languages whose adapter accepts untyped bindings (JavaScript, Python and Java). Failures are
+reported through the Sulfur diagnostic as <code>&lt;function&gt;: &lt;Blue Lava status&gt;</code> and surface as script
+errors (a trap in WebAssembly).</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Function</th>
+<th>Arguments → result</th>
+<th>Typed signature</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>domain</td>
+<td><code>domain_count</code></td>
+<td>→ count</td>
+<td><code>()I</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_at</code></td>
+<td>index → domain</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_find</code></td>
+<td>identifier → domain</td>
+<td><code>(S)I</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_identifier</code></td>
+<td>domain → identifier</td>
+<td><code>(I)S</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_state</code></td>
+<td>domain → <code>DomainLifecycleState</code> ordinal</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_simulation_time</code></td>
+<td>domain → nanoseconds</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_set_time_scale</code></td>
+<td>domain, scale</td>
+<td><code>(IF)</code></td>
+</tr>
+<tr>
+<td>domain</td>
+<td><code>domain_pause</code>, <code>domain_resume</code></td>
+<td>domain</td>
+<td><code>(I)</code></td>
+</tr>
+<tr>
+<td>entity</td>
+<td><code>entity_create</code></td>
+<td>domain → entity</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>entity</td>
+<td><code>entity_destroy</code>, <code>entity_activate</code>, <code>entity_deactivate</code></td>
+<td>domain, entity</td>
+<td><code>(II)</code></td>
+</tr>
+<tr>
+<td>entity</td>
+<td><code>entity_exists</code></td>
+<td>domain, entity → 1/0</td>
+<td><code>(II)I</code></td>
+</tr>
+<tr>
+<td>entity</td>
+<td><code>entity_count</code></td>
+<td>domain → count</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>entity</td>
+<td><code>entity_name</code></td>
+<td>domain, entity → name</td>
+<td><code>(II)S</code></td>
+</tr>
+<tr>
+<td>component</td>
+<td><code>component_attach</code>, <code>component_remove</code></td>
+<td>domain, entity, type</td>
+<td><code>(IIS)</code></td>
+</tr>
+<tr>
+<td>component</td>
+<td><code>component_has</code></td>
+<td>domain, entity, type → 1/0</td>
+<td><code>(IIS)I</code></td>
+</tr>
+<tr>
+<td>component</td>
+<td><code>component_get</code></td>
+<td>domain, entity, type, property → value</td>
+<td>—</td>
+</tr>
+<tr>
+<td>component</td>
+<td><code>component_set</code></td>
+<td>domain, entity, type, property, value</td>
+<td>—</td>
+</tr>
+<tr>
+<td>system</td>
+<td><code>system_register</code></td>
+<td>domain, identifier, phase, callback[, options]</td>
+<td>—</td>
+</tr>
+<tr>
+<td>system</td>
+<td><code>system_unregister</code></td>
+<td>domain, identifier</td>
+<td>—</td>
+</tr>
+<tr>
+<td>system</td>
+<td><code>system_set_enabled</code></td>
+<td>domain, identifier, enabled</td>
+<td>—</td>
+</tr>
+<tr>
+<td>event</td>
+<td><code>event_on</code></td>
+<td>kind, callback → registration</td>
+<td>—</td>
+</tr>
+<tr>
+<td>event</td>
+<td><code>event_off</code></td>
+<td>registration</td>
+<td>—</td>
+</tr>
+<tr>
+<td>resource</td>
+<td><code>resource_bytes</code></td>
+<td>identifier → bytes</td>
+<td><code>(S)B</code></td>
+</tr>
+<tr>
+<td>resource</td>
+<td><code>resource_version</code></td>
+<td>identifier → version</td>
+<td><code>(S)I</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_create</code></td>
+<td>parent (0 for a new interface), kind, identifier, text[, minimum, maximum, step] → control</td>
+<td>—</td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_destroy</code></td>
+<td>control → 1/0</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_find</code></td>
+<td>identifier → control or 0</td>
+<td><code>(S)I</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_set_text</code></td>
+<td>control, text</td>
+<td><code>(IS)</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_set_value</code>, <code>ui_value</code></td>
+<td>control, number / control → number</td>
+<td><code>(IF)</code>, <code>(I)F</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_set_enabled</code>, <code>ui_set_visible</code></td>
+<td>control, 1/0</td>
+<td><code>(II)</code></td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_bind</code></td>
+<td>control, domain, entity, type, property, <code>display</code>/<code>edit</code>/<code>both</code>[, activation value] → binding</td>
+<td>—</td>
+</tr>
+<tr>
+<td>ui</td>
+<td><code>ui_unbind</code></td>
+<td>binding → 1/0</td>
+<td><code>(I)I</code></td>
+</tr>
+<tr>
+<td>scene</td>
+<td><code>scene_play_animation</code>, <code>scene_stop_animation</code>, <code>scene_set_light_color</code></td>
+<td>Animate or light an entity's scene representation.</td>
+<td>See <code>ScriptSceneApi.functions</code>.</td>
+</tr>
+<tr>
+<td>shader</td>
+<td><code>shader_set_parameter</code>, <code>shader_parameter</code>, <code>compute_set_parameter</code>, <code>compute_parameter</code></td>
+<td>Read or write an entity shader parameter or compute parameter.</td>
+<td>See <code>ScriptShaderApi.functions</code>.</td>
+</tr>
+<tr>
+<td>compute</td>
+<td><code>math_array</code></td>
+<td>Operation (<code>add</code>, <code>subtract</code>, <code>multiply</code>, or <code>divide</code>), left array, right array → result array.</td>
+<td>Typed structured binding.</td>
+</tr>
+<tr>
+<td>physics</td>
+<td><code>physics_force</code>, <code>physics_impulse</code>, <code>physics_torque</code>, <code>physics_raycast</code>, <code>physics_body_state</code>, <code>physics_restore_body_state</code></td>
+<td>Apply physical actions, query a domain world, and save or restore body state.</td>
+<td>See <code>ScriptPhysicsApi.functions</code>.</td>
+</tr>
+<tr>
+<td>audio</td>
+<td><code>audio_source</code>, <code>audio_listener</code>, <code>audio_play</code>, <code>audio_pause</code>, <code>audio_resume</code>, <code>audio_stop</code>, <code>audio_gain</code>, <code>audio_looping</code>, <code>audio_seek</code>, <code>audio_state</code></td>
+<td>Resolve a source or listener and control playback using identifiers.</td>
+<td>See <code>ScriptAudioApi.functions</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><code>I</code> is a 64-bit integer, <code>F</code> a 64-bit float, <code>S</code> a string and <code>B</code> bytes. — marks an untyped function.</p>
+<p>Component properties use the <code>TypeRegistry</code> metadata of the component type, so scripts see the
+same properties, validation and limits as the designer and serialization.
+The typed <code>component_get_array</code>, <code>component_get_map</code>, <code>component_get_bytes</code> and matching
+<code>component_set_*</code> imports use structured binding adapters. The untyped <code>component_get</code> and
+<code>component_set</code> also accept those values on adapters with dynamic bindings. D components declare
+these fields as <code>immutable(PropertyValue)[]</code>, <code>immutable(PropertyMapEntry)[]</code>, or
+<code>immutable(ubyte)[]</code>. Arrays and maps may nest, and binary fields serialize as BSON binary.</p>
+<p><code>physics_body_state(domain, entity)</code> returns the motion kind, position (XYZ), orientation (XYZW),
+linear velocity (XYZ), angular velocity (XYZ), and the sleeping flag as one array. Pass that
+array as the third argument to <code>physics_restore_body_state</code> for the same body motion kind.
+<code>physics_overlap_collider</code> and <code>physics_sweep_collider</code> use the named entity's collider component.
+Pass the domain, entity, position (XYZ), and orientation (XYZW). A sweep also takes a displacement
+(XYZ).</p>
+<p><code>system_register</code> phases are the <code>SystemPhase</code> member names (<code>preUpdate</code>, <code>fixedUpdate</code>,
+<code>update</code>, <code>postUpdate</code>, <code>prepareRender</code>). The callback is a script function or the name of a
+global/exported function; it receives <code>(domain, deltaNanoseconds)</code> and returning <code>false</code> reports a
+failed system. Scripts can only unregister or toggle systems they registered.</p>
+<p>The options map accepts <code>parallel</code> (boolean, default <code>false</code>), the scheduler's
+<code>workEstimate</code>, and the component type lists <code>read</code>, <code>write</code> and <code>exclude</code>. Sulfur uses
+the estimate and load to choose how many workers to use.</p>
+<ul>
+<li>A serial system runs in the <code>ScriptRuntime</code> context on the Runtime owner thread and is never
+  placed in a parallel wave.</li>
+<li>A <code>parallel</code> system is planned into parallel waves like a native system, using its declared
+  lists. It runs in a context of its own. Core creates that context with the runtime's adapter
+  and execution policy, binds the domain, entity and component functions, and calls the
+  <code>ScriptContextLoader</code> set with <code>ScriptRuntime.setParallelContextLoader</code> to load the game's
+  scripts into it. The callback must therefore be a function name that those scripts define,
+  not a function value. Script state is not shared between contexts.</li>
+<li>In a parallel system's context, the component functions accept only declared types.
+  <code>component_has</code> and the component getters need a <code>read</code> or <code>write</code> declaration. Attach, remove
+  and property setters need a <code>write</code> declaration. The context can act only on its own domain.
+  Pause, resume, time scaling, and entity activation changes are refused. The system and event
+  functions are unavailable inside a parallel context. Entity creation and destruction are deferred
+  to the end of the wave, as they
+  are for native systems. A failed check is a script error with the
+  <code>SULFUR_EMBED_ERROR_POLICY</code> diagnostic kind.</li>
+</ul>
+<p><code>parallel</code> needs an adapter that advertises <code>SULFUR_EMBED_MULTIPLE_CONTEXTS</code>,
+<code>SULFUR_EMBED_CONCURRENT_CONTEXTS</code> and <code>SULFUR_EMBED_THREAD_HANDOFF</code>. Blue Lava checks these flags on the selected adapter. Sandboxed systems use separate Sulfur
+workers, each executing on its assigned scheduler task. Core opens each parallel
+system's context with <code>sulfur_embed_context_open</code>, releases it from the owner thread with
+<code>sulfur_embed_context_release_thread</code> once the loader has filled it, and the worker that runs the
+system acquires it for the call and releases it afterwards. Each parallel system costs one
+interpreter: a few hundred KB for a JavaScript context, megabytes for a Python sub-interpreter.</p>
+<p>String results of the script API are kept in thread-local storage until the adapter converts
+them, so contexts running on different threads never share a result slot.</p>
+<p><code>event_on</code> kinds are <code>entity_lifecycle</code> (map: <code>kind</code>, <code>domain</code>, <code>entity</code>, <code>generation</code>) and
+<code>component_lifecycle</code> (map: <code>kind</code>, <code>domain</code>, <code>entity</code>, <code>generation</code>, <code>type</code>). Subscriptions use
+the engine context's Sulfur Event Context. In managed gameplay, <code>event_on_handle(kind, callbackName)</code>
+passes an integer valid only during that callback. <code>event_integer(handle, field)</code> and
+<code>event_text(handle, field)</code> read its payload. The handle form works with WebAssembly exports.
+Events raised while a sandbox worker is processing a request are delivered after that request
+returns through the Sulfur event loop.</p>
+<p>Active providers advertise <code>physics_collision</code>, <code>physics_contact</code>, <code>physics_trigger</code>, <code>audio_playback</code>,
+<code>input_action</code>, <code>input_device</code>, and <code>ui_event</code>. Enable the <code>event</code> surface and the corresponding
+provider surface.</p>
+<h2 id="configuration">Configuration</h2>
+<p><code>registerScriptingSettings(ConfigurationManager)</code> registers the settings as engine defaults;
+<code>resolveScriptingConfig</code> reads them with the normal precedence. Only the engine defaults and
+the game developer (manifest or game-developer layer) may set them unless a manifest declares a
+policy allowing other scopes, so mods and user preferences cannot enable languages or grant
+API surfaces to themselves.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>scripting.language.webassembly</code></td>
+<td>bool</td>
+<td><code>true</code></td>
+<td>Allow WebAssembly contexts.</td>
+</tr>
+<tr>
+<td><code>scripting.language.javascript</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Allow JavaScript contexts.</td>
+</tr>
+<tr>
+<td><code>scripting.language.python</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Allow Python contexts.</td>
+</tr>
+<tr>
+<td><code>scripting.language.java</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Allow Java contexts.</td>
+</tr>
+<tr>
+<td><code>scripting.api.&lt;surface&gt;</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Grant a surface independently. Available surfaces are <code>domain</code>, <code>entity</code>, <code>component</code>, <code>system</code>, <code>event</code>, <code>resource</code>, <code>input</code>, <code>ui</code>, <code>scene</code>, <code>shader</code>, <code>compute</code>, <code>physics</code>, <code>audio</code>, and <code>core</code>.</td>
+</tr>
+<tr>
+<td><code>scripting.permissions.profile</code></td>
+<td>string</td>
+<td><code>engine</code></td>
+<td>Sulfur execution profile: <code>engine</code>, <code>game_mod</code>, <code>scientific</code>, <code>x3d</code>. Supplies Sulfur's default mode and limits.</td>
+</tr>
+<tr>
+<td><code>scripting.permissions.mode</code></td>
+<td>string</td>
+<td><code>profile</code></td>
+<td><code>profile</code> keeps the profile's mode; <code>trusted</code>, <code>restricted</code> or <code>sandboxed</code> replace it.</td>
+</tr>
+</tbody>
+</table>
+<p>Language names are Sulfur adapter names. The host supplies each enabled adapter as a linked
+Sulfur library or a compatible sandbox worker. The Player links JavaScript and WebAssembly by default.</p>
+<p><code>buildScriptExecutionPolicy</code> starts from <code>sulfur_execution_policy_default(profile)</code>, applies the
+mode, and adds one <code>SULFUR_EXECUTION_BINDING</code> grant per function of every enabled surface. Sulfur
+checks the same grants at registration. The gameplay host selects bounded restricted in-process execution
+by default and uses the Sulfur worker for public mods and sandboxed profiles. When a linked
+adapter cannot enforce the requested in-process policy, the host can use the installed worker
+for that language. Trusted in-process execution remains available to native hosts using
+<code>ScriptRuntime</code> directly.</p>
+<p>Example game-developer layer enabling JavaScript next to WebAssembly and giving scripts the
+entity, component and event surfaces:</p>
+<div class="codehilite"><pre><span></span><code><span class="n">ConfigurationLayer</span><span class="w"> </span><span class="n">layer</span><span class="p">;</span>
+<span class="n">layer</span><span class="p">.</span><span class="n">scopeLevel</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">ConfigurationScope</span><span class="p">.</span><span class="n">gameDeveloper</span><span class="p">;</span>
+<span class="n">layer</span><span class="p">.</span><span class="n">sourceIdentifier</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">&quot;game&quot;</span><span class="p">;</span>
+<span class="n">layer</span><span class="p">.</span><span class="n">entries</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="n">ConfigurationEntry</span><span class="p">(</span><span class="s">&quot;scripting.language.javascript&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">PropertyValue</span><span class="p">(</span><span class="n">PropertyValueKind</span><span class="p">.</span><span class="n">boolean</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">)),</span>
+<span class="w">    </span><span class="n">ConfigurationEntry</span><span class="p">(</span><span class="s">&quot;scripting.api.entity&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">PropertyValue</span><span class="p">(</span><span class="n">PropertyValueKind</span><span class="p">.</span><span class="n">boolean</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">)),</span>
+<span class="w">    </span><span class="n">ConfigurationEntry</span><span class="p">(</span><span class="s">&quot;scripting.api.component&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">PropertyValue</span><span class="p">(</span><span class="n">PropertyValueKind</span><span class="p">.</span><span class="n">boolean</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">)),</span>
+<span class="w">    </span><span class="n">ConfigurationEntry</span><span class="p">(</span><span class="s">&quot;scripting.api.event&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">PropertyValue</span><span class="p">(</span><span class="n">PropertyValueKind</span><span class="p">.</span><span class="n">boolean</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">)),</span>
+<span class="p">];</span>
+<span class="n">configuration</span><span class="p">.</span><span class="n">applyLayer</span><span class="p">(</span><span class="n">layer</span><span class="p">);</span>
+</code></pre></div>
+
+<h2 id="authoring-gameplay-scripts">Authoring gameplay scripts</h2>
+<p>Store the program bytes as a binary resource and store its definition in the singular <code>script</code>
+drawer. For example, this record calls JavaScript functions in the owning domain.</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;@script:guard&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;guard&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;resource&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;@resource:guard.js&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;javascript&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;compiled&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;entryPoints&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;initialize&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;initialize&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;update&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;update&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;destroy&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;destroy&quot;</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">&quot;configuration&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
+<span class="w">  </span><span class="nt">&quot;requiredSurfaces&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;entity&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;physics&quot;</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">&quot;resources&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p><code>compiled</code> selects Sulfur's artifact loader. Source is evaluated from memory. Use the artifact format
+required by the selected Sulfur adapter. With the current SDK, use source for JavaScript and
+Python, WebAssembly artifacts for WebAssembly, and class or JAR artifacts for Java. An unqualified <code>@resource:...</code> program pointer uses the
+provider that supplied the definition. A qualified pointer can name another authorized provider.</p>
+<p>List script pointers in the manifest's <code>scripts</code>, a startup domain's <code>scripts</code>, or a prefab entity's
+<code>scripts</code>. <code>@script:guard</code> uses the installed game's provider. A qualified reference such as
+<code>expansion://@script:guard</code> uses the named provider and its recorded trust origin. Enable every
+declared surface and language in the game's configuration. The gameplay host reports a startup
+error if a required surface or adapter is unavailable. Providers can advertise their own surface
+names through <code>ScriptBindingProvider</code>. Declare a matching boolean <code>scripting.api.&lt;name&gt;</code>
+setting in the game manifest and name that surface in the definition's <code>requiredSurfaces</code>.
+The <code>ui_bind</code> and <code>ui_unbind</code> functions require both the UI and Component grants.</p>
+<p>Entry points take <code>(domain, entity, deltaNanoseconds)</code>. The owner identifiers are zero where the
+scope has no domain or entity. Game scripts update on Sulfur Runtime ticks. Domain and entity
+scripts update on the domain's fixed, variable or manual simulation step. Entity scripts are
+initialized at a lifecycle boundary after the prefab's components and relationships are installed.
+Owned systems, event subscriptions, timers, UI controls and program references are released during
+owner teardown. Optional <code>activate</code>, <code>pause</code>, <code>resume</code> and <code>deactivate</code> entry points follow the
+corresponding owner transitions. Returning Boolean <code>false</code> from an entry point signals failure.</p>
+<p>For a domain or entity script, a <code>systems</code> array can specify <code>identifier</code>, <code>entryPoint</code>, <code>phase</code>,
+<code>parallel</code>, <code>read</code>, <code>write</code> and <code>exclude</code>. It also accepts the system descriptor's
+<code>displayName</code>, <code>priority</code>, <code>requiredSystems</code>, <code>runAfter</code>, <code>runBefore</code>, <code>workEstimate</code> and
+<code>enabled</code> fields. The declaration uses the <code>system</code> grant and registers
+with the existing domain scheduler. Each system takes <code>(domain, deltaNanoseconds)</code>. A parallel
+system reloads the program into its own context and exposes only the permitted domain, entity and
+declared component operations.</p>
+<p>Sandbox limits follow the Sulfur profile. The game can set the unsigned integer settings
+<code>scripting.sandbox.memoryBytes</code>, <code>scripting.sandbox.startupCpuNanoseconds</code>,
+<code>scripting.sandbox.startupWallNanoseconds</code>, and <code>scripting.sandbox.cpuBurstNanoseconds</code>.
+A zero value keeps the Sulfur default for the limit.</p>
+<p>The <code>core</code> grant exposes <code>script_config(key)</code>, <code>timer_add(delayNanoseconds, repeating, callback)</code>
+and <code>timer_cancel(registration)</code>. Configuration values are read as text. Timers use the Sulfur
+event loop. The <code>resource</code> grant also requires exact provider-qualified identifiers listed in the
+definition's <code>resources</code>. A public mod can list only its own provider's resources.</p>
+<p>Both standard Players link JavaScript and WebAssembly. Other Sulfur adapters can be supplied by
+the host or as compatible SDK workers. Install their native runtime dependencies alongside the
+deployment. <code>SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY</code> can select an absolute runtime library directory
+for the Sulfur worker. Workers use named callbacks and support typed arrays, maps, buffers,
+and optional arguments where the adapter can marshal them. Use
+<code>component_get_integer</code>, <code>component_get_number</code>, <code>component_get_text</code> and the matching setters
+for portable component property access. <code>shader_set_parameters</code> and
+<code>compute_set_parameters</code> take an array of values. The indexed setters remain available.
+<code>compute_dispatch</code> schedules an on-demand workload. <code>ui_create_with_range</code> takes optional minimum,
+maximum, and step values after the text. The <code>ui</code> surface also
+exposes Wardrobe interface instantiation (<code>ui_load_interface</code>, <code>ui_destroy_interface</code>,
+<code>ui_find_interface</code>, <code>ui_interface_*</code>), nested tree creation (<code>ui_create_tree</code>), selection groups,
+text selection, dropdowns (including async supply), modals, collections, pane decorations
+(tabs/splitters/scroll), progress configuration, and configuration/script value bindings. The
+<code>input</code> surface exposes action/context/device discovery (<code>input_actions</code>, <code>input_contexts</code>,
+<code>input_devices</code>), action state queries (immediate and domain-latched), context activation and
+suppression, action enablement, and authorized rebinding/reset (<code>input_rebind</code>,
+<code>input_restore_defaults</code>) subject to execution trust policy.
+Gameplay loads source and compiled programs through Sulfur Embed. Large worker requests use
+Sulfur's payload transport and remain subject to the worker's execution limits. When the adapter
+requires a worker for a compiled artifact, Blue Lava grants the digest of the program selected by
+the authorized definition. See <a href="sulfur-integration.html#020-portable-gameplay-scripting">Sulfur integration request 020</a>
+for the remaining adapter and component gaps.</p>
+<p><code>GameplayScripting.start</code> is shared by windowed and headless Player. Server and Designer hosts can
+call it after registering content and activating capabilities. Call <code>finish</code> after stopping domains
+for cleanup diagnostics. <code>EngineContext.destroy()</code> also releases the module and its contexts.</p>
+<h2 id="document-authored-scripts">Document-authored scripts</h2>
+<p>Scene documents use Sulfur's sandbox worker. Blue Lava checks each document origin and external script
+origin against the context trust policy. Community mod content also requires script authorization.
+Use the Player's <code>--no-scripts</code> flag to disable document and gameplay scripts for the session.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#scripting">Scripting</a><ul>
+<li><a href="#ownership">Ownership</a></li>
+<li><a href="#modules-and-targets">Modules and targets</a></li>
+<li><a href="#api-surface">API surface</a></li>
+<li><a href="#configuration">Configuration</a></li>
+<li><a href="#authoring-gameplay-scripts">Authoring gameplay scripts</a></li>
+<li><a href="#document-authored-scripts">Document-authored scripts</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html" aria-current=page>Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

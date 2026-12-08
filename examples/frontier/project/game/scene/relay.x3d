@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="3.3"><Scene>
+  <Background skyColor=".085 .105 .15"/>
+  <DirectionalLight direction="-.55 -.85 -.5" color="1 .78 .56" intensity=".85"/>
+  <DirectionalLight direction=".42 -.45 .85" color=".32 .61 .9" intensity=".6"/>
+  <Viewpoint DEF="Overlook" position="8 7 13" orientation="-.55 1 .25 .57" centerOfRotation="0 0 0" fieldOfView=".77"/>
+  <Transform translation="0 -.53 0" ><Shape><Appearance><Material diffuseColor=".26 .13 .09"/></Appearance><Box size="18 .6 15"/></Shape></Transform>
+  <Transform translation="0 -.10 .7" ><Shape><Appearance><Material diffuseColor=".17 .24 .28"/></Appearance><Box size="4.5 .14 3.5"/></Shape></Transform>
+  <Transform translation="2.5 -.13 -1.8" ><Shape><Appearance><Material diffuseColor=".20 .28 .32"/></Appearance><Box size="3 .16 2.4"/></Shape></Transform>
+  <Transform translation="0 .03 .8" ><Shape><Appearance><Material diffuseColor=".25 .47 .53"/></Appearance><Cylinder radius=".7" height=".22"/></Shape></Transform>
+  <Transform translation="2.5 .54 -1.8" ><Shape><Appearance><Material diffuseColor=".19 .25 .30"/></Appearance><Box size="1.05 1.3 1.05"/></Shape></Transform>
+  <Transform translation="2.5 1.5 -1.8" ><Shape><Appearance><Material diffuseColor=".37 .49 .55"/></Appearance><Cylinder radius=".12" height="3.3"/></Shape></Transform>
+  <Transform translation="2.5 3.08 -1.8" rotation="1 0 0 3.14159"><Shape><Appearance><Material diffuseColor=".21 .52 .57"/></Appearance><Cone bottomRadius=".88" height=".32"/></Shape></Transform>
+  <Transform DEF="Signal" translation="2.5 3.35 -1.8"><Shape><Appearance><Material diffuseColor=".4 .9 1" emissiveColor=".12 .55 .8"/></Appearance><Sphere radius=".22"/></Shape></Transform>
+  <Transform translation="-5 0.7 -3" rotation=".26 1 -.09 0.00"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.74" height="2"/></Shape></Transform>
+  <Transform translation="-7 1.0 -4" rotation=".26 1 -.09 0.70"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="2.26" height="2.6"/></Shape></Transform>
+  <Transform translation="-4.9 0.45 -5" rotation=".26 1 -.09 1.40"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.30" height="1.5"/></Shape></Transform>
+  <Transform translation="5 1.0 -4" rotation=".26 1 -.09 2.10"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="2.26" height="2.6"/></Shape></Transform>
+  <Transform translation="6 0.45 -3" rotation=".26 1 -.09 2.80"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.30" height="1.5"/></Shape></Transform>
+  <Transform translation="3 0.8 -6" rotation=".26 1 -.09 3.50"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.91" height="2.2"/></Shape></Transform>
+  <Transform translation="-1 0.6000000000000001 -5" rotation=".26 1 -.09 4.20"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.57" height="1.8"/></Shape></Transform>
+  <Transform translation="0 0.25000000000000006 -5.5" rotation=".26 1 -.09 4.90"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="0.96" height="1.1"/></Shape></Transform>
+  <Transform translation="-5 0.35000000000000003 2" rotation=".26 1 -.09 5.60"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.13" height="1.3"/></Shape></Transform>
+  <Transform translation="6 0.25000000000000006 2" rotation=".26 1 -.09 6.30"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="0.96" height="1.1"/></Shape></Transform>
+  <Transform translation="-3 0.2 5" rotation=".26 1 -.09 7.00"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="0.87" height="1"/></Shape></Transform>
+  <Transform translation="4 0.3 4" rotation=".26 1 -.09 7.70"><Shape><Appearance><Material diffuseColor=".48 .25 .13"/></Appearance><Cone bottomRadius="1.04" height="1.2"/></Shape></Transform>
+  <Transform translation="-2 .05 1" ><Shape><Appearance><Material diffuseColor=".49 .58 .60" emissiveColor=".025 .18 .23"/></Appearance><Box size=".34 .42 .34"/></Shape></Transform>
+  <Transform translation="0 .05 -1" ><Shape><Appearance><Material diffuseColor=".49 .58 .60" emissiveColor=".025 .18 .23"/></Appearance><Box size=".34 .42 .34"/></Shape></Transform>
+  <Transform translation="0.5 .05 3" ><Shape><Appearance><Material diffuseColor=".49 .58 .60" emissiveColor=".025 .18 .23"/></Appearance><Box size=".34 .42 .34"/></Shape></Transform>
+  <Transform translation="4 .05 0" ><Shape><Appearance><Material diffuseColor=".49 .58 .60" emissiveColor=".025 .18 .23"/></Appearance><Box size=".34 .42 .34"/></Shape></Transform>
+  <TimeSensor DEF="Pulse" cycleInterval="2" loop="true"/>
+  <PositionInterpolator DEF="Lift" key="0 .5 1" keyValue="2.5 3.22 -1.8 2.5 3.8 -1.8 2.5 3.22 -1.8"/>
+  <ROUTE fromNode="Pulse" fromField="fraction_changed" toNode="Lift" toField="set_fraction"/>
+  <ROUTE fromNode="Lift" fromField="value_changed" toNode="Signal" toField="set_translation"/>
+</Scene></X3D>

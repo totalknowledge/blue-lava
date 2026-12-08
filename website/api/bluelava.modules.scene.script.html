@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.scene.script | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="scene.html">Scene</a></p><h1 class="module-name">bluelava.modules.scene.script</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (6)</summary><ul><li><a href="#line-21-ScriptSceneApi"><code>ScriptSceneApi</code></a></li><li><a href="#line-26-this"><code>ScriptSceneApi.this</code></a></li><li><a href="#line-32-functions"><code>ScriptSceneApi.functions</code></a></li><li><a href="#line-52-playAnimation"><code>ScriptSceneApi.playAnimation</code></a></li><li><a href="#line-67-stopAnimation"><code>ScriptSceneApi.stopAnimation</code></a></li><li><a href="#line-78-setLightColor"><code>ScriptSceneApi.setLightColor</code></a></li></ul></details><section class="declaration" id="line-21-ScriptSceneApi"><div class="declaration-title"><h2><code>ScriptSceneApi</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L21">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">ScriptSceneApi</span>
+</pre></div>
+<div class="ddoc"><p>Scene surface of the script API: scripts drive the scene representations of entities through the
+active `bluelava.scene` provider&#x27;s `SceneEntityAssociation`. Entities are addressed by numeric
+`Domain.id()` and entity identifiers, as in the rest of the script API; scripts never receive
+scene instances, nodes or native handles. Transforms, placement and visibility are component and
+entity state, so scripts change them through the component and entity surfaces. Pass
+`functions()` to `ScriptRuntime.create` as additional functions; the object and the capability
+must outlive that runtime.</p></div></section><section class="declaration" id="line-26-this"><div class="declaration-title"><h2><code>ScriptSceneApi.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L26">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">EngineContext</span><span class="w"> </span><span class="n">engine</span><span class="p">,</span><span class="w"> </span><span class="n">SceneEntityAssociation</span><span class="w"> </span><span class="n">association</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-32-functions"><div class="declaration-title"><h2><code>ScriptSceneApi.functions</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L32">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ScriptFunction</span><span class="p">[]</span><span class="w"> </span><span class="n">functions</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-52-playAnimation"><div class="declaration-title"><h2><code>ScriptSceneApi.playAnimation</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L52">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">playAnimation</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>scene_play_animation(domain, entity, animation[, loop]): plays the named animation of the scene
+that contains the entity, from its start. `loop` defaults to 0.</p></div></section><section class="declaration" id="line-67-stopAnimation"><div class="declaration-title"><h2><code>ScriptSceneApi.stopAnimation</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L67">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">stopAnimation</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>scene_stop_animation(domain, entity)</p></div></section><section class="declaration" id="line-78-setLightColor"><div class="declaration-title"><h2><code>ScriptSceneApi.setLightColor</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/scene/source/bluelava/modules/scene/script.d#L78">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">setLightColor</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>scene_set_light_color(domain, entity, red, green, blue): colors every light of the entity&#x27;s
+representation.</p></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

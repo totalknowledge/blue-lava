@@ -1,0 +1,32 @@
+{
+  "identifier": "enhanced-weather",
+  "title": "Enhanced Weather",
+  "description": "Sweeping dust fronts reduce survey visibility and drain suit endurance in exposed areas.",
+  "author": "Community Modder",
+  "license": "MIT",
+  "version": "0.5.0",
+  "packageKind": "mod",
+  "targetGameIdentifier": "frontier",
+  "compatibleGameVersions": {
+    "minimum": "1.0.0",
+    "maximum": "1.9.9"
+  },
+  "packageDependencies": [
+    {
+      "identifier": "northern-reaches",
+      "minimum": "1.0.0",
+      "required": true
+    }
+  ],
+  "supportedEnvironments": [
+    "headless",
+    "client"
+  ],
+  "requestedAuthorizations": [
+    "script"
+  ],
+  "autoActivate": false,
+  "scripts": [
+    "@script:weather_mod"
+  ]
+}

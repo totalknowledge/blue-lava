@@ -1,0 +1,25 @@
+{
+  "identifier": "title-vista",
+  "skip": "always",
+  "segments": [
+    {
+      "identifier": "basin",
+      "durationNanoseconds": 86400000000000,
+      "cues": [
+        {
+          "identifier": "valley",
+          "kind": "scene",
+          "resource": "content://@scene:basin.x3d",
+          "durationNanoseconds": 86400000000000
+        }
+      ]
+    }
+  ],
+  "bounds": {
+    "x": 520,
+    "y": 90,
+    "width": 680,
+    "height": 470
+  },
+  "stackingOrder": -20
+}

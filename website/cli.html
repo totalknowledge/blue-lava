@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Command-line tool | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="blue-lava-cli-bluelavacli">Blue Lava CLI (<code>bluelavacli</code>)</h1>
+<p><code>bluelavacli</code> is the command-line development and build tool for Blue Lava projects. It is the command-line interface for Builder functionality and delegates directly to the shared MIT-licensed cooking library (<code>//cooking:bluelava_cooking</code>) and the Blue Lava Player runtimes without duplicating cooking or runtime logic.</p>
+<p><code>bluelavacli</code> is licensed under <strong>GPL-3.0-or-later</strong>. Production bundles assembled by <code>bluelavacli build</code> ship only the <strong>MIT-licensed</strong> production Player, required runtime libraries, cooked Wardrobe databases, built-in resources, and applicable license notices—never <code>bluelavacli</code>, the cooking library, shader compilers, or editable project source files.</p>
+<h2 id="building-and-running-bluelavacli">Building and Running <code>bluelavacli</code></h2>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>//cli:bluelavacli
+bazel<span class="w"> </span>run<span class="w"> </span>//cli:bluelavacli<span class="w"> </span>--<span class="w"> </span><span class="nb">help</span>
+</code></pre></div>
+
+<h2 id="commands">Commands</h2>
+<h3 id="bluelavacli-run-project-options-player-args"><code>bluelavacli run [project] [options] [-- &lt;player-args&gt;...]</code></h3>
+<p>Incrementally cooks a development project and launches the development Player (<code>bluelava-player-dev</code> or <code>bluelava-player-dev-headless</code>) with live development updates enabled.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>run<span class="w"> </span>.
+bluelavacli<span class="w"> </span>run<span class="w"> </span>examples/frontier<span class="w"> </span>--headless<span class="w"> </span>--dev-trust<span class="w"> </span>--frames<span class="w"> </span><span class="m">10</span>
+bluelavacli<span class="w"> </span>run<span class="w"> </span>path/to/myproject<span class="w"> </span>--live-reload-interval-ms<span class="w"> </span><span class="m">100</span><span class="w"> </span>--expansion<span class="w"> </span>northern-reaches
+</code></pre></div>
+
+<p>Key options:
+- <code>--headless</code>: Launch <code>bluelava-player-dev-headless</code>.
+- <code>--force</code>: Force a full recook before launching.
+- <code>--build-dir PATH</code>: Override the cooked output directory.
+- <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override Wardrobe database base names.
+- <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>: Development trust and live reload controls.
+- Applicable Player options (<code>--frames</code>, <code>--title</code>, <code>--icon</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
+<h3 id="bluelavacli-build-project-options"><code>bluelavacli build [project] [options]</code></h3>
+<p>Cooks the project and assembles a self-contained redistributable production bundle.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>build<span class="w"> </span>.
+bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myproject<span class="w"> </span>--output<span class="w"> </span>dist/mygame<span class="w"> </span>--executable-name<span class="w"> </span>mygame
+bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myproject<span class="w"> </span>--headless<span class="w"> </span>--output<span class="w"> </span>dist/server-headless<span class="w"> </span>--game-db-name<span class="w"> </span>game_data
+</code></pre></div>
+
+<p>Key options:
+- <code>-o, --output PATH</code>: Output directory for the assembled bundle (defaults to <code>bundleRoot</code> in <code>project.json</code>, or <code>&lt;project&gt;/bundle</code>).
+- <code>--build-dir PATH</code>: Intermediate cooking output directory.
+- <code>--executable-name NAME</code>: Filename for the bundled production Player executable (defaults to <code>executableName</code> in <code>project.json</code>, or the base game identifier).
+- <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override cooked Wardrobe database names.
+- <code>--headless</code>: Bundle <code>bluelava-player-headless</code> and only the headless runtime library closure (omitting window/UI libraries and optional built-in resources unless <code>--resources</code> is explicitly passed).
+- <code>--force</code>: Force a full recook before bundling.
+- <code>--resources PATH</code>: Override the built-in resources directory to bundle.
+- <code>--player-binary PATH</code>: Explicit production Player executable override.</p>
+<h4 id="redistributable-bundle-layout">Redistributable Bundle Layout</h4>
+<div class="codehilite"><pre><span></span><code>&lt;bundle&gt;/
+  &lt;executableName&gt;      # Production Player (uses $ORIGIN/lib RPATH; zero //cooking dependency)
+  bundle.json           # Bundled-mode marker (format 1)
+  lib/                  # Required Sulfur and Wardrobe shared libraries
+  libexec/              # Required Sulfur embed sandbox workers
+  content/
+    game/&lt;gameDbName&gt;/
+    expansion/&lt;id&gt;/&lt;dbName&gt;/
+  mod/&lt;id&gt;/&lt;dbName&gt;/
+  resources/            # Blue Lava built-in resources (windowed builds or explicit --resources)
+  licenses/             # Blue Lava MIT license, NOTICES.txt, third-party &amp; project notices
+</code></pre></div>
+
+<p>Launching <code>&lt;bundle&gt;/&lt;executableName&gt;</code> automatically detects bundled mode from <code>bundle.json</code>, resolves shared libraries from <code>&lt;bundle&gt;/lib/</code>, and discovers cooked packages under <code>&lt;bundle&gt;/content/</code> and <code>&lt;bundle&gt;/mod/</code> without requiring Bazel, development tools, or editable source files.</p>
+<h3 id="bluelavacli-cook-project-options"><code>bluelavacli cook [project] [options]</code></h3>
+<p>Incrementally cooks editable project sources into Wardrobe databases using <code>ContentCooker</code>.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>cook<span class="w"> </span>path/to/myproject
+bluelavacli<span class="w"> </span>cook<span class="w"> </span>.<span class="w"> </span>--force<span class="w"> </span>--output<span class="w"> </span>custom-build<span class="w"> </span>--game-db-name<span class="w"> </span>resources
+</code></pre></div>
+
+<h3 id="bluelavacli-validate-project-options"><code>bluelavacli validate [project] [options]</code></h3>
+<p>Validates <code>project.json</code>, manifests, package dependency/conflict resolution, and all authored JSON definitions (<code>configuration</code>, <code>prefab</code>, <code>entity</code>, <code>script</code>, <code>shader</code>, <code>domain</code>, <code>input</code>, <code>ui</code>, <code>cutscene</code>, <code>component</code>, <code>system</code>, <code>persistence</code>) without writing any artifacts.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>validate<span class="w"> </span>path/to/myproject
+</code></pre></div>
+
+<h3 id="bluelavacli-clean-project-options"><code>bluelavacli clean [project] [options]</code></h3>
+<p>Removes generated <code>build</code> and <code>bundle</code> directories only. Never deletes editable <code>project/</code> source content, <code>project.json</code>, saved games, or user preferences, and refuses unsafe target paths.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>clean<span class="w"> </span>path/to/myproject
+bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"> </span>--build-only
+bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"> </span>--bundle-only
+</code></pre></div>
+
+<h3 id="bluelavacli-version-and-bluelavacli-help-command"><code>bluelavacli version</code> and <code>bluelavacli help [command]</code></h3>
+<p>Prints version/licensing information or global and per-command help.</p>
+<h2 id="exit-codes">Exit Codes</h2>
+<ul>
+<li><code>0</code>: Command succeeded (or delegated Player exited cleanly).</li>
+<li><code>1</code>: Project configuration, validation, cooking, bundle assembly, clean safety, or runtime failure.</li>
+<li><code>2</code>: Invalid CLI command or option syntax.</li>
+</ul></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#blue-lava-cli-bluelavacli">Blue Lava CLI (bluelavacli)</a><ul>
+<li><a href="#building-and-running-bluelavacli">Building and Running bluelavacli</a></li>
+<li><a href="#commands">Commands</a><ul>
+<li><a href="#bluelavacli-run-project-options-player-args">bluelavacli run [project] [options] [-- &lt;player-args&gt;...]</a></li>
+<li><a href="#bluelavacli-build-project-options">bluelavacli build [project] [options]</a><ul>
+<li><a href="#redistributable-bundle-layout">Redistributable Bundle Layout</a></li>
+</ul>
+</li>
+<li><a href="#bluelavacli-cook-project-options">bluelavacli cook [project] [options]</a></li>
+<li><a href="#bluelavacli-validate-project-options">bluelavacli validate [project] [options]</a></li>
+<li><a href="#bluelavacli-clean-project-options">bluelavacli clean [project] [options]</a></li>
+<li><a href="#bluelavacli-version-and-bluelavacli-help-command">bluelavacli version and bluelavacli help [command]</a></li>
+</ul>
+</li>
+<li><a href="#exit-codes">Exit Codes</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html" aria-current=page>Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

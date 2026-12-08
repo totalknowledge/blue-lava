@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.wardrobe.module_discovery | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="wardrobe.html">Wardrobe integration</a></p><h1 class="module-name">bluelava.wardrobe.module_discovery</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (8)</summary><ul><li><a href="#line-32-WardrobeModuleDiscovery"><code>WardrobeModuleDiscovery</code></a></li><li><a href="#line-47-this"><code>WardrobeModuleDiscovery.this</code></a></li><li><a href="#line-61-discoverCandidates"><code>WardrobeModuleDiscovery.discoverCandidates</code></a></li><li><a href="#line-92-loadCandidate"><code>WardrobeModuleDiscovery.loadCandidate</code></a></li><li><a href="#line-120-discoverDescriptors"><code>WardrobeModuleDiscovery.discoverDescriptors</code></a></li><li><a href="#line-148-libraries"><code>WardrobeModuleDiscovery.libraries</code></a></li><li><a href="#line-154-denials"><code>WardrobeModuleDiscovery.denials</code></a></li><li><a href="#line-160-error"><code>WardrobeModuleDiscovery.error</code></a></li></ul></details><section class="declaration" id="line-32-WardrobeModuleDiscovery"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L32">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">WardrobeModuleDiscovery</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="n">ModuleDiscovery</span>
+</pre></div>
+<div class="ddoc"><p>Native modules stored in a Wardrobe `module` drawer. Discovery, authorization and loading are
+separate steps: `discoverCandidates` only lists the stored modules, an `ExecutionTrustPolicy`
+decides which may load, and `loadCandidate` loads one. `discoverDescriptors` runs the three
+steps with the policy given at construction and records every candidate it did not permit.</p></div></section><section class="declaration" id="line-47-this"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L47">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">WardrobeResourceProvider</span><span class="w"> </span><span class="n">wardrobeProvider</span><span class="p">,</span><span class="w"> </span><span class="n">ModuleRegistry</span><span class="w"> </span><span class="n">moduleRegistry</span><span class="p">,</span>
+<span class="w">        </span><span class="n">TypeRegistry</span><span class="w"> </span><span class="n">typeRegistry</span><span class="p">,</span><span class="w"> </span><span class="n">NativeModuleSource</span><span class="w"> </span><span class="n">source</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">origin</span><span class="p">,</span>
+<span class="w">        </span><span class="n">ExecutionTrustPolicy</span><span class="w"> </span><span class="n">policy</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="p">[]</span><span class="w"> </span><span class="n">pointers</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">null</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>`source` and `origin` describe where `wardrobeProvider`&#x27;s content came from, such as the
+installed game database and its location.</p></div></section><section class="declaration" id="line-61-discoverCandidates"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.discoverCandidates</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L61">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">bool</span><span class="w"> </span><span class="n">discoverCandidates</span><span class="p">(</span><span class="k">out</span><span class="w"> </span><span class="n">NativeModuleCandidate</span><span class="p">[]</span><span class="w"> </span><span class="n">candidates</span><span class="p">,</span><span class="w"> </span><span class="k">out</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">error</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Lists the stored native modules, or the pointers given at construction, without loading any.</p></div></section><section class="declaration" id="line-92-loadCandidate"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.loadCandidate</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L92">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">bool</span><span class="w"> </span><span class="n">loadCandidate</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">NativeModuleCandidate</span><span class="w"> </span><span class="n">candidate</span><span class="p">,</span><span class="w"> </span><span class="k">out</span><span class="w"> </span><span class="n">ModuleDescriptor</span><span class="w"> </span><span class="n">descriptor</span><span class="p">,</span>
+<span class="w">        </span><span class="k">out</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">error</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Loads one candidate that the caller has already authorized and describes it for registration.</p></div></section><section class="declaration" id="line-120-discoverDescriptors"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.discoverDescriptors</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L120">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ModuleDescriptor</span><span class="p">[]</span><span class="w"> </span><span class="n">discoverDescriptors</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-148-libraries"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.libraries</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L148">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">NativeLibrary</span><span class="p">[]</span><span class="w"> </span><span class="n">libraries</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-154-denials"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.denials</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L154">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">const</span><span class="p">(</span><span class="n">NativeModuleDenial</span><span class="p">)[]</span><span class="w"> </span><span class="n">denials</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"><p>Candidates the trust policy did not permit during the last `discoverDescriptors` call.</p></div></section><section class="declaration" id="line-160-error"><div class="declaration-title"><h2><code>WardrobeModuleDiscovery.error</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/wardrobe/source/bluelava/wardrobe/module_discovery.d#L160">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">string</span><span class="w"> </span><span class="n">error</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"><p>Why the last `discoverDescriptors` call failed, or null when it succeeded.</p></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Persistence | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="blue-lava-persistence-and-simulation-configuration">Blue Lava Persistence and Simulation Configuration</h1>
+<p>Blue Lava provides a modular, library-neutral, game-defined persistence framework coordinated by Core (<code>bluelava.core.persistence</code>) with embedded Wardrobe (<code>bluelava.wardrobe.persistence_store</code>) as the initial storage provider.</p>
+<p>Blue Lava provides persistence <strong>mechanisms</strong>, not a predetermined definition of a saved game. Games, simulations, and applications declare their own persistence scopes, policies, storage destinations, and custom participants.</p>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Core (<code>bluelava.core.persistence</code>)</strong> owns <code>PersistenceManager</code> (attached to <code>EngineContext.persistence()</code>), scope and policy enforcement, authority checks, dependency-ordered restoration, migration chaining, Sulfur-scheduled asynchronous writes, and core state participants (<code>domains</code>, <code>entities</code>, <code>components</code>, <code>relationships</code>, <code>systems</code>, and <code>game-data</code>).</li>
+<li><strong>Neutral storage boundary (<code>PersistenceStorageProvider</code>)</strong> hides storage backend details from Core and applications, including atomic multi-snapshot batching (<code>writeBatch</code> / <code>PersistenceManager.saveScopesAtomic</code>). Multiple destinations may be active simultaneously (e.g., authoritative world saves, client preferences, user profiles, scientific checkpoints), and cross-database atomic claims are rejected explicitly when providers do not report <code>crossDatabaseAtomicity</code>.</li>
+<li><strong>Wardrobe provider (<code>WardrobePersistenceStorageProvider</code>)</strong> implements <code>PersistenceStorageProvider</code> using embedded Wardrobe (<code>WardrobeNativeClient</code> over the <code>wardrobe_*</code> C API with unified BSON/JSON intake), singular drawers (<code>save_manifest</code>, <code>save_entry</code>), native BSON binary encoding for <code>PropertyValueKind.bytes</code> (no Base64), interactive Wardrobe transactions (<code>wardrobe_begin_transaction</code> / <code>wardrobe_transaction_execute_bson</code> / <code>wardrobe_commit_transaction</code> / <code>wardrobe_rollback_transaction</code>) for atomic multi-record checkpoints, incremental updates, and multi-scope batches (leaving zero orphaned entries on rollback), atomic command batches (<code>wardrobe_batch</code>) for save deletion, Wardrobe's <code>DurabilityPolicy::Strict</code> for per-commit WAL durability on local embedded stores, and <code>wardrobe_close_checked</code> for checked finalization on close.</li>
+<li><strong>Provider-managed durability (no application flush/checkpoint API)</strong>: Durable persistence is owned by each provider according to its configured durability policy (<code>PersistenceDurabilityPolicy</code>: <code>none</code>, <code>relaxed</code>, <code>strict</code>), reported alongside <code>durableCommits</code> and <code>checkedClose</code> in <code>PersistenceStoreCapabilities</code>. Blue Lava does not manage WAL synchronization, filesystem synchronization, checkpointing, internal database buffers, or database recovery, and <code>PersistenceStorageProvider</code> has no <code>flush()</code> operation. When saving, ending a session, returning to the main menu, or exiting, Blue Lava completes pending async writes (<code>waitPendingAsyncChecked</code>), verifies write/transaction commits, closes owned stores (<code>closeOwnedProviders</code> / <code>closeStorageProvider</code>), and surfaces any persistence or checked-close failure.</li>
+<li><strong>Headless and cross-environment</strong>: Persistence has no dependency on Graphics, Window, Input, or UI, and runs identically in <code>client</code>, <code>server</code>, <code>headless</code>, and <code>designer</code> environments.</li>
+</ul>
+<h2 id="scopes-and-policies">Scopes and Policies</h2>
+<ul>
+<li><strong>Persistence Scopes (<code>PersistenceScopeDefinition</code>)</strong> are open-ended named identifiers (not a closed enum), supporting concepts such as <code>application</code>, <code>server</code>, <code>world</code>, <code>domain</code>, <code>session</code>, <code>user</code>, <code>character</code>, <code>client</code>, <code>project</code>, or game-specific scopes.</li>
+<li>Each scope configures its destination provider, partition key, optional per-instance <code>instanceKey</code>, allowed execution environments, <code>PersistenceAuthority</code>, explicit script permissions (<code>allowScriptRead</code>, <code>allowScriptWrite</code>, <code>allowScriptSave</code>, <code>allowScriptRestore</code>), policies, related scopes, required participants, and <code>PersistenceMissingPolicy</code>.</li>
+<li><strong>Persistence Policies (<code>PersistencePolicy</code>)</strong> declaratively control:</li>
+<li>Operation mode (<code>checkpoint</code>, <code>incremental</code>, <code>selectiveUpdate</code>).</li>
+<li>Automatic triggers (<code>explicitOnly</code>, <code>periodic</code>, <code>lifecycleStart</code>, <code>lifecyclePause</code>, <code>lifecycleStop</code>, <code>lifecycleShutdown</code>, <code>automatic</code>).</li>
+<li>Inclusion/exclusion rules (<code>PersistenceRule</code> with exact or prefix <code>*</code> wildcards) for domains, entity tags, entity prefab definitions, component types, properties, participants, and explicitly registered game data keys.</li>
+<li>Retention limits (<code>maxRetainedSaves</code>, <code>maxRetainedAutosaves</code>, <code>maxRetainedCheckpoints</code>), enforced only after a new save commits cleanly.</li>
+</ul>
+<h2 id="authority-and-security">Authority and Security</h2>
+<ul>
+<li>A <code>client</code> context without local authority (<code>setLocalAuthority(false)</code>) cannot write, save, or delete scopes with <code>PersistenceAuthority.authoritativeServer</code> (<code>PersistenceStatus.authorityViolation</code>).</li>
+<li>Single-player execution enables local authority (<code>setLocalAuthority(true)</code>), allowing both client-local and authoritative scopes to run in the same process.</li>
+<li>Only host-registered storage providers (<code>registerStorageProvider</code>) are accepted. Policies cannot redirect authoritative scopes to unauthorized destinations (<code>PersistenceStatus.destinationViolation</code>).</li>
+<li>Installed game databases remain read-only and separate from writable persistence databases. Saves reference original resource identifiers rather than copying installed assets.</li>
+<li>Restoring a save never elevates <code>ContentTrust</code> or authorizes untrusted scripts, shaders, or native modules.</li>
+</ul>
+<h2 id="persistence-metadata">Persistence Metadata</h2>
+<p><code>bluelava.core.types</code> extends <code>PropertyDescriptor</code> and <code>TypeDescriptor</code> with:</p>
+<ul>
+<li><code>PropertyPersistence</code>: <code>persistent</code> (default), <code>transient</code>, <code>runtimeOnly</code>, <code>reconstructedFromResource</code>.</li>
+<li><code>PropertyReferenceKind</code>: <code>none</code>, <code>entity</code>, <code>resource</code>.</li>
+<li>D UDAs: <code>@Persistent</code>, <code>@Transient</code>, <code>@RuntimeOnly</code>, <code>@ReconstructedFromResource</code>, <code>@EntityRef</code>, <code>@ResourceRef</code>, <code>@SchemaVersion(uint)</code>, and <code>@CustomSerializer(&amp;serializeFn, &amp;deserializeFn)</code>.</li>
+<li>Properties marked <code>runtimeOnly</code> (or with <code>PropertyValueKind.unsupported</code>) are <strong>never</strong> serialized, even if a policy attempts to set <code>overrideMetadata = true</code>.</li>
+</ul>
+<h2 id="participants-and-dependency-ordered-restoration">Participants and Dependency-Ordered Restoration</h2>
+<p>Modules and systems participate via <code>PersistenceParticipant</code>. Active <code>EngineModule</code>s implementing <code>PersistenceParticipant</code> are discovered automatically by <code>PersistenceManager</code>; Core and game-specific participants register via <code>registerParticipant</code>.</p>
+<p>Restoration runs in staged, dependency-validated order:</p>
+<ol>
+<li>Read and validate snapshot metadata (<code>complete == true</code>, game identity/version, schema version, content dependencies, required resources).</li>
+<li>Resolve active and registered participants sorted by <code>(restoreStage, restoreDependencies)</code>, rejecting cycles (<code>dependencyCycle</code>) and missing required participants (<code>missingDependency</code>).</li>
+<li>Run chained <code>PersistenceMigrationHandler</code>s and participant <code>migrateState(from, to, entries)</code>.</li>
+<li>Stage-validate all participant payloads via <code>validateState(...)</code> <strong>before</strong> mutating live engine state.</li>
+<li>Restore in stage order: <code>configuration</code> (domains) → <code>entities</code> → <code>components</code> → <code>relationships</code> → <code>systemsAndCapabilities</code> (systems, Scene, ScenePresentation, Physics, Audio, Math, Compute, Graphics, Shader, Input, UI) → <code>scriptsAndGameData</code> → <code>activation</code> (<code>reconstructTransient</code>).</li>
+<li>Mark restored domains so new-game startup prefab instantiation does not duplicate restored entities.</li>
+</ol>
+<h2 id="capability-participants">Capability Participants</h2>
+<ul>
+<li><strong>Scene (<code>bluelava.scene.sulfur</code>)</strong>: Domain conventions, standalone instances/root transforms, entity animations (clip, time, loop, weight, paused), and light color overrides.</li>
+<li><strong>Scene Presentation (<code>bluelava.scene.presentation.sulfur</code>)</strong>: Camera selection, clear color, background, shadow atlas size, and post-processing shader parameters.</li>
+<li><strong>Physics (<code>bluelava.physics.sulfur</code>)</strong>: Live world gravity and body pose, linear/angular velocity, and sleeping state via Sulfur's public physics APIs; reconstructs native bodies/colliders/joints from components without serializing solver memory.</li>
+<li><strong>Audio (<code>bluelava.audio.sulfur</code>)</strong>: Gain group levels, listener pose/entity, voice resource refs, gain, looping, group, playback position, and playing/paused/stopped state.</li>
+<li><strong>Math and Compute (<code>bluelava.compute.sulfur</code>)</strong>: Synchronizes scheduled Math jobs and low-level Compute batches before readback. Persists workload definitions, parameters, dispatch counts, and selected buffer contents as native BSON binary via <code>sulfur_buffer_read</code>.</li>
+<li><strong>Graphics (<code>bluelava.graphics.sulfur</code>)</strong> and <strong>Shaders (<code>bluelava.shader.sulfur</code>)</strong>: Persists readable graphics buffer contents, surface configuration metadata, and runtime entity shader parameters and Graphics compute shader parameters; reconstructs native resources through Sulfur.</li>
+<li><strong>Input (<code>bluelava.input.sulfur</code>)</strong>: User rebindings remain in <code>InputUserPreferences</code> / <code>ConfigurationManager</code>; game-specific action context state is persisted only when explicitly listed in <code>policy.participantRules</code>, and live held keys/buttons are never restored (<code>reconcileAllState</code>).</li>
+<li><strong>UI (<code>bluelava.ui.sulfur</code> / <code>UiInterfaceManager</code>)</strong>: Persists selected game-relevant interface state (values, text, selected tabs by stable local ID, dropdown choice, collection selections, pane scroll offsets) and reconstructs controls from <code>UiDefinition</code> resources.</li>
+</ul>
+<h2 id="scripting-surface-scriptingapipersistence">Scripting Surface (<code>scripting.api.persistence</code>)</h2>
+<p>Disabled by default per PD-1; when granted in configuration, <code>ScriptPersistenceApi</code> exposes typed bindings (<code>bluelava.persistence_scope_count</code>, <code>persistence_scope_at</code>, <code>persistence_has</code>, <code>persistence_get_*</code>, <code>persistence_set_*</code>, <code>persistence_delete</code>, <code>persistence_script_get_*</code>, <code>persistence_script_set_*</code>, <code>persistence_save</code>, <code>persistence_checkpoint</code>, <code>persistence_restore</code>, <code>persistence_save_count</code>, <code>persistence_save_at</code>, <code>persistence_delete_save</code>, <code>persistence_status</code>, <code>persistence_pending_count</code>) and the <code>"persistence_lifecycle"</code> event. Every call is enforced independently by Core <code>PersistenceManager</code>.</p>
+<h2 id="simulation-configuration-domainconfig">Simulation Configuration (<code>DomainConfig</code>)</h2>
+<p><code>DomainConfig</code> serializes, deserializes, validates, defaults, and round-trips all fields—including <code>maxElapsedNanoseconds</code> (default <code>250_000_000</code>) and <code>maxFixedSteps</code> (default <code>64</code>)—across both Wardrobe <code>manifest</code> records and Core persistence checkpoints.</p>
+<h2 id="player-integration">Player Integration</h2>
+<p>The Player supports:</p>
+<ul>
+<li><code>--save-store ID=PATH</code> — Mounts a writable Wardrobe persistence store for destination <code>ID</code>.</li>
+<li><code>--load-save SCOPE=SAVE</code> — Restores saved state at startup and skips duplicate startup prefab instantiation for restored domains.</li>
+<li><code>--continue-game</code> — Continues the most recent applicable complete saved game at startup through <code>GameSessionManager</code>.</li>
+<li><code>--new-game</code> — Starts fresh without loading saves.</li>
+<li><code>--no-local-authority</code> — Disables local authoritative persistence (default <code>true</code> for single-player local play).</li>
+<li>Clean shutdown runs <code>lifecycleShutdown</code> triggers, completes pending async writes (<code>waitPendingAsyncChecked</code>), stops domains, closes owned persistence providers with checked-close verification (<code>closeOwnedProviders</code>), and returns a non-zero exit status if persistence or checked close fails.</li>
+</ul>
+<h2 id="representative-examples">Representative Examples</h2>
+<p>Runnable and Bazel-tested examples live in <code>examples/persistence/</code>:</p>
+<ol>
+<li><code>examples/persistence/single_player_saves.d</code> (<code>//examples/persistence:single_player_saves</code>)</li>
+<li><code>examples/persistence/authoritative_world_client_prefs.d</code> (<code>//examples/persistence:authoritative_world_client_prefs</code>)</li>
+<li><code>examples/persistence/headless_scientific_checkpoint.d</code> (<code>//examples/persistence:headless_scientific_checkpoint</code>)</li>
+</ol></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#blue-lava-persistence-and-simulation-configuration">Blue Lava Persistence and Simulation Configuration</a><ul>
+<li><a href="#architecture">Architecture</a></li>
+<li><a href="#scopes-and-policies">Scopes and Policies</a></li>
+<li><a href="#authority-and-security">Authority and Security</a></li>
+<li><a href="#persistence-metadata">Persistence Metadata</a></li>
+<li><a href="#participants-and-dependency-ordered-restoration">Participants and Dependency-Ordered Restoration</a></li>
+<li><a href="#capability-participants">Capability Participants</a></li>
+<li><a href="#scripting-surface-scriptingapipersistence">Scripting Surface (scripting.api.persistence)</a></li>
+<li><a href="#simulation-configuration-domainconfig">Simulation Configuration (DomainConfig)</a></li>
+<li><a href="#player-integration">Player Integration</a></li>
+<li><a href="#representative-examples">Representative Examples</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html" aria-current=page>Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

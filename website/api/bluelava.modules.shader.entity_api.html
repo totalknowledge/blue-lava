@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.shader.entity_api | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="shader.html">Shader</a></p><h1 class="module-name">bluelava.modules.shader.entity_api</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (9)</summary><ul><li><a href="#line-18-ShaderMaterialComponent"><code>ShaderMaterialComponent</code></a></li><li><a href="#line-21-shader"><code>ShaderMaterialComponent.shader</code></a></li><li><a href="#line-25-section"><code>ShaderMaterialComponent.section</code></a></li><li><a href="#line-32-ShaderEntityAssociation"><code>ShaderEntityAssociation</code></a></li><li><a href="#line-35-entityShader"><code>ShaderEntityAssociation.entityShader</code></a></li><li><a href="#line-38-setParameter"><code>ShaderEntityAssociation.setParameter</code></a></li><li><a href="#line-41-parameter"><code>ShaderEntityAssociation.parameter</code></a></li><li><a href="#line-43-setTexture"><code>ShaderEntityAssociation.setTexture</code></a></li><li><a href="#line-47-associationFailure"><code>ShaderEntityAssociation.associationFailure</code></a></li></ul></details><section class="declaration" id="line-18-ShaderMaterialComponent"><div class="declaration-title"><h2><code>ShaderMaterialComponent</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L18">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nd">@Component</span><span class="p">(</span><span class="s">&quot;bluelava.shader.material&quot;</span><span class="p">)</span>
+<span class="k">struct</span><span class="w"> </span><span class="n">ShaderMaterialComponent</span>
+</pre></div>
+<div class="ddoc"><p>Draws the entity&#x27;s scene representation with the geometry shader `shader` (a shader definition
+identifier, `provider://definition`): the mesh sections of the node that represents the entity and
+of the nodes beneath it, or of its whole instance when it holds one. `section` selects one
+zero-based mesh section; -1 selects every section. The entity holds the program and its own
+parameter values while it holds the component; changing `shader` loads the other program and
+starts its parameters from that program&#x27;s defaults. An empty `shader` holds no program, and the
+authored materials apply.</p></div></section><section class="declaration" id="line-21-shader"><div class="declaration-title"><h2><code>ShaderMaterialComponent.shader</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L21">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nd">@Editable</span>
+<span class="w">    </span><span class="nd">@Property</span><span class="p">(</span><span class="s">&quot;shader&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="nb">string</span><span class="w"> </span><span class="n">shader</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-25-section"><div class="declaration-title"><h2><code>ShaderMaterialComponent.section</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L25">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nd">@Editable</span>
+<span class="w">    </span><span class="nd">@Property</span><span class="p">(</span><span class="s">&quot;section&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">section</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">-</span><span class="mi">1</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-32-ShaderEntityAssociation"><div class="declaration-title"><h2><code>ShaderEntityAssociation</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L32">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">interface</span><span class="w"> </span><span class="n">ShaderEntityAssociation</span>
+</pre></div>
+<div class="ddoc"><p>Shader programs associated with entities through `ShaderMaterialComponent`, kept by the shader
+provider, and the entities&#x27; parameter values.</p></div></section><section class="declaration" id="line-35-entityShader"><div class="declaration-title"><h2><code>ShaderEntityAssociation.entityShader</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L35">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">string</span><span class="w"> </span><span class="n">entityShader</span><span class="p">(</span><span class="n">EntityReference</span><span class="w"> </span><span class="n">entity</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>The program resource the entity holds, or null.</p></div></section><section class="declaration" id="line-38-setParameter"><div class="declaration-title"><h2><code>ShaderEntityAssociation.setParameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L38">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ShaderStatus</span><span class="w"> </span><span class="n">setParameter</span><span class="p">(</span><span class="n">EntityReference</span><span class="w"> </span><span class="n">entity</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="p">(</span><span class="kt">double</span><span class="p">)[]</span><span class="w"> </span><span class="n">values</span><span class="p">,</span><span class="w"> </span><span class="k">out</span><span class="w"> </span><span class="n">ShaderFailure</span><span class="w"> </span><span class="n">failure</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Sets every value of the entity&#x27;s program parameter named `name`.</p></div></section><section class="declaration" id="line-41-parameter"><div class="declaration-title"><h2><code>ShaderEntityAssociation.parameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L41">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ShaderStatus</span><span class="w"> </span><span class="n">parameter</span><span class="p">(</span><span class="n">EntityReference</span><span class="w"> </span><span class="n">entity</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="k">out</span><span class="w"> </span><span class="kt">double</span><span class="p">[]</span><span class="w"> </span><span class="n">values</span><span class="p">,</span><span class="w"> </span><span class="k">out</span><span class="w"> </span><span class="n">ShaderFailure</span><span class="w"> </span><span class="n">failure</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Reads every value of the entity&#x27;s program parameter named `name`.</p></div></section><section class="declaration" id="line-43-setTexture"><div class="declaration-title"><h2><code>ShaderEntityAssociation.setTexture</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L43">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ShaderStatus</span><span class="w"> </span><span class="n">setTexture</span><span class="p">(</span><span class="n">EntityReference</span><span class="w"> </span><span class="n">entity</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">GraphicsTextureHandle</span><span class="w"> </span><span class="n">texture</span><span class="p">,</span>
+<span class="w">        </span><span class="k">out</span><span class="w"> </span><span class="n">ShaderFailure</span><span class="w"> </span><span class="n">failure</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-47-associationFailure"><div class="declaration-title"><h2><code>ShaderEntityAssociation.associationFailure</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/entity_api.d#L47">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ShaderFailure</span><span class="w"> </span><span class="n">associationFailure</span><span class="p">(</span><span class="n">EntityReference</span><span class="w"> </span><span class="n">entity</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Why the entity&#x27;s `ShaderMaterialComponent` holds no program. `ShaderStatus.success` when nothing failed.</p></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

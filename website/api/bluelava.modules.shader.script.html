@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.shader.script | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="shader.html">Shader</a></p><h1 class="module-name">bluelava.modules.shader.script</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (12)</summary><ul><li><a href="#line-23-ScriptShaderApi"><code>ScriptShaderApi</code></a></li><li><a href="#line-30-this"><code>ScriptShaderApi.this</code></a></li><li><a href="#line-39-functions"><code>ScriptShaderApi.functions</code></a></li><li><a href="#line-82-mathArray"><code>ScriptShaderApi.mathArray</code></a></li><li><a href="#line-131-parameterElementFunctions"><code>ScriptShaderApi.parameterElementFunctions</code></a></li><li><a href="#line-148-setShaderParameterElement"><code>ScriptShaderApi.setShaderParameterElement</code></a></li><li><a href="#line-174-setComputeParameterElement"><code>ScriptShaderApi.setComputeParameterElement</code></a></li><li><a href="#line-203-setShaderParameter"><code>ScriptShaderApi.setShaderParameter</code></a></li><li><a href="#line-218-shaderParameter"><code>ScriptShaderApi.shaderParameter</code></a></li><li><a href="#line-235-setComputeParameter"><code>ScriptShaderApi.setComputeParameter</code></a></li><li><a href="#line-250-computeParameter"><code>ScriptShaderApi.computeParameter</code></a></li><li><a href="#line-265-dispatchCompute"><code>ScriptShaderApi.dispatchCompute</code></a></li></ul></details><section class="declaration" id="line-23-ScriptShaderApi"><div class="declaration-title"><h2><code>ScriptShaderApi</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L23">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">ScriptShaderApi</span>
+</pre></div>
+<div class="ddoc"><p>Shader surface of the script API: scripts read and write the parameters of the shader programs that
+entities hold through `ShaderMaterialComponent`, and of compute workloads. Entities are addressed
+by numeric `Domain.id()` and entity identifiers and workloads by their numeric handle, as in the rest
+of the script API; scripts never receive programs, buffers or native handles, and choose no program
+or buffer: which program an entity holds is component state, and workloads are created by the
+engine or game code. Either association may be null, and its functions are then not offered. Pass
+`functions()` to `ScriptRuntime.create` as additional functions; this object and the capabilities
+must outlive that runtime.</p></div></section><section class="declaration" id="line-30-this"><div class="declaration-title"><h2><code>ScriptShaderApi.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L30">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">EngineContext</span><span class="w"> </span><span class="n">engine</span><span class="p">,</span><span class="w"> </span><span class="n">ShaderEntityAssociation</span><span class="w"> </span><span class="n">shaders</span><span class="p">,</span><span class="w"> </span><span class="n">ComputeCapability</span><span class="w"> </span><span class="n">compute</span><span class="p">,</span>
+<span class="w">        </span><span class="n">ScriptApiSurface</span><span class="w"> </span><span class="n">computeSurface</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">ScriptApiSurface</span><span class="p">.</span><span class="n">shader</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-39-functions"><div class="declaration-title"><h2><code>ScriptShaderApi.functions</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L39">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ScriptFunction</span><span class="p">[]</span><span class="w"> </span><span class="n">functions</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-82-mathArray"><div class="declaration-title"><h2><code>ScriptShaderApi.mathArray</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L82">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">mathArray</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-131-parameterElementFunctions"><div class="declaration-title"><h2><code>ScriptShaderApi.parameterElementFunctions</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L131">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ScriptFunction</span><span class="p">[]</span><span class="w"> </span><span class="n">parameterElementFunctions</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-148-setShaderParameterElement"><div class="declaration-title"><h2><code>ScriptShaderApi.setShaderParameterElement</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L148">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">setShaderParameterElement</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-174-setComputeParameterElement"><div class="declaration-title"><h2><code>ScriptShaderApi.setComputeParameterElement</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L174">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">setComputeParameterElement</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-203-setShaderParameter"><div class="declaration-title"><h2><code>ScriptShaderApi.setShaderParameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L203">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">setShaderParameter</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>shader_set_parameter(domain, entity, name, value[, value...]): sets every value of the entity&#x27;s
+program parameter.</p></div></section><section class="declaration" id="line-218-shaderParameter"><div class="declaration-title"><h2><code>ScriptShaderApi.shaderParameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L218">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">shaderParameter</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>shader_parameter(domain, entity, name[, index]): value `index` (default 0) of the entity&#x27;s program
+parameter, as a number.</p></div></section><section class="declaration" id="line-235-setComputeParameter"><div class="declaration-title"><h2><code>ScriptShaderApi.setComputeParameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L235">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">setComputeParameter</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>compute_set_parameter(workload, name, value[, value...]): sets every value of the workload&#x27;s
+program parameter, used from its next dispatch.</p></div></section><section class="declaration" id="line-250-computeParameter"><div class="declaration-title"><h2><code>ScriptShaderApi.computeParameter</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L250">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">computeParameter</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>compute_parameter(workload, name[, index]): value `index` (default 0) of the workload&#x27;s program
+parameter, as a number.</p></div></section><section class="declaration" id="line-265-dispatchCompute"><div class="declaration-title"><h2><code>ScriptShaderApi.dispatchCompute</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/shader/source/bluelava/modules/shader/script.d#L265">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">dispatchCompute</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

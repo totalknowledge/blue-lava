@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Video and cutscenes | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="video-and-cutscenes">Video and cutscenes</h1>
+<p>Request <code>bluelava.video</code> for playback, <code>bluelava.video.presentation</code> to present frames through Graphics, <code>bluelava.cutscene</code> to run timelines, and <code>bluelava.video.recording</code> to capture Graphics output. Both Players register these providers. Activate <code>bluelava.scene.presentation</code>, <code>bluelava.input</code>, <code>bluelava.ui</code>, or <code>bluelava.audio</code> when content uses those capabilities.</p>
+<h2 id="video-resources-and-playback">Video resources and playback</h2>
+<p>Store the encoded bytes in <code>@resource:&lt;id&gt;</code> as native Wardrobe binary, with media type <code>video/webm</code>. Sulfur loads the resource through its generic Video API and selects its backend. The supported content is AV1 in WebM, optionally with Opus. A reference such as <code>game://@resource:intro-film</code> resolves through the context's resource providers and cache. Each create operation opens an independent playback instance over the cached bytes. Resource invalidation affects new instances. Existing instances retain their loaded content.</p>
+<p>Use <code>VideoCapability.inspect</code> for position, duration, decoded dimensions when available, resource revision, and playback state. Real-time playback with audio uses Sulfur's audio clock. Manual and domain playback require muted input. Manual playback advances with an explicit delta or by stepping a frame. A domain can also govern whether an associated real-time playback pauses. Audio output settings <code>bluelava.audio.&lt;domain&gt;.output</code> and <code>bluelava.audio.output</code> can force mute. Keep all playback operations on the context owner thread.</p>
+<p>Subscribe to the Sulfur Event payload declared by <code>videoEventType</code>. Started and resumed events follow successful entry into playing. The buffering event precedes that transition. Seek completion follows successful seeking. Native operation errors are reflected in return statuses and in failure events for existing playback handles.</p>
+<p>An entity can hold <code>bluelava.video.playback</code>. Use <code>forEntity</code> to get its live handle after the next Runtime update. The component can carry a game-defined <code>presentationTarget</code> reference for placement and tools. Set <code>persistPlayback</code> on the component or playback description and include the Video participant in the persistence policy to save playback position and configuration.</p>
+<h2 id="presentation-and-recording">Presentation and recording</h2>
+<p>Attach playback to <code>VideoPresentationCapability</code> for a persistent Graphics texture. Draw it in a Graphics frame from a pane or offscreen target with <code>contain</code>, <code>cover</code> or <code>stretch</code>, horizontal and vertical alignment and opacity. Use <code>showInUi</code> to create an image label inside a game interface. Bind the published texture to a compatible scene shader or post-process texture slot. Query the handle again after resolution changes. Existing texture consumers keep their old texture until they release it.</p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>run<span class="w"> </span>//examples/video:wardrobe_video<span class="w"> </span>--<span class="w"> </span>/path/to/game<span class="w"> </span><span class="s1">&#39;@resource:intro-film&#39;</span>
+bazel<span class="w"> </span>run<span class="w"> </span>//examples/video:wardrobe_video<span class="w"> </span>--<span class="w"> </span>/path/to/game<span class="w"> </span><span class="s1">&#39;@resource:intro-film&#39;</span><span class="w"> </span>--pane<span class="w"> </span>--muted<span class="w"> </span>--frames<span class="w"> </span><span class="m">120</span>
+bazel<span class="w"> </span>run<span class="w"> </span>//examples/video:wardrobe_video<span class="w"> </span>--<span class="w"> </span>/path/to/game<span class="w"> </span><span class="s1">&#39;@resource:intro-film&#39;</span><span class="w"> </span>--ui<span class="w"> </span>--muted<span class="w"> </span>--frames<span class="w"> </span><span class="m">120</span>
+</code></pre></div>
+
+<p>The example opens a native window and stays open until closed, or until the frame limit is reached. Recording runs separately through <code>VideoRecordingCapability</code>. Create a recording with an authorized output path, dimensions, frame duration and audio choice. Capture completed Graphics targets and, when enabled, submit interleaved stereo samples from an Audio source at 48 kHz. Finalize before destroying a recording whose output should be retained. Recording is available through the native application interface.</p>
+<h2 id="authoring-a-cutscene">Authoring a cutscene</h2>
+<p>Write a structured object to <code>@cutscene:&lt;id&gt;</code> through <code>WardrobeResourceProvider.upsertCutsceneDefinition</code>. The JSON below shows Wardrobe fields for a video clip with timed dialogue. Omitted fields use the defaults in <code>CutsceneDefinition</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;@cutscene:intro&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;intro&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;skip&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;afterCompletion&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;skipAction&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;skip-cinematic&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;fullWindow&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;bounds&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;width&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1280</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;height&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">720</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">&quot;captionParent&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;cinematic-captions&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;segments&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;arrival&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;durationNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">4000000000</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;cues&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">&quot;identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;film&quot;</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;video&quot;</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;resource&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;@resource:intro-film&quot;</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;durationNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">4000000000</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;fadeInNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">250000000</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;fadeOutNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">250000000</span>
+<span class="w">        </span><span class="p">},</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">&quot;identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;greeting&quot;</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;caption&quot;</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;startNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1000000000</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;durationNanoseconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2000000000</span><span class="p">,</span>
+<span class="w">          </span><span class="nt">&quot;captions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">            </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;en&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;speaker&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Pilot&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;We&#39;ve arrived.&quot;</span><span class="w"> </span><span class="p">},</span>
+<span class="w">            </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;fr&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;speaker&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Pilote&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Nous sommes arrivés.&quot;</span><span class="w"> </span><span class="p">},</span>
+<span class="w">            </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;en&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;accessibility&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;[Engines winding down]&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="p">]</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">      </span><span class="p">]</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>Use <code>after</code> to depend on earlier cues in the same segment. Cues can overlap. Scene cues open a scene resource and its optional presentation. Camera cues target a scene cue's identifier. Audio cues can select an Audio group. Animation and shader cues target an existing entity by its stable ID. UI cues show or hide a named control. A prefab cue creates cinematic entities through Core. Transform cues apply a translation, quaternion, and scale to an entity already under gameplay transform authority. Transform cues refuse entities with a Physics body. Use a game-authored signal to coordinate changes through the authority that owns those bodies.</p>
+<p>A <code>signal</code> cue emits a named <code>cutscene_event</code> on the existing event bus. Games can use signals to coordinate application-specific behavior, including transitions and gameplay changes. Use <code>once</code> on a signal to prevent repeat delivery when restarting the same cutscene instance. Authoritative one-time signals are also remembered across new playback instances and persisted with the cinematic history. Completion signals run on normal end or permitted skip. Use <code>nextCutscene</code> to chain authored sequences or queue the next sequence from an authorized script.</p>
+<p>Pass <code>allowGameplay</code> only from a host with gameplay authority, such as the local authoritative Player. The controller requires it when content suspends domains or systems or marks a cue as authoritative. These operations require an installed game definition in the <code>game</code> provider. Mod and expansion providers can contribute presentation-only timelines.</p>
+<p>Add <code>startupCutscene</code> to a manifest with <code>resource</code>, optional <code>domain</code>, and optional <code>allowGameplay</code>. A sequence containing only video is a startup video. Set <code>pauseCinematicDomain</code> to pause the selected domain with the timeline, or <code>driveManualDomain</code> to advance a manual domain along with a manually stepped cutscene. Both policies require gameplay authority. Player launches the sequence after domain startup for a new game. Use declarations in the manifest to allow user-preference overrides for <code>bluelava.cutscene.language</code>, <code>bluelava.cutscene.subtitles</code>, <code>bluelava.cutscene.captions</code>, and <code>bluelava.cutscene.skipPreviouslyCompleted</code>.</p>
+<h2 id="scripts-and-saves">Scripts and saves</h2>
+<p>Enable <code>scripting.api.video</code> or <code>scripting.api.cutscene</code> and grant the surface to the script definition. Existing access policies apply. Use the <code>video_*</code> and <code>cutscene_*</code> bindings for playback and control. Subscribe to <code>video_playback</code> and <code>cutscene_event</code> for typed events. <code>cutscene_queue</code> can choose a presentation-only sequence from a cue handler.</p>
+<p>Set <code>seekable</code> for timelines made of video and caption cues whose position can be reconstructed. Set <code>persistProgress</code> to save an active seekable sequence and enable the cutscene participant in the persistence policy. The participant captures completion history, the current timeline position, pause state and the recorded one-time cue IDs. Saved media is reopened through its provider. Checkpoints hold resource identity and portable state.</p>
+<h2 id="completion-audit">Completion audit</h2>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Status</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Architecture</td>
+<td>Implemented</td>
+<td>Neutral APIs, independent capabilities and provider targets. Sulfur owns codec, container, audio synchronization, and GPU conversion.</td>
+</tr>
+<tr>
+<td>2. Resources</td>
+<td>Implemented</td>
+<td>Provider references, Wardrobe binary, shared cached bytes, resource revisions, and independent mutable playback.</td>
+</tr>
+<tr>
+<td>3. Playback</td>
+<td>Blocked by the acquired Sulfur SDK for backend reporting</td>
+<td>The transport operations and state queries are implemented. The sibling checkout exposes <code>sulfur_video_playback_backend</code> and the acquired SDK predates it.</td>
+</tr>
+<tr>
+<td>4. Timing</td>
+<td>Implemented</td>
+<td>Real-time, domain, and manual timing with explicit rejection of non-real-time embedded audio. The domain pause option is independent of runtime playback.</td>
+</tr>
+<tr>
+<td>5. Audio</td>
+<td>Blocked by missing Sulfur playback routing and gain controls</td>
+<td>Synchronized embedded audio, muted and video-only playback, and Audio context leases are implemented. See <a href="https://github.com/totalknowledge/blue-lava/blob/main/external-requests/002-video-playback-audio-controls.md">Sulfur request 002</a>.</td>
+</tr>
+<tr>
+<td>6. Graphics</td>
+<td>Implemented</td>
+<td>Window panes, UI image labels, offscreen rendering, and published textures for compatible scene shader bindings. Textures retain their identity across compatible frames.</td>
+</tr>
+<tr>
+<td>7. Components</td>
+<td>Implemented</td>
+<td>Entities describe resources, playback configuration, a game-defined presentation association, and persistence selection. Applications resolve the live playback handle through the entity.</td>
+</tr>
+<tr>
+<td>8. Events</td>
+<td>Implemented</td>
+<td>Typed playback transitions and operation failure events carry instance, resource, position, state, entity, and domain identity.</td>
+</tr>
+<tr>
+<td>9. Cutscene definitions</td>
+<td>Implemented</td>
+<td>Structured Wardrobe objects cover video, scene, mixed, and signal-driven sequences with authored policies.</td>
+</tr>
+<tr>
+<td>10. Timeline</td>
+<td>Implemented</td>
+<td>Timed and overlapping cues, prerequisites, cameras, authored animations, transforms, audio, shader values, UI visibility, captions, and gameplay or script signals.</td>
+</tr>
+<tr>
+<td>11. Real-time cinematics</td>
+<td>Incomplete</td>
+<td>Scene and entity cues, cameras, animation and Audio work through existing providers. Changing physics-owned transforms requires a game-defined authority handoff.</td>
+</tr>
+<tr>
+<td>12. Cutscene presentation</td>
+<td>Incomplete</td>
+<td>Panes, full-window placement, overlays, offscreen output, aspect fit, subtitles, and video fades are implemented. Authored scene-wide transitions are coordinated through game cues.</td>
+</tr>
+<tr>
+<td>13. Captions</td>
+<td>Implemented</td>
+<td>Timed language variants, multiline text, speaker labels, accessibility variants, preference settings, and authored UI parents.</td>
+</tr>
+<tr>
+<td>14. Controller</td>
+<td>Implemented</td>
+<td>Start, pause, resume, stop, restart, skip, next, queue, inspect, explicit seekability, and manual advance.</td>
+</tr>
+<tr>
+<td>15. Input</td>
+<td>Implemented</td>
+<td>Game-defined Input actions and scoped activation or suppression. Restoration checks context revisions.</td>
+</tr>
+<tr>
+<td>16. Domains</td>
+<td>Implemented</td>
+<td>Domain pause, selected system suspension, optional manual cinematic domain operation, and a local authority guard.</td>
+</tr>
+<tr>
+<td>17. Completion and restoration</td>
+<td>Implemented</td>
+<td>Required completion signals, one-time guards, chaining, temporary state cleanup, and previous animation restoration.</td>
+</tr>
+<tr>
+<td>18. Scripting</td>
+<td>Implemented</td>
+<td>Authorized Video and Cutscene script surfaces provide discovery by reference, transport, texture access, queued sequence selection, and structured events.</td>
+</tr>
+<tr>
+<td>19. Persistence</td>
+<td>Incomplete</td>
+<td>Playback and seekable cutscene progress reconstruct from portable records. Completion history and authoritative one-time signals are saved. Active non-seekable cinematic progress is outstanding.</td>
+</tr>
+<tr>
+<td>20. Manifest and configuration</td>
+<td>Implemented</td>
+<td>Startup cutscenes including video-only sequences, preferences, provider restrictions, and Player activation.</td>
+</tr>
+<tr>
+<td>21. Lifecycle</td>
+<td>Implemented</td>
+<td>Playback release on domain destruction and context teardown, UI and Graphics cleanup, Audio leases, subscription cleanup, and owner-thread serialization.</td>
+</tr>
+<tr>
+<td>22. Recording</td>
+<td>Implemented</td>
+<td>Application-authorized destinations, fixed frame timing, Graphics capture, submitted Audio samples, and explicit finalization through Sulfur.</td>
+</tr>
+<tr>
+<td>23. Tests and examples</td>
+<td>Incomplete</td>
+<td>Automated coverage includes Wardrobe, independent playback, pause, seek, looping, frame stepping, rendered pixels, Input-driven skip, mixed scene and video cues, checkpoint reconstruction, and failure cleanup. The native example shows full-window video, a pane, or a UI image label. Automated assertions for rendered scene materials and subtitles and script-driven cinematics are outstanding.</td>
+</tr>
+<tr>
+<td>24. Completion</td>
+<td>Incomplete</td>
+<td>Build and verification cover the implemented layers. The remaining dependency and implementation items are listed above.</td>
+</tr>
+</tbody>
+</table></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#video-and-cutscenes">Video and cutscenes</a><ul>
+<li><a href="#video-resources-and-playback">Video resources and playback</a></li>
+<li><a href="#presentation-and-recording">Presentation and recording</a></li>
+<li><a href="#authoring-a-cutscene">Authoring a cutscene</a></li>
+<li><a href="#scripts-and-saves">Scripts and saves</a></li>
+<li><a href="#completion-audit">Completion audit</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html" aria-current=page>Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,51 @@
+load("@rules_d//d:defs.bzl", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "frontier_package_fixture",
+    srcs = glob(["fixtures/frontier/**"]),
+)
+
+d_test(
+    name = "content_packages_example_test",
+    srcs = ["content_packages_test.d"],
+    deps = [
+        "//cooking:bluelava_cooking",
+        "//core:bluelava_core",
+        "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/cutscene:cutscene_api",
+        "//modules/input:input_api",
+        "//modules/ui:ui_api",
+    ],
+    data = [
+        "//tests/integration:frontier_package_fixture",
+        "//player:bluelava-player-dev-headless",
+        "//player:bluelava-player-headless",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = [
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ],
+)
+
+d_test(
+    name = "persistence_examples_test",
+    srcs = ["//examples/persistence:persistence_example_sources"],
+    deps = [
+        "//core:bluelava_core",
+        "//integrations/wardrobe:bluelava_wardrobe",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = [
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ],
+)

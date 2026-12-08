@@ -1,0 +1,210 @@
+{
+  "identifier": "frontier",
+  "contexts": [
+    {
+      "identifier": "survey",
+      "displayName": "Field survey",
+      "activeByDefault": true
+    },
+    {
+      "identifier": "navigation",
+      "displayName": "Menus and cinematics",
+      "activeByDefault": true
+    }
+  ],
+  "actions": [
+    {
+      "identifier": "move",
+      "displayName": "Move",
+      "valueKind": "vector2",
+      "contextIdentifier": "survey"
+    },
+    {
+      "identifier": "interact",
+      "displayName": "Interact",
+      "valueKind": "digital",
+      "contextIdentifier": "survey"
+    },
+    {
+      "identifier": "pause",
+      "displayName": "Pause",
+      "valueKind": "digital",
+      "contextIdentifier": "navigation"
+    },
+    {
+      "identifier": "skip",
+      "displayName": "Skip cutscene",
+      "valueKind": "digital",
+      "contextIdentifier": "navigation"
+    },
+    {
+      "identifier": "look",
+      "displayName": "Map orientation",
+      "valueKind": "digital",
+      "contextIdentifier": "survey"
+    },
+    {
+      "identifier": "menu-next",
+      "displayName": "menu-next",
+      "valueKind": "digital",
+      "contextIdentifier": "navigation"
+    },
+    {
+      "identifier": "menu-select",
+      "displayName": "menu-select",
+      "valueKind": "digital",
+      "contextIdentifier": "navigation"
+    }
+  ],
+  "bindings": [
+    {
+      "identifier": "wasd",
+      "action": "move",
+      "context": "survey",
+      "kind": "composite2D",
+      "up": "key.w",
+      "down": "key.s",
+      "left": "key.a",
+      "right": "key.d"
+    },
+    {
+      "identifier": "stick-x",
+      "action": "move",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "absoluteAxis",
+        "control": "controller.left_x"
+      },
+      "targetAxis": "x",
+      "deadZone": 0.15
+    },
+    {
+      "identifier": "stick-y",
+      "action": "move",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "absoluteAxis",
+        "control": "controller.left_y"
+      },
+      "targetAxis": "y",
+      "deadZone": 0.15,
+      "invert": true
+    },
+    {
+      "identifier": "interact-key",
+      "action": "interact",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.e"
+      },
+      "allowRebind": true
+    },
+    {
+      "identifier": "interact-pad",
+      "action": "interact",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.south"
+      },
+      "allowRebind": true
+    },
+    {
+      "identifier": "pause-key",
+      "action": "pause",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.escape"
+      }
+    },
+    {
+      "identifier": "pause-pad",
+      "action": "pause",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.start"
+      }
+    },
+    {
+      "identifier": "skip-key",
+      "action": "skip",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.space"
+      }
+    },
+    {
+      "identifier": "skip-pad",
+      "action": "skip",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.east"
+      }
+    },
+    {
+      "identifier": "turn-key",
+      "action": "look",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.q"
+      }
+    },
+    {
+      "identifier": "turn-pad",
+      "action": "look",
+      "context": "survey",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.north"
+      }
+    },
+    {
+      "identifier": "menu-next-pad",
+      "action": "menu-next",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.dpad_down"
+      }
+    },
+    {
+      "identifier": "menu-select-pad",
+      "action": "menu-select",
+      "context": "navigation",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.dpad_right"
+      }
+    }
+  ]
+}

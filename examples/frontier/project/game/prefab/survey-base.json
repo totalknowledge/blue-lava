@@ -1,0 +1,383 @@
+{
+  "identifier": "survey-base",
+  "displayName": "Cinder Basin survey",
+  "entities": [
+    {
+      "localId": "root",
+      "name": "Hero",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 1,
+            "y": 0.65,
+            "continuous": true,
+            "allowSleep": false
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 0,
+            "radius": 0.3
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.material",
+          "properties": {
+            "friction": 0.2,
+            "linearDamping": 3,
+            "angularDamping": 4
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.audio.listener",
+          "properties": {}
+        },
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:relay.wav",
+            "group": "effects",
+            "spatial": false,
+            "gain": 0.4
+          }
+        }
+      ],
+      "scripts": [
+        "@script:survey"
+      ]
+    },
+    {
+      "localId": "ground",
+      "name": "Basin bedrock",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 4
+          }
+        }
+      ]
+    },
+    {
+      "localId": "weather",
+      "name": "Basin wind",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:basin-wind.wav",
+            "group": "ambient",
+            "looping": true,
+            "autoplay": true,
+            "spatial": false,
+            "gain": 0.4
+          }
+        }
+      ]
+    },
+    {
+      "localId": "beacon",
+      "name": "Signal beacon",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:relay.wav",
+            "group": "effects",
+            "looping": true,
+            "autoplay": true,
+            "spatial": true,
+            "x": 4,
+            "y": 0.65,
+            "z": -3,
+            "gain": 0.24
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-0",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": -3,
+            "z": -1
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-1",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": -3,
+            "z": 0
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-2",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": -3,
+            "z": 1
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-3",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 0,
+            "z": -2
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-4",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 1,
+            "z": -2
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-5",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 2,
+            "z": -2
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-6",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 2,
+            "z": 1
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "rocks-7",
+      "name": "Basalt ridge",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 2,
+            "z": 2
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.48,
+            "halfY": 2,
+            "halfZ": 0.48
+          }
+        }
+      ]
+    },
+    {
+      "localId": "limit-0",
+      "name": "Survey boundary",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": -5,
+            "z": 0
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.5,
+            "halfY": 2,
+            "halfZ": 4.5
+          }
+        }
+      ]
+    },
+    {
+      "localId": "limit-1",
+      "name": "Survey boundary",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 5,
+            "z": 0
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 0.5,
+            "halfY": 2,
+            "halfZ": 4.5
+          }
+        }
+      ]
+    },
+    {
+      "localId": "limit-2",
+      "name": "Survey boundary",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 0,
+            "z": -4
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 5,
+            "halfY": 2,
+            "halfZ": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "localId": "limit-3",
+      "name": "Survey boundary",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.physics.body",
+          "properties": {
+            "motion": 0,
+            "x": 0,
+            "z": 4
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.physics.collider",
+          "properties": {
+            "shape": 2,
+            "halfX": 5,
+            "halfY": 2,
+            "halfZ": 0.5
+          }
+        }
+      ]
+    }
+  ]
+}

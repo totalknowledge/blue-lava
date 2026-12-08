@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Capabilities | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html" aria-current=page>Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Engine</p><h1 id="capabilities">Capabilities</h1>
+<p>Blue Lava is in active, pre-release development. The tables separate engine integration from the native functionality available through its foundations.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Current implementation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Domains, entities, components, systems</td>
+<td>Independent clocks and lifecycles, fixed/variable/manual stepping, typed component metadata, entity relationships, and ordered systems with conflict-aware parallel execution.</td>
+</tr>
+<tr>
+<td>Graphics and scene presentation</td>
+<td>Vulkan-backed panes and offscreen targets. Sulfur loads and evaluates scene documents; Blue Lava associates scene instances, nodes, mounts, and transforms with entities.</td>
+</tr>
+<tr>
+<td>Math and physics</td>
+<td>Sulfur Math supplies device-agnostic mathematical operations, coordinate transforms, and bulk numerical workloads. Its Scheduler distributes eligible Math work across available resources. The Physics provider in the current development sources adds domain-owned rigid-body worlds, colliders, constraints, queries, entity events, and optional scene synchronization.</td>
+</tr>
+<tr>
+<td>Graphics shaders</td>
+<td>Entity materials, post-processing, and Graphics-owned compute shaders.</td>
+</tr>
+<tr>
+<td>Compute</td>
+<td>An optional low-level provider for specialized SPIR-V programs and asynchronous dispatch batches.</td>
+</tr>
+<tr>
+<td>Windowing, input, and UI</td>
+<td>Native Linux windows and input, UI controls, and bindings to component properties. Games can also run without a window.</td>
+</tr>
+<tr>
+<td>Audio and video</td>
+<td>The Audio provider in current development sources supports resource-backed playback, scene audio, and offline mixing or opt-in system output. Video is available in Sulfur. Blue Lava video integration is planned.</td>
+</tr>
+<tr>
+<td>Embedded scripting</td>
+<td>Configurable engine bindings through Sulfur Embed. Document scripts use Sulfur’s sandbox and per-origin Blue Lava permissions.</td>
+</tr>
+<tr>
+<td>Resources and persistence</td>
+<td>Per-context resource providers and a shared cache, built-in resources, read-only installed game databases, manifests, configuration, and prefab records. A complete save-game workflow is planned.</td>
+</tr>
+<tr>
+<td>Extensible providers</td>
+<td>Stable capability names, explicit provider selection, dependency checks, and authorized loading of native modules through a versioned C interface.</td>
+</tr>
+<tr>
+<td>Headless and standalone execution</td>
+<td>Embed Core, run the headless Player, or select offscreen presentation with a Vulkan device. The ordinary Player can run a local game independently.</td>
+</tr>
+<tr>
+<td>Networking and multiplayer</td>
+<td>Sulfur supplies native networking facilities. The dedicated Server, multiplayer sessions, authority, and replication are planned Blue Lava features.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="select-providers">Select providers</h2>
+<p>A game's manifest declares required and optional capabilities. Core resolves the active implementation for each capability. If several providers are registered, select one explicitly with the Player’s <code>--provider CAPABILITY=ID</code> option. <a href="getting-started.html#launch-the-player">Configuration and launch examples</a></p>
+<h2 id="physics-and-audio-configuration">Physics and Audio configuration</h2>
+<p>For these providers, use a Sulfur SDK that includes Physics, Scene Physics, Format Audio, and Scene Audio. Physics can run without a scene. Audio can mix offline without opening a device.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Configuration and prefab integration</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bluelava.physics</code></td>
+<td>Settings include gravity, dimension, precision, signed axes, units, contact tolerance, and solver iterations. The provider recognizes <code>bluelava.physics.body</code>, <code>bluelava.physics.collider</code>, <code>bluelava.physics.material</code>, and <code>bluelava.physics.constraint</code>. A <code>bluelava.physics.constraint-target</code> relationship identifies the other body. A placed occurrence can use <code>physics</code> transform authority. Kinematic bodies can follow scene or gameplay authority.</td>
+</tr>
+<tr>
+<td><code>bluelava.audio</code></td>
+<td>Prefabs use <code>bluelava.audio.source</code> and <code>bluelava.audio.listener</code>. Sources resolve through existing resource providers. Each playback instance owns its playback state and gain. Group gain applies independently. <code>AudioCapability.render</code> produces interleaved 48 kHz stereo.</td>
+</tr>
+</tbody>
+</table>
+<p>A setting under <code>bluelava.physics.&lt;domainIdentifier&gt;.&lt;name&gt;</code> overrides the corresponding global Physics setting. For Audio, <code>bluelava.audio.output</code> or <code>bluelava.audio.&lt;domainIdentifier&gt;.output</code> enables system playback.</p>
+<table>
+<thead>
+<tr>
+<th>Physics setting suffix</th>
+<th>Manifest value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dimension</code>, <code>precision</code></td>
+<td>Unsigned integers. Use <code>2</code> or <code>3</code> dimensions, and <code>32</code> or <code>64</code> bits.</td>
+</tr>
+<tr>
+<td><code>rightAxis</code>, <code>upAxis</code>, <code>frontAxis</code></td>
+<td>Signed axis identifiers from <code>±1</code> through <code>±3</code>, each designating a distinct axis.</td>
+</tr>
+<tr>
+<td><code>gravityX</code>, <code>gravityY</code>, <code>gravityZ</code></td>
+<td>Floating-point gravity in world units.</td>
+</tr>
+<tr>
+<td><code>metersPerUnit</code>, <code>kilogramsPerUnit</code>, <code>secondsPerUnit</code></td>
+<td>Floating-point unit scales. The provider currently requires <code>secondsPerUnit</code> to be <code>1</code>.</td>
+</tr>
+<tr>
+<td><code>contactTolerance</code>, <code>sleepTime</code>, <code>sleepLinearSpeed</code>, <code>sleepAngularSpeed</code></td>
+<td>Floating-point contact and sleep settings.</td>
+</tr>
+<tr>
+<td><code>substeps</code>, <code>solverIterations</code>, <code>ccdIterations</code></td>
+<td>Unsigned iteration counts.</td>
+</tr>
+</tbody>
+</table>
+<p>Audio group gains use <code>bluelava.audio.group.&lt;name&gt;.gain</code> or <code>bluelava.audio.&lt;domainIdentifier&gt;.group.&lt;name&gt;.gain</code> with a per-domain override.</p>
+<p>See the <a href="roadmap.html">roadmap</a> for the remaining work and the <a href="api/index.html">API reference</a> for declarations and defaults.</p></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html" aria-current=page>Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

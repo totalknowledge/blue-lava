@@ -1,0 +1,6 @@
+{
+  "identifier": "world",
+  "name": "Cinder Basin",
+  "stepMode": "fixed",
+  "fixedDeltaNanoseconds": 16666667
+}

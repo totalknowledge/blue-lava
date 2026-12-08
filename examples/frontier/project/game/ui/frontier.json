@@ -1,0 +1,929 @@
+{
+  "identifier": "frontier",
+  "theme": "dark",
+  "domainIdentifier": "menu",
+  "root": {
+    "kind": "column",
+    "identifier": "frontier-root",
+    "children": [
+      {
+        "kind": "label",
+        "identifier": "branding",
+        "image": "content://@asset:frontier-mark.png",
+        "accessibilityName": "Frontier",
+        "placement": {
+          "width": 352,
+          "height": 66
+        }
+      },
+      {
+        "kind": "label",
+        "identifier": "strap",
+        "text": "FIELD SURVEY  /  CINDER BASIN"
+      },
+      {
+        "kind": "label",
+        "identifier": "menu-note",
+        "text": "Recover the outpost's lost signals."
+      },
+      {
+        "kind": "column",
+        "identifier": "main-page",
+        "children": [
+          {
+            "kind": "button",
+            "identifier": "continue",
+            "text": "Continue",
+            "enabled": false
+          },
+          {
+            "kind": "button",
+            "identifier": "new",
+            "text": "New Game"
+          },
+          {
+            "kind": "button",
+            "identifier": "load",
+            "text": "Load Game"
+          },
+          {
+            "kind": "button",
+            "identifier": "options",
+            "text": "Options"
+          },
+          {
+            "kind": "button",
+            "identifier": "packages",
+            "text": "Expansions and Mods"
+          },
+          {
+            "kind": "button",
+            "identifier": "credits",
+            "text": "Credits"
+          },
+          {
+            "kind": "button",
+            "identifier": "exit",
+            "text": "Exit"
+          }
+        ],
+        "gap": 6,
+        "placement": {
+          "width": 280
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "load-page",
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "selected-save",
+            "text": "No saved games"
+          },
+          {
+            "kind": "row",
+            "identifier": "slot-cycle",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "previous-save",
+                "text": "Previous"
+              },
+              {
+                "kind": "button",
+                "identifier": "next-save",
+                "text": "Next"
+              }
+            ],
+            "gap": 7
+          },
+          {
+            "kind": "row",
+            "identifier": "slot-commands",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "load-save",
+                "text": "Load"
+              },
+              {
+                "kind": "button",
+                "identifier": "delete-save",
+                "text": "Delete"
+              },
+              {
+                "kind": "button",
+                "identifier": "back-load",
+                "text": "Back"
+              }
+            ],
+            "gap": 7
+          }
+        ],
+        "gap": 6,
+        "visible": false,
+        "placement": {
+          "width": 475
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "options-page",
+        "children": [
+          {
+            "kind": "row",
+            "identifier": "category-categories",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "category-display",
+                "text": "Display"
+              },
+              {
+                "kind": "button",
+                "identifier": "category-audio",
+                "text": "Audio"
+              },
+              {
+                "kind": "button",
+                "identifier": "category-controls",
+                "text": "Controls"
+              },
+              {
+                "kind": "button",
+                "identifier": "category-game",
+                "text": "Gameplay"
+              },
+              {
+                "kind": "button",
+                "identifier": "category-access",
+                "text": "Access"
+              }
+            ],
+            "gap": 7
+          },
+          {
+            "kind": "column",
+            "identifier": "settings-display",
+            "children": [
+              {
+                "kind": "row",
+                "identifier": "field-width",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-width",
+                    "text": "Width",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-width",
+                    "minimum": 640,
+                    "maximum": 1920,
+                    "step": 80,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Width",
+                    "value": 640
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-height",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-height",
+                    "text": "Height",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-height",
+                    "minimum": 480,
+                    "maximum": 1080,
+                    "step": 60,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Height",
+                    "value": 480
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-fullscreen",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-fullscreen",
+                    "text": "Fullscreen",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-fullscreen",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Fullscreen",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-vsync",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-vsync",
+                    "text": "VSync",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-vsync",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "VSync",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-fps",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-fps",
+                    "text": "Frame limit (0 = unlimited)",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-fps",
+                    "minimum": 0,
+                    "maximum": 144,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Frame limit (0 = unlimited)",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "presets",
+                "children": [
+                  {
+                    "kind": "button",
+                    "identifier": "setting-low",
+                    "text": "Low graphics"
+                  },
+                  {
+                    "kind": "button",
+                    "identifier": "setting-high",
+                    "text": "High graphics"
+                  }
+                ],
+                "gap": 7
+              }
+            ],
+            "gap": 6,
+            "visible": true
+          },
+          {
+            "kind": "column",
+            "identifier": "settings-audio",
+            "children": [
+              {
+                "kind": "row",
+                "identifier": "field-master",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-master",
+                    "text": "Master",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-master",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 0.1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Master",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-music",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-music",
+                    "text": "Music",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-music",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 0.1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Music",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-effects",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-effects",
+                    "text": "Effects",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-effects",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 0.1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Effects",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-cinema",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-cinema",
+                    "text": "Cutscenes",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-cinema",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 0.1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Cutscenes",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              }
+            ],
+            "gap": 6,
+            "visible": false
+          },
+          {
+            "kind": "column",
+            "identifier": "settings-controls",
+            "children": [
+              {
+                "kind": "row",
+                "identifier": "field-sensitivity",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-sensitivity",
+                    "text": "Sensitivity",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-sensitivity",
+                    "minimum": 0.25,
+                    "maximum": 2,
+                    "step": 0.05,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Sensitivity",
+                    "value": 0.25
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-deadzone",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-deadzone",
+                    "text": "Deadzone scale",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-deadzone",
+                    "minimum": 0,
+                    "maximum": 2,
+                    "step": 0.05,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Deadzone scale",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-invert",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-invert",
+                    "text": "Invert north/south",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-invert",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Invert north/south",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "bindings",
+                "children": [
+                  {
+                    "kind": "button",
+                    "identifier": "rebind",
+                    "text": "Rebind Interact"
+                  },
+                  {
+                    "kind": "button",
+                    "identifier": "reset-input",
+                    "text": "Reset bindings"
+                  }
+                ],
+                "gap": 7
+              }
+            ],
+            "gap": 6,
+            "visible": false
+          },
+          {
+            "kind": "column",
+            "identifier": "settings-game",
+            "children": [
+              {
+                "kind": "row",
+                "identifier": "field-difficulty",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-difficulty",
+                    "text": "Difficulty (0 = relaxed, 2 = hard)",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-difficulty",
+                    "minimum": 0,
+                    "maximum": 2,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Difficulty (0 = relaxed, 2 = hard)",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-autosave",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-autosave",
+                    "text": "Autosave",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-autosave",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Autosave",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-grit",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-grit",
+                    "text": "Mod storm intensity",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-grit",
+                    "minimum": 0,
+                    "maximum": 2,
+                    "step": 0.1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Mod storm intensity",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              }
+            ],
+            "gap": 6,
+            "visible": false
+          },
+          {
+            "kind": "column",
+            "identifier": "settings-access",
+            "children": [
+              {
+                "kind": "row",
+                "identifier": "field-ui",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-ui",
+                    "text": "UI scale",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-ui",
+                    "minimum": 0.75,
+                    "maximum": 1.5,
+                    "step": 0.05,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "UI scale",
+                    "value": 0.75
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-text",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-text",
+                    "text": "Text scale",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-text",
+                    "minimum": 0.75,
+                    "maximum": 1.5,
+                    "step": 0.05,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Text scale",
+                    "value": 0.75
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-sub",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-sub",
+                    "text": "Subtitles",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-sub",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Subtitles",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              },
+              {
+                "kind": "row",
+                "identifier": "field-motion",
+                "children": [
+                  {
+                    "kind": "label",
+                    "identifier": "name-motion",
+                    "text": "Reduced motion",
+                    "placement": {
+                      "width": 210
+                    }
+                  },
+                  {
+                    "kind": "slider",
+                    "identifier": "setting-motion",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "step": 1,
+                    "placement": {
+                      "width": 220
+                    },
+                    "accessibilityName": "Reduced motion",
+                    "value": 0
+                  }
+                ],
+                "gap": 7
+              }
+            ],
+            "gap": 6,
+            "visible": false
+          },
+          {
+            "kind": "row",
+            "identifier": "settings-commands",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "apply",
+                "text": "Apply"
+              },
+              {
+                "kind": "button",
+                "identifier": "cancel",
+                "text": "Cancel"
+              },
+              {
+                "kind": "button",
+                "identifier": "defaults",
+                "text": "Restore Defaults"
+              }
+            ],
+            "gap": 7
+          }
+        ],
+        "gap": 6,
+        "visible": false,
+        "placement": {
+          "width": 475
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "packages-page",
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "package-title",
+            "text": "Installed packages"
+          },
+          {
+            "kind": "label",
+            "identifier": "package-detail"
+          },
+          {
+            "kind": "label",
+            "identifier": "package-state"
+          },
+          {
+            "kind": "label",
+            "identifier": "package-dependency"
+          },
+          {
+            "kind": "label",
+            "identifier": "package-compatibility"
+          },
+          {
+            "kind": "row",
+            "identifier": "package-cycle",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "previous-package",
+                "text": "Previous"
+              },
+              {
+                "kind": "button",
+                "identifier": "next-package",
+                "text": "Next"
+              }
+            ],
+            "gap": 7
+          },
+          {
+            "kind": "row",
+            "identifier": "package-commands",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "enable-package",
+                "text": "Enable"
+              },
+              {
+                "kind": "button",
+                "identifier": "disable-package",
+                "text": "Disable"
+              },
+              {
+                "kind": "button",
+                "identifier": "back-packages",
+                "text": "Back"
+              }
+            ],
+            "gap": 7
+          }
+        ],
+        "gap": 6,
+        "visible": false,
+        "placement": {
+          "width": 475
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "credits-page",
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "credits-title",
+            "text": "FRONTIER  /  FIELD SURVEY"
+          },
+          {
+            "kind": "label",
+            "identifier": "credits-author",
+            "text": "Bryan Patrick Coleman"
+          },
+          {
+            "kind": "label",
+            "identifier": "credits-engine",
+            "text": "Blue Lava • Sulfur • Wardrobe"
+          },
+          {
+            "kind": "label",
+            "identifier": "credits-license",
+            "text": "Original scenes, music and signal tones · MIT"
+          },
+          {
+            "kind": "button",
+            "identifier": "back-credits",
+            "text": "Back"
+          }
+        ],
+        "gap": 6,
+        "visible": false,
+        "placement": {
+          "width": 475
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "confirm-page",
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "confirm-text"
+          },
+          {
+            "kind": "row",
+            "identifier": "confirm-buttons",
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "confirm",
+                "text": "Confirm"
+              },
+              {
+                "kind": "button",
+                "identifier": "back-confirm",
+                "text": "Cancel"
+              }
+            ],
+            "gap": 7
+          }
+        ],
+        "gap": 6,
+        "visible": false,
+        "placement": {
+          "width": 475
+        }
+      },
+      {
+        "kind": "label",
+        "identifier": "menu-status"
+      }
+    ],
+    "gap": 6,
+    "padding": 24
+  }
+}

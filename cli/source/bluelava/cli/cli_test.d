@@ -165,7 +165,7 @@ unittest
     mkdirRecurse(work);
     scope (exit) rmdirRecurse(work);
 
-    string srcProject = "examples/content_packages/frontier";
+    string srcProject = "tests/integration/fixtures/frontier";
     assert(exists(srcProject) && isDir(srcProject));
     string projDir = buildPath(work, "frontier");
     copyTree(srcProject, projDir);

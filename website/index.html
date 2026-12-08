@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Build worlds in motion | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><section class="hero">
+  <div class="wrap hero-inner">
+    <div class="hero-copy">
+      <p class="project-status"><span></span> Open source · Pre-release</p>
+      <h1>Build worlds<br><em>in motion.</em></h1>
+      <p>Blue Lava is a modular engine for games, scientific simulations, and interactive applications, from 2D to 3D and from native windows to headless execution.</p>
+      <div class="actions">
+        <a class="button primary-button" href="getting-started.html">Get started <span aria-hidden="true">→</span></a>
+        <a class="button secondary-button" href="architecture.html">Documentation</a>
+        <a class="text-link" href="https://github.com/totalknowledge/blue-lava">Source <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <img src="assets/logo.png" alt="" width="1536" height="1024" fetchpriority="high">
+    </div>
+  </div>
+</section>
+
+<section class="wrap feature-section" aria-labelledby="one-core">
+  <div class="section-head">
+    <h2 id="one-core">One core. Independent simulations.</h2>
+    <p>Choose the clocks, providers, and presentation each application needs. Use Sulfur Math for numerical workloads, from native operations to workloads distributed by Scheduler.</p>
+  </div>
+  <div class="feature-grid">
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">◫</div>
+      <h3>Control simulation time</h3>
+      <p>Run several domains in one engine context. Step them at a fixed rate, with variable updates, or explicitly in a test or simulation.</p>
+      <a href="architecture.html#domains-and-providers">Explore domains <span aria-hidden="true">→</span></a>
+    </article>
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">◇</div>
+      <h3>Choose how to present</h3>
+      <p>Associate scenes with gameplay entities and render through Vulkan in native panes or offscreen targets. Run headless when the application needs no display.</p>
+      <a href="capabilities.html">Explore capabilities <span aria-hidden="true">→</span></a>
+    </article>
+    <article class="feature">
+      <div class="feature-mark" aria-hidden="true">⌘</div>
+      <h3>Build around your content</h3>
+      <p>Use manifests and prefabs to choose capabilities and start a game. Resolve scenes, shaders, and other assets from your configured resource providers.</p>
+      <a href="foundations.html">Meet the foundations <span aria-hidden="true">→</span></a>
+    </article>
+  </div>
+</section>
+
+<section class="showcase-band" aria-labelledby="showcase-heading">
+  <div class="wrap showcase-inner">
+    <figure class="capture">
+      <img src="assets/scene-study.webp" width="960" height="640" alt="Three illuminated solids on a raised platform, rendered with Blue Lava’s offscreen Scene provider." loading="lazy">
+      <figcaption>Scene study rendered in Blue Lava with offscreen Vulkan</figcaption>
+    </figure>
+    <div>
+      <h2 id="showcase-heading">Run it headless.</h2>
+      <p>The headless Player starts without a display server. For graphics validation, the Scene test renders into an offscreen target and checks the resulting pixels.</p>
+      <div class="codehilite"><pre><code><span class="nb">bazel</span> run //player:bluelava-player-headless -- --frames <span class="m">10</span>
+<span class="nb">bazel</span> test //modules/scene:scene_presentation_sulfur_test</code></pre></div>
+      <a class="text-link" href="showcase.html">See the demonstrations <span aria-hidden="true">→</span></a>
+    </div>
+  </div>
+</section>
+
+<section class="wrap support" aria-labelledby="support-heading">
+  <div>
+    <h2 id="support-heading">Support Blue Lava</h2>
+    <p>If you find Blue Lava useful, please consider making a donation to support its continued development. Your support helps fund new features, testing, documentation, and ongoing maintenance.</p>
+    <p>Blue Lava is free and open-source software. Donations, code contributions, bug reports, and GitHub stars are all greatly appreciated.</p>
+  </div>
+  <div class="actions">
+    <a class="button primary-button" href="https://github.com/sponsors/totalknowledge">Donate via GitHub Sponsors <span aria-hidden="true">↗</span></a>
+    <a class="text-link" href="contributing.html">Contribute <span aria-hidden="true">→</span></a>
+  </div>
+</section>
+</main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

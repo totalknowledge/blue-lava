@@ -26,7 +26,7 @@ import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import core.memory : GC;
-import std.algorithm.searching : canFind;
+import std.algorithm.searching : canFind, startsWith;
 import std.array : join;
 import std.conv : to;
 import std.file : exists, isDir, thisExePath;
@@ -1059,6 +1059,35 @@ bool discoverAndActivateContentPackages(EngineContext context, const PlayerOptio
                 if (gameId.length > pfx.length && gameId[0 .. pfx.length] == pfx)
                     gameId = gameId[pfx.length .. $];
                 cast(void) userReader.loadPackageActivationPreferences(gameId, prefs, prefErr);
+            }
+
+            ConfigurationLayer userLayer;
+            if (userReader.loadUserPreferences(userLayer, prefErr))
+            {
+                ConfigurationLayer packageLayer;
+                packageLayer.sourceIdentifier = userLayer.sourceIdentifier;
+                packageLayer.scopeLevel = ConfigurationScope.userPreferences;
+                foreach (ref entry; userLayer.entries)
+                {
+                    if (entry.identifier.startsWith("package."))
+                    {
+                        packageLayer.entries ~= entry;
+                    }
+                }
+
+                auto environment = context.modules().actualExecutionEnvironment();
+                if (packageLayer.entries.length != 0 &&
+                    context.configuration().applyLayer(packageLayer, environment) == ManifestStatus.success)
+                {
+                    context.packages().setPreferences(prefs);
+                    context.packages().loadPreferencesFromConfiguration();
+                    const loaded = context.packages().preferences();
+                    prefs.enabledExpansions = loaded.enabledExpansions.dup;
+                    prefs.disabledExpansions = loaded.disabledExpansions.dup;
+                    prefs.enabledMods = loaded.enabledMods.dup;
+                    prefs.disabledMods = loaded.disabledMods.dup;
+                    prefs.activationOrder = loaded.activationOrder.dup;
+                }
             }
         }
     }

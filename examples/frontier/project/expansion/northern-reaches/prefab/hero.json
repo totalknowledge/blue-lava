@@ -1,0 +1,27 @@
+{
+  "identifier": "hero",
+  "basePrefabIdentifier": "survey-base",
+  "displayName": "Northern expedition loadout",
+  "entities": [
+    {
+      "localId": "northern-transmitter",
+      "name": "Northern transmitter",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:relay.wav",
+            "group": "ambient",
+            "spatial": true,
+            "looping": true,
+            "autoplay": true,
+            "gain": 0.14,
+            "x": -4,
+            "y": 0.65,
+            "z": -3
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.video.script | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="video.html">Video</a></p><h1 class="module-name">bluelava.modules.video.script</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (10)</summary><ul><li><a href="#line-13-VideoScript"><code>VideoScript</code></a></li><li><a href="#line-17-this"><code>VideoScript.this</code></a></li><li><a href="#line-19-bindings"><code>VideoScript.bindings</code></a></li><li><a href="#line-54-create"><code>VideoScript.create</code></a></li><li><a href="#line-74-exists"><code>VideoScript.exists</code></a></li><li><a href="#line-82-speed"><code>VideoScript.speed</code></a></li><li><a href="#line-91-loop"><code>VideoScript.loop</code></a></li><li><a href="#line-101-command"><code>VideoScript.command</code></a></li><li><a href="#line-109-timedCommand"><code>VideoScript.timedCommand</code></a></li><li><a href="#line-118-inspect"><code>VideoScript.inspect</code></a></li></ul></details><section class="declaration" id="line-13-VideoScript"><div class="declaration-title"><h2><code>VideoScript</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L13">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">VideoScript</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-17-this"><div class="declaration-title"><h2><code>VideoScript.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L17">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">VideoCapability</span><span class="w"> </span><span class="n">video</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-19-bindings"><div class="declaration-title"><h2><code>VideoScript.bindings</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L19">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ScriptBindings</span><span class="w"> </span><span class="n">bindings</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-54-create"><div class="declaration-title"><h2><code>VideoScript.create</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L54">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">create</span><span class="p">(</span><span class="kt">bool</span><span class="w"> </span><span class="n">timed</span><span class="p">)(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-74-exists"><div class="declaration-title"><h2><code>VideoScript.exists</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L74">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">exists</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-82-speed"><div class="declaration-title"><h2><code>VideoScript.speed</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L82">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">speed</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-91-loop"><div class="declaration-title"><h2><code>VideoScript.loop</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L91">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">loop</span><span class="p">(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-101-command"><div class="declaration-title"><h2><code>VideoScript.command</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L101">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">command</span><span class="p">(</span><span class="nb">string</span><span class="w"> </span><span class="n">name</span><span class="p">)(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-109-timedCommand"><div class="declaration-title"><h2><code>VideoScript.timedCommand</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L109">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">timedCommand</span><span class="p">(</span><span class="nb">string</span><span class="w"> </span><span class="n">name</span><span class="p">)(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-118-inspect"><div class="declaration-title"><h2><code>VideoScript.inspect</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/video/source/bluelava/modules/video/script.d#L118">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">inspect</span><span class="p">(</span><span class="nb">string</span><span class="w"> </span><span class="n">field</span><span class="p">)(</span><span class="k">ref</span><span class="w"> </span><span class="n">ScriptCall</span><span class="w"> </span><span class="n">call</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

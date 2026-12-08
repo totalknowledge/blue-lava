@@ -12,7 +12,7 @@ import std.algorithm.searching : canFind, startsWith;
 import std.conv : to;
 import std.file : exists, isDir, isFile, readText, rmdirRecurse;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
-import std.process : spawnProcess, wait;
+import std.process : environment, spawnProcess, wait;
 import std.stdio : stderr, writeln;
 import std.string : indexOf, toLower;
 
@@ -270,7 +270,15 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
 
     try
     {
-        auto pid = spawnProcess(cmd);
+        string[string] childEnvironment;
+        string backendDirectory = useHeadless ? null : locator.findAudioBackendDirectory();
+        if (backendDirectory.length != 0)
+        {
+            string libraryPath = environment.get("LD_LIBRARY_PATH", "");
+            childEnvironment["LD_LIBRARY_PATH"] = libraryPath.length == 0
+                ? backendDirectory : libraryPath ~ ":" ~ backendDirectory;
+        }
+        auto pid = spawnProcess(cmd, childEnvironment);
         return wait(pid);
     }
     catch (Exception ex)

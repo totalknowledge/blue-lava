@@ -75,7 +75,7 @@ d_test(
     ],
     data = CLI_RUNTIME_DATA + [
         ":bluelavacli",
-        "//examples/content_packages:frontier_project_files",
+        "//tests/integration:frontier_package_fixture",
     ],
     linkopts = CLI_LINKOPTS,
 )

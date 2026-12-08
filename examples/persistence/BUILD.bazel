@@ -1,4 +1,4 @@
-load("@rules_d//d:defs.bzl", "d_binary", "d_test")
+load("@rules_d//d:defs.bzl", "d_binary")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -42,14 +42,12 @@ d_binary(
     linkopts = EXAMPLE_LINKOPTS,
 )
 
-d_test(
-    name = "persistence_examples_test",
+filegroup(
+    name = "persistence_example_sources",
     srcs = [
         "single_player_saves.d",
         "authoritative_world_client_prefs.d",
         "headless_scientific_checkpoint.d",
     ],
-    deps = EXAMPLE_DEPS,
-    data = EXAMPLE_DATA,
-    linkopts = EXAMPLE_LINKOPTS,
+    visibility = ["//tests/integration:__pkg__"],
 )

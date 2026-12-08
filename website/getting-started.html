@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Getting started | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html" aria-current=page>Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="getting-started">Getting started</h1>
+<h2 id="install-prerequisites">Install prerequisites</h2>
+<p>Blue Lava currently targets Linux x86-64. Install Git, Bazel 9.3.3 or Bazelisk, Clang, Python 3, pkg-config, binutils, and standard archive utilities. Bazel’s D rules acquire the pinned LDC 1.43.0 toolchain. A native window also needs a Wayland session and a working Vulkan driver. Offscreen graphics needs Vulkan but can run without Wayland.</p>
+<h2 id="acquire-the-sdks">Acquire the SDKs</h2>
+<p>Clone Blue Lava and make packaged modular Sulfur and Wardrobe client SDKs available. With conventionally named sibling checkouts, the setup scripts read <code>../sulfur/dist/</code> and <code>../wardrobe/dist/</code>.</p>
+<div class="codehilite"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/totalknowledge/blue-lava.git
+<span class="nb">cd</span><span class="w"> </span>blue-lava
+./tools/acquire-sulfur.sh
+./tools/acquire-wardrobe.sh
+</code></pre></div>
+
+<p>For packages elsewhere, use <code>./tools/acquire-sulfur.sh --source /path/to/sulfur</code> (the directory containing <code>dist/</code>) and <code>./tools/acquire-wardrobe.sh --source-dist /path/to/wardrobe-package</code>. The scripts validate and install SDK artifacts beneath the ignored <code>external/</code> directory. Ordinary Blue Lava builds consume those packages without rebuilding either foundation.</p>
+<p>If preparing Sulfur from source, run its <code>./scripts/distribute --bazel-option=--config=release</code> from the Sulfur checkout first. For Wardrobe, point the acquisition script to an expanded C client SDK or a directory containing the client archive.</p>
+<p>Use a Sulfur SDK with the Scene Document adapter and the provider libraries declared in the checked-out Bazel targets. The Physics and Audio providers require packaged <code>physics</code>, <code>scene-physics</code>, <code>format-audio</code>, and <code>scene-audio</code> libraries.</p>
+<p><a href="https://totalknowledge.github.io/sulfur/getting-started.html">Sulfur preparation</a> · <a href="https://github.com/totalknowledge/wardrobe/tree/master/bindings/c">Wardrobe C client</a> · <a href="sulfur-integration.html">SDK integration details</a></p>
+<h2 id="build-and-test">Build and test</h2>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>//...
+bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//...
+bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//core:bluelava_core_test
+bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//modules/scene:scene_presentation_sulfur_test
+</code></pre></div>
+
+<p>Apply <code>--config=debug</code> or <code>--config=release</code> to either command. To inspect the target graph use <code>bazel query //...</code>. On hosts with a small system temporary volume, set <code>TMPDIR</code> to a volume with adequate space before invoking Bazel.</p>
+<h2 id="launch-the-player">Launch the Player</h2>
+<p>A smoke run of the headless Player stops after ten Runtime ticks.</p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player-headless<span class="w"> </span>--<span class="w"> </span>--frames<span class="w"> </span><span class="m">10</span>
+bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player<span class="w"> </span>--<span class="w"> </span>--title<span class="w"> </span><span class="s2">&quot;Blue Lava&quot;</span><span class="w"> </span>--size<span class="w"> </span>1280x720
+</code></pre></div>
+
+<p>The windowed command opens the default window without loading a game. Close the window to exit. For game content, pass the database path and, if it contains multiple manifests, the manifest ID.</p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player<span class="w"> </span>--<span class="w"> </span>--game<span class="w"> </span>/path/to/game<span class="w"> </span>--manifest<span class="w"> </span>my.game
+</code></pre></div>
+
+<p>Use <code>--user-config</code> to load a separate preferences database. Use <code>--capability</code> to add a capability to a loaded game's requested set, or replace the default set for a game-less run. Choose among registered providers with <code>--provider CAPABILITY=ID</code>. To see all supported flags, run the Player with <code>--help</code>.</p>
+<h2 id="run-the-frontier-example">Run the Frontier example</h2>
+<p>Frontier keeps editable game, expansion, and mod content in <code>examples/frontier/</code>. See <a href="content-packages-and-cooking.html">Content packages and cooking</a> for the source layout and <a href="cli.html">CLI guide</a> for launching and cooking the project.</p>
+<h2 id="embed-a-headless-domain">Embed a headless domain</h2>
+<p>Link <code>//core:bluelava_core</code> from your D target. This example advances a domain by one manual step without activating providers. Check the return statuses and destroy the context explicitly so domain and native resources are released.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="n">bluelava</span><span class="p">.</span><span class="n">core</span><span class="p">;</span>
+
+<span class="kt">void</span><span class="w"> </span><span class="n">runSimulation</span><span class="p">()</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">engine</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">EngineContext</span><span class="p">.</span><span class="n">create</span><span class="p">();</span>
+<span class="w">    </span><span class="k">assert</span><span class="p">(</span><span class="n">engine</span><span class="w"> </span><span class="p">!</span><span class="k">is</span><span class="w"> </span><span class="kc">null</span><span class="p">);</span>
+<span class="w">    </span><span class="k">scope</span><span class="w"> </span><span class="p">(</span><span class="n">exit</span><span class="p">)</span><span class="w"> </span><span class="n">engine</span><span class="p">.</span><span class="n">destroy</span><span class="p">();</span>
+
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">initialization</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">engine</span><span class="p">.</span><span class="n">initialize</span><span class="p">();</span>
+<span class="w">    </span><span class="k">assert</span><span class="p">(</span><span class="n">initialization</span><span class="w"> </span><span class="p">==</span><span class="w"> </span><span class="mi">0</span><span class="p">);</span>
+
+<span class="w">    </span><span class="n">DomainConfig</span><span class="w"> </span><span class="n">config</span><span class="p">;</span>
+<span class="w">    </span><span class="n">config</span><span class="p">.</span><span class="n">identifier</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">&quot;simulation&quot;</span><span class="p">;</span>
+<span class="w">    </span><span class="n">config</span><span class="p">.</span><span class="n">name</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">&quot;Simulation&quot;</span><span class="p">;</span>
+<span class="w">    </span><span class="n">config</span><span class="p">.</span><span class="n">description</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">&quot;Manually stepped domain&quot;</span><span class="p">;</span>
+<span class="w">    </span><span class="n">config</span><span class="p">.</span><span class="n">stepMode</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">DomainStepMode</span><span class="p">.</span><span class="n">manual</span><span class="p">;</span>
+
+<span class="w">    </span><span class="n">Domain</span><span class="w"> </span><span class="n">domain</span><span class="p">;</span>
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">creation</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">engine</span><span class="p">.</span><span class="n">domains</span><span class="p">().</span><span class="n">create</span><span class="p">(</span><span class="n">config</span><span class="p">,</span><span class="w"> </span><span class="n">domain</span><span class="p">);</span>
+<span class="w">    </span><span class="k">assert</span><span class="p">(</span><span class="n">creation</span><span class="w"> </span><span class="p">==</span><span class="w"> </span><span class="n">DomainStatus</span><span class="p">.</span><span class="n">success</span><span class="p">);</span>
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">start</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">domain</span><span class="p">.</span><span class="n">start</span><span class="p">();</span>
+<span class="w">    </span><span class="k">assert</span><span class="p">(</span><span class="n">start</span><span class="w"> </span><span class="p">==</span><span class="w"> </span><span class="n">DomainStatus</span><span class="p">.</span><span class="n">success</span><span class="p">);</span>
+
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">simulated</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="n">domain</span><span class="p">.</span><span class="n">advanceManual</span><span class="p">(</span><span class="mi">16_666_667</span><span class="p">);</span>
+<span class="w">    </span><span class="k">assert</span><span class="p">(</span><span class="n">simulated</span><span class="w"> </span><span class="p">==</span><span class="w"> </span><span class="mi">16_666_667</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>For complete examples of what the current engine exercises, see the <a href="showcase.html">showcase</a> and the <a href="api/core.html">Core API</a>.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#getting-started">Getting started</a><ul>
+<li><a href="#install-prerequisites">Install prerequisites</a></li>
+<li><a href="#acquire-the-sdks">Acquire the SDKs</a></li>
+<li><a href="#build-and-test">Build and test</a></li>
+<li><a href="#launch-the-player">Launch the Player</a></li>
+<li><a href="#run-the-frontier-example">Run the Frontier example</a></li>
+<li><a href="#embed-a-headless-domain">Embed a headless domain</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html" aria-current=page>Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "identifier": "northern-relay",
+  "skip": "always",
+  "segments": [
+    {
+      "identifier": "north",
+      "durationNanoseconds": 4200000000,
+      "cues": [
+        {
+          "identifier": "ice",
+          "kind": "scene",
+          "resource": "northern-reaches://@scene:north.x3d",
+          "durationNanoseconds": 4200000000
+        },
+        {
+          "identifier": "message",
+          "kind": "caption",
+          "durationNanoseconds": 3800000000,
+          "captions": [
+            {
+              "language": "en",
+              "text": "Northern transmitter online. A second route is open.",
+              "speaker": "Survey Control"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fullWindow": true,
+  "stackingOrder": 120
+}

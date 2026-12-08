@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>About and goals | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Project</p><h1 id="about-and-goals">About and goals</h1>
+<p>Blue Lava gives games and interactive simulations a shared runtime. A game can use it to manage encounters and save progress. A scientific application can run several models in headless domains and visualize selected results. A desktop application can combine native UI with live simulation.</p>
+<h2 id="choose-capabilities-per-application">Choose capabilities per application</h2>
+<p>Blue Lava applications declare the capabilities they need. The same gameplay code can run in the Player and in an embedded headless application. Separate domain clocks make it possible to run an authoritative simulation, a preview, or a manual test independently within one application.</p>
+<h2 id="keep-the-native-foundations-reusable">Keep the native foundations reusable</h2>
+<p>Blue Lava owns game-specific orchestration. Sulfur supplies Graphics, scene evaluation, device-agnostic Math, and runtime infrastructure. Wardrobe handles structured persistence and binary storage. Both are independent projects with their own APIs and applications.</p>
+<h2 id="long-term-goals">Long-term goals</h2>
+<ul>
+<li>Make code-driven and visual authoring use the same component metadata, game content, and runtime.</li>
+<li>Support games spanning 2D through 3D, dedicated multiplayer servers, persistent worlds, and scientific or interactive desktop software.</li>
+<li>Keep offline games and headless simulations usable with their required capabilities alone.</li>
+<li>Give third-party providers, tools, and mods explicit interfaces and permissions.</li>
+<li>Let authored content and gameplay move between the editor, Player, and future Server.</li>
+</ul>
+<p>See the <a href="roadmap.html">roadmap</a> for the current state of those goals.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#about-and-goals">About and goals</a><ul>
+<li><a href="#choose-capabilities-per-application">Choose capabilities per application</a></li>
+<li><a href="#keep-the-native-foundations-reusable">Keep the native foundations reusable</a></li>
+<li><a href="#long-term-goals">Long-term goals</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html" aria-current=page>About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "identifier": "bootstrap",
+  "resource": "game://@script:bootstrap.js",
+  "language": "javascript",
+  "entryPoints": {
+    "initialize": "on_init",
+    "update": "on_update"
+  },
+  "requiredSurfaces": [
+    "session",
+    "persistence",
+    "packages",
+    "settings",
+    "event",
+    "domain",
+    "audio",
+    "cutscene",
+    "ui",
+    "input"
+  ]
+}

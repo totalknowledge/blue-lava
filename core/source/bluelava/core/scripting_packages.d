@@ -222,7 +222,10 @@ final class ScriptPackageApi
     {
         auto mgr = manager(call);
         if (mgr is null) return SULFUR_STATUS_INVALID_ARGUMENT;
-        return call.returnInteger(mgr.savePreferencesToConfiguration() == ManifestStatus.success ? 1 : 0);
+        if (mgr.savePreferencesToConfiguration() != ManifestStatus.success) return call.returnInteger(0);
+        string error;
+        if (!engine.configuration().saveUserPreferences(error)) return call.failRuntime(error);
+        return call.returnInteger(1);
     }
 }
 

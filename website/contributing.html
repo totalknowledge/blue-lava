@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Contributing and support | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Community</p><h1 id="contributing-and-support">Contributing and support</h1>
+<h2 id="report-an-issue">Report an issue</h2>
+<p>Use <a href="https://github.com/totalknowledge/blue-lava/issues">GitHub Issues</a>. Include your Blue Lava revision, the Sulfur and Wardrobe SDK versions, your platform, and the exact command and output. For rendering problems, include the GPU and driver. A small reproducible input helps isolate the problem.</p>
+<h2 id="submit-a-change">Submit a change</h2>
+<ol>
+<li>Follow the <a href="getting-started.html">source build guide</a>.</li>
+<li>Keep the change focused. Use the established capability and provider boundaries when adding engine functionality.</li>
+<li>Exercise affected Bazel targets. For changes that cross subsystems, also run <code>bazel build //...</code> and <code>bazel test //...</code>.</li>
+<li>Open a pull request explaining the behavior, the verification you ran, and any changes to public interfaces or SDK requirements.</li>
+</ol>
+<p>Edit the HTML pages, API reference, styles, and assets in <code>website/</code>. Open <code>index.html</code> locally to preview the site. GitHub Actions uploads and deploys the directory directly to Pages.</p>
+<h2 id="donate">Donate</h2>
+<p>Please consider making a donation if Blue Lava is useful to you. Donations support new features, testing, documentation, and maintenance. Bug reports, code, and stars also help.</p>
+<p><a href="https://github.com/sponsors/totalknowledge">Donate via GitHub Sponsors</a></p>
+<h2 id="licensing">Licensing</h2>
+<p>Redistributable runtime components and reusable libraries use MIT. Development-only tools, including the planned Designer, Builder, and development CLI, use GPL-3.0-or-later. The tools' GPL license does not apply to independently created games, assets, or scripts merely because they were made with Blue Lava.</p>
+<p><a href="https://github.com/totalknowledge/blue-lava/blob/main/LICENSE.md">Licensing overview</a> · <a href="https://github.com/totalknowledge/blue-lava/blob/main/LICENSES/MIT.txt">MIT text</a> · <a href="https://github.com/totalknowledge/blue-lava/blob/main/LICENSES/GPL-3.0-or-later.txt">GPL-3.0-or-later text</a></p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#contributing-and-support">Contributing and support</a><ul>
+<li><a href="#report-an-issue">Report an issue</a></li>
+<li><a href="#submit-a-change">Submit a change</a></li>
+<li><a href="#donate">Donate</a></li>
+<li><a href="#licensing">Licensing</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html" aria-current=page>Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html">Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -221,6 +221,19 @@ struct CliRuntimeLocator
         return dirs;
     }
 
+    package string findAudioBackendDirectory() const
+    {
+        foreach (dir; candidateLibraryDirs())
+        {
+            string backend = buildPath(dir, "libsulfur-audio-pipewire.so.0");
+            if (exists(backend) && isFile(backend))
+            {
+                return absolutePath(dir);
+            }
+        }
+        return null;
+    }
+
     private string[] candidateWorkerDirs() const
     {
         string[] dirs;

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>Content packages and cooking | Blue Lava</title>
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="index.html"><img src="assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="architecture.html">Docs</a><a href="api/index.html">API</a><a href="showcase.html">Showcase</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="blue-lava-project-structure-cooking-expansions-and-mods">Blue Lava Project Structure, Cooking, Expansions and Mods</h1>
+<p>Blue Lava separates <strong>authoring source projects</strong> (individual editable files under <code>project/</code>) from <strong>cooked Wardrobe content packages</strong> (read-only Wardrobe databases under <code>build/</code> in development and <code>content/</code> + <code>mod/</code> in production bundles). Games, official expansions, and community mods all share the exact same content package architecture, manifest model, discovery, dependency resolution, and resource override infrastructure.</p>
+<h2 id="development-project-structure">Development Project Structure</h2>
+<div class="codehilite"><pre><span></span><code>my-game/
+    project.json
+    project/
+        game/
+            manifest.json
+            asset/
+            scene/
+            domain/
+            entity/
+            prefab/
+            component/
+            system/
+            script/
+            shader/
+            audio/
+            video/
+            input/
+            ui/
+            cutscene/
+            configuration/
+            persistence/
+            module/
+        expansion/
+            northern-reaches/
+                manifest.json
+                ...
+        mod/
+            enhanced-weather/
+                manifest.json
+                ...
+    build/
+        content/
+            game/
+                &lt;gameDatabaseName&gt;/        # e.g. my-game/ or resources/
+            expansion/
+                northern-reaches/
+                    northern-reaches/
+        mod/
+            enhanced-weather/
+                enhanced-weather/
+        .cook-state/
+</code></pre></div>
+
+<ul>
+<li>Singular directory and category names are used throughout.</li>
+<li>Packages only need directories for the categories they contain.</li>
+<li>Native assets (<code>asset/</code>, <code>scene/</code>, <code>audio/</code>, <code>video/</code>) and non-JSON media remain in their native source formats; Blue Lava authored definitions (<code>manifest.json</code>, <code>prefab/*.json</code>, <code>domain/*.json</code>, <code>configuration/*.json</code>, <code>script/*.json</code>, <code>shader/*.json</code>, <code>input/*.json</code>, <code>ui/*.json</code>, <code>cutscene/*.json</code>, <code>component/*.json</code>, <code>system/*.json</code>) use human-editable JSON.</li>
+<li>Standalone expansion and mod projects are supported via a top-level <code>project/manifest.json</code> referencing an external base game (<code>externalBaseGamePath</code> in <code>project.json</code>).</li>
+</ul>
+<h2 id="configurable-wardrobe-database-naming">Configurable Wardrobe Database Naming</h2>
+<p>Wardrobe is the storage engine, never the hard-coded database name:</p>
+<ul>
+<li><code>ProjectConfig.gameDatabaseName</code> defaults to <code>projectIdentifier</code> and can be set to any valid identifier such as <code>"resources"</code>.</li>
+<li>Expansion and mod database names default to their package identifiers and can be customized via <code>expansionDatabaseNames</code> / <code>modDatabaseNames</code>.</li>
+<li>Each Wardrobe database directory stays intact as a single content package finalized with <code>wardrobe_close_checked</code> for immediate shared <code>WARDROBE_READ_ONLY</code> opens.</li>
+</ul>
+<h2 id="shared-cooking-library-cookingbluelava_cooking">Shared Cooking Library (<code>//cooking:bluelava_cooking</code>)</h2>
+<p><code>bluelava.cooking</code> is an MIT-licensed library reusable by Development Player, Builder, Designer, and CI without duplicating logic:</p>
+<ul>
+<li><strong><code>project_model.d</code></strong>: Loads <code>project.json</code> and discovers multi-package or standalone source layouts.</li>
+<li><strong><code>source_parser.d</code></strong>: Parses editable JSON source definitions into Core's authoritative <code>GameManifest</code>, <code>ConfigurationLayer</code>, <code>DomainConfig</code>, <code>Prefab</code>, <code>ScriptDefinition</code>, <code>ShaderDefinition</code>, <code>InputDefinitionDocument</code>, <code>UiDefinition</code>, <code>CutsceneDefinition</code>, and structured BSON records, reusing Core and module validators.</li>
+<li><strong><code>cooker.d</code> (<code>ContentCooker</code>)</strong>:</li>
+<li><strong>Incremental SHA-256 cooking</strong> (<code>sulfur_sha256_single</code>): Tracks file hashes, manifest hash, config/database name, compiler/engine version, and dependency manifest hashes under <code>build/.cook-state/</code>. Unchanged packages are reused with zero recooking.</li>
+<li><strong>Staged atomic updates &amp; failure recovery</strong>: Cooks into an isolated staging directory, finalizes with <code>wardrobe_close_checked</code>, and swaps into place only on complete success. Failed cooks leave previously valid databases untouched and never mutate an open read-only database.</li>
+<li><strong>Shader &amp; script handling</strong>: Compiles GLSL sources to SPIR-V via <code>glslc</code> + <code>spirv-val</code> when needed, stores precompiled <code>.spv</code> directly, preserves <code>.js</code>/<code>.py</code> source scripts for source runtimes, and stores <code>.wasm</code> compiled artifacts directly.</li>
+<li><strong>Integrity generation</strong>: Produces <code>@integrity:manifest</code> (<code>SignedContentManifest</code> with SHA-256 digests and optional external Ed25519 signature via <code>ContentSignerDelegate</code>).</li>
+<li><strong>Bundle assembly (<code>ContentCooker.assembleBundle</code>)</strong>: Produces the production layout (<code>content/game/&lt;dbName&gt;/</code>, <code>content/expansion/&lt;id&gt;/&lt;dbName&gt;/</code>, <code>mod/&lt;id&gt;/&lt;dbName&gt;/</code>, optional <code>resources/</code>) without copying <code>project/</code> source files or <code>.cook-state/</code>.</li>
+<li><strong><code>live_updater.d</code> (<code>DevelopmentLiveUpdater</code>)</strong>: Detects source changes during interactive development, cooks incrementally into staged databases, swaps read-only <code>ResourceProvider</code> handles via <code>ContentPackageManager.reloadPackageProvider</code>, invalidates affected <code>ResourceCache</code> entries, and reports <code>requiresRestart</code> when manifest, domain, or native module changes cannot be hot-swapped safely.</li>
+</ul>
+<h2 id="production-vs-development-player">Production vs. Development Player</h2>
+<ul>
+<li><strong>Production binaries</strong> (<code>//player:bluelava-player</code>, <code>//player:bluelava-player-headless</code>) have <strong>zero dependency on <code>//cooking</code></strong> or shader compilers. They discover bundled content via <code>--content-root</code> (or auto-discovered <code>&lt;exeDir&gt;/content</code> + <code>&lt;exeDir&gt;/mod</code>), validate manifests and Ed25519 signatures (<code>--publisher-key</code>), resolve dependencies, load user <code>PackageActivationPreferences</code>, and explicitly reject <code>--project</code> and <code>--dev-trust</code>.</li>
+<li><strong>Development binaries</strong> (<code>//player:bluelava-player-dev</code>, <code>//player:bluelava-player-dev-headless</code>) link <code>//cooking:bluelava_cooking</code>, cook <code>--project PATH</code> just-in-time into <code>build/</code>, execute through the exact same Player package discovery and activation pipeline, and poll <code>DevelopmentLiveUpdater</code> on Sulfur Runtime ticks (<code>--live-reload-interval-ms</code>, <code>--no-live-reload</code>) to reload updated assets and definitions while surviving live cooking failures.</li>
+</ul>
+<h2 id="content-package-management-overrides-security-persistence">Content Package Management, Overrides, Security &amp; Persistence</h2>
+<ul>
+<li><strong>Core (<code>bluelava.core.content_package</code>)</strong>: <code>EngineContext.packages()</code> owns <code>ContentPackageManager</code>, library-neutral <code>ContentPackageBackend</code> (implemented by <code>WardrobePackageBackend</code>), deterministic Kahn topological dependency/conflict/version resolver (<code>resolveContentPackages</code>), optional <code>PackageEntitlementValidator</code>, and Sulfur <code>"package_lifecycle"</code> events.</li>
+<li><strong>Resource Overrides (<code>bluelava.core.resource</code>)</strong>: Explicit package-qualified references (<code>frontier://@asset:sky.txt</code>, <code>northern-reaches://@asset:sky.txt</code>) resolve unambiguously without override. Logical overridable references (<code>content://...</code>, <code>game://...</code>) resolve in validated package precedence order under <code>GameManifest.overridePolicy</code> (<code>allowOverrides</code>, <code>allowedCategories</code>, <code>protectedResources</code>, <code>allowedPackages</code>). <code>ContentTrust</code> checks the <strong>winning supplying package's</strong> <code>ContentOrigin</code>, preventing mods from inheriting base game trust.</li>
+<li><strong>Configuration &amp; Preferences</strong>: Expansions may supply only <code>officialContent</code> layers; mods may supply only <code>modification</code> layers. User activation preferences persist in the writable user preferences database (<code>@package_preference:&lt;gameId&gt;</code>) or <code>userPreferences</code> configuration layer.</li>
+<li><strong>Scripting (<code>scripting.api.packages</code>)</strong>: Off by default per PD-1; when granted, <code>ScriptPackageApi</code> exposes discovery, status, verification, ordering, and activation/deactivation requests without exposing raw Wardrobe handles.</li>
+<li><strong>Persistence</strong>: Saves stamp active game/expansion/mod versions (<code>contentDependencies</code>) and <code>packageActivationOrder</code>, honoring <code>PersistenceScopeDefinition.missingPackagePolicy</code> without silently discarding authoritative state or authorizing executable content.</li>
+</ul>
+<h2 id="end-to-end-example-project">End-to-End Example Project</h2>
+<p>See <code>examples/frontier/</code> and <code>//tests/integration:content_packages_example_test</code> for a complete file-based base game, official expansion (<code>northern-reaches</code>), and community mod (<code>enhanced-weather</code>) exercised with both <code>bluelava-player-dev-headless</code> and production <code>bluelava-player-headless</code>.</p>
+<p>For day-to-day project execution, validation, cooking, cleaning, and production bundle building, see the command-line tool guide in the <a href="cli.html">CLI guide</a> (<code>//cli:bluelavacli</code>).</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#blue-lava-project-structure-cooking-expansions-and-mods">Blue Lava Project Structure, Cooking, Expansions and Mods</a><ul>
+<li><a href="#development-project-structure">Development Project Structure</a></li>
+<li><a href="#configurable-wardrobe-database-naming">Configurable Wardrobe Database Naming</a></li>
+<li><a href="#shared-cooking-library-cookingbluelava_cooking">Shared Cooking Library (//cooking:bluelava_cooking)</a></li>
+<li><a href="#production-vs-development-player">Production vs. Development Player</a></li>
+<li><a href="#content-package-management-overrides-security-persistence">Content Package Management, Overrides, Security &amp; Persistence</a></li>
+<li><a href="#end-to-end-example-project">End-to-End Example Project</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="about.html">About and goals</a><a href="capabilities.html">Capabilities</a><a href="architecture.html">Architecture</a><a href="getting-started.html">Getting started</a><a href="scripting.html">Scripting</a><a href="showcase.html">Projects and showcase</a><a href="foundations.html">Foundations</a><a href="roadmap.html">Roadmap</a><a href="contributing.html">Contributing and support</a><a href="engine-internals.html">Engine internals</a><a href="sulfur-integration.html">Native SDK integration</a><a href="content-packages-and-cooking.html" aria-current=page>Content packages and cooking</a><a href="cli.html">Command-line tool</a><a href="persistence.html">Persistence</a><a href="session-management.html">Session management</a><a href="video-and-cutscenes.html">Video and cutscenes</a><a href="api/index.html">D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>
