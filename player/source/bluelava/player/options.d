@@ -24,6 +24,8 @@ enum playerUsage = `Usage: bluelava-player [options]
   --mod-order ID1,ID2,...    Preferred content package activation order.
   --publisher-key HEX        32-byte Ed25519 publisher public key (64 hex chars) for package verification.
   --dev-trust                Enable development trust for cooked dev packages (development Player only).
+  --build-dir PATH           Override cooked output directory when running --project (dev Player only).
+  --game-db-name NAME        Override base game Wardrobe database name when running --project (dev Player only).
   --live-reload-interval-ms MS
                              Poll development project sources every MS milliseconds (0 = every tick; dev only).
   --no-live-reload           Disable runtime live recooking and reload (development Player only).
@@ -88,6 +90,8 @@ struct PlayerOptions
     string[] activationOrder;
     string[] publisherKeysHex;
     bool devTrust;
+    string buildDirOverride;
+    string gameDatabaseNameOverride;
     ulong liveReloadIntervalMs = 250;
     bool hasLiveReloadInterval;
     bool noLiveReload;
@@ -159,6 +163,7 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             argument != "--disable-expansion" && argument != "--mod" &&
             argument != "--disable-mod" && argument != "--mod-order" &&
             argument != "--publisher-key" && argument != "--live-reload-interval-ms" &&
+            argument != "--build-dir" && argument != "--game-db-name" &&
             argument != "--manifest" && argument != "--user-config" &&
             argument != "--save-store" && argument != "--load-save" &&
             argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
@@ -288,6 +293,24 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             {
                 options.liveReloadIntervalMs = value.to!ulong;
                 options.hasLiveReloadInterval = true;
+            }
+            else if (argument == "--build-dir")
+            {
+                if (value.length == 0)
+                {
+                    error = "--build-dir requires a directory path.";
+                    return false;
+                }
+                options.buildDirOverride = value;
+            }
+            else if (argument == "--game-db-name")
+            {
+                if (value.length == 0)
+                {
+                    error = "--game-db-name requires a database identifier.";
+                    return false;
+                }
+                options.gameDatabaseNameOverride = value;
             }
             else if (argument == "--manifest")
             {

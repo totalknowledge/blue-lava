@@ -43,6 +43,8 @@ struct ProjectConfig
     string buildRoot = "build";
     /// Relative (to project root) or absolute production bundle output root; defaults to `"bundle"`.
     string bundleRoot = "bundle";
+    /// Optional base executable filename for assembled production bundles (defaults to game identifier).
+    string executableName;
     /// Configurable base name for the cooked base game Wardrobe database.
     /// Defaults to `projectIdentifier` (or the base game manifest identifier). Never hard-coded to `"wardrobe"`.
     string gameDatabaseName;
@@ -154,6 +156,8 @@ public bool loadProjectConfig(string projectRoot, out ProjectConfig config, out 
                 if (f.type == JSONType.string && f.str.length != 0) config.buildRoot = f.str;
             if (auto f = "bundleRoot" in root)
                 if (f.type == JSONType.string && f.str.length != 0) config.bundleRoot = f.str;
+            if (auto f = "executableName" in root)
+                if (f.type == JSONType.string) config.executableName = f.str;
             if (auto f = "gameDatabaseName" in root)
                 if (f.type == JSONType.string) config.gameDatabaseName = f.str;
             if (auto f = "externalBaseGamePath" in root)

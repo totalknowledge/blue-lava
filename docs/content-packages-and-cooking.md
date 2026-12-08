@@ -91,3 +91,5 @@ Wardrobe is the storage engine, never the hard-coded database name:
 ## End-to-End Example Project
 
 See `examples/content_packages/frontier/` and `//examples/content_packages:content_packages_example_test` for a complete file-based base game, official expansion (`northern-reaches`), and community mod (`enhanced-weather`) exercised with both `bluelava-player-dev-headless` and production `bluelava-player-headless`.
+
+For day-to-day project execution, validation, cooking, cleaning, and production bundle building, see the command-line tool guide in `docs/cli.md` (`//cli:bluelavacli`).

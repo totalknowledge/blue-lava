@@ -1023,9 +1023,10 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
             stderr.writeln("bluelava-player: --dev-trust is only permitted in development mode (--project).");
             return 1;
         }
-        if (options.noLiveReload || options.hasLiveReloadInterval)
+        if (options.noLiveReload || options.hasLiveReloadInterval ||
+            options.buildDirOverride.length != 0 || options.gameDatabaseNameOverride.length != 0)
         {
-            stderr.writeln("bluelava-player: live reload options are only permitted in development mode (--project).");
+            stderr.writeln("bluelava-player: development cooking/live-reload options are only permitted in development mode (--project).");
             return 1;
         }
         if (effectiveContentRoot.length != 0)

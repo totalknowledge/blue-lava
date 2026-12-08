@@ -5,6 +5,9 @@ module bluelava.cooking.cooker;
 
 import bluelava.cooking.project_model;
 import bluelava.cooking.source_parser;
+import bluelava.core.builtin_resource : bundleMarkerFileName, bundleMarkerFormatVersion;
+import bluelava.core.content_package : ContentPackageRecord, ContentPackageState,
+    PackageResolutionResult, resolveContentPackages;
 import bluelava.core.content_verification : canonicalManifestBytes, ContentDigest,
     SignedContentManifest;
 import bluelava.core.domain : DomainConfig, validateDomainConfig;
@@ -15,6 +18,7 @@ import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructur
 import bluelava.core.resource : ResourceId, ResourceMetadata;
 import bluelava.core.scripting : ScriptDefinition, validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
+import bluelava.core.types : validIdentifier;
 import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
 import bluelava.modules.input.api : InputDefinitionDocument, InputFailure, InputStatus,
     validateInputDefinition;
@@ -29,7 +33,7 @@ import std.array : replace;
 import std.conv : to;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText,
-    remove, rename, rmdirRecurse, SpanMode, write;
+    remove, rename, rmdirRecurse, setAttributes, SpanMode, thisExePath, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, extension, relativePath, stripExtension;
 import std.process : environment, execute;
@@ -46,12 +50,40 @@ struct CookOptions
 {
     bool forceRecook = false;
     string buildRootOverride;
+    string gameDatabaseNameOverride;
+    string[string] expansionDatabaseNameOverrides;
+    string[string] modDatabaseNameOverrides;
     string shaderCompilerPath;
     string spirvValidatorPath;
     /// Optional per-package signing callbacks (keyed by package identifier).
     ContentSignerDelegate[string] packageSigners;
     /// Optional compiler/toolchain version tag included in incremental invalidation checks.
     string compilerVersionTag = "bluelava-cook-v1";
+}
+
+/// One file or directory copied into an assembled production bundle.
+struct BundleAssetEntry
+{
+    string sourcePath;
+    string relativeDestination;
+    bool executable = false;
+}
+
+/// Full configuration for assembling a self-contained redistributable production bundle.
+struct BundleAssemblyOptions
+{
+    string bundleOutputDir;
+    string gameIdentifier;
+    string gameName;
+    string playerExecutablePath;
+    string executableName;
+    string builtinResourcesDir;
+    bool writeBundleMarker = true;
+    BundleAssetEntry[] runtimeLibraries;
+    BundleAssetEntry[] workerExecutables;
+    BundleAssetEntry[] licenseFiles;
+    BundleAssetEntry[] licenseDirectories;
+    string generatedNoticeText;
 }
 
 /// Structured error or warning produced during source discovery, validation, or cooking.
@@ -163,6 +195,64 @@ private bool hexToBytes32(string hex, out ubyte[32] outBytes)
     return true;
 }
 
+private bool applyCookConfigOverrides(ref ProjectConfig config, const CookOptions options,
+    out string error)
+{
+    if (options.gameDatabaseNameOverride.length != 0)
+    {
+        if (!validIdentifier(options.gameDatabaseNameOverride))
+        {
+            error = "Overridden game database name '" ~ options.gameDatabaseNameOverride ~
+                "' is not a valid identifier";
+            return false;
+        }
+        config.gameDatabaseName = options.gameDatabaseNameOverride;
+    }
+    foreach (id, name; options.expansionDatabaseNameOverrides)
+    {
+        if (!validIdentifier(name))
+        {
+            error = "Overridden expansion database name '" ~ name ~ "' for '" ~ id ~
+                "' is not a valid identifier";
+            return false;
+        }
+        config.expansionDatabaseNames[id] = name;
+    }
+    foreach (id, name; options.modDatabaseNameOverrides)
+    {
+        if (!validIdentifier(name))
+        {
+            error = "Overridden mod database name '" ~ name ~ "' for '" ~ id ~
+                "' is not a valid identifier";
+            return false;
+        }
+        config.modDatabaseNames[id] = name;
+    }
+    error = null;
+    return true;
+}
+
+private void makeExecutable(string path)
+{
+    version (Posix)
+    {
+        setAttributes(path, octal!755);
+    }
+}
+
+private enum octal(int n) = {
+    int result = 0;
+    int factor = 1;
+    int value = n;
+    while (value > 0)
+    {
+        result += (value % 10) * factor;
+        factor *= 8;
+        value /= 10;
+    }
+    return result;
+}();
+
 /// Reusable content cooker shared by Development Player, Builder, Designer, and automated builds.
 /// Cooks editable source project directories into Wardrobe content databases using incremental
 /// SHA-256 tracking, staged atomic swaps, and `wardrobe_close_checked`.
@@ -174,7 +264,8 @@ final class ContentCooker
         CookReport report;
         ProjectConfig config;
         string err;
-        if (!loadProjectConfig(projectRoot, config, err))
+        if (!loadProjectConfig(projectRoot, config, err) ||
+            !applyCookConfigOverrides(config, options, err))
         {
             report.ok = false;
             report.diagnostics ~= CookDiagnostic(true, "", projectRoot, err);
@@ -219,6 +310,168 @@ final class ContentCooker
             if (!pkgRep.ok)
                 report.ok = false;
         }
+        return report;
+    }
+
+    /// Validates a development project's configuration, manifests, package dependency graph,
+    /// and all typed authored JSON definitions without writing any cooked outputs.
+    CookReport validateProject(string projectRoot, CookOptions options = CookOptions.init)
+    {
+        CookReport report;
+        ProjectConfig config;
+        string err;
+        if (!loadProjectConfig(projectRoot, config, err) ||
+            !applyCookConfigOverrides(config, options, err))
+        {
+            report.ok = false;
+            report.diagnostics ~= CookDiagnostic(true, "", projectRoot, err);
+            return report;
+        }
+
+        string buildRoot = options.buildRootOverride.length != 0
+            ? options.buildRootOverride : resolveProjectPath(projectRoot, config.buildRoot);
+        report.buildRoot = buildRoot;
+        report.contentRoot = buildPath(buildRoot, "content");
+        report.modRoot = buildPath(buildRoot, "mod");
+
+        SourcePackageLayout[] layouts;
+        if (!discoverSourcePackages(projectRoot, config, layouts, err, buildRoot))
+        {
+            report.ok = false;
+            report.diagnostics ~= CookDiagnostic(true, config.projectIdentifier, projectRoot, err);
+            return report;
+        }
+
+        report.ok = true;
+        ContentPackageRecord[] records;
+        string[] allIds;
+        bool hasBaseGame = false;
+
+        foreach (ref layout; layouts)
+        {
+            CookPackageReport pkgRep;
+            pkgRep.packageIdentifier = layout.packageIdentifier;
+            pkgRep.kind = layout.kind;
+            pkgRep.databaseName = layout.databaseName;
+            pkgRep.databasePath = layout.cookedDatabasePath;
+            pkgRep.ok = true;
+
+            if (!validIdentifier(layout.databaseName))
+            {
+                pkgRep.ok = false;
+                pkgRep.diagnostics ~= CookDiagnostic(true, layout.packageIdentifier, layout.manifestPath,
+                    "Configured database name '" ~ layout.databaseName ~ "' is not a valid identifier");
+            }
+
+            string manText;
+            try
+            {
+                manText = readText(layout.manifestPath);
+            }
+            catch (Exception ex)
+            {
+                pkgRep.ok = false;
+                pkgRep.diagnostics ~= CookDiagnostic(true, layout.packageIdentifier, layout.manifestPath,
+                    "Unable to read manifest: " ~ ex.msg);
+                report.packages ~= pkgRep;
+                report.diagnostics ~= pkgRep.diagnostics;
+                report.ok = false;
+                continue;
+            }
+
+            GameManifest manifest;
+            string parseErr;
+            if (!parseManifestJson(manText, manifest, parseErr))
+            {
+                pkgRep.ok = false;
+                pkgRep.diagnostics ~= CookDiagnostic(true, layout.packageIdentifier, layout.manifestPath, parseErr);
+                report.packages ~= pkgRep;
+                report.diagnostics ~= pkgRep.diagnostics;
+                report.ok = false;
+                continue;
+            }
+
+            if (manifest.identifier.length != 0)
+            {
+                pkgRep.packageIdentifier = manifest.identifier;
+                layout.packageIdentifier = manifest.identifier;
+            }
+            pkgRep.kind = manifest.packageKind;
+            layout.kind = manifest.packageKind;
+            if (manifest.packageKind == ContentPackageKind.game)
+            {
+                hasBaseGame = true;
+            }
+
+            ManifestStatus mStatus = validateGameManifest(manifest);
+            if (mStatus != ManifestStatus.success)
+            {
+                pkgRep.ok = false;
+                pkgRep.diagnostics ~= CookDiagnostic(true, pkgRep.packageIdentifier, layout.manifestPath,
+                    "Manifest validation failed: " ~ mStatus.to!string);
+            }
+            else
+            {
+                ContentPackageRecord rec;
+                rec.manifest = manifest;
+                rec.state = ContentPackageState.available;
+                rec.enabled = true;
+                records ~= rec;
+                allIds ~= manifest.identifier;
+            }
+
+            SourceFileEntry[] files;
+            if (!scanSourceFiles(layout.sourceDirectory, layout.manifestPath, files, parseErr))
+            {
+                pkgRep.ok = false;
+                pkgRep.diagnostics ~= CookDiagnostic(true, pkgRep.packageIdentifier, layout.sourceDirectory, parseErr);
+            }
+            else
+            {
+                foreach (ref f; files)
+                {
+                    string fileErr;
+                    if (!validateSingleFile(f, layout, manifest, fileErr))
+                    {
+                        pkgRep.ok = false;
+                        pkgRep.diagnostics ~= CookDiagnostic(true, pkgRep.packageIdentifier,
+                            f.relativePathStr, fileErr);
+                    }
+                    else
+                    {
+                        ++pkgRep.cookedCount;
+                    }
+                }
+            }
+
+            report.packages ~= pkgRep;
+            foreach (d; pkgRep.diagnostics)
+            {
+                report.diagnostics ~= d;
+            }
+            if (!pkgRep.ok)
+            {
+                report.ok = false;
+            }
+        }
+
+        if (hasBaseGame && records.length > 0)
+        {
+            PackageResolutionResult res = resolveContentPackages(records, allIds);
+            if (!res.ok)
+            {
+                report.ok = false;
+                foreach (resErr; res.errors)
+                {
+                    report.diagnostics ~= CookDiagnostic(true, config.projectIdentifier, projectRoot, resErr);
+                }
+            }
+            foreach (warn; res.warnings)
+            {
+                report.diagnostics ~= CookDiagnostic(false, config.projectIdentifier, projectRoot, warn);
+            }
+        }
+
         return report;
     }
 
@@ -579,23 +832,38 @@ final class ContentCooker
     static bool assembleBundle(const CookReport cookReport, string bundleOutputDir,
         out string error, string builtinResourcesDir = null)
     {
+        BundleAssemblyOptions opts;
+        opts.bundleOutputDir = bundleOutputDir;
+        opts.builtinResourcesDir = builtinResourcesDir;
+        opts.writeBundleMarker = false;
+        return assembleBundle(cookReport, opts, error);
+    }
+
+    /// Assembles a complete redistributable production bundle containing cooked Wardrobe
+    /// databases, optional production Player executable, `bundle.json` marker, runtime shared
+    /// libraries, embed sandbox workers, built-in resources, and applicable license notices.
+    /// Never copies editable `project/` source files, `.cook-state/`, or cooking tools.
+    static bool assembleBundle(const CookReport cookReport, const BundleAssemblyOptions options,
+        out string error)
+    {
         if (!cookReport.ok)
         {
             error = "Cannot assemble production bundle from a failed cook report";
             return false;
         }
-        if (bundleOutputDir.length == 0)
+        if (options.bundleOutputDir.length == 0)
         {
             error = "Bundle output directory is required";
             return false;
         }
 
-        string stageBundle = bundleOutputDir ~ ".stage-" ~ randomUUID().toString();
+        string stageBundle = options.bundleOutputDir ~ ".stage-" ~ randomUUID().toString();
         scope (exit) bestEffortRemoveDir(stageBundle);
         mkdirRecurse(buildPath(stageBundle, "content", "game"));
         mkdirRecurse(buildPath(stageBundle, "content", "expansion"));
         mkdirRecurse(buildPath(stageBundle, "mod"));
 
+        string discoveredGameId = options.gameIdentifier;
         foreach (ref pkg; cookReport.packages)
         {
             string targetDir;
@@ -603,6 +871,10 @@ final class ContentCooker
             {
                 case ContentPackageKind.game:
                     targetDir = buildPath(stageBundle, "content", "game", pkg.databaseName);
+                    if (discoveredGameId.length == 0)
+                    {
+                        discoveredGameId = pkg.packageIdentifier;
+                    }
                     break;
                 case ContentPackageKind.expansion:
                     targetDir = buildPath(stageBundle, "content", "expansion",
@@ -619,30 +891,340 @@ final class ContentCooker
             }
         }
 
-        if (builtinResourcesDir.length != 0 && exists(builtinResourcesDir) && isDir(builtinResourcesDir))
+        if (options.builtinResourcesDir.length != 0 &&
+            exists(options.builtinResourcesDir) && isDir(options.builtinResourcesDir))
         {
-            if (!copyDirectoryRecursive(builtinResourcesDir, buildPath(stageBundle, "resources"), error))
+            if (!copyDirectoryRecursive(options.builtinResourcesDir, buildPath(stageBundle, "resources"), error))
             {
                 return false;
             }
         }
 
+        if (options.playerExecutablePath.length != 0)
+        {
+            if (!exists(options.playerExecutablePath) || !isFile(options.playerExecutablePath))
+            {
+                error = "Production Player executable not found: '" ~ options.playerExecutablePath ~ "'";
+                return false;
+            }
+            string exeName = options.executableName.length != 0
+                ? options.executableName : baseName(options.playerExecutablePath);
+            if (exeName.indexOf('/') >= 0 || exeName.indexOf('\\') >= 0 || exeName == "." || exeName == "..")
+            {
+                error = "Invalid executable name '" ~ exeName ~ "'";
+                return false;
+            }
+            string dstExe = buildPath(stageBundle, exeName);
+            try
+            {
+                copy(options.playerExecutablePath, dstExe);
+                makeExecutable(dstExe);
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to copy production Player executable: " ~ ex.msg;
+                return false;
+            }
+        }
+
+        if (options.writeBundleMarker)
+        {
+            JSONValue marker = JSONValue(string[string].init);
+            marker["format"] = JSONValue(bundleMarkerFormatVersion);
+            JSONValue gameObj = JSONValue(string[string].init);
+            gameObj["identifier"] = JSONValue(discoveredGameId);
+            gameObj["name"] = JSONValue(options.gameName.length != 0 ? options.gameName : discoveredGameId);
+            marker["game"] = gameObj;
+            if (exists(buildPath(stageBundle, "resources")))
+            {
+                marker["resources"] = JSONValue([JSONValue("resources")]);
+            }
+            try
+            {
+                write(buildPath(stageBundle, bundleMarkerFileName), marker.toPrettyString() ~ "\n");
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to write " ~ bundleMarkerFileName ~ ": " ~ ex.msg;
+                return false;
+            }
+        }
+
+        static bool copyAssetList(const BundleAssetEntry[] entries, string stageRoot, string baseSubdir,
+            bool forceExecutable, out string copyErr)
+        {
+            foreach (ref entry; entries)
+            {
+                if (entry.sourcePath.length == 0 || !exists(entry.sourcePath) || !isFile(entry.sourcePath))
+                {
+                    copyErr = "Bundle runtime file not found: '" ~ entry.sourcePath ~ "'";
+                    return false;
+                }
+                string relDst = entry.relativeDestination.length != 0
+                    ? entry.relativeDestination : baseName(entry.sourcePath);
+                string dstPath = baseSubdir.length != 0
+                    ? buildPath(stageRoot, baseSubdir, relDst)
+                    : buildPath(stageRoot, relDst);
+                try
+                {
+                    mkdirRecurse(dirName(dstPath));
+                    copy(entry.sourcePath, dstPath);
+                    if (forceExecutable || entry.executable)
+                    {
+                        makeExecutable(dstPath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    copyErr = "Failed to copy '" ~ entry.sourcePath ~ "' to '" ~ dstPath ~ "': " ~ ex.msg;
+                    return false;
+                }
+            }
+            copyErr = null;
+            return true;
+        }
+
+        if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
+        {
+            return false;
+        }
+        if (!copyAssetList(options.workerExecutables, stageBundle, "libexec", true, error))
+        {
+            return false;
+        }
+        if (!copyAssetList(options.licenseFiles, stageBundle, "licenses", false, error))
+        {
+            return false;
+        }
+        foreach (ref dirEntry; options.licenseDirectories)
+        {
+            if (dirEntry.sourcePath.length == 0 || !exists(dirEntry.sourcePath) || !isDir(dirEntry.sourcePath))
+            {
+                continue;
+            }
+            string relDst = dirEntry.relativeDestination.length != 0
+                ? dirEntry.relativeDestination : baseName(dirEntry.sourcePath);
+            if (!copyDirectoryRecursive(dirEntry.sourcePath, buildPath(stageBundle, "licenses", relDst), error))
+            {
+                return false;
+            }
+        }
+        if (options.generatedNoticeText.length != 0)
+        {
+            try
+            {
+                mkdirRecurse(buildPath(stageBundle, "licenses"));
+                write(buildPath(stageBundle, "licenses", "NOTICES.txt"), options.generatedNoticeText);
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to write bundle license notice: " ~ ex.msg;
+                return false;
+            }
+        }
+
+        string backupBundle = options.bundleOutputDir ~ ".prev-" ~ randomUUID().toString();
+        bool hadExisting = exists(options.bundleOutputDir);
         try
         {
-            if (exists(bundleOutputDir))
+            mkdirRecurse(dirName(options.bundleOutputDir));
+            if (hadExisting)
             {
-                rmdirRecurse(bundleOutputDir);
+                rename(options.bundleOutputDir, backupBundle);
             }
-            mkdirRecurse(dirName(bundleOutputDir));
-            rename(stageBundle, bundleOutputDir);
+            rename(stageBundle, options.bundleOutputDir);
+            if (hadExisting && exists(backupBundle))
+            {
+                rmdirRecurse(backupBundle);
+            }
         }
         catch (Exception ex)
         {
-            error = "Failed to finalize bundle directory '" ~ bundleOutputDir ~ "': " ~ ex.msg;
+            if (hadExisting && exists(backupBundle) && !exists(options.bundleOutputDir))
+            {
+                try rename(backupBundle, options.bundleOutputDir); catch (Exception) {}
+            }
+            error = "Failed to finalize bundle directory '" ~ options.bundleOutputDir ~ "': " ~ ex.msg;
             return false;
         }
         error = null;
         return true;
+    }
+
+    private bool validateSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,
+        const GameManifest manifest, out string error)
+    {
+        string relInsideCat = f.relativePathStr;
+        ptrdiff_t slash = relInsideCat.indexOf('/');
+        if (slash >= 0)
+        {
+            relInsideCat = relInsideCat[slash + 1 .. $];
+        }
+        string stem = stripExtension(relInsideCat).replace("\\", "/");
+        string ext = extension(f.relativePathStr).toLower();
+
+        if (ext != ".json")
+        {
+            error = null;
+            return true;
+        }
+
+        switch (f.category)
+        {
+            case "configuration":
+            {
+                ConfigurationScope defScope = ConfigurationScope.gameDeveloper;
+                if (manifest.packageKind == ContentPackageKind.expansion)
+                {
+                    defScope = ConfigurationScope.officialContent;
+                }
+                else if (manifest.packageKind == ContentPackageKind.mod)
+                {
+                    defScope = ConfigurationScope.modification;
+                }
+                ConfigurationLayer layer;
+                if (!parseConfigurationLayerJson(readText(f.absolutePath), stem, defScope, layer, error))
+                {
+                    return false;
+                }
+                if (layer.scopeLevel == ConfigurationScope.runtimeState)
+                {
+                    error = "Configuration layer '" ~ layer.sourceIdentifier ~ "' may not use runtimeState scope";
+                    return false;
+                }
+                if (!validIdentifier(layer.sourceIdentifier))
+                {
+                    error = "Configuration layer requires a valid sourceIdentifier";
+                    return false;
+                }
+                return true;
+            }
+
+            case "prefab":
+            case "entity":
+            {
+                Prefab prefab;
+                if (!parsePrefabJson(readText(f.absolutePath), stem, prefab, error))
+                {
+                    return false;
+                }
+                string failedSubject;
+                PrefabStatus pst = validatePrefabStructure(prefab, failedSubject);
+                if (pst != PrefabStatus.success)
+                {
+                    error = "Prefab validation failed (" ~ pst.to!string ~ " at '" ~ failedSubject ~ "')";
+                    return false;
+                }
+                return true;
+            }
+
+            case "script":
+            {
+                ScriptDefinition sdef;
+                if (!parseScriptDefinitionJson(readText(f.absolutePath), stem, sdef, error))
+                {
+                    return false;
+                }
+                return validateScriptDefinition(sdef, error);
+            }
+
+            case "shader":
+            {
+                ShaderDefinition shDef;
+                if (!parseShaderDefinitionJson(readText(f.absolutePath), stem, shDef, error))
+                {
+                    return false;
+                }
+                foreach (ref st; shDef.stages)
+                {
+                    if (st.source.length != 0 && st.program.length == 0)
+                    {
+                        string srcFile = buildPath(layout.sourceDirectory, "shader", st.source);
+                        if (!exists(srcFile) || !isFile(srcFile))
+                        {
+                            error = "Shader stage source file not found: '" ~ st.source ~ "'";
+                            return false;
+                        }
+                        st.program = "content://@shader:" ~ stripExtension(st.source).replace("\\", "/") ~ ".spv";
+                    }
+                }
+                return validateShaderDefinition(shDef, error);
+            }
+
+            case "domain":
+            {
+                JSONValue parsed;
+                try parsed = parseJSON(readText(f.absolutePath));
+                catch (Exception ex) { error = "Invalid domain JSON: " ~ ex.msg; return false; }
+                DomainConfig dom = parseDomainConfigJsonValue(parsed);
+                if (dom.identifier.length == 0) dom.identifier = stem;
+                if (!validateDomainConfig(dom))
+                {
+                    error = "Invalid domain configuration '" ~ dom.identifier ~ "'";
+                    return false;
+                }
+                return true;
+            }
+
+            case "input":
+            {
+                InputDefinitionDocument inputDef;
+                if (!parseInputDefinitionJson(readText(f.absolutePath), stem, inputDef, error))
+                {
+                    return false;
+                }
+                InputFailure inputFailure;
+                if (validateInputDefinition(inputDef, inputFailure) != InputStatus.success)
+                {
+                    error = "Input definition validation failed: " ~ inputFailure.describe();
+                    return false;
+                }
+                return true;
+            }
+
+            case "ui":
+            {
+                UiDefinition uiDef;
+                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error))
+                {
+                    return false;
+                }
+                UiFailure uiFailure;
+                if (validateUiDefinition(uiDef, uiFailure) != UiStatus.success)
+                {
+                    error = "UI definition validation failed: " ~ uiFailure.describe();
+                    return false;
+                }
+                return true;
+            }
+
+            case "cutscene":
+            {
+                CutsceneDefinition cutsceneDef;
+                if (!parseCutsceneDefinitionJson(readText(f.absolutePath), stem, cutsceneDef, error))
+                {
+                    return false;
+                }
+                if (!validateCutsceneDefinition(cutsceneDef, error))
+                {
+                    error = "Cutscene definition validation failed: " ~ error;
+                    return false;
+                }
+                return true;
+            }
+
+            case "component":
+            case "system":
+            case "persistence":
+            {
+                try cast(void) parseJSON(readText(f.absolutePath));
+                catch (Exception ex) { error = "Invalid " ~ f.category ~ " JSON: " ~ ex.msg; return false; }
+                return true;
+            }
+
+            default:
+                return true;
+        }
     }
 
     private bool cookSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,
@@ -1011,10 +1593,24 @@ final class ContentCooker
         if (fromEnv.length != 0 && exists(fromEnv)) return fromEnv;
 
         // Check Bazel runfiles locations for Vulkan SDK tools.
-        foreach (candidate; [
+        string[] candidates = [
             buildPath("external", "+http_archive+vulkan_sdk_tools", "bin", toolName),
             buildPath("..", "+http_archive+vulkan_sdk_tools", "bin", toolName),
-        ])
+        ];
+        string runfilesDir = environment.get("RUNFILES_DIR", "");
+        if (runfilesDir.length != 0)
+        {
+            candidates ~= buildPath(runfilesDir, "+http_archive+vulkan_sdk_tools", "bin", toolName);
+        }
+        try
+        {
+            string exePath = thisExePath();
+            candidates ~= buildPath(exePath ~ ".runfiles", "+http_archive+vulkan_sdk_tools", "bin", toolName);
+            candidates ~= buildPath(dirName(exePath), toolName);
+        }
+        catch (Exception) {}
+
+        foreach (candidate; candidates)
         {
             if (exists(candidate) && isFile(candidate))
                 return candidate;

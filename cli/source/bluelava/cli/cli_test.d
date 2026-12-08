@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.cli.cli_test;
+
+import bluelava.cli.commands : isSafeCleanTarget;
+import bluelava.cli.options;
+import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries;
+import std.algorithm.searching : canFind;
+import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
+    rmdirRecurse, SpanMode, tempDir, write;
+import std.json : JSONType, JSONValue, parseJSON;
+import std.path : absolutePath, buildPath, dirName, relativePath;
+import std.process : Config, execute;
+import std.string : indexOf;
+import std.uuid : randomUUID;
+
+private void copyTree(string srcDir, string dstDir)
+{
+    string absSrc = absolutePath(srcDir);
+    mkdirRecurse(dstDir);
+    foreach (entry; dirEntries(absSrc, SpanMode.depth))
+    {
+        string rel = relativePath(absolutePath(entry.name), absSrc);
+        string dst = buildPath(dstDir, rel);
+        if (entry.isDir)
+        {
+            mkdirRecurse(dst);
+        }
+        else if (entry.isFile)
+        {
+            mkdirRecurse(dirName(dst));
+            copy(entry.name, dst);
+        }
+    }
+}
+
+// 1. Unit tests for CLI option parsing, help/version dispatch, and error handling.
+unittest
+{
+    CliOptions opts;
+    string err;
+
+    assert(parseCliOptions([], opts, err));
+    assert(opts.command == CliCommand.help && opts.showHelp);
+
+    assert(parseCliOptions(["help", "build"], opts, err));
+    assert(opts.command == CliCommand.help && opts.helpTopic == "build");
+
+    assert(parseCliOptions(["version"], opts, err));
+    assert(opts.command == CliCommand.version_);
+    assert(parseCliOptions(["--version"], opts, err));
+    assert(opts.command == CliCommand.version_);
+    assert(!parseCliOptions(["version", "extra"], opts, err));
+
+    assert(parseCliOptions(["run", ".", "--headless", "--frames", "4", "--dev-trust",
+        "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--", "--title", "Hi"], opts, err), err);
+    assert(opts.command == CliCommand.run);
+    assert(opts.projectPath == ".");
+    assert(opts.headless);
+    assert(opts.gameDatabaseName == "my_db");
+    assert(opts.playerArgs == ["--frames", "4", "--dev-trust", "--live-reload-interval-ms", "0",
+        "--title", "Hi"]);
+
+    assert(parseCliOptions(["build", "path/to/proj", "-o", "dist/out", "--build-dir", "tmp/build",
+        "--executable-name", "mygame", "--game-db-name", "resources",
+        "--expansion-db", "exp1=e1", "--mod-db", "mod1=m1", "--headless", "--force"], opts, err), err);
+    assert(opts.command == CliCommand.build);
+    assert(opts.projectPath == "path/to/proj");
+    assert(opts.outputDir == "dist/out");
+    assert(opts.buildDir == "tmp/build");
+    assert(opts.executableName == "mygame");
+    assert(opts.gameDatabaseName == "resources");
+    assert(opts.expansionDatabaseNames["exp1"] == "e1");
+    assert(opts.modDatabaseNames["mod1"] == "m1");
+    assert(opts.headless && opts.force);
+
+    assert(parseCliOptions(["cook", "myproj", "--force"], opts, err), err);
+    assert(opts.command == CliCommand.cook && opts.projectPath == "myproj" && opts.force);
+
+    assert(parseCliOptions(["validate", "myproj"], opts, err), err);
+    assert(opts.command == CliCommand.validate && opts.projectPath == "myproj");
+
+    assert(parseCliOptions(["clean", "myproj", "--build-only"], opts, err), err);
+    assert(opts.command == CliCommand.clean && opts.cleanBuildOnly && !opts.cleanBundleOnly);
+
+    assert(!parseCliOptions(["clean", "myproj", "--build-only", "--bundle-only"], opts, err));
+    assert(!parseCliOptions(["unknown-cmd"], opts, err));
+    assert(!parseCliOptions(["build", "p1", "p2"], opts, err));
+    assert(!parseCliOptions(["build", "p1", "--output"], opts, err));
+    assert(!parseCliOptions(["cook", "p1", "--headless"], opts, err));
+    assert(!parseCliOptions(["build", "p1", "--expansion-db", "badformat"], opts, err));
+}
+
+// 2. Unit tests for `clean` safety guards: never remove source, project root, saves, or user config.
+unittest
+{
+    string proj = "/tmp/fake-project";
+    string src = "/tmp/fake-project/project";
+    string reason;
+
+    assert(isSafeCleanTarget("/tmp/fake-project/build", proj, src, reason), reason);
+    assert(isSafeCleanTarget("/tmp/fake-project/bundle", proj, src, reason), reason);
+    assert(isSafeCleanTarget("/tmp/other-build-dir", proj, src, reason), reason);
+
+    assert(!isSafeCleanTarget("/", proj, src, reason));
+    assert(!isSafeCleanTarget("/tmp", proj, src, reason));
+    assert(!isSafeCleanTarget(proj, proj, src, reason));
+    assert(!isSafeCleanTarget(src, proj, src, reason));
+    assert(!isSafeCleanTarget("/tmp/fake-project/project/game", proj, src, reason));
+    assert(!isSafeCleanTarget("/tmp/fake-project/saves", proj, src, reason));
+    assert(!isSafeCleanTarget("/tmp/fake-project/user-config", proj, src, reason));
+    assert(!isSafeCleanTarget("/tmp/fake-project/.git", proj, src, reason));
+}
+
+// 3. Unit tests for ELF DT_NEEDED inspection on production headless vs windowed Player executables.
+unittest
+{
+    auto loc = CliRuntimeLocator.fromProcess();
+    string headlessExe, windowedExe, err;
+    assert(loc.findPlayerExecutable(false, true, null, headlessExe, err), err);
+    assert(loc.findPlayerExecutable(false, false, null, windowedExe, err), err);
+
+    string[] headlessNeeded;
+    assert(readElfNeededLibraries(headlessExe, headlessNeeded, err), err);
+    assert(headlessNeeded.canFind("libsulfur-core.so.0"));
+    assert(headlessNeeded.canFind("libwardrobe-client.so"));
+    assert(!headlessNeeded.canFind("libsulfur-window.so.0"));
+    assert(!headlessNeeded.canFind("libsulfur-ui.so.0"));
+
+    string[] windowedNeeded;
+    assert(readElfNeededLibraries(windowedExe, windowedNeeded, err), err);
+    assert(windowedNeeded.canFind("libsulfur-window.so.0"));
+    assert(windowedNeeded.canFind("libsulfur-ui.so.0"));
+    assert(windowedNeeded.canFind("libwardrobe-client.so"));
+
+    // Non-ELF file is cleanly rejected.
+    string tmpText = buildPath(tempDir(), "bluelava-cli-not-elf-" ~ randomUUID().toString() ~ ".txt");
+    write(tmpText, "not an elf binary");
+    scope (exit) { if (exists(tmpText)) remove(tmpText); }
+    string[] badNeeded;
+    assert(!readElfNeededLibraries(tmpText, badNeeded, err));
+}
+
+// 4. End-to-end integration test executing the real `bluelavacli` binary across all commands,
+//    verifying standalone redistributable bundle execution after deleting the source project!
+unittest
+{
+    string cliExe = absolutePath("cli/bluelavacli");
+    assert(exists(cliExe), "bluelavacli binary not found in runfiles");
+
+    // version & help & invalid usage exit codes
+    auto verRes = execute([cliExe, "version"]);
+    assert(verRes.status == 0, verRes.output);
+    assert(verRes.output.indexOf("bluelavacli") >= 0, verRes.output);
+
+    auto helpRes = execute([cliExe, "help", "build"]);
+    assert(helpRes.status == 0, helpRes.output);
+    assert(helpRes.output.indexOf("--executable-name") >= 0, helpRes.output);
+
+    auto badCmd = execute([cliExe, "does-not-exist"]);
+    assert(badCmd.status == 2, badCmd.output);
+
+    string work = buildPath(tempDir(), "bluelava-cli-e2e-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+
+    string srcProject = "examples/content_packages/frontier";
+    assert(exists(srcProject) && isDir(srcProject));
+    string projDir = buildPath(work, "frontier");
+    copyTree(srcProject, projDir);
+
+    // Add saves and user-config directories that `clean` must NEVER touch!
+    mkdirRecurse(buildPath(projDir, "saves"));
+    write(buildPath(projDir, "saves", "slot1.sav"), "precious-save-data");
+    mkdirRecurse(buildPath(projDir, "user-config"));
+    write(buildPath(projDir, "user-config", "prefs.txt"), "precious-user-prefs");
+
+    // 4a. `bluelavacli validate <project>` succeeds without writing `build/`.
+    auto valOk = execute([cliExe, "validate", projDir]);
+    assert(valOk.status == 0, "validate failed:\n" ~ valOk.output);
+    assert(!exists(buildPath(projDir, "build")));
+
+    // Broken definition fails `validate` with diagnostic and exit code 1.
+    string badCutscene = buildPath(projDir, "project", "game", "cutscene", "broken.json");
+    mkdirRecurse(dirName(badCutscene));
+    write(badCutscene, `{ "identifier": "broken", "segments": [] }`);
+    auto valFail = execute([cliExe, "validate", projDir]);
+    assert(valFail.status == 1, valFail.output);
+    assert(valFail.output.indexOf("broken.json") >= 0, valFail.output);
+    remove(badCutscene);
+
+    // 4b. `bluelavacli cook <project>` with custom database name + incremental reuse.
+    auto cook1 = execute([cliExe, "cook", projDir, "--game-db-name", "frontier_assets"]);
+    assert(cook1.status == 0, "cook 1 failed:\n" ~ cook1.output);
+    assert(exists(buildPath(projDir, "build", "content", "game", "frontier_assets", ".catalog.drw")));
+
+    auto cook2 = execute([cliExe, "cook", projDir, "--game-db-name", "frontier_assets"]);
+    assert(cook2.status == 0, "cook 2 failed:\n" ~ cook2.output);
+    assert(cook2.output.indexOf("[reused]") >= 0, cook2.output);
+
+    // 4c. `bluelavacli run .` (from project directory) and `bluelavacli run <path>` with dev live reload.
+    auto runDot = execute(
+        [cliExe, "run", ".", "--headless", "--dev-trust", "--live-reload-interval-ms", "0", "--frames", "2"],
+        null, Config.none, size_t.max, projDir);
+    assert(runDot.status == 0, "bluelavacli run . failed:\n" ~ runDot.output);
+
+    auto runPath = execute([
+        cliExe, "run", projDir, "--headless", "--dev-trust",
+        "--expansion", "northern-reaches", "--mod", "enhanced-weather",
+        "--frames", "2",
+    ]);
+    assert(runPath.status == 0, "bluelavacli run <path> failed:\n" ~ runPath.output);
+
+    // 4d. `bluelavacli build <project> --headless` with configurable output, executable name, and DB name!
+    string headlessBundle = buildPath(work, "dist-headless");
+    auto buildHeadless = execute([
+        cliExe, "build", projDir,
+        "--headless",
+        "--output", headlessBundle,
+        "--executable-name", "frontier-headless",
+        "--game-db-name", "frontier_data",
+    ]);
+    assert(buildHeadless.status == 0, "build headless failed:\n" ~ buildHeadless.output);
+
+    string bundledExe = buildPath(headlessBundle, "frontier-headless");
+    assert(exists(bundledExe) && isFile(bundledExe));
+    assert(exists(buildPath(headlessBundle, "bundle.json")));
+    JSONValue marker = parseJSON(readText(buildPath(headlessBundle, "bundle.json")));
+    assert(marker["format"].integer == 1);
+    assert(marker["game"]["identifier"].str == "frontier");
+
+    assert(exists(buildPath(headlessBundle, "content", "game", "frontier_data", ".catalog.drw")));
+    assert(exists(buildPath(headlessBundle, "content", "expansion", "northern-reaches",
+        "northern-reaches", ".catalog.drw")));
+    assert(exists(buildPath(headlessBundle, "mod", "enhanced-weather",
+        "enhanced-weather", ".catalog.drw")));
+    assert(exists(buildPath(headlessBundle, "lib", "libsulfur-core.so.0")));
+    assert(exists(buildPath(headlessBundle, "lib", "libwardrobe-client.so")));
+    assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-window.so.0")));
+    assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-ui.so.0")));
+    assert(!exists(buildPath(headlessBundle, "resources")));
+    assert(exists(buildPath(headlessBundle, "libexec", "sulfur-embed-javascript-worker")));
+    assert(exists(buildPath(headlessBundle, "licenses", "NOTICES.txt")));
+    assert(exists(buildPath(headlessBundle, "licenses", "BLUE-LAVA-MIT.txt")));
+    assert(!exists(buildPath(headlessBundle, "licenses", "GPL-3.0-or-later.txt")));
+    assert(!exists(buildPath(headlessBundle, "project")));
+    assert(!exists(buildPath(headlessBundle, ".cook-state")));
+    assert(!exists(buildPath(headlessBundle, "bluelavacli")));
+
+    // 4e. `bluelavacli build .` (windowed production bundle in default `<project>/bundle`).
+    auto buildWindowed = execute([cliExe, "build", "."], null, Config.none, size_t.max, projDir);
+    assert(buildWindowed.status == 0, "bluelavacli build . failed:\n" ~ buildWindowed.output);
+    string windowedBundle = buildPath(projDir, "bundle");
+    assert(exists(buildPath(windowedBundle, "frontier")));
+    assert(exists(buildPath(windowedBundle, "resources", "branding", "icon.png")));
+    assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
+    assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
+    assert(exists(buildPath(windowedBundle, "licenses", "NOTICES.txt")));
+    assert(!exists(buildPath(windowedBundle, "project")));
+
+    // 4f. `bluelavacli clean <project>` removes generated build/ and bundle/ ONLY!
+    auto cleanRes = execute([cliExe, "clean", projDir]);
+    assert(cleanRes.status == 0, "clean failed:\n" ~ cleanRes.output);
+    assert(!exists(buildPath(projDir, "build")));
+    assert(!exists(buildPath(projDir, "bundle")));
+    assert(exists(buildPath(projDir, "project.json")));
+    assert(exists(buildPath(projDir, "project", "game", "manifest.json")));
+    assert(readText(buildPath(projDir, "saves", "slot1.sav")) == "precious-save-data");
+    assert(readText(buildPath(projDir, "user-config", "prefs.txt")) == "precious-user-prefs");
+
+    // 4g. Delete the ENTIRE source project and run the standalone production bundle executable
+    //     directly with ZERO --game/--content-root flags and stripped RUNFILES_DIR/LD_LIBRARY_PATH!
+    rmdirRecurse(projDir);
+    assert(!exists(projDir));
+    string[string] cleanEnv = [
+        "RUNFILES_DIR": "",
+        "RUNFILES_MANIFEST_FILE": "",
+        "LD_LIBRARY_PATH": "",
+        "BLUELAVA_RESOURCES": "",
+    ];
+    // Production fail-closed verification: unsigned official expansion requiring signature is rejected!
+    auto unsignedExpRejected = execute([bundledExe, "--frames", "2"], cleanEnv, Config.none, size_t.max, work);
+    assert(unsignedExpRejected.status != 0);
+    assert(unsignedExpRejected.output.indexOf("bundled mode") >= 0, unsignedExpRejected.output);
+    assert(unsignedExpRejected.output.indexOf("not authorized") >= 0, unsignedExpRejected.output);
+
+    // Base game in the standalone bundle launches cleanly with no source project or dev tooling!
+    auto standaloneRun = execute(
+        [bundledExe, "--disable-expansion", "northern-reaches", "--frames", "2"],
+        cleanEnv, Config.none, size_t.max, work);
+    assert(standaloneRun.status == 0,
+        "Standalone production bundle failed to execute:\n" ~ standaloneRun.output);
+    assert(standaloneRun.output.indexOf("bundled mode") >= 0, standaloneRun.output);
+
+    // Bundled production executable still rejects `--project`!
+    auto bundleRejectsDev = execute([bundledExe, "--project", work, "--frames", "1"], cleanEnv);
+    assert(bundleRejectsDev.status != 0);
+    assert(bundleRejectsDev.output.indexOf("development Player") >= 0, bundleRejectsDev.output);
+}

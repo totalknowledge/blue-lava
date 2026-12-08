@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.cli.runtime_locator;
+
+import bluelava.cooking.cooker : BundleAssetEntry;
+import bluelava.core.builtin_resource : builtinResourceRootEnvironment;
+import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+import std.algorithm.searching : canFind, startsWith;
+import std.algorithm.sorting : sort;
+import std.conv : to;
+import std.file : exists, isDir, isFile, read, thisExePath;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName;
+import std.process : environment;
+
+private ushort readU16LE(const(ubyte)[] data, size_t off)
+{
+    return cast(ushort) (data[off] | (cast(ushort) data[off + 1] << 8));
+}
+
+private uint readU32LE(const(ubyte)[] data, size_t off)
+{
+    return cast(uint) data[off] |
+        (cast(uint) data[off + 1] << 8) |
+        (cast(uint) data[off + 2] << 16) |
+        (cast(uint) data[off + 3] << 24);
+}
+
+private ulong readU64LE(const(ubyte)[] data, size_t off)
+{
+    return cast(ulong) readU32LE(data, off) |
+        (cast(ulong) readU32LE(data, off + 4) << 32);
+}
+
+/// Reads `DT_NEEDED` shared library sonames directly from a 64-bit little-endian ELF binary
+/// without requiring external CLI tools such as `readelf` or `ldd`.
+bool readElfNeededLibraries(string elfPath, out string[] needed, out string error)
+{
+    needed = null;
+    ubyte[] bytes;
+    try
+    {
+        bytes = cast(ubyte[]) read(elfPath);
+    }
+    catch (Exception ex)
+    {
+        error = "Unable to read ELF file '" ~ elfPath ~ "': " ~ ex.msg;
+        return false;
+    }
+
+    if (bytes.length < 64 || bytes[0] != 0x7F || bytes[1] != 'E' ||
+        bytes[2] != 'L' || bytes[3] != 'F')
+    {
+        error = "File '" ~ elfPath ~ "' is not a valid ELF binary";
+        return false;
+    }
+    if (bytes[4] != 2 || bytes[5] != 1)
+    {
+        error = "Unsupported ELF format in '" ~ elfPath ~ "' (expected 64-bit little-endian)";
+        return false;
+    }
+
+    ulong shoff = readU64LE(bytes, 40);
+    ushort shentsize = readU16LE(bytes, 58);
+    ushort shnum = readU16LE(bytes, 60);
+    if (shoff == 0 || shentsize < 64 || shnum == 0)
+    {
+        error = null;
+        return true;
+    }
+
+    enum uint shtDynamic = 6;
+    enum ulong dtNull = 0;
+    enum ulong dtNeeded = 1;
+
+    for (size_t idx = 0; idx < shnum; ++idx)
+    {
+        size_t secPos = cast(size_t) (shoff + idx * shentsize);
+        if (secPos + 64 > bytes.length)
+        {
+            break;
+        }
+        uint shType = readU32LE(bytes, secPos + 4);
+        if (shType != shtDynamic)
+        {
+            continue;
+        }
+        ulong dynOff = readU64LE(bytes, secPos + 24);
+        ulong dynSize = readU64LE(bytes, secPos + 32);
+        uint strSecIdx = readU32LE(bytes, secPos + 40);
+        if (strSecIdx >= shnum)
+        {
+            error = "Invalid dynamic string table index in '" ~ elfPath ~ "'";
+            return false;
+        }
+        size_t strSecPos = cast(size_t) (shoff + strSecIdx * shentsize);
+        if (strSecPos + 64 > bytes.length)
+        {
+            error = "Truncated section header table in '" ~ elfPath ~ "'";
+            return false;
+        }
+        ulong strOff = readU64LE(bytes, strSecPos + 24);
+        ulong strSize = readU64LE(bytes, strSecPos + 32);
+        if (strOff + strSize > bytes.length || dynOff + dynSize > bytes.length)
+        {
+            error = "Truncated dynamic section in '" ~ elfPath ~ "'";
+            return false;
+        }
+
+        for (size_t pos = cast(size_t) dynOff; pos + 16 <= cast(size_t) (dynOff + dynSize); pos += 16)
+        {
+            ulong tag = readU64LE(bytes, pos);
+            ulong val = readU64LE(bytes, pos + 8);
+            if (tag == dtNull)
+            {
+                break;
+            }
+            if (tag == dtNeeded && val < strSize)
+            {
+                size_t sStart = cast(size_t) (strOff + val);
+                size_t sEnd = sStart;
+                while (sEnd < cast(size_t) (strOff + strSize) && bytes[sEnd] != 0)
+                {
+                    ++sEnd;
+                }
+                string soname = (cast(const(char)[]) bytes[sStart .. sEnd]).idup;
+                if (soname.length != 0 && !needed.canFind(soname))
+                {
+                    needed ~= soname;
+                }
+            }
+        }
+        break;
+    }
+
+    error = null;
+    return true;
+}
+
+/// Locates Blue Lava Player executables, redistributable shared libraries, embed workers,
+/// built-in resources, shader tools, and license notices from Bazel runfiles or installed layouts.
+struct CliRuntimeLocator
+{
+    string executablePath;
+    string[] runfilesRoots;
+
+    static CliRuntimeLocator fromProcess()
+    {
+        CliRuntimeLocator loc;
+        try
+        {
+            loc.executablePath = thisExePath();
+        }
+        catch (Exception)
+        {
+            loc.executablePath = null;
+        }
+        string envRunfiles = environment.get("RUNFILES_DIR", "");
+        if (envRunfiles.length != 0 && exists(envRunfiles) && isDir(envRunfiles))
+        {
+            loc.runfilesRoots ~= envRunfiles;
+        }
+        if (loc.executablePath.length != 0)
+        {
+            string adjacent = loc.executablePath ~ ".runfiles";
+            if (exists(adjacent) && isDir(adjacent) && !loc.runfilesRoots.canFind(adjacent))
+            {
+                loc.runfilesRoots ~= adjacent;
+            }
+        }
+        return loc;
+    }
+
+    private string[] candidateMainRoots() const
+    {
+        string[] roots;
+        foreach (rf; runfilesRoots)
+        {
+            string mainDir = buildPath(rf, "_main");
+            if (exists(mainDir) && isDir(mainDir))
+            {
+                roots ~= mainDir;
+            }
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            roots ~= exeDir;
+            roots ~= buildNormalizedPath(exeDir, "..");
+        }
+        roots ~= ".";
+        return roots;
+    }
+
+    private string[] candidateLibraryDirs() const
+    {
+        string[] dirs;
+        void addIfDir(string p)
+        {
+            if (p.length != 0 && exists(p) && isDir(p) && !dirs.canFind(p))
+            {
+                dirs ~= p;
+            }
+        }
+
+        foreach (rf; runfilesRoots)
+        {
+            addIfDir(buildPath(rf, "+local_repository+sulfur_sdk", "lib"));
+            addIfDir(buildPath(rf, "+local_repository+wardrobe_sdk", "lib"));
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            addIfDir(buildPath(exeDir, "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+sulfur_sdk", "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+wardrobe_sdk", "lib"));
+        }
+        addIfDir(buildPath("external", "sulfur", "lib"));
+        addIfDir(buildPath("external", "wardrobe", "lib"));
+        return dirs;
+    }
+
+    private string[] candidateWorkerDirs() const
+    {
+        string[] dirs;
+        void addIfDir(string p)
+        {
+            if (p.length != 0 && exists(p) && isDir(p) && !dirs.canFind(p))
+            {
+                dirs ~= p;
+            }
+        }
+
+        foreach (rf; runfilesRoots)
+        {
+            addIfDir(buildPath(rf, "+local_repository+sulfur_sdk", "libexec"));
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            addIfDir(buildPath(exeDir, "libexec"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "libexec"));
+        }
+        addIfDir(buildPath("external", "sulfur", "libexec"));
+        return dirs;
+    }
+
+    bool findPlayerExecutable(bool development, bool headless, string explicitOverride,
+        out string path, out string error) const
+    {
+        path = null;
+        if (explicitOverride.length != 0)
+        {
+            if (!exists(explicitOverride) || !isFile(explicitOverride))
+            {
+                error = "Specified Player executable does not exist: '" ~ explicitOverride ~ "'";
+                return false;
+            }
+            path = absolutePath(explicitOverride);
+            error = null;
+            return true;
+        }
+
+        string binaryName = development
+            ? (headless ? "bluelava-player-dev-headless" : "bluelava-player-dev")
+            : (headless ? "bluelava-player-headless" : "bluelava-player");
+
+        string[] candidates;
+        foreach (rf; runfilesRoots)
+        {
+            candidates ~= buildPath(rf, "_main", "player", binaryName);
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            candidates ~= buildPath(exeDir, binaryName);
+            candidates ~= buildNormalizedPath(exeDir, "..", "player", binaryName);
+            candidates ~= buildNormalizedPath(exeDir, "..", "bin", binaryName);
+        }
+        candidates ~= buildPath("player", binaryName);
+        candidates ~= buildPath("bazel-bin", "player", binaryName);
+
+        foreach (cand; candidates)
+        {
+            if (exists(cand) && isFile(cand))
+            {
+                path = absolutePath(cand);
+                error = null;
+                return true;
+            }
+        }
+        error = "Unable to locate Player executable '" ~ binaryName ~
+            "'. Build it with Bazel or pass --player-binary PATH.";
+        return false;
+    }
+
+    bool findBuiltinResourcesDir(string explicitOverride, out string path, out string error) const
+    {
+        path = null;
+        if (explicitOverride.length != 0)
+        {
+            if (!exists(explicitOverride) || !isDir(explicitOverride))
+            {
+                error = "Specified built-in resources directory does not exist: '" ~ explicitOverride ~ "'";
+                return false;
+            }
+            path = absolutePath(explicitOverride);
+            error = null;
+            return true;
+        }
+
+        string envRoot = environment.get(builtinResourceRootEnvironment, "");
+        if (envRoot.length != 0 && exists(envRoot) && isDir(envRoot))
+        {
+            path = absolutePath(envRoot);
+            error = null;
+            return true;
+        }
+
+        foreach (rf; runfilesRoots)
+        {
+            string cand = buildPath(rf, "_main", "resources");
+            if (exists(cand) && isDir(cand))
+            {
+                path = absolutePath(cand);
+                error = null;
+                return true;
+            }
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            foreach (cand; [
+                buildPath(exeDir, "resources"),
+                buildNormalizedPath(exeDir, "..", "share", "bluelava", "resources"),
+                buildNormalizedPath(exeDir, "..", "resources"),
+            ])
+            {
+                if (exists(cand) && isDir(cand))
+                {
+                    path = absolutePath(cand);
+                    error = null;
+                    return true;
+                }
+            }
+        }
+        if (exists("resources") && isDir("resources"))
+        {
+            path = absolutePath("resources");
+            error = null;
+            return true;
+        }
+        error = null;
+        return false;
+    }
+
+    void findShaderTools(out string glslcPath, out string spirvValPath) const
+    {
+        string findOne(string toolName, string envName)
+        {
+            string envVal = environment.get(envName, "");
+            if (envVal.length != 0 && exists(envVal) && isFile(envVal))
+            {
+                return absolutePath(envVal);
+            }
+            foreach (rf; runfilesRoots)
+            {
+                string cand = buildPath(rf, "+http_archive+vulkan_sdk_tools", "bin", toolName);
+                if (exists(cand) && isFile(cand))
+                {
+                    return absolutePath(cand);
+                }
+            }
+            if (executablePath.length != 0)
+            {
+                string cand = buildPath(dirName(executablePath), toolName);
+                if (exists(cand) && isFile(cand))
+                {
+                    return absolutePath(cand);
+                }
+            }
+            return null;
+        }
+
+        glslcPath = findOne("glslc", "GLSLC");
+        spirvValPath = findOne("spirv-val", "SPIRV_VAL");
+    }
+
+    private string resolveSharedLibrary(string soname, const string[] libDirs) const
+    {
+        foreach (dir; libDirs)
+        {
+            string cand = buildPath(dir, soname);
+            if (exists(cand) && isFile(cand))
+            {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    private static bool isBundledRuntimeLibrary(string soname)
+    {
+        return soname.startsWith("libsulfur-") || soname.startsWith("libwardrobe-");
+    }
+
+    /// Collects the exact redistributable shared library closure, required embed workers,
+    /// and applicable MIT/third-party license notices for a production Player binary.
+    bool collectRuntimeBundleAssets(string playerExePath, string projectRoot,
+        string gameIdentifier, string gameLicense,
+        out BundleAssetEntry[] libraries, out BundleAssetEntry[] workers,
+        out BundleAssetEntry[] licenseFiles, out BundleAssetEntry[] licenseDirs,
+        out string generatedNotices, out string error) const
+    {
+        libraries = null;
+        workers = null;
+        licenseFiles = null;
+        licenseDirs = null;
+
+        string[] libDirs = candidateLibraryDirs();
+        string[] initialNeeded;
+        if (!readElfNeededLibraries(playerExePath, initialNeeded, error))
+        {
+            return false;
+        }
+
+        string[] queue;
+        bool[string] visited;
+        foreach (soname; initialNeeded)
+        {
+            if (isBundledRuntimeLibrary(soname) && (soname in visited) is null)
+            {
+                visited[soname] = true;
+                queue ~= soname;
+            }
+        }
+
+        string[string] resolvedLibs;
+        while (queue.length > 0)
+        {
+            string soname = queue[0];
+            queue = queue[1 .. $];
+
+            string libPath = resolveSharedLibrary(soname, libDirs);
+            if (libPath is null)
+            {
+                error = "Required redistributable runtime library '" ~ soname ~
+                    "' was not found in SDK or runfiles library directories.";
+                return false;
+            }
+            resolvedLibs[soname] = libPath;
+
+            string[] deps;
+            string depErr;
+            if (readElfNeededLibraries(libPath, deps, depErr))
+            {
+                foreach (dep; deps)
+                {
+                    if (isBundledRuntimeLibrary(dep) && (dep in visited) is null)
+                    {
+                        visited[dep] = true;
+                        queue ~= dep;
+                    }
+                }
+            }
+        }
+
+        // Dynamically loaded Sulfur audio backend when Sulfur Audio is bundled.
+        if (("libsulfur-audio.so.0" in resolvedLibs) !is null &&
+            ("libsulfur-audio-pipewire.so.0" in resolvedLibs) is null)
+        {
+            string pipewireLib = resolveSharedLibrary("libsulfur-audio-pipewire.so.0", libDirs);
+            if (pipewireLib !is null)
+            {
+                resolvedLibs["libsulfur-audio-pipewire.so.0"] = pipewireLib;
+            }
+        }
+
+        string[] sortedSonames = resolvedLibs.keys;
+        sortedSonames.sort();
+        foreach (soname; sortedSonames)
+        {
+            libraries ~= BundleAssetEntry(resolvedLibs[soname], soname, false);
+        }
+
+        // Collect required Sulfur embed sandbox workers for linked language adapters.
+        string[] workerDirs = candidateWorkerDirs();
+        void maybeAddWorker(string libKey, string workerName)
+        {
+            if ((libKey in resolvedLibs) is null)
+            {
+                return;
+            }
+            foreach (dir; workerDirs)
+            {
+                string cand = buildPath(dir, workerName);
+                if (exists(cand) && isFile(cand))
+                {
+                    workers ~= BundleAssetEntry(cand, workerName, true);
+                    return;
+                }
+            }
+        }
+        maybeAddWorker("libsulfur-embed-javascript.so.0", "sulfur-embed-javascript-worker");
+        maybeAddWorker("libsulfur-embed-webassembly.so.0", "sulfur-embed-webassembly-worker");
+
+        // Collect Blue Lava MIT runtime license notices (never GPL development-tool license).
+        string[] mainRoots = candidateMainRoots();
+        bool foundMit = false;
+        bool foundLicenseOverview = false;
+        foreach (root; mainRoots)
+        {
+            if (!foundMit)
+            {
+                string mitPath = buildPath(root, "LICENSES", "MIT.txt");
+                if (exists(mitPath) && isFile(mitPath))
+                {
+                    licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
+                    foundMit = true;
+                }
+            }
+            if (!foundLicenseOverview)
+            {
+                string ovPath = buildPath(root, "LICENSE.md");
+                if (exists(ovPath) && isFile(ovPath))
+                {
+                    licenseFiles ~= BundleAssetEntry(ovPath, "BLUE-LAVA-LICENSE.md", false);
+                    foundLicenseOverview = true;
+                }
+            }
+        }
+
+        // Collect third-party Sulfur and Wardrobe license files/directories when available.
+        bool addedSulfurLicenses = false;
+        bool addedWardrobeLicense = false;
+        foreach (dir; libDirs)
+        {
+            string sdkRoot = dirName(dir);
+            if (!addedSulfurLicenses)
+            {
+                string sulfurLicDir = buildPath(sdkRoot, "share", "sulfur", "licenses");
+                if (exists(sulfurLicDir) && isDir(sulfurLicDir))
+                {
+                    licenseDirs ~= BundleAssetEntry(sulfurLicDir, buildPath("third_party", "sulfur"), false);
+                    addedSulfurLicenses = true;
+                }
+            }
+            if (!addedWardrobeLicense)
+            {
+                string wardrobeLic = buildPath(sdkRoot, "LICENSE");
+                if (exists(wardrobeLic) && isFile(wardrobeLic))
+                {
+                    licenseFiles ~= BundleAssetEntry(wardrobeLic,
+                        buildPath("third_party", "wardrobe", "LICENSE"), false);
+                    addedWardrobeLicense = true;
+                }
+                string wardrobeLicDir = buildPath(sdkRoot, "licenses");
+                if (exists(wardrobeLicDir) && isDir(wardrobeLicDir))
+                {
+                    licenseDirs ~= BundleAssetEntry(wardrobeLicDir,
+                        buildPath("third_party", "wardrobe", "licenses"), false);
+                    addedWardrobeLicense = true;
+                }
+            }
+        }
+
+        // Include project-level license or notice files when present.
+        if (projectRoot.length != 0)
+        {
+            foreach (name; ["LICENSE", "LICENSE.txt", "LICENSE.md", "NOTICE", "NOTICE.txt"])
+            {
+                string cand = buildPath(projectRoot, name);
+                if (exists(cand) && isFile(cand))
+                {
+                    licenseFiles ~= BundleAssetEntry(cand, "PROJECT-" ~ name, false);
+                }
+            }
+        }
+
+        string verStr = BlueLavaEngineVersion.major.to!string ~ "." ~
+            BlueLavaEngineVersion.minor.to!string ~ "." ~
+            BlueLavaEngineVersion.patch.to!string;
+        generatedNotices =
+            "Blue Lava Runtime Distribution Notices\n" ~
+            "======================================\n\n" ~
+            "Game Identifier: " ~ gameIdentifier ~ "\n" ~
+            "Game Declared License: " ~ (gameLicense.length != 0 ? gameLicense : "Unspecified") ~ "\n" ~
+            "Blue Lava Engine Runtime: " ~ verStr ~ " (MIT License, Copyright (c) 2026 Bryan Patrick Coleman)\n\n" ~
+            "This redistributable bundle contains only the MIT-licensed Blue Lava runtime,\n" ~
+            "required Sulfur and Wardrobe runtime libraries, cooked content databases, and\n" ~
+            "built-in runtime resources. Development tooling (bluelavacli, cooking library,\n" ~
+            "and editable source projects) is excluded from this bundle.\n\n" ~
+            "See BLUE-LAVA-MIT.txt, BLUE-LAVA-LICENSE.md, and third_party/ (when present)\n" ~
+            "for full license texts and third-party attributions.\n";
+
+        error = null;
+        return true;
+    }
+}

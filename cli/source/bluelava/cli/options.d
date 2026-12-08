@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.cli.options;
+
+import std.algorithm.searching : findSplit;
+import std.conv : ConvException, to;
+import std.string : toLower;
+
+enum CliCommand
+{
+    help,
+    version_,
+    run,
+    build,
+    cook,
+    validate,
+    clean,
+}
+
+struct CliOptions
+{
+    CliCommand command = CliCommand.help;
+    string helpTopic;
+    bool showHelp;
+    string projectPath = ".";
+    bool hasProjectPath;
+    string outputDir;
+    string buildDir;
+    string executableName;
+    string gameDatabaseName;
+    string[string] expansionDatabaseNames;
+    string[string] modDatabaseNames;
+    bool headless;
+    bool force;
+    bool cleanBuildOnly;
+    bool cleanBundleOnly;
+    string resourcesDir;
+    string playerBinaryOverride;
+    string[] playerArgs;
+}
+
+enum globalUsage = `Usage: bluelavacli <command> [project] [options]
+
+Commands:
+  run [project]       Incrementally cook and launch the development Player with live updates.
+  build [project]     Cook and assemble a self-contained redistributable production bundle.
+  cook [project]      Cook a development project into Wardrobe databases.
+  validate [project]  Validate project configuration, manifests, packages, and authored definitions.
+  clean [project]     Remove generated build and bundle artifacts without touching source or saves.
+  version             Print bluelavacli and Blue Lava engine version information.
+  help [command]      Show global help or detailed help for one command.
+
+Run 'bluelavacli help <command>' for command-specific options.`;
+
+string commandUsage(string topic)
+{
+    switch (topic.toLower())
+    {
+        case "run":
+            return `Usage: bluelavacli run [project] [options] [-- <player-args>...]
+
+Incrementally cooks the development project and launches the development Player
+with live development updates enabled.
+
+Options:
+  --headless                    Launch the headless development Player.
+  --force                       Force a full recook before launching.
+  --build-dir PATH              Override the cooked output directory.
+  --game-db-name NAME           Override the base game Wardrobe database name.
+  --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
+  --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
+  --player-binary PATH          Use an explicit development Player executable.
+  --dev-trust                   Enable development trust for cooked dev packages.
+  --live-reload-interval-ms MS  Poll interval in milliseconds (0 = every tick).
+  --no-live-reload              Disable runtime live recooking and reload.
+  --frames N                    Stop after N runtime ticks.
+  --title TEXT                  Override window title.
+  --icon RESOURCE               Override window icon resource.
+  --resources PATH              Override built-in resources directory (builtin://).
+  --size WIDTHxHEIGHT           Set window size in logical pixels.
+  --capability ID               Request an additional capability. Repeatable.
+  --provider CAPABILITY=ID      Select module ID for CAPABILITY. Repeatable.
+  --manifest ID                 Select a specific manifest identifier.
+  --user-config PATH            Load user preferences from Wardrobe database PATH.
+  --save-store ID=PATH          Mount writable Wardrobe persistence store. Repeatable.
+  --load-save SCOPE=SAVE        Restore SAVE for persistence scope SCOPE. Repeatable.
+  --new-game                    Start a new game without restoring saved state.
+  --no-local-authority          Disable local authoritative persistence.
+  --module PATH                 Load a native module from PATH. Repeatable.
+  --mod-dir PATH                Additional cooked mod directory. Repeatable.
+  --expansion ID                Enable expansion ID. Repeatable.
+  --disable-expansion ID        Disable expansion ID. Repeatable.
+  --mod ID                      Enable mod ID. Repeatable.
+  --disable-mod ID              Disable mod ID. Repeatable.
+  --mod-order ID1,ID2,...       Preferred content package activation order.
+  --publisher-key HEX           64-character hex Ed25519 publisher public key.
+  --allow-mod ID                Authorize public mod ID. Repeatable.
+  --deny-mod ID                 Deny public mod ID. Repeatable.
+  --no-scripts                  Disable gameplay and document scripts.
+  --help, -h                    Show this help.`;
+
+        case "build":
+            return `Usage: bluelavacli build [project] [options]
+
+Cooks the project and assembles a self-contained redistributable production bundle
+containing the production Player executable, required runtime libraries, cooked
+Wardrobe databases, built-in resources, bundle.json marker, and license notices.
+
+Options:
+  -o, --output PATH             Output directory for the assembled bundle.
+  --build-dir PATH              Intermediate cooking directory.
+  --executable-name NAME        Filename for the bundled Player executable.
+  --game-db-name NAME           Override the base game Wardrobe database name.
+  --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
+  --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
+  --headless                    Bundle the headless production Player and headless libraries.
+  --force                       Force a full recook before assembling the bundle.
+  --resources PATH              Override built-in resources directory to bundle.
+  --player-binary PATH          Use an explicit production Player executable.
+  --help, -h                    Show this help.`;
+
+        case "cook":
+            return `Usage: bluelavacli cook [project] [options]
+
+Incrementally cooks editable project sources into Wardrobe databases.
+
+Options:
+  -o, --output PATH             Override the cooked build output directory.
+  --build-dir PATH              Override the cooked build output directory.
+  --game-db-name NAME           Override the base game Wardrobe database name.
+  --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
+  --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
+  --force                       Force a full recook of all packages.
+  --help, -h                    Show this help.`;
+
+        case "validate":
+            return `Usage: bluelavacli validate [project] [options]
+
+Validates project.json, manifests, content package dependencies/conflicts, and all
+authored JSON definitions without writing any cooked artifacts.
+
+Options:
+  --game-db-name NAME           Validate with an overridden base game database name.
+  --expansion-db ID=NAME        Validate with an overridden expansion database name.
+  --mod-db ID=NAME              Validate with an overridden mod database name.
+  --help, -h                    Show this help.`;
+
+        case "clean":
+            return `Usage: bluelavacli clean [project] [options]
+
+Removes generated build and bundle directories only. Never deletes editable source
+content, saved games, or user preferences.
+
+Options:
+  --build-dir PATH              Explicit build directory to remove.
+  -o, --output PATH             Explicit bundle directory to remove.
+  --build-only                  Remove only the cooked build directory.
+  --bundle-only                 Remove only the assembled bundle directory.
+  --help, -h                    Show this help.`;
+
+        case "version":
+            return `Usage: bluelavacli version
+
+Prints the bluelavacli and Blue Lava engine version.`;
+
+        case "help":
+            return globalUsage;
+
+        default:
+            return globalUsage;
+    }
+}
+
+private bool isPlayerBoolFlag(string arg)
+{
+    return arg == "--dev-trust" || arg == "--no-live-reload" ||
+        arg == "--new-game" || arg == "--no-local-authority" || arg == "--no-scripts";
+}
+
+private bool isPlayerValueFlag(string arg)
+{
+    return arg == "--frames" || arg == "--title" || arg == "--icon" ||
+        arg == "--size" || arg == "--capability" || arg == "--provider" ||
+        arg == "--manifest" || arg == "--user-config" || arg == "--save-store" ||
+        arg == "--load-save" || arg == "--module" || arg == "--mod-dir" ||
+        arg == "--expansion" || arg == "--disable-expansion" || arg == "--mod" ||
+        arg == "--disable-mod" || arg == "--mod-order" || arg == "--publisher-key" ||
+        arg == "--allow-mod" || arg == "--deny-mod" || arg == "--live-reload-interval-ms";
+}
+
+private bool parseKeyValue(string raw, string flagName, out string key, out string val, out string error)
+{
+    auto parts = raw.findSplit("=");
+    if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
+    {
+        error = flagName ~ " must have the form ID=NAME.";
+        return false;
+    }
+    key = parts[0];
+    val = parts[2];
+    error = null;
+    return true;
+}
+
+bool parseCliOptions(const string[] arguments, out CliOptions options, out string error)
+{
+    options = CliOptions.init;
+    if (arguments.length == 0)
+    {
+        options.command = CliCommand.help;
+        options.showHelp = true;
+        return true;
+    }
+
+    string first = arguments[0];
+    if (first == "--help" || first == "-h")
+    {
+        options.command = CliCommand.help;
+        options.showHelp = true;
+        return true;
+    }
+    if (first == "--version" || first == "-v" || first == "version")
+    {
+        if (arguments.length > 1 && (arguments[1] == "--help" || arguments[1] == "-h"))
+        {
+            options.command = CliCommand.help;
+            options.helpTopic = "version";
+            options.showHelp = true;
+            return true;
+        }
+        if (arguments.length > 1)
+        {
+            error = "Command 'version' does not accept arguments.";
+            return false;
+        }
+        options.command = CliCommand.version_;
+        return true;
+    }
+    if (first == "help")
+    {
+        options.command = CliCommand.help;
+        options.showHelp = true;
+        if (arguments.length >= 2)
+        {
+            options.helpTopic = arguments[1];
+        }
+        return true;
+    }
+
+    switch (first)
+    {
+        case "run": options.command = CliCommand.run; break;
+        case "build": options.command = CliCommand.build; break;
+        case "cook": options.command = CliCommand.cook; break;
+        case "validate": options.command = CliCommand.validate; break;
+        case "clean": options.command = CliCommand.clean; break;
+        default:
+            error = "Unknown command '" ~ first ~ "'. Run 'bluelavacli help' for usage.";
+            return false;
+    }
+
+    bool passthrough = false;
+    for (size_t i = 1; i < arguments.length; ++i)
+    {
+        string arg = arguments[i];
+        if (passthrough)
+        {
+            options.playerArgs ~= arg;
+            continue;
+        }
+        if (arg == "--" && options.command == CliCommand.run)
+        {
+            passthrough = true;
+            continue;
+        }
+        if (arg == "--help" || arg == "-h")
+        {
+            options.showHelp = true;
+            options.helpTopic = first;
+            return true;
+        }
+
+        // Positional project path (first non-flag argument).
+        if (arg.length == 0 || arg[0] != '-')
+        {
+            if (options.hasProjectPath)
+            {
+                error = "Unexpected extra positional argument '" ~ arg ~ "'.";
+                return false;
+            }
+            options.projectPath = arg;
+            options.hasProjectPath = true;
+            continue;
+        }
+
+        if (arg == "--headless")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            {
+                error = "--headless is only valid for 'run' and 'build'.";
+                return false;
+            }
+            options.headless = true;
+            continue;
+        }
+        if (arg == "--force")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build &&
+                options.command != CliCommand.cook)
+            {
+                error = "--force is only valid for 'run', 'build', and 'cook'.";
+                return false;
+            }
+            options.force = true;
+            continue;
+        }
+        if (arg == "--build-only")
+        {
+            if (options.command != CliCommand.clean)
+            {
+                error = "--build-only is only valid for 'clean'.";
+                return false;
+            }
+            options.cleanBuildOnly = true;
+            continue;
+        }
+        if (arg == "--bundle-only")
+        {
+            if (options.command != CliCommand.clean)
+            {
+                error = "--bundle-only is only valid for 'clean'.";
+                return false;
+            }
+            options.cleanBundleOnly = true;
+            continue;
+        }
+        if (options.command == CliCommand.run && isPlayerBoolFlag(arg))
+        {
+            options.playerArgs ~= arg;
+            continue;
+        }
+
+        // Flags taking a value.
+        bool isCliValueFlag = (arg == "-o" || arg == "--output" || arg == "--build-dir" ||
+            arg == "--executable-name" || arg == "--game-db-name" ||
+            arg == "--expansion-db" || arg == "--mod-db" ||
+            arg == "--resources" || arg == "--player-binary");
+        bool isForwardedPlayerValue = (options.command == CliCommand.run && isPlayerValueFlag(arg));
+
+        if (!isCliValueFlag && !isForwardedPlayerValue)
+        {
+            error = "Unknown option '" ~ arg ~ "' for command '" ~ first ~ "'.";
+            return false;
+        }
+        if (i + 1 >= arguments.length)
+        {
+            error = "Option '" ~ arg ~ "' requires a value.";
+            return false;
+        }
+        string val = arguments[++i];
+
+        if (isForwardedPlayerValue)
+        {
+            options.playerArgs ~= arg;
+            options.playerArgs ~= val;
+            continue;
+        }
+
+        if (arg == "-o" || arg == "--output")
+        {
+            if (options.command != CliCommand.build && options.command != CliCommand.cook &&
+                options.command != CliCommand.clean)
+            {
+                error = arg ~ " is only valid for 'build', 'cook', and 'clean'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = arg ~ " requires a non-empty path.";
+                return false;
+            }
+            options.outputDir = val;
+        }
+        else if (arg == "--build-dir")
+        {
+            if (options.command == CliCommand.validate)
+            {
+                error = "--build-dir is not applicable to 'validate'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--build-dir requires a non-empty path.";
+                return false;
+            }
+            options.buildDir = val;
+        }
+        else if (arg == "--executable-name")
+        {
+            if (options.command != CliCommand.build)
+            {
+                error = "--executable-name is only valid for 'build'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--executable-name requires a non-empty filename.";
+                return false;
+            }
+            options.executableName = val;
+        }
+        else if (arg == "--game-db-name")
+        {
+            if (options.command == CliCommand.clean)
+            {
+                error = "--game-db-name is not applicable to 'clean'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--game-db-name requires a non-empty identifier.";
+                return false;
+            }
+            options.gameDatabaseName = val;
+        }
+        else if (arg == "--expansion-db")
+        {
+            if (options.command == CliCommand.clean)
+            {
+                error = "--expansion-db is not applicable to 'clean'.";
+                return false;
+            }
+            string k, v;
+            if (!parseKeyValue(val, "--expansion-db", k, v, error))
+            {
+                return false;
+            }
+            options.expansionDatabaseNames[k] = v;
+        }
+        else if (arg == "--mod-db")
+        {
+            if (options.command == CliCommand.clean)
+            {
+                error = "--mod-db is not applicable to 'clean'.";
+                return false;
+            }
+            string k, v;
+            if (!parseKeyValue(val, "--mod-db", k, v, error))
+            {
+                return false;
+            }
+            options.modDatabaseNames[k] = v;
+        }
+        else if (arg == "--resources")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            {
+                error = "--resources is only valid for 'run' and 'build'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--resources requires a directory path.";
+                return false;
+            }
+            options.resourcesDir = val;
+        }
+        else if (arg == "--player-binary")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            {
+                error = "--player-binary is only valid for 'run' and 'build'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--player-binary requires a path.";
+                return false;
+            }
+            options.playerBinaryOverride = val;
+        }
+    }
+
+    if (options.cleanBuildOnly && options.cleanBundleOnly)
+    {
+        error = "--build-only and --bundle-only cannot be combined.";
+        return false;
+    }
+
+    error = null;
+    return true;
+}

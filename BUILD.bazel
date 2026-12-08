@@ -19,3 +19,11 @@ exports_files([
     "LICENSE.md",
     "README.md",
 ])
+
+filegroup(
+    name = "runtime_licenses",
+    srcs = [
+        "LICENSE.md",
+        "LICENSES/MIT.txt",
+    ],
+)

@@ -49,8 +49,11 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     {
         return false;
     }
+    CookOptions cookOpts;
+    cookOpts.buildRootOverride = options.buildDirOverride;
+    cookOpts.gameDatabaseNameOverride = options.gameDatabaseNameOverride;
     auto cooker = new ContentCooker();
-    CookReport report = cooker.cookProject(options.projectPath);
+    CookReport report = cooker.cookProject(options.projectPath, cookOpts);
     if (!report.ok)
     {
         string[] msgs;
@@ -66,7 +69,7 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     cooked.modRoot = report.modRoot;
     cooked.developmentTrustEnabled = config.developmentTrustEnabled;
     cooked.liveSession = options.noLiveReload
-        ? null : new CookingDevelopmentLiveSession(options.projectPath);
+        ? null : new CookingDevelopmentLiveSession(options.projectPath, cookOpts);
     error = null;
     return true;
 }

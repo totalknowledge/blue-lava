@@ -89,6 +89,8 @@ PLAYER_RUNFILES = CORE_RUNFILES + [
 ]
 
 PLAYER_LINKOPTS = [
+    "-Wl,-rpath,$ORIGIN/lib",
+    "-Wl,-rpath,$ORIGIN/../lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
 ]

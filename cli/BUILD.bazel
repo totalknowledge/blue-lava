@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Bryan Patrick Coleman
+
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+CLI_RUNTIME_DATA = [
+    "//:runtime_licenses",
+    "//player:bluelava-player",
+    "//player:bluelava-player-headless",
+    "//player:bluelava-player-dev",
+    "//player:bluelava-player-dev-headless",
+    "//resources:builtin",
+    "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
+    "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
+    "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
+    "@sulfur_sdk//:sulfur_embed_workers",
+    "@sulfur_sdk//:sulfur_format_audio_runfiles",
+    "@sulfur_sdk//:sulfur_format_video_runfiles",
+    "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+    "@sulfur_sdk//:sulfur_graphics_runfiles",
+    "@sulfur_sdk//:sulfur_graphics_video_runfiles",
+    "@sulfur_sdk//:sulfur_math_runfiles",
+    "@sulfur_sdk//:sulfur_network_runfiles",
+    "@sulfur_sdk//:sulfur_scene_audio_runfiles",
+    "@sulfur_sdk//:sulfur_scene_physics_runfiles",
+    "@sulfur_sdk//:sulfur_ui_runfiles",
+    "@sulfur_sdk//:sulfur_window_runfiles",
+    "@vulkan_sdk_tools//:bin/glslc",
+    "@vulkan_sdk_tools//:bin/spirv-val",
+    "@wardrobe_sdk//:wardrobe_shared_runfiles",
+]
+
+CLI_LINKOPTS = [
+    "-Wl,-rpath,$ORIGIN/lib",
+    "-Wl,-rpath,$ORIGIN/../lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+]
+
+d_library(
+    name = "cli",
+    srcs = [
+        "source/bluelava/cli/commands.d",
+        "source/bluelava/cli/options.d",
+        "source/bluelava/cli/runtime_locator.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//cooking:bluelava_cooking",
+        "//core:bluelava_core",
+        "//integrations/wardrobe:bluelava_wardrobe",
+    ],
+)
+
+d_binary(
+    name = "bluelavacli",
+    srcs = ["source/bluelava/cli/main.d"],
+    imports = ["source"],
+    deps = [":cli"],
+    data = CLI_RUNTIME_DATA,
+    linkopts = CLI_LINKOPTS,
+)
+
+d_test(
+    name = "cli_test",
+    srcs = ["source/bluelava/cli/cli_test.d"],
+    imports = ["source"],
+    deps = [
+        ":cli",
+        "//cooking:bluelava_cooking",
+        "//core:bluelava_core",
+        "//integrations/wardrobe:bluelava_wardrobe",
+    ],
+    data = CLI_RUNTIME_DATA + [
+        ":bluelavacli",
+        "//examples/content_packages:frontier_project_files",
+    ],
+    linkopts = CLI_LINKOPTS,
+)
