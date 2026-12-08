@@ -215,6 +215,7 @@ final class PersistenceManager
     private string[] participantOrder;
     private PersistenceMigrationHandler[] migrations;
     private PersistedContentDependency[] installedContentDependencies;
+    private string[] installedPackageOrder;
 
     private CoreDomainPersistenceParticipant domainParticipant;
     private CoreEntityPersistenceParticipant entityParticipant;
@@ -302,9 +303,26 @@ final class PersistenceManager
         installedContentDependencies = dependencies.dup;
     }
 
+    /// Alias for setting installed game, expansion, and mod content dependencies.
+    void setInstalledContentDependencies(const PersistedContentDependency[] dependencies)
+    {
+        setContentDependencies(dependencies);
+    }
+
     const(PersistedContentDependency)[] contentDependencies() const
     {
         return installedContentDependencies;
+    }
+
+    /// Records the validated active package activation order stamped into saves.
+    void setInstalledPackageActivationOrder(const string[] activationOrder)
+    {
+        installedPackageOrder = activationOrder.dup;
+    }
+
+    const(string)[] packageActivationOrder() const
+    {
+        return installedPackageOrder;
     }
 
     /// Registers a host-authorized storage destination provider.
@@ -1051,6 +1069,7 @@ final class PersistenceManager
             snapshot.metadata.modifiedUnixSeconds = nowSec;
             snapshot.metadata.complete = false;
             snapshot.metadata.contentDependencies = installedContentDependencies.dup;
+            snapshot.metadata.packageActivationOrder = installedPackageOrder.dup;
 
             if (engine.configuration().hasManifest())
             {
@@ -2126,6 +2145,7 @@ final class PersistenceManager
         snapshot.metadata.modifiedUnixSeconds = nowSec;
         snapshot.metadata.complete = false;
         snapshot.metadata.contentDependencies = installedContentDependencies.dup;
+        snapshot.metadata.packageActivationOrder = installedPackageOrder.dup;
 
         if (engine.configuration().hasManifest())
         {
@@ -2397,27 +2417,50 @@ final class PersistenceManager
             }
         }
 
-        // Validate expansion/mod content dependencies.
+        // Validate expansion/mod content dependencies under the scope's package policy.
+        // Never silently discards authoritative persisted state and never elevates ContentTrust.
         foreach (reqDep; snapshot.metadata.contentDependencies)
         {
             if (!reqDep.required) continue;
             bool matched = false;
+            bool incompatibleMajor = false;
+            bool downgraded = false;
             foreach (installed; installedContentDependencies)
             {
                 if (installed.identifier == reqDep.identifier)
                 {
-                    if (reqDep.versionNumber.isValid() && installed.versionNumber.isValid() &&
-                        installed.versionNumber.major != reqDep.versionNumber.major)
+                    if (reqDep.versionNumber.isValid() && installed.versionNumber.isValid())
                     {
-                        error = "Incompatible content dependency '" ~ reqDep.identifier ~ "'";
-                        return PersistenceStatus.incompatibleVersion;
+                        if (installed.versionNumber.major != reqDep.versionNumber.major)
+                        {
+                            incompatibleMajor = true;
+                        }
+                        else if (installed.versionNumber.isLessThan(reqDep.versionNumber))
+                        {
+                            downgraded = true;
+                        }
                     }
                     matched = true;
                     break;
                 }
             }
+            if (incompatibleMajor || downgraded)
+            {
+                if (scopeDef.missingPackagePolicy == PersistenceContentDependencyPolicy.warnAndPreserve &&
+                    reqDep.kind != "game")
+                {
+                    continue;
+                }
+                error = "Incompatible content dependency '" ~ reqDep.identifier ~ "'";
+                return PersistenceStatus.incompatibleVersion;
+            }
             if (!matched)
             {
+                if (scopeDef.missingPackagePolicy == PersistenceContentDependencyPolicy.warnAndPreserve &&
+                    reqDep.kind != "game")
+                {
+                    continue;
+                }
                 error = "Missing required content dependency '" ~ reqDep.identifier ~ "'";
                 return PersistenceStatus.missingDependency;
             }

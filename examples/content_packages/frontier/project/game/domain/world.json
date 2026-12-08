@@ -1,0 +1,7 @@
+{
+  "identifier": "world",
+  "name": "World",
+  "description": "Primary Frontier simulation domain",
+  "stepMode": "fixed",
+  "fixedDeltaNanoseconds": 16666667
+}

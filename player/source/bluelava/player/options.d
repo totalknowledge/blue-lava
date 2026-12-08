@@ -14,6 +14,16 @@ import std.conv : ConvException, to;
 enum playerUsage = `Usage: bluelava-player [options]
 
   --game PATH                Load the game from the Wardrobe database at PATH (read-only).
+  --content-root PATH        Discover bundled game and expansion packages under PATH (and sibling mod/).
+  --project PATH             Run interactively from a development project (development Player build only).
+  --mod-dir PATH             Additional directory of cooked mod packages to discover. Repeat for more.
+  --expansion ID             Enable discovered expansion ID. Repeat for more.
+  --disable-expansion ID     Disable discovered expansion ID. Repeat for more.
+  --mod ID                   Enable discovered mod ID. Repeat for more.
+  --disable-mod ID           Disable discovered mod ID. Repeat for more.
+  --mod-order ID1,ID2,...    Preferred content package activation order.
+  --publisher-key HEX        32-byte Ed25519 publisher public key (64 hex chars) for package verification.
+  --dev-trust                Enable development trust for cooked dev packages (development Player only).
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
   --save-store ID=PATH       Mount a writable Wardrobe persistence store for destination ID. Repeat for more.
@@ -65,6 +75,16 @@ struct PlayerOptions
     string[] capabilities;
     string[string] providers;
     string gamePath;
+    string contentRoot;
+    string projectPath;
+    string[] modDirs;
+    string[] enabledExpansions;
+    string[] disabledExpansions;
+    string[] enabledMods;
+    string[] disabledMods;
+    string[] activationOrder;
+    string[] publisherKeysHex;
+    bool devTrust;
     string manifestIdentifier;
     string userConfigPath;
     string[string] saveStores;
@@ -114,11 +134,21 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             options.localAuthority = false;
             continue;
         }
+        if (argument == "--dev-trust")
+        {
+            options.devTrust = true;
+            continue;
+        }
 
         if (argument != "--frames" && argument != "--title" && argument != "--icon" &&
             argument != "--resources" && argument != "--size" &&
             argument != "--capability" && argument != "--provider" &&
-            argument != "--game" && argument != "--manifest" && argument != "--user-config" &&
+            argument != "--game" && argument != "--content-root" && argument != "--project" &&
+            argument != "--mod-dir" && argument != "--expansion" &&
+            argument != "--disable-expansion" && argument != "--mod" &&
+            argument != "--disable-mod" && argument != "--mod-order" &&
+            argument != "--publisher-key" &&
+            argument != "--manifest" && argument != "--user-config" &&
             argument != "--save-store" && argument != "--load-save" &&
             argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
         {
@@ -184,6 +214,64 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             else if (argument == "--game")
             {
                 options.gamePath = value;
+            }
+            else if (argument == "--content-root")
+            {
+                if (value.length == 0)
+                {
+                    error = "--content-root requires a directory path.";
+                    return false;
+                }
+                options.contentRoot = value;
+            }
+            else if (argument == "--project")
+            {
+                if (value.length == 0)
+                {
+                    error = "--project requires a development project directory.";
+                    return false;
+                }
+                options.projectPath = value;
+            }
+            else if (argument == "--mod-dir")
+            {
+                if (value.length == 0)
+                {
+                    error = "--mod-dir requires a directory path.";
+                    return false;
+                }
+                options.modDirs ~= value;
+            }
+            else if (argument == "--expansion")
+            {
+                options.enabledExpansions ~= value;
+            }
+            else if (argument == "--disable-expansion")
+            {
+                options.disabledExpansions ~= value;
+            }
+            else if (argument == "--mod")
+            {
+                options.enabledMods ~= value;
+            }
+            else if (argument == "--disable-mod")
+            {
+                options.disabledMods ~= value;
+            }
+            else if (argument == "--mod-order")
+            {
+                import std.array : split;
+                foreach (part; value.split(","))
+                    if (part.length != 0) options.activationOrder ~= part;
+            }
+            else if (argument == "--publisher-key")
+            {
+                if (value.length != 64)
+                {
+                    error = "--publisher-key must be a 64-character hex Ed25519 public key.";
+                    return false;
+                }
+                options.publisherKeysHex ~= value;
             }
             else if (argument == "--manifest")
             {

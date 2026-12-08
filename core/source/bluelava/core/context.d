@@ -14,6 +14,7 @@ public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.persistence;
+public import bluelava.core.content_package;
 public import bluelava.core.resource_cache;
 public import bluelava.core.shader_model;
 public import bluelava.core.trust : ContentOrigin, ContentTrust;
@@ -118,6 +119,7 @@ final class EngineContext
     private ConfigurationManager configurationManager;
     private PrefabRegistry prefabRegistry;
     private PersistenceManager persistenceManager;
+    private ContentPackageManager packageManager;
     private ContentTrust executionTrust;
     private ResourceCache resourceCacheInstance;
     private sulfur_runtime_hook resourceCacheHook;
@@ -186,8 +188,10 @@ final class EngineContext
         import bluelava.core.scripting : registerScriptingSettings;
         registerScriptingSettings(configurationManager);
         registerPersistenceSettings(configurationManager);
+        ContentPackageManager.registerPreferenceSettings(configurationManager);
         prefabRegistry = new PrefabRegistry(typeRegistry);
         persistenceManager = new PersistenceManager(this);
+        packageManager = new ContentPackageManager(this);
         executionTrust = new ContentTrust();
     }
 
@@ -235,6 +239,12 @@ final class EngineContext
     PersistenceManager persistence()
     {
         return persistenceManager;
+    }
+
+    /// Context-owned content package coordinator for base games, expansions, and mods.
+    ContentPackageManager packages()
+    {
+        return packageManager;
     }
 
     /// The context's execution trust policy and the content origins of its resource providers,
@@ -658,6 +668,11 @@ final class EngineContext
         {
             persistenceManager.closeAndDestroy();
             persistenceManager = null;
+        }
+        if (packageManager !is null)
+        {
+            packageManager.destroy();
+            packageManager = null;
         }
         if (resourceCacheInstance !is null)
         {

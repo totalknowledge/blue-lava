@@ -22,10 +22,27 @@ import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration,
     openGameDatabase, openPersistenceDatabase;
 import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
 import bluelava.wardrobe.native : WARDROBE_READ_ONLY, WARDROBE_READ_WRITE;
+import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
+import std.algorithm.searching : canFind;
+import std.array : join;
 import std.conv : to;
+import std.file : exists, isDir, thisExePath;
+import std.path : buildPath, dirName;
 import std.stdio : stderr;
+
+/// Output produced by an injected development cooker hook (`bluelava-player-dev`).
+/// Production Player never links the cooking library and leaves the hook null.
+struct DevelopmentCookOutput
+{
+    string contentRoot;
+    string modRoot;
+    bool developmentTrustEnabled;
+}
+
+alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
+    out DevelopmentCookOutput cooked, out string error);
 
 /// Registers the providers an executable links statically, such as the Sulfur client modules.
 /// The headless Player passes the scene and offscreen graphics providers.
@@ -636,7 +653,152 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
     return stopped ? 0 : 1;
 }
 
-int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProviders = null)
+private bool parseHexPublicKey32(string hex, out ubyte[32] outKey)
+{
+    if (hex.length != 64) return false;
+    static int nibble(char c)
+    {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+    for (size_t i = 0; i < 32; ++i)
+    {
+        int hi = nibble(hex[i * 2]);
+        int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        outKey[i] = cast(ubyte) ((hi << 4) | lo);
+    }
+    return true;
+}
+
+/// Discovers and activates bundled or development-cooked content packages (base game,
+/// expansions, and mods) using the shared Core `ContentPackageManager` and `WardrobePackageBackend`.
+bool discoverAndActivateContentPackages(EngineContext context, const PlayerOptions options,
+    string contentRoot, string modRoot, bool isDevelopment, bool devTrust,
+    out GameDatabase primaryGame, out string error)
+{
+    primaryGame = GameDatabase.init;
+    auto backend = new WardrobePackageBackend();
+
+    foreach (hexKey; options.publisherKeysHex)
+    {
+        ubyte[32] keyBytes;
+        if (!parseHexPublicKey32(hexKey, keyBytes))
+        {
+            error = "Invalid --publisher-key hex string.";
+            return false;
+        }
+        context.packages().addPublisherPublicKey(keyBytes);
+    }
+    // Development trust applies ONLY to development packages when explicitly enabled.
+    context.packages().setDevelopmentTrustEnabled(isDevelopment && devTrust);
+
+    // Build activation preferences: start from user-config DB if supplied, then apply CLI overrides.
+    PackageActivationPreferences prefs;
+    if (options.userConfigPath.length != 0)
+    {
+        string prefErr;
+        auto userReader = WardrobeResourceProvider.open(options.userConfigPath,
+            WARDROBE_READ_ONLY, prefErr);
+        if (userReader !is null)
+        {
+            scope (exit) userReader.destroy();
+            string[] prefPtrs;
+            if (userReader.listPointers("package_preference", prefPtrs, prefErr) &&
+                prefPtrs.length > 0)
+            {
+                string gameId = prefPtrs[0];
+                enum pfx = "@package_preference:";
+                if (gameId.length > pfx.length && gameId[0 .. pfx.length] == pfx)
+                    gameId = gameId[pfx.length .. $];
+                cast(void) userReader.loadPackageActivationPreferences(gameId, prefs, prefErr);
+            }
+        }
+    }
+    foreach (id; options.enabledExpansions)
+        if (!prefs.enabledExpansions.canFind(id)) prefs.enabledExpansions ~= id;
+    foreach (id; options.disabledExpansions)
+        if (!prefs.disabledExpansions.canFind(id)) prefs.disabledExpansions ~= id;
+    foreach (id; options.enabledMods)
+        if (!prefs.enabledMods.canFind(id)) prefs.enabledMods ~= id;
+    foreach (id; options.disabledMods)
+        if (!prefs.disabledMods.canFind(id)) prefs.disabledMods ~= id;
+    if (options.activationOrder.length != 0)
+        prefs.activationOrder = options.activationOrder.dup;
+    context.packages().setPreferences(prefs);
+
+    size_t discovered = context.packages().discoverBundledLayout(
+        contentRoot, modRoot, backend, isDevelopment, options.modDirs);
+    if (discovered == 0)
+    {
+        error = "No valid content packages discovered under '" ~ contentRoot ~ "'.";
+        return false;
+    }
+
+    // Collect requested package IDs: base game + enabled expansions + enabled mods.
+    string[] requested;
+    string baseGameId;
+    foreach (rec; context.packages().discoveredPackages())
+    {
+        if (rec.manifest.packageKind == ContentPackageKind.game)
+        {
+            if (options.manifestIdentifier.length == 0 ||
+                rec.manifest.identifier == options.manifestIdentifier)
+            {
+                baseGameId = rec.manifest.identifier;
+                requested ~= baseGameId;
+            }
+        }
+        else if (rec.enabled)
+        {
+            requested ~= rec.manifest.identifier;
+        }
+    }
+    if (baseGameId.length == 0)
+    {
+        error = "No base game package found under '" ~ buildPath(contentRoot, "game") ~ "'.";
+        return false;
+    }
+
+    PackageResolutionResult res;
+    if (!context.packages().activatePackages(requested, backend, res))
+    {
+        error = "Content package resolution/activation failed: " ~ res.errors.join("; ");
+        return false;
+    }
+
+    ContentPackageRecord baseRec;
+    if (!context.packages().lookupPackage(baseGameId, baseRec))
+    {
+        error = "Activated base game record '" ~ baseGameId ~ "' could not be retrieved.";
+        return false;
+    }
+    primaryGame.manifest = baseRec.manifest;
+    primaryGame.content = cast(WardrobeResourceProvider) context.packages().activeProvider(baseGameId);
+    if (primaryGame.content is null)
+    {
+        error = "Base game package provider is not a WardrobeResourceProvider.";
+        return false;
+    }
+
+    // Wire LayeredPrefabProvider through CachedPrefabProvider so prefabs honor package overrides!
+    CachedPrefabProvider cachedPrefabs;
+    sulfur_status cacheSt = CachedPrefabProvider.create(context.resourceCache(),
+        context.packages().prefabProvider(), cachedPrefabs);
+    if (cacheSt != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Unable to install layered prefab cache: " ~ cacheSt.to!string;
+        return false;
+    }
+    context.prefabs().setProvider(cachedPrefabs);
+    error = null;
+    return true;
+}
+
+int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProviders = null,
+    DevelopmentProjectCooker devCooker = null)
 {
     string error;
     BuiltinResourceRoot builtinResources;
@@ -646,8 +808,57 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
+    // Explicit development vs production distinction (Section 11).
+    bool isDevMode = options.projectPath.length != 0;
+    string effectiveContentRoot = options.contentRoot;
+    string effectiveModRoot;
+    bool effectiveDevTrust = false;
+
+    if (isDevMode)
+    {
+        if (devCooker is null)
+        {
+            stderr.writeln("bluelava-player: --project requires the development Player build; ",
+                "production Player does not include cooking capabilities.");
+            return 1;
+        }
+        DevelopmentCookOutput cooked;
+        if (!devCooker(options, cooked, error))
+        {
+            stderr.writeln("bluelava-player: development cooking failed: ", error);
+            return 1;
+        }
+        effectiveContentRoot = cooked.contentRoot;
+        effectiveModRoot = cooked.modRoot;
+        effectiveDevTrust = cooked.developmentTrustEnabled || options.devTrust;
+    }
+    else
+    {
+        if (options.devTrust)
+        {
+            stderr.writeln("bluelava-player: --dev-trust is only permitted in development mode (--project).");
+            return 1;
+        }
+        if (effectiveContentRoot.length != 0)
+        {
+            effectiveModRoot = buildPath(dirName(effectiveContentRoot), "mod");
+        }
+        else if (options.gamePath.length == 0)
+        {
+            // Auto-discover bundled layout `<exeDir>/content` when launched as a bundled game!
+            string exeDir = dirName(thisExePath());
+            string bundledContent = buildPath(exeDir, "content");
+            if (exists(buildPath(bundledContent, "game")) && isDir(buildPath(bundledContent, "game")))
+            {
+                effectiveContentRoot = bundledContent;
+                effectiveModRoot = buildPath(exeDir, "mod");
+            }
+        }
+    }
+
+    bool usePackageLayout = effectiveContentRoot.length != 0;
     GameDatabase game;
-    bool hasGame = options.gamePath.length != 0;
+    bool hasGame = !usePackageLayout && options.gamePath.length != 0;
     if (hasGame && !openGameDatabase(options.gamePath, options.manifestIdentifier, game, error))
     {
         stderr.writeln("bluelava-player: ", error);
@@ -671,7 +882,18 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         stderr.writeln("bluelava-player: ", error);
         return 1;
     }
-    if (hasGame && !adoptGameDatabase(context, game, error))
+
+    if (usePackageLayout)
+    {
+        if (!discoverAndActivateContentPackages(context, options, effectiveContentRoot,
+            effectiveModRoot, isDevMode, effectiveDevTrust, game, error))
+        {
+            stderr.writeln("bluelava-player: ", error);
+            return 1;
+        }
+        hasGame = true;
+    }
+    else if (hasGame && !adoptGameDatabase(context, game, error))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
@@ -706,6 +928,16 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
+    }
+
+    // Re-apply active expansion & mod configuration layers once the game manifest's setting
+    // policies have been bound into ConfigurationManager!
+    if (usePackageLayout)
+    {
+        auto backend = new WardrobePackageBackend();
+        PackageResolutionResult reapplyRes;
+        cast(void) context.packages().activatePackages(
+            context.packages().activePackageOrder(), backend, reapplyRes);
     }
 
     const(string)[] capabilities = hasGame ? options.capabilities : requestedCapabilities(options);

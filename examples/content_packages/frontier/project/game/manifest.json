@@ -1,0 +1,47 @@
+{
+  "identifier": "frontier",
+  "title": "Frontier",
+  "description": "Representative Blue Lava base game demonstrating source projects, cooking, expansions, and mods",
+  "author": "Bryan Patrick Coleman",
+  "publisher": "Blue Lava",
+  "license": "MIT",
+  "version": "1.0.0",
+  "packageKind": "game",
+  "supportedEnvironments": ["headless", "client"],
+  "overridePolicy": {
+    "allowOverrides": true,
+    "protectedResources": ["@asset:core-seal.txt"]
+  },
+  "settings": [
+    {
+      "identifier": "game.weatherIntensity",
+      "displayName": "Weather Intensity",
+      "valueKind": "floatingPoint",
+      "defaultValue": 1.0,
+      "overridableScopes": ["officialContent", "modification", "userPreferences"]
+    },
+    {
+      "identifier": "game.coreRule",
+      "displayName": "Core Rule",
+      "valueKind": "string",
+      "defaultValue": "standard",
+      "overridableScopes": ["officialContent"]
+    }
+  ],
+  "startupDomains": [
+    {
+      "identifier": "world",
+      "name": "World",
+      "description": "Primary Frontier simulation domain",
+      "stepMode": "fixed",
+      "fixedDeltaNanoseconds": 16666667
+    }
+  ],
+  "startupInstances": [
+    {
+      "domainIdentifier": "world",
+      "prefabIdentifier": "hero"
+    }
+  ],
+  "scripts": ["@script:bootstrap"]
+}

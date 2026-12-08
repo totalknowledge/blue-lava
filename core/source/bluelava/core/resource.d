@@ -36,6 +36,94 @@ struct OwnedResource
     immutable(ubyte)[] bytes;
 }
 
+/// Game-defined policy governing which content packages and resource categories may
+/// override overridable logical resource references (`content://...` and `game://...`).
+/// Explicit package-qualified references (`<packageId>://...`) are never overridden.
+struct ResourceOverridePolicy
+{
+    bool allowOverrides = true;
+    /// Empty means all categories are overridable unless listed in `protectedResources`.
+    string[] allowedCategories;
+    /// Exact resource paths (e.g. `@script:core-rules` or `@asset:protected`) that cannot be overridden.
+    string[] protectedResources;
+    /// Empty means any active package may override; non-empty restricts overrides to listed packages.
+    string[] allowedPackages;
+
+    bool isDefault() const
+    {
+        return allowOverrides && allowedCategories.length == 0 &&
+            protectedResources.length == 0 && allowedPackages.length == 0;
+    }
+
+    bool permitsOverride(string packageIdentifier, string resourcePath) const
+    {
+        if (!allowOverrides)
+        {
+            return false;
+        }
+        if (allowedPackages.length != 0)
+        {
+            bool pkgAllowed = false;
+            foreach (pkg; allowedPackages)
+            {
+                if (pkg == packageIdentifier)
+                {
+                    pkgAllowed = true;
+                    break;
+                }
+            }
+            if (!pkgAllowed)
+            {
+                return false;
+            }
+        }
+        foreach (prot; protectedResources)
+        {
+            if (prot == resourcePath)
+            {
+                return false;
+            }
+        }
+        if (allowedCategories.length != 0)
+        {
+            string category = resourceCategory(resourcePath);
+            bool catAllowed = false;
+            foreach (cat; allowedCategories)
+            {
+                if (cat == category)
+                {
+                    catAllowed = true;
+                    break;
+                }
+            }
+            if (!catAllowed)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+/// Extracts the singular resource category from a pointer such as `@asset:sky` -> `"asset"`.
+public string resourceCategory(string resourcePath)
+{
+    if (resourcePath.length > 1 && resourcePath[0] == '@')
+    {
+        ptrdiff_t colon = resourcePath.indexOf(':');
+        if (colon > 1)
+        {
+            return resourcePath[1 .. colon];
+        }
+    }
+    ptrdiff_t slash = resourcePath.indexOf('/');
+    if (slash > 0)
+    {
+        return resourcePath[0 .. slash];
+    }
+    return "";
+}
+
 /// Database-independent resource provider contract.
 interface ResourceProvider
 {
@@ -57,6 +145,10 @@ final class ResourceProviderRegistry
 {
     private ResourceProvider[string] providers;
     private string[] identifiers;
+    private string[] precedenceOrder;
+    private ResourceOverridePolicy activeOverridePolicy;
+    private string[string] packageVersions;
+    private string basePackageAlias;
     private string scheme;
     private bool registered;
 
@@ -91,22 +183,233 @@ final class ResourceProviderRegistry
         synchronized (this)
         {
             auto provider = identifier in providers;
-            return provider is null ? null : *provider;
+            if (provider !is null)
+            {
+                return *provider;
+            }
+            if (basePackageAlias.length != 0 && identifier == basePackageAlias)
+            {
+                auto gameProv = "game" in providers;
+                return gameProv is null ? null : *gameProv;
+            }
+            return null;
+        }
+    }
+
+    /// Removes a registered provider by identifier, optionally destroying it.
+    bool remove(string identifier, bool destroyProvider = false)
+    {
+        synchronized (this)
+        {
+            auto found = identifier in providers;
+            if (found is null)
+            {
+                return false;
+            }
+            ResourceProvider removed = *found;
+            providers.remove(identifier);
+            packageVersions.remove(identifier);
+            foreach (idx, id; identifiers)
+            {
+                if (id == identifier)
+                {
+                    identifiers = identifiers[0 .. idx] ~ identifiers[idx + 1 .. $];
+                    break;
+                }
+            }
+            foreach (idx, id; precedenceOrder)
+            {
+                if (id == identifier)
+                {
+                    precedenceOrder = precedenceOrder[0 .. idx] ~ precedenceOrder[idx + 1 .. $];
+                    break;
+                }
+            }
+            if (destroyProvider && removed !is null)
+            {
+                removed.destroy();
+            }
+            return true;
+        }
+    }
+
+    /// Atomically replaces an existing provider (used for controlled database reopening
+    /// during interactive development recooking without mutating an open read-only handle).
+    bool replace(string identifier, ResourceProvider nextProvider, bool destroyOld = true)
+    {
+        synchronized (this)
+        {
+            if (identifier.length == 0 || nextProvider is null || !validProviderIdentifier(identifier))
+            {
+                return false;
+            }
+            ResourceProvider previous = null;
+            if (auto found = identifier in providers)
+            {
+                previous = *found;
+            }
+            else
+            {
+                identifiers ~= identifier;
+            }
+            providers[identifier] = nextProvider;
+            if (destroyOld && previous !is null && previous !is nextProvider)
+            {
+                previous.destroy();
+            }
+            return true;
+        }
+    }
+
+    /// Records the package version string for cache/provenance reporting.
+    void setPackageVersion(string identifier, string versionString)
+    {
+        synchronized (this)
+        {
+            packageVersions[identifier] = versionString;
+        }
+    }
+
+    string packageVersion(string identifier)
+    {
+        synchronized (this)
+        {
+            auto found = identifier in packageVersions;
+            return found is null ? "" : *found;
+        }
+    }
+
+    /// Registers an unambiguous explicit package identifier alias for the `"game"` base provider
+    /// (e.g. `my-game://@asset:hero` always resolves directly to the base game without overrides).
+    void setBasePackageAlias(string packageIdentifier)
+    {
+        synchronized (this)
+        {
+            basePackageAlias = packageIdentifier;
+        }
+    }
+
+    string basePackageIdentifier()
+    {
+        synchronized (this)
+        {
+            return basePackageAlias;
+        }
+    }
+
+    /// Configures deterministic package activation order (lowest precedence first, e.g.
+    /// `["game", "northern-reaches", "enhanced-weather"]`) and override policy for overridable
+    /// logical references (`content://...` and `game://...`).
+    void setPackagePrecedence(const string[] orderedPackageIds,
+        ResourceOverridePolicy policy = ResourceOverridePolicy.init)
+    {
+        synchronized (this)
+        {
+            precedenceOrder = orderedPackageIds.dup;
+            activeOverridePolicy = policy;
+        }
+    }
+
+    void clearPackagePrecedence()
+    {
+        synchronized (this)
+        {
+            precedenceOrder = null;
+            activeOverridePolicy = ResourceOverridePolicy.init;
+        }
+    }
+
+    string[] packagePrecedence()
+    {
+        synchronized (this)
+        {
+            return precedenceOrder.dup;
+        }
+    }
+
+    ResourceOverridePolicy overridePolicy()
+    {
+        synchronized (this)
+        {
+            return activeOverridePolicy;
         }
     }
 
     /// The provider that serves the resource identifier `identifier`, with that provider's
     /// registered identifier and the resource's identifier within it, or null when no registered
-    /// provider serves it. Accepts `provider://path`, `@provider:path` and `provider:path`.
+    /// provider serves it. Accepts explicit package-qualified references (`<pkg>://path`),
+    /// overridable logical references (`content://path` and `game://path`), `@provider:path`,
+    /// and `provider:path`.
     ResourceProvider resolve(string identifier, out string providerIdentifier, out ResourceId resourceId)
     {
-        providerIdentifier = resolveProviderIdentifier(this, identifier);
-        if (providerIdentifier is null)
+        bool overridden;
+        return resolveEffective(identifier, providerIdentifier, resourceId, overridden);
+    }
+
+    /// Resolves `identifier` and additionally reports whether an active expansion or mod
+    /// overrode the base resource under `overridePolicy`.
+    ResourceProvider resolveEffective(string identifier, out string providerIdentifier,
+        out ResourceId resourceId, out bool overridden)
+    {
+        overridden = false;
+        synchronized (this)
         {
-            return null;
+            string requestedProvider;
+            bool allowOverrideLookup = false;
+
+            ptrdiff_t schemeIdx = identifier.indexOf("://");
+            if (schemeIdx > 0)
+            {
+                requestedProvider = identifier[0 .. schemeIdx];
+                resourceId = ResourceId(identifier[schemeIdx + 3 .. $]);
+                allowOverrideLookup = (requestedProvider == "content" || requestedProvider == "game");
+            }
+            else
+            {
+                requestedProvider = resolveProviderIdentifier(this, identifier);
+                if (requestedProvider is null)
+                {
+                    providerIdentifier = null;
+                    resourceId = ResourceId.init;
+                    return null;
+                }
+                resourceId = resourceIdFromIdentifier(identifier);
+                allowOverrideLookup = (requestedProvider == "content" || requestedProvider == "game");
+            }
+
+            if (allowOverrideLookup && precedenceOrder.length != 0)
+            {
+                // Walk from highest-precedence active package down to base game.
+                for (size_t i = precedenceOrder.length; i > 0; --i)
+                {
+                    string candidateId = precedenceOrder[i - 1];
+                    bool isBase = (candidateId == "game" ||
+                        (basePackageAlias.length != 0 && candidateId == basePackageAlias));
+                    if (!isBase && !activeOverridePolicy.permitsOverride(candidateId, resourceId.value))
+                    {
+                        continue;
+                    }
+                    ResourceProvider candidate = get(candidateId);
+                    if (candidate !is null && candidate.exists(resourceId))
+                    {
+                        providerIdentifier = candidateId;
+                        overridden = !isBase;
+                        return candidate;
+                    }
+                }
+            }
+
+            // Fallback to explicit provider or base "game" provider.
+            string directId = requestedProvider == "content" ? "game" : requestedProvider;
+            ResourceProvider direct = get(directId);
+            if (direct is null)
+            {
+                providerIdentifier = null;
+                return null;
+            }
+            providerIdentifier = directId;
+            return direct;
         }
-        resourceId = resourceIdFromIdentifier(identifier);
-        return get(providerIdentifier);
     }
 
     /// The Sulfur location of the resource `identifier`, which any Sulfur loader reads through
@@ -461,11 +764,13 @@ package bool resourceDependencies(ResourceProviderRegistry registry, string iden
     {
         return false;
     }
-    ResourceProvider provider = resolveProvider(registry, identifier);
+    string providerId;
+    ResourceId resId;
+    ResourceProvider provider = registry.resolve(identifier, providerId, resId);
     if (provider is null)
     {
         return false;
     }
-    dependencies = provider.metadata(resourceIdFromIdentifier(identifier)).dependencies.dup;
+    dependencies = provider.metadata(resId).dependencies.dup;
     return true;
 }

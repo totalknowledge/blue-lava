@@ -55,6 +55,8 @@ enum ScriptApiSurface
     input,
     /// Authorized persistence scope discovery, game/script data access, and save/restore requests.
     persistence,
+    /// Authorized content package discovery, status queries, and expansion/mod activation requests.
+    packages,
     video,
     cutscene,
 }

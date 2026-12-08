@@ -4,6 +4,8 @@
 module bluelava.wardrobe.resource;
 
 public import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
+import bluelava.core.content_package : PackageActivationPreferences;
+import bluelava.core.content_verification : SignedContentManifest;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
     GameManifest, ManifestStatus, validateGameManifest;
 import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
@@ -26,8 +28,10 @@ import bluelava.wardrobe.input_ui_store : decodeInputDefinitionRecord,
     encodeUiDefinitionRecord;
 import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizationRecord,
     encodeAuthorizationRecord, validAuthorization, decodeConfigurationRecord,
-    decodeGameManifestRecord, decodePrefabRecord, decodeShaderRecord, decodeStringList,
-    encodeConfigurationRecord, encodeGameManifestRecord, encodePrefabRecord, encodeShaderRecord,
+    decodeGameManifestRecord, decodePackagePreferencesRecord, decodePrefabRecord,
+    decodeShaderRecord, decodeSignedContentManifestRecord, decodeStringList,
+    encodeConfigurationRecord, encodeGameManifestRecord, encodePackagePreferencesRecord,
+    encodePrefabRecord, encodeShaderRecord, encodeSignedContentManifestRecord,
     encodeStringList, decodeScriptRecord, encodeScriptRecord;
 import bluelava.wardrobe.native;
 import std.string : indexOf;
@@ -317,6 +321,113 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
             return false;
         }
         return decodeGameManifestRecord(record, manifest, error);
+    }
+
+    /// Stores a content package's SHA-256 integrity manifest and optional Ed25519 signature
+    /// in the singular `integrity` drawer at `@integrity:manifest` using native BSON binary.
+    bool upsertSignedContentManifest(const SignedContentManifest manifest, out string error,
+        string pointer = "@integrity:manifest")
+    {
+        if (manifest.contentIdentifier.length == 0)
+        {
+            error = "Integrity manifest requires contentIdentifier";
+            return false;
+        }
+        return upsertPointerRecord(pointer, encodeSignedContentManifestRecord(pointer, manifest), error);
+    }
+
+    /// Reads the package's integrity manifest from `@integrity:manifest`.
+    bool readSignedContentManifest(out SignedContentManifest manifest, out string error,
+        string pointer = "@integrity:manifest")
+    {
+        manifest = SignedContentManifest.init;
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "No integrity manifest at '" ~ pointer ~ "'";
+            return false;
+        }
+        return decodeSignedContentManifestRecord(record, manifest, error);
+    }
+
+    /// Saves user expansion/mod activation preferences into the user preferences database
+    /// (`@package_preference:<gameId>`). Never stored inside read-only game databases.
+    bool savePackageActivationPreferences(const PackageActivationPreferences prefs, out string error)
+    {
+        if (destroyed || client is null || !validIdentifier(prefs.gameIdentifier))
+        {
+            error = "Invalid game identifier or closed provider";
+            return false;
+        }
+        string pointer = "@package_preference:" ~ prefs.gameIdentifier;
+        return upsertPointerRecord(pointer, encodePackagePreferencesRecord(pointer, prefs), error);
+    }
+
+    /// Loads user expansion/mod activation preferences from the user preferences database.
+    bool loadPackageActivationPreferences(string gameIdentifier,
+        out PackageActivationPreferences prefs, out string error)
+    {
+        prefs = PackageActivationPreferences.init;
+        prefs.gameIdentifier = gameIdentifier;
+        if (destroyed || client is null || !validIdentifier(gameIdentifier))
+        {
+            error = "Invalid game identifier or closed provider";
+            return false;
+        }
+        string pointer = "@package_preference:" ~ gameIdentifier;
+        BsonValue record = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = null;
+            return true;
+        }
+        return decodePackagePreferencesRecord(record, prefs, error);
+    }
+
+    /// Stores an arbitrary cooked structured BSON document in `drawer` at `@<drawer>:<identifier>`.
+    bool upsertStructuredDocument(string drawer, string identifier, BsonValue payload, out string error)
+    {
+        if (destroyed || client is null || drawer.length == 0 || !validIdentifier(identifier))
+        {
+            error = "Invalid drawer/identifier or closed provider";
+            return false;
+        }
+        string pointer = "@" ~ drawer ~ ":" ~ identifier;
+        BsonValue doc = payload.kind == BsonKind.document ? payload.clone() : BsonValue.makeDocument();
+        doc.set("_id", BsonValue.fromString(pointer));
+        return upsertPointerRecord(pointer, doc, error);
+    }
+
+    /// Reads a cooked structured BSON document from `@<drawer>:<identifier>`.
+    bool readStructuredDocument(string drawer, string identifier, out BsonValue payload, out string error)
+    {
+        payload = BsonValue.makeNull();
+        if (destroyed || client is null || drawer.length == 0 || !validIdentifier(identifier))
+        {
+            error = "Invalid drawer/identifier or closed provider";
+            return false;
+        }
+        string pointer = "@" ~ drawer ~ ":" ~ identifier;
+        BsonValue rec = readPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (rec.kind != BsonKind.document)
+        {
+            error = "No structured record at '" ~ pointer ~ "'";
+            return false;
+        }
+        payload = rec;
+        error = null;
+        return true;
     }
 
     /// Stores an authored prefab at `@prefab:<identifier>` after structural validation.

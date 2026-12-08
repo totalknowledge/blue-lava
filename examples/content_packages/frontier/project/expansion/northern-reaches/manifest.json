@@ -1,0 +1,20 @@
+{
+  "identifier": "northern-reaches",
+  "title": "Northern Reaches",
+  "description": "Official winter campaign expansion for Frontier",
+  "author": "Bryan Patrick Coleman",
+  "publisher": "Blue Lava",
+  "license": "MIT",
+  "version": "1.0.0",
+  "packageKind": "expansion",
+  "targetGameIdentifier": "frontier",
+  "compatibleGameVersions": {
+    "minimum": "1.0.0",
+    "maximum": "1.9.9"
+  },
+  "supportedEnvironments": ["headless", "client"],
+  "signatureMetadata": {
+    "algorithm": "ed25519",
+    "required": true
+  }
+}

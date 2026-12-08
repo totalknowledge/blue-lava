@@ -9,8 +9,53 @@ import bluelava.core.module_descriptors : BlueLavaEngineVersion,
     ModuleVersion;
 import bluelava.core.persistence_model : PersistenceManifestConfig,
     validatePersistenceManifestConfig;
+import bluelava.core.resource : ResourceOverridePolicy;
+import bluelava.core.trust : ExecutableKind;
 import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import std.math : isInfinity, isNaN;
+
+public alias ContentOverridePolicy = ResourceOverridePolicy;
+
+/// Kind of content package described by a unified Blue Lava manifest.
+enum ContentPackageKind : uint
+{
+    game = 0,
+    expansion = 1,
+    mod = 2,
+}
+
+/// Package-level dependency with optional semantic version bounds.
+struct PackageDependency
+{
+    string identifier;
+    ModuleVersion minimum;
+    ModuleVersion maximum;
+    bool required = true;
+}
+
+/// Declared conflict between two content packages.
+struct PackageConflict
+{
+    string identifier;
+    string reason;
+}
+
+/// Integrity and signature metadata carried by a content package manifest.
+struct PackageSignatureMetadata
+{
+    string algorithm = "ed25519";
+    string keyIdentifier;
+    string manifestPointer = "@integrity:manifest";
+    bool required = false;
+
+    bool isDefault() const
+    {
+        return (algorithm.length == 0 || algorithm == "ed25519") &&
+            keyIdentifier.length == 0 &&
+            (manifestPointer.length == 0 || manifestPointer == "@integrity:manifest") &&
+            !required;
+    }
+}
 
 /// Configuration ownership layers ordered from lowest to highest precedence.
 enum ConfigurationScope : uint
@@ -56,6 +101,9 @@ enum ManifestStatus
     invalidStartupInterface,
     invalidPersistenceConfig,
     invalidStartupCutscene,
+    invalidPackageMetadata,
+    invalidPackageDependency,
+    invalidPackageConflict,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -142,6 +190,19 @@ struct GameManifest
     StartupUiInterface[] startupInterfaces;
     StartupCutscene startupCutscene;
     PersistenceManifestConfig persistence;
+
+    // Unified content package metadata (base game, official expansion, or community mod).
+    ContentPackageKind packageKind = ContentPackageKind.game;
+    string targetGameIdentifier;
+    ModuleEngineCompatibility compatibleGameVersions;
+    string publisher;
+    PackageDependency[] packageDependencies;
+    PackageConflict[] conflictingPackages;
+    string[] resourceContributions;
+    ContentOverridePolicy overridePolicy;
+    ExecutableKind[] requestedAuthorizations;
+    PackageSignatureMetadata signatureMetadata;
+    bool autoActivate = true;
 }
 
 public bool isDistributableScope(ConfigurationScope scopeLevel)
@@ -408,6 +469,52 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
         {
             return ManifestStatus.invalidPersistenceConfig;
         }
+    }
+
+    if (manifest.packageKind < ContentPackageKind.game ||
+        manifest.packageKind > ContentPackageKind.mod)
+    {
+        return ManifestStatus.invalidPackageMetadata;
+    }
+    if (manifest.packageKind != ContentPackageKind.game)
+    {
+        if (!validIdentifier(manifest.targetGameIdentifier) ||
+            manifest.targetGameIdentifier == manifest.identifier)
+        {
+            return ManifestStatus.invalidPackageMetadata;
+        }
+        if (manifest.compatibleGameVersions.minimum.isValid() &&
+            manifest.compatibleGameVersions.maximum.isValid() &&
+            manifest.compatibleGameVersions.maximum.isLessThan(manifest.compatibleGameVersions.minimum))
+        {
+            return ManifestStatus.invalidPackageMetadata;
+        }
+    }
+    bool[string] seenPackageDeps;
+    foreach (dep; manifest.packageDependencies)
+    {
+        if (!validIdentifier(dep.identifier) || dep.identifier == manifest.identifier ||
+            (dep.identifier in seenPackageDeps) !is null)
+        {
+            return ManifestStatus.invalidPackageDependency;
+        }
+        if (dep.minimum.isValid() && dep.maximum.isValid() &&
+            dep.maximum.isLessThan(dep.minimum))
+        {
+            return ManifestStatus.invalidPackageDependency;
+        }
+        seenPackageDeps[dep.identifier] = true;
+    }
+    bool[string] seenPackageConflicts;
+    foreach (conflict; manifest.conflictingPackages)
+    {
+        if (!validIdentifier(conflict.identifier) || conflict.identifier == manifest.identifier ||
+            (conflict.identifier in seenPackageConflicts) !is null ||
+            (conflict.identifier in seenPackageDeps) !is null)
+        {
+            return ManifestStatus.invalidPackageConflict;
+        }
+        seenPackageConflicts[conflict.identifier] = true;
     }
 
     return ManifestStatus.success;

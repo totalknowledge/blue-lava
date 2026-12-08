@@ -1,0 +1,1054 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.cooking.cooker;
+
+import bluelava.cooking.project_model;
+import bluelava.cooking.source_parser;
+import bluelava.core.content_verification : canonicalManifestBytes, ContentDigest,
+    SignedContentManifest;
+import bluelava.core.domain : DomainConfig, validateDomainConfig;
+import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope, ContentPackageKind,
+    GameManifest, ManifestStatus, validateGameManifest;
+import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
+import bluelava.core.resource : ResourceId, ResourceMetadata;
+import bluelava.core.scripting : ScriptDefinition, validateScriptDefinition;
+import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
+import bluelava.sulfur.native : sulfur_sha256_digest, sulfur_sha256_single,
+    SULFUR_STATUS_SUCCESS;
+import bluelava.wardrobe.native : BsonValue, WARDROBE_READ_WRITE;
+import bluelava.wardrobe.resource : WardrobeResourceProvider;
+import std.algorithm.searching : endsWith, startsWith;
+import std.algorithm.sorting : sort;
+import std.array : replace;
+import std.conv : to;
+import std.digest : LetterCase, toHexString;
+import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText,
+    remove, rename, rmdirRecurse, SpanMode, write;
+import std.json : JSONType, JSONValue, parseJSON;
+import std.path : baseName, buildPath, dirName, extension, relativePath, stripExtension;
+import std.process : environment, execute;
+import std.string : indexOf, toLower;
+import std.uuid : randomUUID;
+
+/// Optional external Ed25519 signing callback invoked during cooking/packaging to sign
+/// `canonicalManifestBytes(integrityManifest)` without embedding private keys in Blue Lava.
+public alias ContentSignerDelegate = bool delegate(const(ubyte)[] canonicalBytes,
+    out ubyte[64] signature, out string error);
+
+/// Configuration options controlling a cooking run.
+struct CookOptions
+{
+    bool forceRecook = false;
+    string buildRootOverride;
+    string shaderCompilerPath;
+    string spirvValidatorPath;
+    /// Optional per-package signing callbacks (keyed by package identifier).
+    ContentSignerDelegate[string] packageSigners;
+    /// Optional compiler/toolchain version tag included in incremental invalidation checks.
+    string compilerVersionTag = "bluelava-cook-v1";
+}
+
+/// Structured error or warning produced during source discovery, validation, or cooking.
+struct CookDiagnostic
+{
+    bool isError = true;
+    string packageIdentifier;
+    string sourcePath;
+    string message;
+}
+
+/// Per-package cooking report usable by Development Player, Builder, Designer, and CI.
+struct CookPackageReport
+{
+    string packageIdentifier;
+    ContentPackageKind kind = ContentPackageKind.game;
+    string databasePath;
+    string databaseName;
+    bool ok = false;
+    bool reused = false;
+    size_t cookedCount = 0;
+    size_t deletedCount = 0;
+    size_t unchangedCount = 0;
+    string[] changedPointers;
+    string[] deletedPointers;
+    CookDiagnostic[] diagnostics;
+}
+
+/// Project-wide cooking report.
+struct CookReport
+{
+    bool ok = false;
+    string buildRoot;
+    string contentRoot;
+    string modRoot;
+    CookPackageReport[] packages;
+    CookDiagnostic[] diagnostics;
+}
+
+private struct SourceFileEntry
+{
+    string relativePathStr;
+    string absolutePath;
+    string category;
+    string sha256Hex;
+}
+
+private struct CookStateRecord
+{
+    string fingerprint;
+    string[string] fileHashes;
+    string[][string] filePointers;
+    string[string] digestHexByPointer;
+}
+
+/// Computes lowercase SHA-256 hex digest using Sulfur Math (CPU, no Vulkan required).
+public bool sha256Bytes(const(ubyte)[] data, out ubyte[32] digest)
+{
+    sulfur_sha256_digest raw;
+    if (sulfur_sha256_single(data.length == 0 ? null : data.ptr, data.length, &raw) !=
+        SULFUR_STATUS_SUCCESS)
+    {
+        return false;
+    }
+    digest = raw.bytes;
+    return true;
+}
+
+public string sha256HexString(const(ubyte)[] data)
+{
+    ubyte[32] d;
+    if (!sha256Bytes(data, d)) return "";
+    return toHexString!(LetterCase.lower)(d)[].idup;
+}
+
+private void bestEffortRemoveDir(string path)
+{
+    if (path.length != 0 && exists(path))
+    {
+        try rmdirRecurse(path); catch (Exception) {}
+    }
+}
+
+private void bestEffortRemoveFile(string path)
+{
+    if (path.length != 0 && exists(path))
+    {
+        try remove(path); catch (Exception) {}
+    }
+}
+
+private bool hexToBytes32(string hex, out ubyte[32] outBytes)
+{
+    if (hex.length != 64) return false;
+    static int nibble(char c)
+    {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+    for (size_t i = 0; i < 32; ++i)
+    {
+        int hi = nibble(hex[i * 2]);
+        int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        outBytes[i] = cast(ubyte) ((hi << 4) | lo);
+    }
+    return true;
+}
+
+/// Reusable content cooker shared by Development Player, Builder, Designer, and automated builds.
+/// Cooks editable source project directories into Wardrobe content databases using incremental
+/// SHA-256 tracking, staged atomic swaps, and `wardrobe_close_checked`.
+final class ContentCooker
+{
+    /// Cooks all discovered packages in `projectRoot` according to `project.json` and `options`.
+    CookReport cookProject(string projectRoot, CookOptions options = CookOptions.init)
+    {
+        CookReport report;
+        ProjectConfig config;
+        string err;
+        if (!loadProjectConfig(projectRoot, config, err))
+        {
+            report.ok = false;
+            report.diagnostics ~= CookDiagnostic(true, "", projectRoot, err);
+            return report;
+        }
+
+        string buildRoot = options.buildRootOverride.length != 0
+            ? options.buildRootOverride : resolveProjectPath(projectRoot, config.buildRoot);
+        report.buildRoot = buildRoot;
+        report.contentRoot = buildPath(buildRoot, "content");
+        report.modRoot = buildPath(buildRoot, "mod");
+
+        SourcePackageLayout[] layouts;
+        if (!discoverSourcePackages(projectRoot, config, layouts, err, buildRoot))
+        {
+            report.ok = false;
+            report.diagnostics ~= CookDiagnostic(true, config.projectIdentifier, projectRoot, err);
+            return report;
+        }
+
+        string stateDir = buildPath(buildRoot, ".cook-state");
+        mkdirRecurse(stateDir);
+
+        // Pre-compute manifest hashes so dependency manifest changes trigger dependent recooks.
+        string[string] manifestHashes;
+        foreach (ref layout; layouts)
+        {
+            if (exists(layout.manifestPath) && isFile(layout.manifestPath))
+            {
+                auto bytes = cast(const(ubyte)[]) read(layout.manifestPath);
+                manifestHashes[layout.packageIdentifier] = sha256HexString(bytes);
+            }
+        }
+
+        report.ok = true;
+        foreach (ref layout; layouts)
+        {
+            CookPackageReport pkgRep = cookPackage(layout, config, stateDir, options, manifestHashes);
+            report.packages ~= pkgRep;
+            foreach (d; pkgRep.diagnostics)
+                report.diagnostics ~= d;
+            if (!pkgRep.ok)
+                report.ok = false;
+        }
+        return report;
+    }
+
+    /// Cooks a single source package directory into its target Wardrobe database.
+    CookPackageReport cookPackage(SourcePackageLayout layout, const ProjectConfig config,
+        string stateDir, CookOptions options, const string[string] allManifestHashes = null)
+    {
+        CookPackageReport rep;
+        rep.packageIdentifier = layout.packageIdentifier;
+        rep.kind = layout.kind;
+        rep.databaseName = layout.databaseName;
+        rep.databasePath = layout.cookedDatabasePath;
+
+        // 1. Parse and validate the package manifest first.
+        string manText;
+        try
+        {
+            manText = readText(layout.manifestPath);
+        }
+        catch (Exception ex)
+        {
+            rep.diagnostics ~= CookDiagnostic(true, layout.packageIdentifier, layout.manifestPath,
+                "Unable to read manifest: " ~ ex.msg);
+            return rep;
+        }
+
+        GameManifest manifest;
+        string parseErr;
+        if (!parseManifestJson(manText, manifest, parseErr))
+        {
+            rep.diagnostics ~= CookDiagnostic(true, layout.packageIdentifier, layout.manifestPath, parseErr);
+            return rep;
+        }
+
+        // Align layout metadata with manifest's declared identity and packageKind (important for standalone projects).
+        if (manifest.identifier.length != 0)
+        {
+            rep.packageIdentifier = manifest.identifier;
+            layout.packageIdentifier = manifest.identifier;
+        }
+        rep.kind = manifest.packageKind;
+        layout.kind = manifest.packageKind;
+        if (layout.kind == ContentPackageKind.expansion &&
+            layout.cookedParentDirectory.indexOf("/mod/") >= 0)
+        {
+            layout.cookedParentDirectory = layout.cookedParentDirectory.replace("/mod/", "/content/expansion/");
+            layout.cookedDatabasePath = buildPath(layout.cookedParentDirectory, layout.databaseName);
+            rep.databasePath = layout.cookedDatabasePath;
+        }
+
+        ManifestStatus mStatus = validateGameManifest(manifest);
+        if (mStatus != ManifestStatus.success)
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
+                "Manifest validation failed: " ~ mStatus.to!string);
+            return rep;
+        }
+
+        // 2. Discover and hash all source files in the package directory.
+        SourceFileEntry[] files;
+        if (!scanSourceFiles(layout.sourceDirectory, layout.manifestPath, files, parseErr))
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.sourceDirectory, parseErr);
+            return rep;
+        }
+
+        // 3. Build deterministic configuration/manifest/compiler/dependency fingerprint.
+        string depFingerprint = "";
+        foreach (dep; manifest.packageDependencies)
+        {
+            if (auto h = dep.identifier in allManifestHashes)
+                depFingerprint ~= dep.identifier ~ "=" ~ *h ~ ";";
+        }
+        if (manifest.targetGameIdentifier.length != 0)
+        {
+            if (auto h = manifest.targetGameIdentifier in allManifestHashes)
+                depFingerprint ~= "target:" ~ manifest.targetGameIdentifier ~ "=" ~ *h ~ ";";
+        }
+        string engineVerTag = BlueLavaEngineVersion.major.to!string ~ "." ~
+            BlueLavaEngineVersion.minor.to!string ~ "." ~ BlueLavaEngineVersion.patch.to!string;
+        string manifestHash = sha256HexString(cast(const(ubyte)[]) manText);
+        string signerFlag = (rep.packageIdentifier in options.packageSigners) !is null ? "signed" : "unsigned";
+        string fingerprintInput = "engine=" ~ engineVerTag ~
+            "|compiler=" ~ options.compilerVersionTag ~
+            "|db=" ~ layout.databaseName ~
+            "|manifest=" ~ manifestHash ~
+            "|deps=" ~ depFingerprint ~
+            "|sig=" ~ signerFlag;
+        string fingerprint = sha256HexString(cast(const(ubyte)[]) fingerprintInput);
+
+        // 4. Load previous incremental cook state.
+        string statePath = buildPath(stateDir, rep.packageIdentifier ~ ".json");
+        CookStateRecord prevState;
+        bool hasPrevState = loadCookState(statePath, prevState);
+        bool priorDbExists = exists(buildPath(layout.cookedDatabasePath, ".catalog.drw"));
+
+        // Determine changed, unchanged, and deleted source files.
+        string[string] currentHashes;
+        SourceFileEntry[] toCook;
+        foreach (ref f; files)
+        {
+            currentHashes[f.relativePathStr] = f.sha256Hex;
+        }
+        string[] deletedFiles;
+        if (hasPrevState)
+        {
+            foreach (oldRel, oldHash; prevState.fileHashes)
+            {
+                if ((oldRel in currentHashes) is null)
+                {
+                    deletedFiles ~= oldRel;
+                }
+            }
+        }
+
+        bool fullRecook = options.forceRecook || !hasPrevState || !priorDbExists ||
+            prevState.fingerprint != fingerprint;
+
+        if (!fullRecook)
+        {
+            foreach (ref f; files)
+            {
+                auto prevHash = f.relativePathStr in prevState.fileHashes;
+                if (prevHash is null || *prevHash != f.sha256Hex)
+                {
+                    toCook ~= f;
+                }
+                else
+                {
+                    ++rep.unchangedCount;
+                }
+            }
+
+            if (toCook.length == 0 && deletedFiles.length == 0)
+            {
+                rep.ok = true;
+                rep.reused = true;
+                return rep;
+            }
+        }
+        else
+        {
+            toCook = files.dup;
+            deletedFiles = null;
+        }
+
+        // 5. Stage output into an isolated staging directory so any failure leaves
+        //    the previously valid cooked database 100% intact and never mutates an
+        //    actively opened read-only database in place!
+        mkdirRecurse(layout.cookedParentDirectory);
+        string stagePath = buildPath(layout.cookedParentDirectory,
+            ".stage-" ~ layout.databaseName ~ "-" ~ randomUUID().toString());
+        scope (exit) bestEffortRemoveDir(stagePath);
+
+        if (!fullRecook && priorDbExists)
+        {
+            string copyErr;
+            if (!copyDirectoryRecursive(layout.cookedDatabasePath, stagePath, copyErr))
+            {
+                rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, stagePath,
+                    "Failed to stage existing database for incremental cook: " ~ copyErr);
+                return rep;
+            }
+        }
+        else
+        {
+            mkdirRecurse(stagePath);
+        }
+
+        string openErr;
+        WardrobeResourceProvider writer = WardrobeResourceProvider.open(stagePath,
+            WARDROBE_READ_WRITE, openErr);
+        if (writer is null)
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, stagePath,
+                "Failed to open staging Wardrobe database: " ~ openErr);
+            return rep;
+        }
+        bool closedCleanly = false;
+        scope (exit)
+        {
+            if (!closedCleanly && writer !is null)
+            {
+                writer.destroy();
+            }
+        }
+
+        CookStateRecord nextState;
+        nextState.fingerprint = fingerprint;
+        if (!fullRecook)
+        {
+            foreach (k, v; prevState.fileHashes) nextState.fileHashes[k] = v;
+            foreach (k, v; prevState.filePointers) nextState.filePointers[k] = v.dup;
+            foreach (k, v; prevState.digestHexByPointer) nextState.digestHexByPointer[k] = v;
+        }
+
+        // Delete records for removed source files.
+        foreach (delRel; deletedFiles)
+        {
+            nextState.fileHashes.remove(delRel);
+            if (auto ptrs = delRel in nextState.filePointers)
+            {
+                foreach (ptr; *ptrs)
+                {
+                    size_t delCnt;
+                    string delErr;
+                    cast(void) writer.deleteResource(ResourceId(ptr), delCnt, delErr);
+                    nextState.digestHexByPointer.remove(ptr);
+                    rep.deletedPointers ~= ptr;
+                    ++rep.deletedCount;
+                }
+                nextState.filePointers.remove(delRel);
+            }
+        }
+
+        // Upsert validated manifest (always written on full cook or manifest change).
+        string writeErr;
+        if (!writer.upsertManifest(manifest, writeErr))
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
+                "Failed to store cooked manifest: " ~ writeErr);
+            return rep;
+        }
+        if (fullRecook)
+        {
+            rep.changedPointers ~= "@manifest:" ~ manifest.identifier;
+        }
+
+        // Resolve shader compiler paths once for this package.
+        string glslcPath = resolveToolPath(options.shaderCompilerPath, config.shaderCompilerPath,
+            "GLSLC", "glslc");
+        string spirvValPath = resolveToolPath(options.spirvValidatorPath, config.spirvValidatorPath,
+            "SPIRV_VAL", "spirv-val");
+
+        // Cook all new/modified files!
+        foreach (ref f; toCook)
+        {
+            string[] producedPointers;
+            string[string] producedDigests;
+            string cookErr;
+            if (!cookSingleFile(f, layout, manifest, writer, glslcPath, spirvValPath,
+                producedPointers, producedDigests, cookErr))
+            {
+                rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, f.relativePathStr, cookErr);
+                return rep;
+            }
+            nextState.fileHashes[f.relativePathStr] = f.sha256Hex;
+            nextState.filePointers[f.relativePathStr] = producedPointers;
+            foreach (ptr, dHex; producedDigests)
+            {
+                nextState.digestHexByPointer[ptr] = dHex;
+            }
+            foreach (ptr; producedPointers)
+            {
+                rep.changedPointers ~= ptr;
+            }
+            ++rep.cookedCount;
+        }
+
+        // Produce SignedContentManifest covering all binary resources in the cooked package.
+        SignedContentManifest integrity;
+        integrity.contentIdentifier = manifest.identifier;
+        string[] digestPtrs = nextState.digestHexByPointer.keys;
+        digestPtrs.sort();
+        foreach (ptr; digestPtrs)
+        {
+            ContentDigest cd;
+            cd.pointer = ptr;
+            if (hexToBytes32(nextState.digestHexByPointer[ptr], cd.sha256))
+            {
+                integrity.digests ~= cd;
+            }
+        }
+        if (auto signer = rep.packageIdentifier in options.packageSigners)
+        {
+            immutable(ubyte)[] canonical = canonicalManifestBytes(integrity);
+            ubyte[64] sig;
+            string signErr;
+            if (!(*signer)(canonical, sig, signErr))
+            {
+                rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
+                    "Failed to sign integrity manifest: " ~ signErr);
+                return rep;
+            }
+            integrity.signature = sig.idup;
+        }
+        string integrityPtr = manifest.signatureMetadata.manifestPointer.length != 0
+            ? manifest.signatureMetadata.manifestPointer : "@integrity:manifest";
+        if (!writer.upsertSignedContentManifest(integrity, writeErr, integrityPtr))
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
+                "Failed to store integrity manifest: " ~ writeErr);
+            return rep;
+        }
+
+        // Finalize via wardrobe_close_checked so database is synced, WAL-checkpointed,
+        // and immediately ready for shared WARDROBE_READ_ONLY opens!
+        string closeErr;
+        if (!writer.closeChecked(closeErr))
+        {
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, stagePath,
+                "Wardrobe checked close failed: " ~ closeErr);
+            return rep;
+        }
+        closedCleanly = true;
+
+        // Atomically swap staging directory into final cookedDatabasePath.
+        string backupPath = buildPath(layout.cookedParentDirectory,
+            ".prev-" ~ layout.databaseName ~ "-" ~ randomUUID().toString());
+        bool hadExisting = exists(layout.cookedDatabasePath);
+        try
+        {
+            if (hadExisting)
+            {
+                rename(layout.cookedDatabasePath, backupPath);
+            }
+            rename(stagePath, layout.cookedDatabasePath);
+            if (hadExisting && exists(backupPath))
+            {
+                rmdirRecurse(backupPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Restore previous valid cooked database if swap failed!
+            if (hadExisting && exists(backupPath) && !exists(layout.cookedDatabasePath))
+            {
+                try rename(backupPath, layout.cookedDatabasePath); catch (Exception) {}
+            }
+            rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.cookedDatabasePath,
+                "Failed to activate cooked database: " ~ ex.msg);
+            return rep;
+        }
+
+        saveCookState(statePath, nextState);
+        rep.ok = true;
+        return rep;
+    }
+
+    /// Assembles a production bundled distribution directory containing ONLY cooked Wardrobe
+    /// databases (under `content/game/<dbName>`, `content/expansion/<id>/<dbName>`, `mod/<id>/<dbName>`)
+    /// and optional engine bootstrap `resources/`. Never copies editable `project/` source files.
+    static bool assembleBundle(const CookReport cookReport, string bundleOutputDir,
+        out string error, string builtinResourcesDir = null)
+    {
+        if (!cookReport.ok)
+        {
+            error = "Cannot assemble production bundle from a failed cook report";
+            return false;
+        }
+        if (bundleOutputDir.length == 0)
+        {
+            error = "Bundle output directory is required";
+            return false;
+        }
+
+        string stageBundle = bundleOutputDir ~ ".stage-" ~ randomUUID().toString();
+        scope (exit) bestEffortRemoveDir(stageBundle);
+        mkdirRecurse(buildPath(stageBundle, "content", "game"));
+        mkdirRecurse(buildPath(stageBundle, "content", "expansion"));
+        mkdirRecurse(buildPath(stageBundle, "mod"));
+
+        foreach (ref pkg; cookReport.packages)
+        {
+            string targetDir;
+            final switch (pkg.kind)
+            {
+                case ContentPackageKind.game:
+                    targetDir = buildPath(stageBundle, "content", "game", pkg.databaseName);
+                    break;
+                case ContentPackageKind.expansion:
+                    targetDir = buildPath(stageBundle, "content", "expansion",
+                        pkg.packageIdentifier, pkg.databaseName);
+                    break;
+                case ContentPackageKind.mod:
+                    targetDir = buildPath(stageBundle, "mod",
+                        pkg.packageIdentifier, pkg.databaseName);
+                    break;
+            }
+            if (!copyDirectoryRecursive(pkg.databasePath, targetDir, error))
+            {
+                return false;
+            }
+        }
+
+        if (builtinResourcesDir.length != 0 && exists(builtinResourcesDir) && isDir(builtinResourcesDir))
+        {
+            if (!copyDirectoryRecursive(builtinResourcesDir, buildPath(stageBundle, "resources"), error))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            if (exists(bundleOutputDir))
+            {
+                rmdirRecurse(bundleOutputDir);
+            }
+            mkdirRecurse(dirName(bundleOutputDir));
+            rename(stageBundle, bundleOutputDir);
+        }
+        catch (Exception ex)
+        {
+            error = "Failed to finalize bundle directory '" ~ bundleOutputDir ~ "': " ~ ex.msg;
+            return false;
+        }
+        error = null;
+        return true;
+    }
+
+    private bool cookSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,
+        const GameManifest manifest, WardrobeResourceProvider writer,
+        string glslcPath, string spirvValPath,
+        out string[] producedPointers, out string[string] producedDigests, out string error)
+    {
+        string relInsideCat = f.relativePathStr;
+        ptrdiff_t slash = relInsideCat.indexOf('/');
+        if (slash >= 0)
+        {
+            relInsideCat = relInsideCat[slash + 1 .. $];
+        }
+        string stem = stripExtension(relInsideCat).replace("\\", "/");
+        string ext = extension(f.relativePathStr).toLower();
+
+        switch (f.category)
+        {
+            case "configuration":
+            {
+                if (ext != ".json")
+                {
+                    error = null;
+                    return true;
+                }
+                ConfigurationScope defScope = ConfigurationScope.gameDeveloper;
+                if (manifest.packageKind == ContentPackageKind.expansion)
+                    defScope = ConfigurationScope.officialContent;
+                else if (manifest.packageKind == ContentPackageKind.mod)
+                    defScope = ConfigurationScope.modification;
+
+                ConfigurationLayer layer;
+                if (!parseConfigurationLayerJson(readText(f.absolutePath), stem, defScope, layer, error))
+                    return false;
+                if (!writer.upsertConfiguration(layer, error))
+                    return false;
+                producedPointers ~= "@configuration:" ~ layer.sourceIdentifier;
+                return true;
+            }
+
+            case "prefab":
+            case "entity":
+            {
+                if (ext != ".json")
+                {
+                    return cookBinaryResource(f, f.category, stem, writer,
+                        producedPointers, producedDigests, error);
+                }
+                Prefab prefab;
+                if (!parsePrefabJson(readText(f.absolutePath), stem, prefab, error))
+                    return false;
+                string failedSubject;
+                PrefabStatus pst = validatePrefabStructure(prefab, failedSubject);
+                if (pst != PrefabStatus.success)
+                {
+                    error = "Prefab validation failed (" ~ pst.to!string ~ " at '" ~ failedSubject ~ "')";
+                    return false;
+                }
+                if (!writer.upsertPrefab(prefab, error))
+                    return false;
+                producedPointers ~= "@prefab:" ~ prefab.identifier;
+                return true;
+            }
+
+            case "script":
+            {
+                if (ext == ".json")
+                {
+                    ScriptDefinition sdef;
+                    if (!parseScriptDefinitionJson(readText(f.absolutePath), stem, sdef, error))
+                        return false;
+                    if (!validateScriptDefinition(sdef, error))
+                        return false;
+                    if (!writer.upsertScriptDefinition(sdef, error))
+                        return false;
+                    producedPointers ~= "@script:" ~ sdef.identifier;
+                    return true;
+                }
+                // Preserve source scripts (.js/.py) and compiled artifacts (.wasm) as binary resources.
+                return cookBinaryResource(f, "script", relInsideCat.replace("\\", "/"), writer,
+                    producedPointers, producedDigests, error);
+            }
+
+            case "shader":
+            {
+                if (ext == ".json")
+                {
+                    ShaderDefinition shDef;
+                    if (!parseShaderDefinitionJson(readText(f.absolutePath), stem, shDef, error))
+                        return false;
+                    // Compile any GLSL stage sources referenced by this shader definition if needed.
+                    foreach (ref st; shDef.stages)
+                    {
+                        if (st.source.length != 0 && st.program.length == 0)
+                        {
+                            string srcFile = buildPath(layout.sourceDirectory, "shader", st.source);
+                            if (!exists(srcFile) || !isFile(srcFile))
+                            {
+                                error = "Shader stage source file not found: '" ~ st.source ~ "'";
+                                return false;
+                            }
+                            immutable(ubyte)[] spvBytes;
+                            if (!compileShaderToSpirv(srcFile, st.stage, glslcPath, spirvValPath, spvBytes, error))
+                                return false;
+                            string spvId = stripExtension(st.source).replace("\\", "/") ~ ".spv";
+                            string spvPtr = "@shader:" ~ spvId;
+                            ResourceMetadata meta;
+                            meta.identifier = ResourceId(spvPtr);
+                            meta.typeName = "shader-spirv";
+                            meta.mediaType = "application/x-spirv";
+                            meta.byteSize = spvBytes.length;
+                            if (!writer.upsertResource(meta.identifier, spvBytes, meta, error))
+                                return false;
+                            producedPointers ~= spvPtr;
+                            producedDigests[spvPtr] = sha256HexString(spvBytes);
+                            st.program = "content://" ~ spvPtr;
+                        }
+                    }
+                    if (!validateShaderDefinition(shDef, error))
+                        return false;
+                    if (!writer.upsertShaderDefinition(shDef, error))
+                        return false;
+                    producedPointers ~= "@shader:" ~ shDef.identifier;
+                    return true;
+                }
+                if (ext == ".vert" || ext == ".frag" || ext == ".comp" || ext == ".glsl")
+                {
+                    ShaderStage stage = ext == ".vert" ? ShaderStage.vertex
+                        : (ext == ".comp" ? ShaderStage.compute : ShaderStage.fragment);
+                    if (glslcPath.length != 0)
+                    {
+                        immutable(ubyte)[] spvBytes;
+                        if (!compileShaderToSpirv(f.absolutePath, stage, glslcPath, spirvValPath, spvBytes, error))
+                            return false;
+                        string spvPtr = "@shader:" ~ stem ~ ".spv";
+                        ResourceMetadata meta;
+                        meta.identifier = ResourceId(spvPtr);
+                        meta.typeName = "shader-spirv";
+                        meta.mediaType = "application/x-spirv";
+                        meta.byteSize = spvBytes.length;
+                        if (!writer.upsertResource(meta.identifier, spvBytes, meta, error))
+                            return false;
+                        producedPointers ~= spvPtr;
+                        producedDigests[spvPtr] = sha256HexString(spvBytes);
+                        return true;
+                    }
+                    // Retain shader source as binary resource when no external compiler is configured.
+                    return cookBinaryResource(f, "shader", relInsideCat.replace("\\", "/"), writer,
+                        producedPointers, producedDigests, error);
+                }
+                return cookBinaryResource(f, "shader", relInsideCat.replace("\\", "/"), writer,
+                    producedPointers, producedDigests, error);
+            }
+
+            case "domain":
+            {
+                if (ext != ".json")
+                    return cookBinaryResource(f, "domain", stem, writer, producedPointers, producedDigests, error);
+                JSONValue parsed;
+                try parsed = parseJSON(readText(f.absolutePath));
+                catch (Exception ex) { error = "Invalid domain JSON: " ~ ex.msg; return false; }
+                DomainConfig dom = parseDomainConfigJsonValue(parsed);
+                if (dom.identifier.length == 0) dom.identifier = stem;
+                if (!validateDomainConfig(dom))
+                {
+                    error = "Invalid domain configuration '" ~ dom.identifier ~ "'";
+                    return false;
+                }
+                if (!writer.upsertStructuredDocument("domain", dom.identifier, jsonToBson(parsed), error))
+                    return false;
+                producedPointers ~= "@domain:" ~ dom.identifier;
+                return true;
+            }
+
+            case "component":
+            case "system":
+            case "persistence":
+            {
+                if (ext != ".json")
+                    return cookBinaryResource(f, f.category, stem, writer, producedPointers, producedDigests, error);
+                JSONValue parsed;
+                try parsed = parseJSON(readText(f.absolutePath));
+                catch (Exception ex) { error = "Invalid " ~ f.category ~ " JSON: " ~ ex.msg; return false; }
+                string recId = stem;
+                if (parsed.type == JSONType.object)
+                    if (auto idField = "identifier" in parsed)
+                        if (idField.type == JSONType.string && idField.str.length != 0)
+                            recId = idField.str;
+                if (!writer.upsertStructuredDocument(f.category, recId, jsonToBson(parsed), error))
+                    return false;
+                producedPointers ~= "@" ~ f.category ~ ":" ~ recId;
+                return true;
+            }
+
+            case "module":
+            {
+                auto rawBytes = cast(immutable(ubyte)[]) read(f.absolutePath);
+                if (!writer.upsertNativeModule(stem, rawBytes, error))
+                    return false;
+                string modPtr = "@module:" ~ stem;
+                producedPointers ~= modPtr;
+                producedDigests[modPtr] = sha256HexString(rawBytes);
+                return true;
+            }
+
+            default:
+            {
+                // Native assets (`asset/`, `scene/`, `audio/`, `video/`, `input/`, `ui/`, `cutscene/`,
+                // and game-specific categories): retain native format without unnecessary conversion!
+                return cookBinaryResource(f, f.category, relInsideCat.replace("\\", "/"), writer,
+                    producedPointers, producedDigests, error);
+            }
+        }
+    }
+
+    private bool cookBinaryResource(const SourceFileEntry f, string drawer, string resourceName,
+        WardrobeResourceProvider writer, out string[] producedPointers,
+        out string[string] producedDigests, out string error)
+    {
+        immutable(ubyte)[] bytes;
+        try
+        {
+            bytes = cast(immutable(ubyte)[]) read(f.absolutePath);
+        }
+        catch (Exception ex)
+        {
+            error = "Unable to read source asset '" ~ f.relativePathStr ~ "': " ~ ex.msg;
+            return false;
+        }
+        string pointer = "@" ~ drawer ~ ":" ~ resourceName;
+        ResourceMetadata meta;
+        meta.identifier = ResourceId(pointer);
+        meta.typeName = drawer;
+        meta.mediaType = inferMediaType(f.relativePathStr);
+        meta.byteSize = bytes.length;
+        meta.binarySubtype = 0x00;
+        if (!writer.upsertResource(meta.identifier, bytes, meta, error))
+        {
+            return false;
+        }
+        producedPointers ~= pointer;
+        producedDigests[pointer] = sha256HexString(bytes);
+        error = null;
+        return true;
+    }
+
+    private static bool compileShaderToSpirv(string sourcePath, ShaderStage stage,
+        string glslcPath, string spirvValPath, out immutable(ubyte)[] spvBytes, out string error)
+    {
+        if (glslcPath.length == 0 || !exists(glslcPath))
+        {
+            error = "Shader compilation requires glslc, which was not found";
+            return false;
+        }
+        string stageFlag = stage == ShaderStage.vertex ? "vert"
+            : (stage == ShaderStage.compute ? "comp" : "frag");
+        string tmpSpv = buildPath(dirName(sourcePath), ".cook-" ~ randomUUID().toString() ~ ".spv");
+        // Write temp SPV outside source tree (in TMPDIR or /tmp) so source dir is never touched!
+        import std.file : tempDir;
+        tmpSpv = buildPath(tempDir(), "bluelava-cook-" ~ randomUUID().toString() ~ ".spv");
+        scope (exit) bestEffortRemoveFile(tmpSpv);
+
+        auto res = execute([glslcPath, "-fshader-stage=" ~ stageFlag, sourcePath, "-o", tmpSpv]);
+        if (res.status != 0)
+        {
+            error = "glslc failed for '" ~ sourcePath ~ "': " ~ res.output;
+            return false;
+        }
+        if (spirvValPath.length != 0 && exists(spirvValPath))
+        {
+            auto valRes = execute([spirvValPath, tmpSpv]);
+            if (valRes.status != 0)
+            {
+                error = "spirv-val failed for '" ~ sourcePath ~ "': " ~ valRes.output;
+                return false;
+            }
+        }
+        spvBytes = cast(immutable(ubyte)[]) read(tmpSpv);
+        error = null;
+        return true;
+    }
+
+    private static string resolveToolPath(string optionPath, string configPath,
+        string envVar, string toolName)
+    {
+        if (optionPath.length != 0 && exists(optionPath)) return optionPath;
+        if (configPath.length != 0 && exists(configPath)) return configPath;
+        string fromEnv = environment.get(envVar, "");
+        if (fromEnv.length != 0 && exists(fromEnv)) return fromEnv;
+
+        // Check Bazel runfiles locations for Vulkan SDK tools.
+        foreach (candidate; [
+            buildPath("external", "+http_archive+vulkan_sdk_tools", "bin", toolName),
+            buildPath("..", "+http_archive+vulkan_sdk_tools", "bin", toolName),
+        ])
+        {
+            if (exists(candidate) && isFile(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
+    private static bool scanSourceFiles(string packageDir, string manifestPath,
+        out SourceFileEntry[] files, out string error)
+    {
+        files = null;
+        string manifestRel = relativePath(manifestPath, packageDir).replace("\\", "/");
+        try
+        {
+            foreach (entry; dirEntries(packageDir, SpanMode.depth))
+            {
+                if (!entry.isFile) continue;
+                string rel = relativePath(entry.name, packageDir).replace("\\", "/");
+                if (rel == manifestRel || rel.startsWith(".")) continue;
+                ptrdiff_t slash = rel.indexOf('/');
+                if (slash <= 0) continue; // Ignore stray top-level files outside category dirs.
+                string category = rel[0 .. slash];
+                if (category.startsWith(".")) continue;
+
+                SourceFileEntry item;
+                item.relativePathStr = rel;
+                item.absolutePath = entry.name;
+                item.category = category;
+                item.sha256Hex = sha256HexString(cast(const(ubyte)[]) read(entry.name));
+                files ~= item;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = "Failed to scan source directory '" ~ packageDir ~ "': " ~ ex.msg;
+            return false;
+        }
+        files.sort!((a, b) => a.relativePathStr < b.relativePathStr);
+        error = null;
+        return true;
+    }
+
+    private static bool loadCookState(string path, out CookStateRecord state)
+    {
+        state = CookStateRecord.init;
+        if (!exists(path) || !isFile(path)) return false;
+        try
+        {
+            JSONValue root = parseJSON(readText(path));
+            if (root.type != JSONType.object) return false;
+            if (auto fp = "fingerprint" in root)
+                if (fp.type == JSONType.string) state.fingerprint = fp.str;
+            if (auto fh = "fileHashes" in root)
+                if (fh.type == JSONType.object)
+                    foreach (k, v; fh.object)
+                        if (v.type == JSONType.string) state.fileHashes[k] = v.str;
+            if (auto fpMap = "filePointers" in root)
+                if (fpMap.type == JSONType.object)
+                    foreach (k, v; fpMap.object)
+                        if (v.type == JSONType.array)
+                        {
+                            string[] list;
+                            foreach (item; v.array)
+                                if (item.type == JSONType.string) list ~= item.str;
+                            state.filePointers[k] = list;
+                        }
+            if (auto dm = "digests" in root)
+                if (dm.type == JSONType.object)
+                    foreach (k, v; dm.object)
+                        if (v.type == JSONType.string) state.digestHexByPointer[k] = v.str;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void saveCookState(string path, const CookStateRecord state)
+    {
+        JSONValue root = JSONValue(string[string].init);
+        root["fingerprint"] = JSONValue(state.fingerprint);
+
+        JSONValue fh = JSONValue(string[string].init);
+        foreach (k, v; state.fileHashes) fh[k] = JSONValue(v);
+        root["fileHashes"] = fh;
+
+        JSONValue fp = JSONValue(string[string].init);
+        foreach (k, list; state.filePointers)
+        {
+            JSONValue[] arr;
+            foreach (p; list) arr ~= JSONValue(p);
+            fp[k] = JSONValue(arr);
+        }
+        root["filePointers"] = fp;
+
+        JSONValue dm = JSONValue(string[string].init);
+        foreach (k, v; state.digestHexByPointer) dm[k] = JSONValue(v);
+        root["digests"] = dm;
+
+        mkdirRecurse(dirName(path));
+        write(path, root.toPrettyString());
+    }
+
+    private static bool copyDirectoryRecursive(string srcDir, string dstDir, out string error)
+    {
+        try
+        {
+            mkdirRecurse(dstDir);
+            foreach (entry; dirEntries(srcDir, SpanMode.depth))
+            {
+                string rel = relativePath(entry.name, srcDir);
+                string dstPath = buildPath(dstDir, rel);
+                if (entry.isDir)
+                {
+                    mkdirRecurse(dstPath);
+                }
+                else if (entry.isFile)
+                {
+                    mkdirRecurse(dirName(dstPath));
+                    copy(entry.name, dstPath);
+                }
+            }
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "Failed to copy directory '" ~ srcDir ~ "' to '" ~ dstDir ~ "': " ~ ex.msg;
+            return false;
+        }
+    }
+}

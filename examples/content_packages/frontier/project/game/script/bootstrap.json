@@ -1,0 +1,10 @@
+{
+  "identifier": "bootstrap",
+  "resource": "game://@script:bootstrap.js",
+  "language": "javascript",
+  "compiled": false,
+  "entryPoints": {
+    "initialize": "on_init"
+  },
+  "requiredSurfaces": ["packages"]
+}

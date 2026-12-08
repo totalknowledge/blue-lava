@@ -1,0 +1,11 @@
+{
+  "identifier": "hero",
+  "displayName": "Frontier Hero",
+  "description": "Base game player avatar prefab",
+  "entities": [
+    {
+      "localId": "root",
+      "name": "Hero"
+    }
+  ]
+}

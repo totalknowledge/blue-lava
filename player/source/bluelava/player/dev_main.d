@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.player.dev_main;
+
+import bluelava.player.dev_cooking : cookDevelopmentProject;
+import bluelava.player.options;
+import bluelava.player.player : runPlayer;
+import bluelava.player.providers : registerLinkedProviders;
+import std.stdio : stderr, writeln;
+
+int main(string[] arguments)
+{
+    PlayerOptions options;
+    string error;
+    if (!parsePlayerOptions(arguments[1 .. $], options, error))
+    {
+        stderr.writeln("bluelava-player-dev: ", error);
+        stderr.writeln(playerUsage);
+        return 2;
+    }
+    if (options.showHelp)
+    {
+        writeln(playerUsage);
+        return 0;
+    }
+    return runPlayer(options, &registerLinkedProviders, &cookDevelopmentProject);
+}

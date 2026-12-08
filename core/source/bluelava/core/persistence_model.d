@@ -52,6 +52,18 @@ enum PersistenceMissingPolicy : uint
     initializeDefault = 2,
 }
 
+/// Game-defined policy for handling missing, disabled, updated, removed, or incompatible
+/// content packages when restoring persisted state.
+enum PersistenceContentDependencyPolicy : uint
+{
+    /// Fail restore cleanly without modifying or discarding persisted state.
+    fail = 0,
+    /// Allow restore when minor/patch versions updated, fail on missing or major-incompatible packages.
+    allowCompatibleUpgrade = 1,
+    /// Continue restore with warnings when non-base packages are missing or disabled, while preserving saved data.
+    warnAndPreserve = 2,
+}
+
 /// Status codes returned by persistence operations across Core and storage providers.
 enum PersistenceStatus : uint
 {
@@ -117,6 +129,7 @@ struct PersistenceScopeDefinition
     string[] relatedScopes;
     string[] requiredParticipants;
     PersistenceMissingPolicy missingPolicy = PersistenceMissingPolicy.fail;
+    PersistenceContentDependencyPolicy missingPackagePolicy = PersistenceContentDependencyPolicy.fail;
 }
 
 /// Declarative policy determining what participates in persistence, how, and when.
@@ -184,6 +197,7 @@ struct PersistenceRecordMetadata
     bool complete = false;
     PersistedModuleVersion[] modules;
     PersistedContentDependency[] contentDependencies;
+    string[] packageActivationOrder;
     string[] requiredResources;
     PropertyMapEntry[] customMetadata;
 }
@@ -406,6 +420,7 @@ public PersistenceRecordMetadata cloneMetadata(const PersistenceRecordMetadata s
     copy.complete = source.complete;
     copy.modules = source.modules.dup;
     copy.contentDependencies = source.contentDependencies.dup;
+    copy.packageActivationOrder = source.packageActivationOrder.dup;
     copy.requiredResources = source.requiredResources.dup;
     if (source.customMetadata.length != 0)
     {

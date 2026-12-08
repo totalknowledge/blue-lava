@@ -3,13 +3,16 @@
 
 module bluelava.wardrobe.manifest_store;
 
+import bluelava.core.content_package : PackageActivationPreferences;
+import bluelava.core.content_verification : ContentDigest, SignedContentManifest;
 import bluelava.core.domain : DomainConfig, DomainStepMode;
 import bluelava.core.scripting : ScriptDefinition, ScriptApiSurface, ScriptEntryPoints,
     ScriptSystemDefinition, validateScriptDefinition;
 import bluelava.core.system : SystemExecutionMode, SystemPhase;
 import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
-    GameManifest, StartupPrefabInstance, StartupUiInterface;
+    ContentOverridePolicy, ContentPackageKind, GameManifest, PackageConflict,
+    PackageDependency, PackageSignatureMetadata, StartupPrefabInstance, StartupUiInterface;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
@@ -386,6 +389,97 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
     {
         doc.set("persistence", encodePersistenceManifestConfig(manifest.persistence));
     }
+    if (manifest.packageKind != ContentPackageKind.game)
+    {
+        doc.set("packageKind", BsonValue.fromInt32(cast(int) manifest.packageKind));
+    }
+    if (manifest.targetGameIdentifier.length != 0)
+    {
+        doc.set("targetGameIdentifier", BsonValue.fromString(manifest.targetGameIdentifier));
+    }
+    if (manifest.compatibleGameVersions.minimum.isValid())
+    {
+        doc.set("compatibleGameMinimum", encodeVersion(manifest.compatibleGameVersions.minimum));
+    }
+    if (manifest.compatibleGameVersions.maximum.isValid())
+    {
+        doc.set("compatibleGameMaximum", encodeVersion(manifest.compatibleGameVersions.maximum));
+    }
+    if (manifest.publisher.length != 0)
+    {
+        doc.set("publisher", BsonValue.fromString(manifest.publisher));
+    }
+    if (manifest.packageDependencies.length != 0)
+    {
+        BsonValue[] pkgDeps;
+        foreach (dep; manifest.packageDependencies)
+        {
+            BsonValue item = BsonValue.makeDocument([
+                BsonEntry("identifier", BsonValue.fromString(dep.identifier)),
+            ]);
+            if (dep.minimum.isValid()) item.set("minimum", encodeVersion(dep.minimum));
+            if (dep.maximum.isValid()) item.set("maximum", encodeVersion(dep.maximum));
+            if (!dep.required) item.set("required", BsonValue.fromBool(false));
+            pkgDeps ~= item;
+        }
+        doc.set("packageDependencies", BsonValue.fromArray(pkgDeps));
+    }
+    if (manifest.conflictingPackages.length != 0)
+    {
+        BsonValue[] pkgConflicts;
+        foreach (conf; manifest.conflictingPackages)
+        {
+            BsonValue item = BsonValue.makeDocument([
+                BsonEntry("identifier", BsonValue.fromString(conf.identifier)),
+            ]);
+            if (conf.reason.length != 0) item.set("reason", BsonValue.fromString(conf.reason));
+            pkgConflicts ~= item;
+        }
+        doc.set("conflictingPackages", BsonValue.fromArray(pkgConflicts));
+    }
+    if (manifest.resourceContributions.length != 0)
+    {
+        doc.set("resourceContributions", encodeStringList(manifest.resourceContributions));
+    }
+    if (!manifest.overridePolicy.isDefault())
+    {
+        BsonValue opDoc = BsonValue.makeDocument();
+        if (!manifest.overridePolicy.allowOverrides)
+            opDoc.set("allowOverrides", BsonValue.fromBool(false));
+        if (manifest.overridePolicy.allowedCategories.length != 0)
+            opDoc.set("allowedCategories", encodeStringList(manifest.overridePolicy.allowedCategories));
+        if (manifest.overridePolicy.protectedResources.length != 0)
+            opDoc.set("protectedResources", encodeStringList(manifest.overridePolicy.protectedResources));
+        if (manifest.overridePolicy.allowedPackages.length != 0)
+            opDoc.set("allowedPackages", encodeStringList(manifest.overridePolicy.allowedPackages));
+        doc.set("overridePolicy", opDoc);
+    }
+    if (manifest.requestedAuthorizations.length != 0)
+    {
+        BsonValue[] authArr;
+        foreach (kind; manifest.requestedAuthorizations)
+            authArr ~= BsonValue.fromInt32(cast(int) kind);
+        doc.set("requestedAuthorizations", BsonValue.fromArray(authArr));
+    }
+    if (!manifest.signatureMetadata.isDefault())
+    {
+        BsonValue sigDoc = BsonValue.makeDocument();
+        if (manifest.signatureMetadata.algorithm.length != 0 &&
+            manifest.signatureMetadata.algorithm != "ed25519")
+            sigDoc.set("algorithm", BsonValue.fromString(manifest.signatureMetadata.algorithm));
+        if (manifest.signatureMetadata.keyIdentifier.length != 0)
+            sigDoc.set("keyIdentifier", BsonValue.fromString(manifest.signatureMetadata.keyIdentifier));
+        if (manifest.signatureMetadata.manifestPointer.length != 0 &&
+            manifest.signatureMetadata.manifestPointer != "@integrity:manifest")
+            sigDoc.set("manifestPointer", BsonValue.fromString(manifest.signatureMetadata.manifestPointer));
+        if (manifest.signatureMetadata.required)
+            sigDoc.set("required", BsonValue.fromBool(true));
+        doc.set("signatureMetadata", sigDoc);
+    }
+    if (!manifest.autoActivate)
+    {
+        doc.set("autoActivate", BsonValue.fromBool(false));
+    }
     return doc;
 }
 
@@ -743,6 +837,169 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
     {
         manifest.persistence = decodePersistenceManifestConfig(field);
     }
+    if (record.tryGet("packageKind", field))
+    {
+        manifest.packageKind = cast(ContentPackageKind) field.intValue;
+    }
+    manifest.targetGameIdentifier = bsonStr(record, "targetGameIdentifier");
+    if (record.tryGet("compatibleGameMinimum", field))
+    {
+        manifest.compatibleGameVersions.minimum = decodeVersion(field);
+    }
+    if (record.tryGet("compatibleGameMaximum", field))
+    {
+        manifest.compatibleGameVersions.maximum = decodeVersion(field);
+    }
+    manifest.publisher = bsonStr(record, "publisher");
+    if (record.tryGet("packageDependencies", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            PackageDependency dep;
+            dep.identifier = bsonStr(item, "identifier");
+            dep.required = bsonBool(item, "required", true);
+            BsonValue sub;
+            if (item.tryGet("minimum", sub)) dep.minimum = decodeVersion(sub);
+            if (item.tryGet("maximum", sub)) dep.maximum = decodeVersion(sub);
+            manifest.packageDependencies ~= dep;
+        }
+    }
+    if (record.tryGet("conflictingPackages", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+        {
+            PackageConflict conf;
+            conf.identifier = bsonStr(item, "identifier");
+            conf.reason = bsonStr(item, "reason");
+            manifest.conflictingPackages ~= conf;
+        }
+    }
+    if (record.tryGet("resourceContributions", field))
+    {
+        manifest.resourceContributions = decodeStringList(field);
+    }
+    if (record.tryGet("overridePolicy", field) && field.kind == BsonKind.document)
+    {
+        manifest.overridePolicy.allowOverrides = bsonBool(field, "allowOverrides", true);
+        BsonValue sub;
+        if (field.tryGet("allowedCategories", sub))
+            manifest.overridePolicy.allowedCategories = decodeStringList(sub);
+        if (field.tryGet("protectedResources", sub))
+            manifest.overridePolicy.protectedResources = decodeStringList(sub);
+        if (field.tryGet("allowedPackages", sub))
+            manifest.overridePolicy.allowedPackages = decodeStringList(sub);
+    }
+    if (record.tryGet("requestedAuthorizations", field) && field.kind == BsonKind.array)
+    {
+        foreach (item; field.arrayValues)
+            manifest.requestedAuthorizations ~= cast(ExecutableKind) item.intValue;
+    }
+    if (record.tryGet("signatureMetadata", field) && field.kind == BsonKind.document)
+    {
+        manifest.signatureMetadata.algorithm = bsonStr(field, "algorithm", "ed25519");
+        manifest.signatureMetadata.keyIdentifier = bsonStr(field, "keyIdentifier");
+        manifest.signatureMetadata.manifestPointer = bsonStr(field, "manifestPointer", "@integrity:manifest");
+        manifest.signatureMetadata.required = bsonBool(field, "required", false);
+    }
+    manifest.autoActivate = bsonBool(record, "autoActivate", true);
+    return true;
+}
+
+package BsonValue encodeSignedContentManifestRecord(string pointer, const SignedContentManifest manifest)
+{
+    BsonValue[] digestArr;
+    digestArr.reserve(manifest.digests.length);
+    foreach (ref d; manifest.digests)
+    {
+        digestArr ~= BsonValue.makeDocument([
+            BsonEntry("pointer", BsonValue.fromString(d.pointer)),
+            BsonEntry("sha256", BsonValue.fromBinary(d.sha256[], 0x00)),
+        ]);
+    }
+    BsonValue doc = BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("contentIdentifier", BsonValue.fromString(manifest.contentIdentifier)),
+        BsonEntry("digests", BsonValue.fromArray(digestArr)),
+    ]);
+    if (manifest.signature.length != 0)
+    {
+        doc.set("signature", BsonValue.fromBinary(manifest.signature, 0x00));
+    }
+    return doc;
+}
+
+package bool decodeSignedContentManifestRecord(const BsonValue record,
+    out SignedContentManifest manifest, out string error)
+{
+    if (record.kind != BsonKind.document)
+    {
+        error = "Integrity manifest record is not a BSON document";
+        return false;
+    }
+    manifest = SignedContentManifest.init;
+    manifest.contentIdentifier = bsonStr(record, "contentIdentifier");
+    if (manifest.contentIdentifier.length == 0)
+    {
+        error = "Integrity manifest missing contentIdentifier";
+        return false;
+    }
+    BsonValue field;
+    if (record.tryGet("digests", field) && field.kind == BsonKind.array)
+    {
+        foreach (ref item; field.arrayValues)
+        {
+            ContentDigest d;
+            d.pointer = bsonStr(item, "pointer");
+            BsonValue hashField;
+            if (!item.tryGet("sha256", hashField) || hashField.kind != BsonKind.binary ||
+                hashField.binaryValue.length != 32)
+            {
+                error = "Integrity manifest contains malformed SHA-256 digest for '" ~ d.pointer ~ "'";
+                return false;
+            }
+            d.sha256[] = hashField.binaryValue[0 .. 32];
+            manifest.digests ~= d;
+        }
+    }
+    if (record.tryGet("signature", field) && field.kind == BsonKind.binary)
+    {
+        manifest.signature = field.binaryValue;
+    }
+    error = null;
+    return true;
+}
+
+package BsonValue encodePackagePreferencesRecord(string pointer,
+    const PackageActivationPreferences prefs)
+{
+    return BsonValue.makeDocument([
+        BsonEntry("_id", BsonValue.fromString(pointer)),
+        BsonEntry("gameIdentifier", BsonValue.fromString(prefs.gameIdentifier)),
+        BsonEntry("enabledExpansions", encodeStringList(prefs.enabledExpansions)),
+        BsonEntry("disabledExpansions", encodeStringList(prefs.disabledExpansions)),
+        BsonEntry("enabledMods", encodeStringList(prefs.enabledMods)),
+        BsonEntry("disabledMods", encodeStringList(prefs.disabledMods)),
+        BsonEntry("activationOrder", encodeStringList(prefs.activationOrder)),
+    ]);
+}
+
+package bool decodePackagePreferencesRecord(const BsonValue record,
+    out PackageActivationPreferences prefs, out string error)
+{
+    if (record.kind != BsonKind.document)
+    {
+        error = "Package preferences record is not a BSON document";
+        return false;
+    }
+    prefs = PackageActivationPreferences.init;
+    prefs.gameIdentifier = bsonStr(record, "gameIdentifier");
+    BsonValue f;
+    if (record.tryGet("enabledExpansions", f)) prefs.enabledExpansions = decodeStringList(f);
+    if (record.tryGet("disabledExpansions", f)) prefs.disabledExpansions = decodeStringList(f);
+    if (record.tryGet("enabledMods", f)) prefs.enabledMods = decodeStringList(f);
+    if (record.tryGet("disabledMods", f)) prefs.disabledMods = decodeStringList(f);
+    if (record.tryGet("activationOrder", f)) prefs.activationOrder = decodeStringList(f);
+    error = null;
     return true;
 }
 

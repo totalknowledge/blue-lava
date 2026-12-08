@@ -1,0 +1,8 @@
+{
+  "sourceIdentifier": "frontier-game-defaults",
+  "scopeLevel": "gameDeveloper",
+  "entries": {
+    "scripting.language.javascript": true,
+    "scripting.api.packages": true
+  }
+}

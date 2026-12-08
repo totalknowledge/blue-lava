@@ -768,6 +768,10 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             BsonEntry("entryIndex", BsonValue.fromArray(indexArr)),
         ]);
 
+        if (meta.packageActivationOrder.length != 0)
+        {
+            doc.set("packageActivationOrder", encodeStringList(meta.packageActivationOrder));
+        }
         if (meta.customMetadata.length != 0)
         {
             BsonEntry[] customFields;
@@ -838,6 +842,10 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
                 }
                 meta.contentDependencies ~= dep;
             }
+        }
+        if (doc.tryGet("packageActivationOrder", f))
+        {
+            meta.packageActivationOrder = decodeStringList(f);
         }
         if (doc.tryGet("requiredResources", f))
         {

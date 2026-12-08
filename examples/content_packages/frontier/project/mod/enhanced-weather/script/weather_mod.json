@@ -1,0 +1,9 @@
+{
+  "identifier": "weather_mod",
+  "resource": "enhanced-weather://@script:weather_mod.js",
+  "language": "javascript",
+  "compiled": false,
+  "entryPoints": {
+    "initialize": "on_init"
+  }
+}

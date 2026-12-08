@@ -1,0 +1,11 @@
+{
+  "identifier": "hero",
+  "displayName": "Northern Hero",
+  "description": "Expansion winter gear override for hero prefab",
+  "entities": [
+    {
+      "localId": "root",
+      "name": "NorthernHero"
+    }
+  ]
+}

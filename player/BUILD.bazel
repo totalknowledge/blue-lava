@@ -118,6 +118,36 @@ d_binary(
     linkopts = PLAYER_LINKOPTS,
 )
 
+# Development Player builds: link `//cooking:bluelava_cooking` for `--project` just-in-time cooking.
+# Production binaries (`bluelava-player` and `bluelava-player-headless`) never depend on `//cooking`.
+d_library(
+    name = "player_dev_cooking",
+    srcs = ["source/bluelava/player/dev_cooking.d"],
+    imports = ["source"],
+    deps = [
+        ":player",
+        "//cooking:bluelava_cooking",
+    ],
+)
+
+d_binary(
+    name = "bluelava-player-dev",
+    srcs = ["source/bluelava/player/dev_main.d"] + CLIENT_PROVIDER_SRCS,
+    imports = ["source"],
+    deps = [":player", ":player_dev_cooking"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
+    data = PLAYER_RUNFILES,
+    linkopts = PLAYER_LINKOPTS,
+)
+
+d_binary(
+    name = "bluelava-player-dev-headless",
+    srcs = ["source/bluelava/player/dev_headless_main.d"] + HEADLESS_PROVIDER_SRCS,
+    imports = ["source"],
+    deps = [":player", ":player_dev_cooking"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS,
+    data = HEADLESS_RUNFILES,
+    linkopts = PLAYER_LINKOPTS,
+)
+
 d_test(
     name = "player_test",
     # The headless registration is compiled against the windowed graphics provider here, since one
