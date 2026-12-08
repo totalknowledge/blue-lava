@@ -227,6 +227,18 @@ struct PersistenceBatchOperation
     bool incremental = false;
 }
 
+/// Durability guarantee managed by a persistence storage provider according to its own policy.
+/// Blue Lava does not manage provider WAL synchronization, flushing, or checkpointing.
+enum PersistenceDurabilityPolicy : uint
+{
+    /// Volatile or non-durable storage (e.g., in-memory provider).
+    none = 0,
+    /// Provider-managed grouped, asynchronous, or externally configured durability.
+    relaxed = 1,
+    /// Provider guarantees successfully committed writes and transactions are durably recoverable.
+    strict = 2,
+}
+
 /// Capabilities reported by a persistence storage provider.
 struct PersistenceStoreCapabilities
 {
@@ -236,7 +248,9 @@ struct PersistenceStoreCapabilities
     bool crossDatabaseAtomicity = false;
     bool binaryPayloads = false;
     bool readOnly = false;
-    bool durableFlush = false;
+    PersistenceDurabilityPolicy durabilityPolicy = PersistenceDurabilityPolicy.none;
+    bool durableCommits = false;
+    bool checkedClose = false;
 }
 
 /// Manifest-level persistence definitions declared by a game or simulation.

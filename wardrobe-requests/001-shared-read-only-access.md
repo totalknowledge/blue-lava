@@ -58,4 +58,4 @@ Resolved for shared read-only locking and checkpoint-on-close in Wardrobe `0.26.
 - `WARDROBE_READ_ONLY` acquires a shared OS lock on Unix without writing to the database directory, allowing multiple concurrent `WARDROBE_READ_ONLY` handles across contexts and processes.
 - `wardrobe_close_checked` syncs drawer files/metadata and checkpoints committed WAL entries on close, so databases closed cleanly open immediately in `WARDROBE_READ_ONLY` mode without a second read-write recovery reopen.
 - Blue Lava now uses `wardrobe_close_checked` in `WardrobeNativeClient.closeChecked` / `close`, `WardrobeResourceProvider.closeChecked`, and `WardrobePersistenceStorageProvider.close`, and verifies concurrent read-only opens in `integrations/wardrobe/source/bluelava/wardrobe/wardrobe_test.d`.
-- Only an optional mid-session `wardrobe_checkpoint` (without closing the open handle) remains untracked if needed in the future.
+- No additional Wardrobe API is required for this request; mid-session durability is governed by Wardrobe's `DurabilityPolicy::Strict` (see `wardrobe-requests/003-persistence-durability-and-transactions.md`).

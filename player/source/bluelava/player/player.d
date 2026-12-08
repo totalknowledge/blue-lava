@@ -641,6 +641,12 @@ bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out st
     manager.applyConfiguredPreferences();
     foreach (uiDef; game.manifest.startupInterfaces)
     {
+        if (uiDef.domainIdentifier.length != 0)
+        {
+            Domain boundDomain;
+            if (!context.domains().lookup(uiDef.domainIdentifier, boundDomain))
+                continue;
+        }
         UiInstantiateOptions opts;
         opts.domainIdentifier = uiDef.domainIdentifier;
         opts.instanceIdentifier = uiDef.instanceIdentifier;
@@ -658,47 +664,182 @@ bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out st
     return true;
 }
 
-/// Runs the game as its only authority in this process: starts the startup domains, lets the
-/// Sulfur Runtime advance them each tick, then stops them in reverse order and shuts the runtime
-/// down. Returns the process exit status.
+/// Coordinates optional Player capabilities (UI interfaces and Cutscenes) with Core's
+/// `GameSessionManager` across menu/gameplay transitions without coupling Core to optional modules.
+private final class PlayerSessionPresentationHandler : SessionLifecycleHandlerBase
+{
+    this()
+    {
+        super("bluelava.player.presentation", 50);
+    }
+
+    override SessionStatus onAfterTransition(ref SessionTransitionContext ctx, out string error)
+    {
+        error = null;
+        if (ctx.engine is null || ctx.engine.isDestroyed())
+            return SessionStatus.success;
+
+        if (ctx.transition != SessionTransitionKind.startNewGame &&
+            ctx.transition != SessionTransitionKind.loadGame &&
+            ctx.transition != SessionTransitionKind.continueGame &&
+            ctx.transition != SessionTransitionKind.enterMainMenu &&
+            ctx.transition != SessionTransitionKind.returnToMainMenu)
+        {
+            return SessionStatus.success;
+        }
+
+        auto uiProvider = ctx.engine.modules().capabilityProvider(uiCapability);
+        auto access = cast(UiManagerAccess) uiProvider;
+        UiInterfaceManager uiManager = access !is null ? access.uiManager() : null;
+        if (uiManager is null)
+            return SessionStatus.success;
+
+        string[] targetDomains = (ctx.transition == SessionTransitionKind.enterMainMenu ||
+            ctx.transition == SessionTransitionKind.returnToMainMenu)
+            ? ctx.menuDomains
+            : ctx.gameplayDomains;
+
+        foreach (uiDef; ctx.startupInterfaces)
+        {
+            if (uiDef.domainIdentifier.length == 0 || !targetDomains.canFind(uiDef.domainIdentifier))
+                continue;
+            Domain dom;
+            if (!ctx.engine.domains().lookup(uiDef.domainIdentifier, dom))
+                continue;
+            if (uiDef.instanceIdentifier.length != 0 &&
+                uiManager.findInterface(uiDef.instanceIdentifier).isValid())
+            {
+                continue;
+            }
+            UiInstantiateOptions opts;
+            opts.domainIdentifier = uiDef.domainIdentifier;
+            opts.instanceIdentifier = uiDef.instanceIdentifier;
+            opts.visible = uiDef.visible;
+            opts.enabled = uiDef.enabled;
+            UiInterfaceHandle handle;
+            UiFailure failure;
+            if (uiManager.instantiateResource(uiDef.interfaceIdentifier, opts, handle, failure) != UiStatus.success)
+            {
+                error = "unable to instantiate session UI '" ~ uiDef.interfaceIdentifier ~ "': " ~
+                    failure.describe();
+                return SessionStatus.hookRejected;
+            }
+        }
+        return SessionStatus.success;
+    }
+}
+
+/// Runs the game as its only authority in this process: starts the startup or session domains,
+/// lets the Sulfur Runtime advance them each tick, then completes persistence, stops domains,
+/// performs checked persistence close, and shuts the runtime down. Returns the process exit status.
 int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
     GameplayScripting scripting = null, DevelopmentLiveSession liveSession = null)
 {
-    Domain[] started;
+    auto sessionPresentation = new PlayerSessionPresentationHandler();
+    bool presentationRegistered = context.session().registerHandler(sessionPresentation) == SessionStatus.success;
+    scope (exit)
+    {
+        if (presentationRegistered && !context.isDestroyed() && context.session() !is null)
+            context.session().unregisterHandler(sessionPresentation.handlerIdentifier());
+    }
+
     scope (exit) cast(void) context.shutdown();
     scope (exit)
     {
-        foreach_reverse (domain; started)
+        if (!context.isDestroyed())
         {
-            if (domain.state() == DomainLifecycleState.running ||
-                domain.state() == DomainLifecycleState.paused)
-                cast(void) domain.stop();
+            foreach_reverse (domain; context.domains().enumerate())
+            {
+                if (domain.state() == DomainLifecycleState.running ||
+                    domain.state() == DomainLifecycleState.paused)
+                    cast(void) domain.stop();
+            }
         }
     }
-    foreach (config; manifest.startupDomains)
+
+    bool useMainMenuStartup = manifest.session.startInMainMenu &&
+        manifest.session.menuDomains.length != 0 &&
+        !options.newGame && !options.continueGame && options.loadSaves.length == 0;
+
+    if (useMainMenuStartup)
     {
-        Domain domain;
-        if (!context.domains().lookup(config.identifier, domain))
+        SessionResult menuRes = context.session().enterMainMenu();
+        if (!menuRes.ok())
         {
-            stderr.writeln("bluelava-player: startup domain '", config.identifier, "' does not exist.");
-            return 1;
-        }
-        if (domain.state() == DomainLifecycleState.running ||
-            domain.state() == DomainLifecycleState.paused)
-        {
-            started ~= domain;
-            continue;
-        }
-        DomainStatus startStatus = domain.start();
-        if (startStatus != DomainStatus.success)
-        {
-            stderr.writeln("bluelava-player: unable to start the domain '", config.identifier, "': ",
-                startStatus.to!string, " ", domain.lastFailedModule(), ".");
+            stderr.writeln("bluelava-player: unable to enter main menu: ", menuRes.error, ".");
             if (scripting !is null && scripting.error().length != 0)
                 stderr.writeln("bluelava-player: ", scripting.error(), ".");
             return 1;
         }
-        started ~= domain;
+    }
+    else if (options.continueGame && !options.newGame && options.loadSaves.length == 0)
+    {
+        if (manifest.session.menuDomains.length != 0)
+        {
+            SessionResult menuRes = context.session().enterMainMenu();
+            if (!menuRes.ok())
+            {
+                stderr.writeln("bluelava-player: unable to start menu domains: ", menuRes.error, ".");
+                return 1;
+            }
+        }
+        SessionResult contRes = context.session().continueLatestGame();
+        if (!contRes.ok())
+        {
+            stderr.writeln("bluelava-player: unable to continue saved game: ", contRes.error, ".");
+            if (scripting !is null && scripting.error().length != 0)
+                stderr.writeln("bluelava-player: ", scripting.error(), ".");
+            return 1;
+        }
+    }
+    else if (manifest.session.startInMainMenu && options.newGame)
+    {
+        if (manifest.session.menuDomains.length != 0)
+        {
+            SessionResult menuRes = context.session().enterMainMenu();
+            if (!menuRes.ok())
+            {
+                stderr.writeln("bluelava-player: unable to start menu domains: ", menuRes.error, ".");
+                return 1;
+            }
+        }
+        SessionResult newRes = context.session().startNewGame();
+        if (!newRes.ok())
+        {
+            stderr.writeln("bluelava-player: unable to start new game: ", newRes.error, ".");
+            if (scripting !is null && scripting.error().length != 0)
+                stderr.writeln("bluelava-player: ", scripting.error(), ".");
+            return 1;
+        }
+    }
+    else
+    {
+        foreach (config; manifest.startupDomains)
+        {
+            Domain domain;
+            if (!context.domains().lookup(config.identifier, domain))
+            {
+                stderr.writeln("bluelava-player: startup domain '", config.identifier, "' does not exist.");
+                return 1;
+            }
+            if (domain.state() == DomainLifecycleState.running ||
+                domain.state() == DomainLifecycleState.paused)
+            {
+                continue;
+            }
+            DomainStatus startStatus = domain.start();
+            if (startStatus != DomainStatus.success)
+            {
+                stderr.writeln("bluelava-player: unable to start the domain '", config.identifier, "': ",
+                    startStatus.to!string, " ", domain.lastFailedModule(), ".");
+                if (scripting !is null && scripting.error().length != 0)
+                    stderr.writeln("bluelava-player: ", scripting.error(), ".");
+                return 1;
+            }
+        }
+        string initialScope = options.loadSaves.length != 0 ? options.loadSaves[0].scopeIdentifier : "";
+        string initialSave = options.loadSaves.length != 0 ? options.loadSaves[0].saveIdentifier : "";
+        context.session().syncActiveGameplayState(initialScope, initialSave);
     }
 
     CutsceneCapability startupCinematic;
@@ -794,7 +935,7 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         stderr.writeln("bluelava-player: cutscene '", progress.resource, "' failed: ", progress.error, ".");
         return 1;
     }
-    foreach (domain; started)
+    foreach (domain; context.domains().enumerate())
     {
         if (domain.lastStatus() != DomainStatus.success)
         {
@@ -804,16 +945,35 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         }
     }
     bool stopped = true;
-    PersistenceResult shutdownSave = context.persistence().executeTrigger(
-        PersistenceTriggerKind.lifecycleShutdown);
-    context.persistence().waitPendingAsync();
-    if (!shutdownSave.ok())
+    if (context.session().exitRequested())
     {
-        stderr.writeln("bluelava-player: shutdown persistence failed for scope '",
-            shutdownSave.scopeIdentifier, "': ", shutdownSave.error);
-        stopped = false;
+        SessionResult exitRes = context.session().lastExitResult();
+        if (!exitRes.ok())
+        {
+            stderr.writeln("bluelava-player: session exit failed (", exitRes.status.to!string,
+                "): ", exitRes.error);
+            stopped = false;
+        }
     }
-    foreach_reverse (domain; started)
+    else
+    {
+        PersistenceResult shutdownSave = context.persistence().executeTrigger(
+            PersistenceTriggerKind.lifecycleShutdown);
+        if (!shutdownSave.ok())
+        {
+            stderr.writeln("bluelava-player: shutdown persistence failed for scope '",
+                shutdownSave.scopeIdentifier, "': ", shutdownSave.error);
+            stopped = false;
+        }
+        string asyncErr;
+        if (context.persistence().waitPendingAsyncChecked(asyncErr) != PersistenceStatus.success)
+        {
+            stderr.writeln("bluelava-player: pending persistence write failed during shutdown: ",
+                asyncErr);
+            stopped = false;
+        }
+    }
+    foreach_reverse (domain; context.domains().enumerate())
     {
         if (domain.state() == DomainLifecycleState.running || domain.state() == DomainLifecycleState.paused)
         {
@@ -831,6 +991,16 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         stopped = scripting.finish() && stopped;
         if (!stopped && scripting.error().length != 0)
             stderr.writeln("bluelava-player: ", scripting.error(), ".");
+    }
+    if (!context.session().exitRequested())
+    {
+        string closeErr;
+        if (context.persistence().closeOwnedProviders(closeErr) != PersistenceStatus.success)
+        {
+            stderr.writeln("bluelava-player: persistence store close failed during shutdown: ",
+                closeErr);
+            stopped = false;
+        }
     }
     return stopped ? 0 : 1;
 }

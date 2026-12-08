@@ -59,6 +59,8 @@ enum ScriptApiSurface
     packages,
     video,
     cutscene,
+    /// Authorized game session management (new game, continue, load/save, pause/resume, menu, exit).
+    session,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as

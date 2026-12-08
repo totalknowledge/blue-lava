@@ -1373,4 +1373,102 @@ unittest
         assert(ro2.listSaves("", "", "", saves2, err) == PersistenceStatus.success, err);
         assert(saves1.length == 2 && saves2.length == 2);
     }
+
+    // Verify Wardrobe provider durability capabilities (Strict per-commit durability + checked close,
+    // no flush API), checked-close error propagation through PersistenceManager, and SessionManifestConfig round-trip.
+    {
+        import std.path : dirName;
+        string durDbPath = buildPath(dirName(persistDbPath), "durability-checked-close.wdb");
+        WardrobePersistenceStorageProvider store;
+        assert(openPersistenceDatabase(durDbPath, PersistenceAccessMode.readWrite, "durable", store, err), err);
+        auto caps = store.capabilities();
+        assert(caps.durabilityPolicy == PersistenceDurabilityPolicy.strict);
+        assert(caps.durableCommits);
+        assert(caps.checkedClose);
+        assert(caps.multiRecordTransactions);
+        assert(caps.atomicBatch);
+
+        auto ctx = EngineContext.create();
+        scope (exit) ctx.destroy();
+        ctx.persistence().setLocalAuthority(true);
+        assert(ctx.persistence().registerStorageProvider("durable", store,
+            PersistenceAuthority.authoritativeServer, true) == PersistenceStatus.success);
+
+        PersistenceScopeDefinition sc;
+        sc.identifier = "campaign";
+        sc.providerIdentifier = "durable";
+        sc.authority = PersistenceAuthority.authoritativeServer;
+        assert(ctx.persistence().registerScope(sc) == PersistenceStatus.success);
+        assert(ctx.persistence().setGameData("campaign", "turn", propInt(42)) == PersistenceStatus.success);
+        PersistenceResult saved = ctx.persistence().saveScope("campaign", "slot-durable");
+        assert(saved.ok(), saved.error);
+
+        // Inject checked-close failure and confirm PersistenceManager.closeOwnedProviders surfaces it.
+        store.failNextClose = true;
+        store.injectedError = "Injected Wardrobe checked-close failure";
+        string closeErr;
+        assert(ctx.persistence().closeOwnedProviders(closeErr) == PersistenceStatus.storageError);
+        assert(closeErr.length != 0);
+
+        // Even after close error injection (after underlying wardrobe_close_checked), committed data is durably recoverable!
+        WardrobePersistenceStorageProvider reader;
+        assert(openPersistenceDatabase(durDbPath, PersistenceAccessMode.readOnly, "durable-ro", reader, err), err);
+        scope (exit) reader.destroy();
+        PersistenceSnapshot restoredSnap;
+        assert(reader.readSnapshot("campaign", "", "slot-durable", restoredSnap, err) ==
+            PersistenceStatus.success, err);
+        assert(restoredSnap.metadata.complete);
+        assert(restoredSnap.entries.length > 0);
+    }
+
+    // Verify SessionManifestConfig Wardrobe round-trip (omitted when default/empty, preserved when populated).
+    {
+        import std.path : dirName;
+        string sessManPath = buildPath(dirName(persistDbPath), "session-manifest.wdb");
+        auto writer = WardrobeResourceProvider.open(sessManPath, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+
+        GameManifest man;
+        man.identifier = "session-manifest-game";
+        man.title = "Session Manifest Game";
+        man.gameVersion = ModuleVersion(1, 0, 0);
+        man.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+        DomainConfig menuDom;
+        menuDom.identifier = "menu";
+        menuDom.name = "Menu";
+        menuDom.description = "Menu shell domain";
+        DomainConfig playDom;
+        playDom.identifier = "play";
+        playDom.name = "Play";
+        playDom.description = "Gameplay domain";
+        man.startupDomains = [menuDom, playDom];
+        man.session.menuDomains = ["menu"];
+        man.session.gameplayDomains = ["play"];
+        man.session.sessionPersistenceScopes = ["campaign"];
+        man.session.defaultSaveScope = "campaign";
+        man.session.continueCategories = ["save", "autosave"];
+        man.session.startInMainMenu = true;
+        man.session.autoSaveOnSessionEnd = true;
+        man.session.autoSaveOnPause = true;
+        man.session.allowScriptSessionControl = false;
+
+        assert(validateGameManifest(man) == ManifestStatus.success);
+        assert(writer.upsertManifest(man, err), err);
+        assert(writer.closeChecked(err), err);
+
+        auto reader = WardrobeResourceProvider.open(sessManPath, WARDROBE_READ_ONLY, err);
+        assert(reader !is null, err);
+        scope (exit) reader.destroy();
+        GameManifest loaded;
+        assert(reader.readManifest("session-manifest-game", loaded, err), err);
+        assert(loaded.session.menuDomains == ["menu"]);
+        assert(loaded.session.gameplayDomains == ["play"]);
+        assert(loaded.session.sessionPersistenceScopes == ["campaign"]);
+        assert(loaded.session.defaultSaveScope == "campaign");
+        assert(loaded.session.continueCategories == ["save", "autosave"]);
+        assert(loaded.session.startInMainMenu);
+        assert(loaded.session.autoSaveOnSessionEnd);
+        assert(loaded.session.autoSaveOnPause);
+        assert(!loaded.session.allowScriptSessionControl);
+    }
 }

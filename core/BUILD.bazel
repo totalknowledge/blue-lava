@@ -26,6 +26,7 @@ d_library(
         "source/bluelava/core/persistence_participant.d",
         "source/bluelava/core/persistence_core_participants.d",
         "source/bluelava/core/persistence.d",
+        "source/bluelava/core/session.d",
         "source/bluelava/core/content_package.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/domain_manager.d",
@@ -79,6 +80,8 @@ d_test(
         "source/bluelava/core/persistence_core_participants.d",
         "source/bluelava/core/persistence.d",
         "source/bluelava/core/persistence_test.d",
+        "source/bluelava/core/session.d",
+        "source/bluelava/core/session_test.d",
         "source/bluelava/core/content_package.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/prefab_test.d",
@@ -134,6 +137,7 @@ d_library(
     srcs = [
         "source/bluelava/core/scripting_packages.d",
         "source/bluelava/core/scripting_persistence.d",
+        "source/bluelava/core/scripting_session.d",
         "source/bluelava/core/scripting_runtime.d",
     ],
     imports = ["source"],
@@ -149,6 +153,7 @@ d_test(
     srcs = [
         "source/bluelava/core/scripting_packages.d",
         "source/bluelava/core/scripting_persistence.d",
+        "source/bluelava/core/scripting_session.d",
         "source/bluelava/core/scripting_runtime.d",
         "source/bluelava/core/scripting_runtime_test.d",
     ],

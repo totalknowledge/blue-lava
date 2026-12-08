@@ -14,6 +14,7 @@ public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.persistence;
+public import bluelava.core.session;
 public import bluelava.core.content_package;
 public import bluelava.core.resource_cache;
 public import bluelava.core.shader_model;
@@ -119,6 +120,7 @@ final class EngineContext
     private ConfigurationManager configurationManager;
     private PrefabRegistry prefabRegistry;
     private PersistenceManager persistenceManager;
+    private GameSessionManager sessionManager;
     private ContentPackageManager packageManager;
     private ContentTrust executionTrust;
     private ResourceCache resourceCacheInstance;
@@ -191,6 +193,7 @@ final class EngineContext
         ContentPackageManager.registerPreferenceSettings(configurationManager);
         prefabRegistry = new PrefabRegistry(typeRegistry);
         persistenceManager = new PersistenceManager(this);
+        sessionManager = new GameSessionManager(this);
         packageManager = new ContentPackageManager(this);
         executionTrust = new ContentTrust();
     }
@@ -239,6 +242,12 @@ final class EngineContext
     PersistenceManager persistence()
     {
         return persistenceManager;
+    }
+
+    /// Context-owned game session coordinator for menu/gameplay transitions, saves, and clean exit.
+    GameSessionManager session()
+    {
+        return sessionManager;
     }
 
     /// Context-owned content package coordinator for base games, expansions, and mods.
@@ -310,6 +319,11 @@ final class EngineContext
             }
         }
 
+        if (sessionManager !is null)
+        {
+            sessionManager.bindManifest(gameManifest);
+        }
+
         if (activateRequiredModules)
         {
             ManifestStatus activation = activateManifestModules(gameManifest, failure.moduleActivation);
@@ -322,9 +336,16 @@ final class EngineContext
 
         if (createStartupDomains)
         {
+            import std.algorithm.searching : canFind;
+            bool menuOnlyStartup = gameManifest.session.startInMainMenu &&
+                gameManifest.session.menuDomains.length != 0;
             Domain[string] createdDomains;
             foreach (domConfig; gameManifest.startupDomains)
             {
+                if (menuOnlyStartup && !gameManifest.session.menuDomains.canFind(domConfig.identifier))
+                {
+                    continue;
+                }
                 Domain existing;
                 if (!domainManager.lookup(domConfig.identifier, existing))
                 {
@@ -652,6 +673,11 @@ final class EngineContext
         destroying = true;
         scope (exit) destroyed = true;
 
+        if (sessionManager !is null)
+        {
+            sessionManager.destroy();
+            sessionManager = null;
+        }
         if (persistenceManager !is null)
         {
             persistenceManager.detachRuntimeHooksAndDrain();

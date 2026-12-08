@@ -91,6 +91,12 @@ final class CoreDomainPersistenceParticipant : PersistenceParticipant
         return true;
     }
 
+    void clearDomainData(string domainIdentifier)
+    {
+        domainData.remove(domainIdentifier);
+        pendingLifecycleRestore.remove(domainIdentifier);
+    }
+
     override string participantIdentifier() const { return coreDomainsParticipantId; }
     override uint persistenceSchemaVersion() const { return 1; }
     override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.configuration; }

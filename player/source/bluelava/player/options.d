@@ -33,6 +33,7 @@ enum playerUsage = `Usage: bluelava-player [options]
   --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
   --save-store ID=PATH       Mount a writable Wardrobe persistence store for destination ID. Repeat for more.
   --load-save SCOPE=SAVE     Restore SAVE for persistence scope SCOPE at startup. Repeat for more.
+  --continue-game            Continue the most recent applicable saved game at startup.
   --new-game                 Start a new game without restoring saved state.
   --no-local-authority       Disable local authoritative persistence (client-only persistence mode).
   --module PATH              Load a native module from PATH. Repeat for more.
@@ -99,6 +100,7 @@ struct PlayerOptions
     string userConfigPath;
     string[string] saveStores;
     PlayerSaveSelection[] loadSaves;
+    bool continueGame;
     bool newGame;
     bool localAuthority = true;
     string[] modulePaths;
@@ -137,6 +139,11 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         if (argument == "--new-game")
         {
             options.newGame = true;
+            continue;
+        }
+        if (argument == "--continue-game")
+        {
+            options.continueGame = true;
             continue;
         }
         if (argument == "--no-local-authority")

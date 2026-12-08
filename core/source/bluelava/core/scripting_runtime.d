@@ -15,6 +15,7 @@ import bluelava.core.resource : ResourceId, validResourceReference;
 import bluelava.core.resource_cache : ResourceHandle;
 import bluelava.core.scripting_packages : packageScriptEvents, ScriptPackageApi;
 import bluelava.core.scripting_persistence : persistenceScriptEvents, ScriptPersistenceApi;
+import bluelava.core.scripting_session : ScriptSessionApi, sessionScriptEvents;
 import bluelava.core.scripting_resource : ScriptResourceApi;
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
@@ -1876,6 +1877,14 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             bindings ~= packageApi.functions();
             events ~= packageScriptEvents();
             script.cleanup ~= () { auto keep = packageApi; (cast(void) keep); };
+        }
+        ScriptSessionApi sessionApi;
+        if (config.surfaceEnabled(ScriptApiSurface.session))
+        {
+            sessionApi = new ScriptSessionApi(engine);
+            bindings ~= sessionApi.functions();
+            events ~= sessionScriptEvents();
+            script.cleanup ~= () { auto keep = sessionApi; (cast(void) keep); };
         }
 
         foreach (identifier; engine.modules().activeModuleIdentifiers())

@@ -104,6 +104,7 @@ enum ManifestStatus
     invalidPackageMetadata,
     invalidPackageDependency,
     invalidPackageConflict,
+    invalidSessionConfig,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -164,6 +165,47 @@ struct StartupCutscene
     bool allowGameplay;
 }
 
+/// Declarative game session layout and policies shared across Core, Player, and scripts.
+struct SessionManifestConfig
+{
+    /// Startup domain identifiers representing persistent menu/shell environments kept alive
+    /// across gameplay sessions and while gameplay is paused.
+    string[] menuDomains;
+    /// Startup domain identifiers owned by a gameplay session (recreated on new game, restored on
+    /// load, paused/resumed together, and destroyed when ending a session or returning to menu).
+    string[] gameplayDomains;
+    /// Persistence scope identifiers belonging to the gameplay session.
+    string[] sessionPersistenceScopes;
+    /// Default persistence scope used when callers omit an explicit scope identifier.
+    string defaultSaveScope;
+    /// Optional save categories eligible when continuing the most recent saved game.
+    /// Empty means all complete saves are eligible.
+    string[] continueCategories;
+    /// When true (and menuDomains is non-empty), Player enters the main menu instead of starting
+    /// gameplay domains immediately at startup.
+    bool startInMainMenu = false;
+    /// When true, ending a session or returning to the main menu saves before teardown unless
+    /// overridden by call options.
+    bool autoSaveOnSessionEnd = false;
+    /// When true, pausing gameplay runs lifecyclePause persistence triggers.
+    bool autoSaveOnPause = false;
+    /// Controls whether authorized scripts (`scripting.api.session`) may drive session operations.
+    bool allowScriptSessionControl = true;
+
+    bool isEmpty() const
+    {
+        return menuDomains.length == 0 &&
+            gameplayDomains.length == 0 &&
+            sessionPersistenceScopes.length == 0 &&
+            defaultSaveScope.length == 0 &&
+            continueCategories.length == 0 &&
+            !startInMainMenu &&
+            !autoSaveOnSessionEnd &&
+            !autoSaveOnPause &&
+            allowScriptSessionControl;
+    }
+}
+
 /// Declarative game or simulation manifest independent of storage transport.
 struct GameManifest
 {
@@ -190,6 +232,7 @@ struct GameManifest
     StartupUiInterface[] startupInterfaces;
     StartupCutscene startupCutscene;
     PersistenceManifestConfig persistence;
+    SessionManifestConfig session;
 
     // Unified content package metadata (base game, official expansion, or community mod).
     ContentPackageKind packageKind = ContentPackageKind.game;
@@ -468,6 +511,48 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
         if (!validatePersistenceManifestConfig(manifest.persistence, persistenceErr))
         {
             return ManifestStatus.invalidPersistenceConfig;
+        }
+    }
+
+    if (!manifest.session.isEmpty())
+    {
+        bool[string] seenMenuDomains;
+        foreach (domId; manifest.session.menuDomains)
+        {
+            if (!validIdentifier(domId) || (domId in seenMenuDomains) !is null ||
+                (domId in seenDomains) is null)
+            {
+                return ManifestStatus.invalidSessionConfig;
+            }
+            seenMenuDomains[domId] = true;
+        }
+        bool[string] seenGameplayDomains;
+        foreach (domId; manifest.session.gameplayDomains)
+        {
+            if (!validIdentifier(domId) || (domId in seenGameplayDomains) !is null ||
+                (domId in seenMenuDomains) !is null || (domId in seenDomains) is null)
+            {
+                return ManifestStatus.invalidSessionConfig;
+            }
+            seenGameplayDomains[domId] = true;
+        }
+        bool[string] seenSessionScopes;
+        foreach (scopeId; manifest.session.sessionPersistenceScopes)
+        {
+            if (!validIdentifier(scopeId) || (scopeId in seenSessionScopes) !is null)
+            {
+                return ManifestStatus.invalidSessionConfig;
+            }
+            seenSessionScopes[scopeId] = true;
+        }
+        if (manifest.session.defaultSaveScope.length != 0 &&
+            !validIdentifier(manifest.session.defaultSaveScope))
+        {
+            return ManifestStatus.invalidSessionConfig;
+        }
+        if (manifest.session.startInMainMenu && manifest.session.menuDomains.length == 0)
+        {
+            return ManifestStatus.invalidSessionConfig;
         }
     }
 

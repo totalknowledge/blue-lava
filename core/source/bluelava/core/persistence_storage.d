@@ -115,9 +115,6 @@ interface PersistenceStorageProvider
     PersistenceStatus deleteSave(string scopeIdentifier, string instanceKey,
         string saveIdentifier, out string error);
 
-    /// Ensures buffered durability requirements are satisfied.
-    PersistenceStatus flush(out string error);
-
     /// Deterministic teardown releasing storage handles.
     void destroy();
 }
@@ -146,7 +143,7 @@ final class MemoryPersistenceStorageProvider : PersistenceStorageProvider
 
     /// Fault-injection controls for deterministic failure testing.
     bool failNextWrite = false;
-    bool failNextFlush = false;
+    bool failNextClose = false;
     bool simulateInterruptedWrite = false;
     string injectedError = "Injected storage failure";
     ulong writeCount = 0;
@@ -177,7 +174,9 @@ final class MemoryPersistenceStorageProvider : PersistenceStorageProvider
         caps.crossDatabaseAtomicity = false;
         caps.binaryPayloads = true;
         caps.readOnly = (accessMode == PersistenceAccessMode.readOnly);
-        caps.durableFlush = true;
+        caps.durabilityPolicy = PersistenceDurabilityPolicy.none;
+        caps.durableCommits = false;
+        caps.checkedClose = true;
         return caps;
     }
 
@@ -200,13 +199,13 @@ final class MemoryPersistenceStorageProvider : PersistenceStorageProvider
     {
         synchronized (mutex)
         {
-            if (failNextFlush)
+            opened = false;
+            if (failNextClose)
             {
-                failNextFlush = false;
+                failNextClose = false;
                 error = injectedError;
                 return PersistenceStatus.storageError;
             }
-            opened = false;
             error = null;
             return PersistenceStatus.success;
         }
@@ -591,26 +590,6 @@ final class MemoryPersistenceStorageProvider : PersistenceStorageProvider
                 return PersistenceStatus.notFound;
             }
             committed.remove(slot);
-            error = null;
-            return PersistenceStatus.success;
-        }
-    }
-
-    override PersistenceStatus flush(out string error)
-    {
-        synchronized (mutex)
-        {
-            if (!opened)
-            {
-                error = "Storage provider is closed";
-                return PersistenceStatus.storageError;
-            }
-            if (failNextFlush)
-            {
-                failNextFlush = false;
-                error = injectedError;
-                return PersistenceStatus.storageError;
-            }
             error = null;
             return PersistenceStatus.success;
         }

@@ -112,6 +112,7 @@ private struct RegisteredProvider
     PersistenceStorageProvider provider;
     PersistenceAuthority maxAuthority;
     bool ownedByManager;
+    bool closed;
 }
 
 private struct ActiveScopeState
@@ -297,6 +298,26 @@ final class PersistenceManager
         restoredDomainSet.clear();
     }
 
+    /// Clears persisted in-memory game-data entries for a single scope (e.g. on gameplay session reset).
+    void clearScopeGameData(string scopeIdentifier)
+    {
+        if (gameDataParticipant !is null && scopeIdentifier.length != 0)
+        {
+            gameDataParticipant.clearScope(scopeIdentifier);
+        }
+    }
+
+    /// Clears domain-associated persistence metadata for a destroyed or reset domain.
+    void clearDomainMetadata(string domainIdentifier)
+    {
+        if (domainIdentifier.length == 0) return;
+        restoredDomainSet.remove(domainIdentifier);
+        if (domainParticipant !is null)
+        {
+            domainParticipant.clearDomainData(domainIdentifier);
+        }
+    }
+
     /// Registers active expansion/mod content versions for compatibility verification.
     void setContentDependencies(const PersistedContentDependency[] dependencies)
     {
@@ -349,8 +370,79 @@ final class PersistenceManager
                 return st;
             }
         }
-        providers[destinationIdentifier] = RegisteredProvider(provider, maxAuthority, takeOwnership);
+        providers[destinationIdentifier] = RegisteredProvider(provider, maxAuthority, takeOwnership, false);
         return PersistenceStatus.success;
+    }
+
+    /// Completes pending async writes, performs a checked close on the named provider if open,
+    /// and unregisters it. Propagates any pending-write or checked-close failure.
+    PersistenceStatus closeStorageProvider(string destinationIdentifier, out string error)
+    {
+        error = null;
+        auto found = destinationIdentifier in providers;
+        if (found is null)
+        {
+            error = "Persistence storage provider '" ~ destinationIdentifier ~ "' is not registered";
+            return PersistenceStatus.providerNotFound;
+        }
+
+        string asyncErr;
+        PersistenceStatus asyncSt = waitPendingAsyncChecked(asyncErr);
+        PersistenceStatus closeSt = PersistenceStatus.success;
+        string closeErr;
+        if (found.provider !is null && !found.closed)
+        {
+            found.closed = true;
+            closeSt = found.provider.close(closeErr);
+            if (found.ownedByManager)
+            {
+                found.provider.destroy();
+            }
+        }
+        providers.remove(destinationIdentifier);
+        if (asyncSt != PersistenceStatus.success)
+        {
+            error = asyncErr;
+            return asyncSt;
+        }
+        if (closeSt != PersistenceStatus.success)
+        {
+            error = closeErr.length != 0 ? closeErr
+                : "Checked close failed for persistence provider '" ~ destinationIdentifier ~ "'";
+            return closeSt;
+        }
+        return PersistenceStatus.success;
+    }
+
+    /// Completes all pending async writes and performs a checked close on every manager-owned
+    /// storage provider. All owned providers are closed even if one reports an error; the first
+    /// pending-write or checked-close failure is returned so callers can handle it explicitly.
+    PersistenceStatus closeOwnedProviders(out string error)
+    {
+        error = null;
+        string firstError;
+        PersistenceStatus firstStatus = waitPendingAsyncChecked(firstError);
+
+        foreach (id, ref reg; providers)
+        {
+            if (!reg.ownedByManager || reg.provider is null || reg.closed)
+            {
+                continue;
+            }
+            reg.closed = true;
+            string closeErr;
+            PersistenceStatus closeSt = reg.provider.close(closeErr);
+            reg.provider.destroy();
+            if (closeSt != PersistenceStatus.success && firstStatus == PersistenceStatus.success)
+            {
+                firstStatus = closeSt;
+                firstError = closeErr.length != 0
+                    ? closeErr
+                    : "Checked close failed for persistence provider '" ~ id ~ "'";
+            }
+        }
+        error = firstError;
+        return firstStatus;
     }
 
     PersistenceStatus unregisterStorageProvider(string destinationIdentifier)
@@ -362,8 +454,12 @@ final class PersistenceManager
         }
         if (found.ownedByManager && found.provider !is null)
         {
-            string ignored;
-            cast(void) found.provider.close(ignored);
+            if (!found.closed)
+            {
+                string ignored;
+                cast(void) found.provider.close(ignored);
+                found.closed = true;
+            }
             found.provider.destroy();
         }
         providers.remove(destinationIdentifier);
@@ -1124,10 +1220,6 @@ final class PersistenceManager
         }
 
         PersistenceStatus writeStatus = sharedProvider.writeBatch(batchOps, aggregate.error);
-        if (writeStatus == PersistenceStatus.success)
-        {
-            writeStatus = sharedProvider.flush(aggregate.error);
-        }
 
         aggregate.status = writeStatus;
         foreach (ref item; prepared)
@@ -1547,13 +1639,21 @@ final class PersistenceManager
     /// Processes completed async writes on the owner thread and emits lifecycle events.
     void pollCompletedAsync()
     {
+        string ignoredErr;
+        cast(void) pollCompletedAsyncChecked(ignoredErr);
+    }
+
+    private PersistenceStatus pollCompletedAsyncChecked(out string error)
+    {
+        error = null;
         AsyncWriteTask[] finished;
         synchronized (stateMutex)
         {
-            if (completedAsyncTasks.length == 0) return;
+            if (completedAsyncTasks.length == 0) return PersistenceStatus.success;
             finished = completedAsyncTasks;
             completedAsyncTasks = null;
         }
+        PersistenceStatus firstFailure = PersistenceStatus.success;
         foreach (task; finished)
         {
             if (task.nativeJob !is null)
@@ -1574,14 +1674,30 @@ final class PersistenceManager
             }
             else
             {
+                if (firstFailure == PersistenceStatus.success)
+                {
+                    firstFailure = task.result.status;
+                    error = task.result.error.length != 0
+                        ? task.result.error
+                        : "Asynchronous persistence write failed for scope '" ~ task.scopeIdentifier ~ "'";
+                }
                 emitLifecycleEvent(PersistenceEventKind.saveFailed, task.result.status,
                     task.result.sequenceNumber, task.scopeIdentifier, task.saveIdentifier);
             }
         }
+        return firstFailure;
     }
 
     /// Waits for all in-flight asynchronous persistence writes to complete and dispatches events.
     void waitPendingAsync()
+    {
+        string ignored;
+        cast(void) waitPendingAsyncChecked(ignored);
+    }
+
+    /// Waits for all in-flight asynchronous persistence writes to complete, dispatches events,
+    /// and reports the first write failure if any awaited operation failed.
+    PersistenceStatus waitPendingAsyncChecked(out string error)
     {
         AsyncWriteTask[] toJoin;
         synchronized (stateMutex)
@@ -1597,7 +1713,7 @@ final class PersistenceManager
                 cast(void) sulfur_scheduler_native_job_join(task.nativeJob, &ignored);
             }
         }
-        pollCompletedAsync();
+        return pollCompletedAsyncChecked(error);
     }
 
     package void onRuntimeTick(ulong deltaNanoseconds)
@@ -1695,9 +1811,12 @@ final class PersistenceManager
         {
             if (reg.ownedByManager && reg.provider !is null)
             {
-                string ignored;
-                cast(void) reg.provider.flush(ignored);
-                cast(void) reg.provider.close(ignored);
+                if (!reg.closed)
+                {
+                    string ignored;
+                    cast(void) reg.provider.close(ignored);
+                    reg.closed = true;
+                }
                 reg.provider.destroy();
             }
         }
@@ -2242,7 +2361,7 @@ final class PersistenceManager
             return result;
         }
 
-        // Synchronous durable write under per-scope coordination lock.
+        // Synchronous write under per-scope coordination lock; durability is owned by the provider.
         PersistenceStatus writeStatus;
         synchronized (scopeMutexFor(scopeIdentifier))
         {
@@ -2253,10 +2372,6 @@ final class PersistenceManager
             else
             {
                 writeStatus = regProv.provider.writeSnapshot(snapshot, result.error);
-            }
-            if (writeStatus == PersistenceStatus.success)
-            {
-                writeStatus = regProv.provider.flush(result.error);
             }
             if (writeStatus == PersistenceStatus.success && retentionLimit > 0)
             {
@@ -2294,10 +2409,6 @@ final class PersistenceManager
             else
             {
                 writeStatus = task.provider.writeSnapshot(task.snapshot, err);
-            }
-            if (writeStatus == PersistenceStatus.success)
-            {
-                writeStatus = task.provider.flush(err);
             }
             if (writeStatus == PersistenceStatus.success && task.retentionLimit > 0)
             {

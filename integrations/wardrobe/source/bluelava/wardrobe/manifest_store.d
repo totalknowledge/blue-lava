@@ -12,7 +12,8 @@ import bluelava.core.system : SystemExecutionMode, SystemPhase;
 import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
     ContentOverridePolicy, ContentPackageKind, GameManifest, PackageConflict,
-    PackageDependency, PackageSignatureMetadata, StartupPrefabInstance, StartupUiInterface;
+    PackageDependency, PackageSignatureMetadata, SessionManifestConfig,
+    StartupPrefabInstance, StartupUiInterface;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
@@ -388,6 +389,29 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
     if (!manifest.persistence.isEmpty())
     {
         doc.set("persistence", encodePersistenceManifestConfig(manifest.persistence));
+    }
+    if (!manifest.session.isEmpty())
+    {
+        BsonValue sDoc = BsonValue.makeDocument(null);
+        if (manifest.session.menuDomains.length != 0)
+            sDoc.set("menuDomains", encodeStringList(manifest.session.menuDomains));
+        if (manifest.session.gameplayDomains.length != 0)
+            sDoc.set("gameplayDomains", encodeStringList(manifest.session.gameplayDomains));
+        if (manifest.session.sessionPersistenceScopes.length != 0)
+            sDoc.set("sessionPersistenceScopes", encodeStringList(manifest.session.sessionPersistenceScopes));
+        if (manifest.session.defaultSaveScope.length != 0)
+            sDoc.set("defaultSaveScope", BsonValue.fromString(manifest.session.defaultSaveScope));
+        if (manifest.session.continueCategories.length != 0)
+            sDoc.set("continueCategories", encodeStringList(manifest.session.continueCategories));
+        if (manifest.session.startInMainMenu)
+            sDoc.set("startInMainMenu", BsonValue.fromBool(true));
+        if (manifest.session.autoSaveOnSessionEnd)
+            sDoc.set("autoSaveOnSessionEnd", BsonValue.fromBool(true));
+        if (manifest.session.autoSaveOnPause)
+            sDoc.set("autoSaveOnPause", BsonValue.fromBool(true));
+        if (!manifest.session.allowScriptSessionControl)
+            sDoc.set("allowScriptSessionControl", BsonValue.fromBool(false));
+        doc.set("session", sDoc);
     }
     if (manifest.packageKind != ContentPackageKind.game)
     {
@@ -836,6 +860,23 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
     if (record.tryGet("persistence", field) && field.kind == BsonKind.document)
     {
         manifest.persistence = decodePersistenceManifestConfig(field);
+    }
+    if (record.tryGet("session", field) && field.kind == BsonKind.document)
+    {
+        BsonValue sub;
+        if (field.tryGet("menuDomains", sub))
+            manifest.session.menuDomains = decodeStringList(sub);
+        if (field.tryGet("gameplayDomains", sub))
+            manifest.session.gameplayDomains = decodeStringList(sub);
+        if (field.tryGet("sessionPersistenceScopes", sub))
+            manifest.session.sessionPersistenceScopes = decodeStringList(sub);
+        manifest.session.defaultSaveScope = bsonStr(field, "defaultSaveScope");
+        if (field.tryGet("continueCategories", sub))
+            manifest.session.continueCategories = decodeStringList(sub);
+        manifest.session.startInMainMenu = bsonBool(field, "startInMainMenu", false);
+        manifest.session.autoSaveOnSessionEnd = bsonBool(field, "autoSaveOnSessionEnd", false);
+        manifest.session.autoSaveOnPause = bsonBool(field, "autoSaveOnPause", false);
+        manifest.session.allowScriptSessionControl = bsonBool(field, "allowScriptSessionControl", true);
     }
     if (record.tryGet("packageKind", field))
     {

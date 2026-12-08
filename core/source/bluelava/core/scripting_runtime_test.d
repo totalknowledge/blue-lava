@@ -607,3 +607,135 @@ unittest
     string outcome = resVal.as.string.data[0 .. resVal.as.string.size].idup;
     assert(outcome == "ok", outcome);
 }
+
+unittest
+{
+    // Authorized scripting session API (`scripting.api.session`), lifecycle events, and policy enforcement.
+    import bluelava.core.scripting_persistence : persistenceScriptEvents, ScriptPersistenceApi;
+    import bluelava.core.scripting_session : ScriptSessionApi, sessionScriptEvents;
+    import bluelava.core.session;
+
+    auto ctx = EngineContext.create();
+    assert(ctx !is null);
+    scope (exit) ctx.destroy();
+    ctx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    ctx.persistence().setLocalAuthority(true);
+
+    auto store = new MemoryPersistenceStorageProvider("script-session-saves");
+    assert(ctx.persistence().registerStorageProvider("script-session-saves", store) ==
+        PersistenceStatus.success);
+
+    PersistenceScopeDefinition worldScope;
+    worldScope.identifier = "world";
+    worldScope.providerIdentifier = "script-session-saves";
+    worldScope.authority = PersistenceAuthority.authoritativeServer;
+    worldScope.allowScriptRead = true;
+    worldScope.allowScriptWrite = true;
+    worldScope.allowScriptSave = true;
+    worldScope.allowScriptRestore = true;
+    assert(ctx.persistence().registerScope(worldScope) == PersistenceStatus.success);
+
+    PersistenceScopeDefinition lockedScope;
+    lockedScope.identifier = "locked";
+    lockedScope.providerIdentifier = "script-session-saves";
+    lockedScope.authority = PersistenceAuthority.authoritativeServer;
+    lockedScope.allowScriptRead = false;
+    lockedScope.allowScriptSave = false;
+    lockedScope.allowScriptRestore = false;
+    assert(ctx.persistence().registerScope(lockedScope) == PersistenceStatus.success);
+
+    SessionConfig sCfg;
+    DomainConfig menuDom;
+    menuDom.identifier = "menu";
+    menuDom.name = "Menu";
+    menuDom.description = "Menu domain";
+    menuDom.stepMode = DomainStepMode.manual;
+    DomainConfig worldDom;
+    worldDom.identifier = "world";
+    worldDom.name = "World";
+    worldDom.description = "Gameplay world domain";
+    worldDom.stepMode = DomainStepMode.manual;
+    sCfg.domains = [menuDom, worldDom];
+    sCfg.policy.menuDomains = ["menu"];
+    sCfg.policy.gameplayDomains = ["world"];
+    sCfg.policy.sessionPersistenceScopes = ["world"];
+    sCfg.policy.defaultSaveScope = "world";
+    sCfg.policy.startInMainMenu = true;
+    string cfgErr;
+    assert(ctx.session().configure(sCfg, cfgErr) == SessionStatus.success, cfgErr);
+    assert(ctx.session().enterMainMenu().ok());
+
+    ScriptingConfig cfg;
+    cfg.languages[ScriptLanguage.javascript] = true;
+    cfg.surfaces[ScriptApiSurface.session] = true;
+    cfg.surfaces[ScriptApiSurface.persistence] = true;
+    cfg.surfaces[ScriptApiSurface.event] = true;
+
+    auto sessionApi = new ScriptSessionApi(ctx);
+    auto persistApi = new ScriptPersistenceApi(ctx, "menu-controller");
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_config.init,
+        sessionApi.functions() ~ persistApi.functions(), runtime, diagnostic,
+        sessionScriptEvents() ~ persistenceScriptEvents()) == SULFUR_STATUS_SUCCESS);
+    scope (exit) cast(void) runtime.destroy();
+
+    enum string js = `
+        var sessionEvents = 0;
+        function onSessionEvent(ev) { sessionEvents += 1; }
+        function runSessionTest() {
+            bluelava.event_on("session_lifecycle", onSessionEvent);
+            if (bluelava.session_state() !== "mainMenu") return "not-in-menu";
+            if (bluelava.session_has_authority() !== 1) return "no-authority";
+
+            bluelava.session_start_new_game();
+            if (bluelava.session_state() !== "active") return "not-active";
+            if (bluelava.session_generation() !== 1) return "bad-gen-1";
+
+            bluelava.persistence_set_integer("world", "score", 321);
+            bluelava.session_save_game("world", "js-slot-1", "JS Save");
+            if (bluelava.session_active_save() !== "js-slot-1") return "bad-active-save";
+            if (bluelava.session_save_count("world", "") !== 1) return "bad-save-count";
+            if (bluelava.session_save_at("world", "", 0) !== "js-slot-1") return "bad-save-at";
+
+            bluelava.session_pause();
+            if (bluelava.session_state() !== "paused") return "not-paused";
+            bluelava.session_resume();
+            if (bluelava.session_state() !== "active") return "not-resumed";
+
+            bluelava.session_return_to_menu(0);
+            if (bluelava.session_state() !== "mainMenu") return "not-returned-menu";
+
+            bluelava.session_continue_game("world");
+            if (bluelava.session_state() !== "active") return "not-continued";
+            if (bluelava.session_generation() !== 2) return "bad-gen-2";
+            if (bluelava.persistence_get_integer("world", "score") !== 321) return "score-not-restored";
+
+            // Unauthorized scope save must fail policy check.
+            var denied = false;
+            try {
+                bluelava.session_save_game("locked", "bad", "Nope");
+            } catch (e) {
+                denied = true;
+            }
+            if (!denied) return "locked-scope-allowed";
+
+            bluelava.session_exit(0);
+            if (bluelava.session_state() !== "exiting") return "not-exiting";
+            return sessionEvents >= 6 ? "ok" : "too-few-events:" + sessionEvents;
+        }
+    `;
+    assert(evaluateScript(runtime.context(), js) == SULFUR_STATUS_SUCCESS);
+
+    sulfur_embed_request callReq;
+    callReq.operation = SULFUR_EMBED_CALL;
+    callReq.as.call.name = "runSessionTest";
+    sulfur_embed_value resVal;
+    assert(sulfur_embed_execute(runtime.context(), &callReq, &resVal) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_embed_value_release(&resVal);
+    assert(resVal.kind == SULFUR_EMBED_STRING);
+    string outcome = resVal.as.string.data[0 .. resVal.as.string.size].idup;
+    assert(outcome == "ok", outcome);
+    assert(ctx.session().exitRequested());
+    assert(ctx.session().lastExitResult().ok());
+}

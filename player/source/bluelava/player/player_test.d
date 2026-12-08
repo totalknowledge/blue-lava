@@ -2613,3 +2613,195 @@ unittest
     assert(runLocalAuthority(ctxNoLive, devOpts, man, null, skippedSession) == 0);
     assert(skippedSession.pollCount == 0);
 }
+
+// End-to-end Player session management: menu <-> gameplay transitions without restarting,
+// Wardrobe strict durability across runs via --continue-game, and checked-close failure exit code.
+unittest
+{
+    import std.conv : to;
+    import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+    import std.process : thisProcessID;
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+
+    PlayerOptions parsed;
+    string err;
+    assert(parsePlayerOptions(["--continue-game", "--headless"], parsed, err), err);
+    assert(parsed.continueGame && parsed.headless);
+
+    string root = buildPath(tempDir(), "bluelava-player-session-" ~ thisProcessID().to!string);
+    if (exists(root)) rmdirRecurse(root);
+    mkdirRecurse(root);
+    scope (exit) { if (exists(root)) rmdirRecurse(root); }
+
+    string gamePath = buildPath(root, "session-game.wdb");
+    string savePath = buildPath(root, "session-saves.wdb");
+
+    {
+        auto writer = WardrobeResourceProvider.open(gamePath, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+
+        Prefab menuRoot;
+        menuRoot.identifier = "menu-root";
+        menuRoot.displayName = "Menu Root";
+        PrefabEntityTemplate menuTmpl;
+        menuTmpl.localId = "menu";
+        menuTmpl.name = "MenuEntity";
+        menuRoot.entities = [menuTmpl];
+        assert(writer.upsertPrefab(menuRoot, err), err);
+
+        Prefab heroPrefab;
+        heroPrefab.identifier = "hero";
+        heroPrefab.displayName = "Hero";
+        PrefabEntityTemplate heroTmpl;
+        heroTmpl.localId = "hero";
+        heroTmpl.name = "Hero";
+        heroPrefab.entities = [heroTmpl];
+        assert(writer.upsertPrefab(heroPrefab, err), err);
+
+        enum string scriptSource = `
+            var step = 0;
+            function update() {
+                step += 1;
+                if (step === 1) {
+                    if (bluelava.session_state() !== "mainMenu") {
+                        throw new Error("Expected mainMenu at startup, got " + bluelava.session_state());
+                    }
+                    bluelava.session_start_new_game();
+                    bluelava.persistence_set_integer("campaign", "chapter", 5);
+                    bluelava.session_save_game("campaign", "slot-alpha", "Chapter 5");
+                    bluelava.session_pause();
+                    if (bluelava.session_state() !== "paused") {
+                        throw new Error("Expected paused");
+                    }
+                    bluelava.session_resume();
+                    bluelava.session_return_to_menu(0);
+                    if (bluelava.session_state() !== "mainMenu") {
+                        throw new Error("Expected mainMenu after return");
+                    }
+                    bluelava.session_continue_game("campaign");
+                    if (bluelava.persistence_get_integer("campaign", "chapter") !== 5) {
+                        throw new Error("Expected chapter 5 after continue");
+                    }
+                    bluelava.session_exit(0);
+                }
+            }
+        `;
+        ResourceMetadata scriptMeta;
+        scriptMeta.mediaType = "application/javascript";
+        assert(writer.upsertResource(ResourceId("@resource:session_driver"),
+            cast(const(ubyte)[]) scriptSource, scriptMeta, err), err);
+
+        ScriptDefinition sDef;
+        sDef.identifier = "session-driver";
+        sDef.language = "javascript";
+        sDef.resource = "@resource:session_driver";
+        sDef.entryPoints.update = "update";
+        sDef.requiredSurfaces = [ScriptApiSurface.session, ScriptApiSurface.persistence];
+        assert(writer.upsertScriptDefinition(sDef, err), err);
+
+        GameManifest manifest;
+        manifest.identifier = "player-session-demo";
+        manifest.title = "Player Session Demo";
+        manifest.description = "Headless session lifecycle test";
+        manifest.author = "Blue Lava";
+        manifest.license = "MIT";
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.client];
+        manifest.scripts = ["@script:session-driver"];
+
+        DomainConfig menuDom;
+        menuDom.identifier = "menu";
+        menuDom.name = "Main Menu";
+        menuDom.description = "Main menu domain";
+        menuDom.stepMode = DomainStepMode.fixed;
+        menuDom.fixedDeltaNanoseconds = 16_666_667;
+
+        DomainConfig worldDom;
+        worldDom.identifier = "world";
+        worldDom.name = "World";
+        worldDom.description = "Gameplay world domain";
+        worldDom.stepMode = DomainStepMode.fixed;
+        worldDom.fixedDeltaNanoseconds = 16_666_667;
+
+        manifest.startupDomains = [menuDom, worldDom];
+        manifest.startupInstances = [
+            StartupPrefabInstance("menu", "menu-root"),
+            StartupPrefabInstance("world", "hero"),
+        ];
+
+        PersistencePolicy campaignPolicy;
+        campaignPolicy.identifier = "campaign-policy";
+        campaignPolicy.mode = PersistenceOperationMode.checkpoint;
+        campaignPolicy.domainRules = [PersistenceRule("world", true)];
+        campaignPolicy.triggers = [PersistenceTriggerKind.explicitOnly];
+        manifest.persistence.policies = [campaignPolicy];
+
+        PersistenceScopeDefinition campaignScope;
+        campaignScope.identifier = "campaign";
+        campaignScope.providerIdentifier = "saves";
+        campaignScope.authority = PersistenceAuthority.authoritativeServer;
+        campaignScope.policyIdentifiers = ["campaign-policy"];
+        campaignScope.allowScriptRead = true;
+        campaignScope.allowScriptWrite = true;
+        campaignScope.allowScriptSave = true;
+        campaignScope.allowScriptRestore = true;
+        manifest.persistence.scopes = [campaignScope];
+        manifest.persistence.defaultActiveScopes = ["campaign"];
+
+        manifest.session.menuDomains = ["menu"];
+        manifest.session.gameplayDomains = ["world"];
+        manifest.session.sessionPersistenceScopes = ["campaign"];
+        manifest.session.defaultSaveScope = "campaign";
+        manifest.session.startInMainMenu = true;
+
+        assert(validateGameManifest(manifest) == ManifestStatus.success);
+        assert(writer.upsertManifest(manifest, err), err);
+
+        ConfigurationLayer devCfg;
+        devCfg.scopeLevel = ConfigurationScope.gameDeveloper;
+        devCfg.sourceIdentifier = "game";
+        devCfg.entries = [
+            ConfigurationEntry("scripting.language.javascript", propBool(true)),
+            ConfigurationEntry("scripting.api.session", propBool(true)),
+            ConfigurationEntry("scripting.api.persistence", propBool(true)),
+        ];
+        assert(writer.upsertConfiguration(devCfg, err), err);
+        assert(writer.closeChecked(err), err);
+    }
+
+    // Run 1: Launches in mainMenu, script exercises new game -> save -> pause -> resume ->
+    // return to menu -> continue -> clean exit (with checked close of Wardrobe save store).
+    PlayerOptions run1;
+    run1.headless = true;
+    run1.gamePath = gamePath;
+    run1.saveStores["saves"] = savePath;
+    assert(runPlayer(run1, &registerHeadlessProviders) == 0);
+
+    // Run 2: Launches with --continue-game --no-scripts against the same Wardrobe save store
+    // and verifies the durably persisted save restores cleanly!
+    PlayerOptions run2;
+    run2.headless = true;
+    run2.gamePath = gamePath;
+    run2.saveStores["saves"] = savePath;
+    run2.continueGame = true;
+    run2.noScripts = true;
+    run2.frames = 2;
+    assert(runPlayer(run2, &registerHeadlessProviders) == 0);
+
+    // Run 3: Verify checked-close failure during runLocalAuthority shutdown returns non-zero exit code!
+    PlayerOptions closeFailOpts;
+    closeFailOpts.headless = true;
+    closeFailOpts.frames = 1;
+    auto closeCtx = createPlayerContext(closeFailOpts, "Close Fail Test", &registerHeadlessProviders);
+    assert(closeCtx !is null);
+    scope (exit) closeCtx.destroy();
+    auto failStore = new MemoryPersistenceStorageProvider("saves");
+    failStore.failNextClose = true;
+    failStore.injectedError = "Simulated shutdown close failure";
+    assert(closeCtx.persistence().registerStorageProvider("saves", failStore,
+        PersistenceAuthority.authoritativeServer, true) == PersistenceStatus.success);
+    GameManifest minimalMan = testGameManifest();
+    assert(runLocalAuthority(closeCtx, closeFailOpts, minimalMan) == 1);
+}

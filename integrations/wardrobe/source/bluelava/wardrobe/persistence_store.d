@@ -86,12 +86,30 @@ private ModuleVersion decodeModVersion(const BsonValue doc)
         cast(uint) bsonInt(doc, "patch"));
 }
 
+private bool isLocalWardrobeTarget(string target)
+{
+    if (target.length == 0)
+        return false;
+    if (target.startsWith("wardrobe://local/") ||
+        target.startsWith("wardrobe+file://") ||
+        target.startsWith("file://"))
+    {
+        return true;
+    }
+    if (target.startsWith("wardrobe://") || target.startsWith("wardrobe+unix://"))
+    {
+        return false;
+    }
+    return true;
+}
+
 /// Embedded Wardrobe-backed PersistenceStorageProvider.
 ///
 /// Uses canonical singular drawers (`save_manifest`, `save_entry`), native BSON binary
 /// representation for binary payloads, interactive Wardrobe transactions for atomic
 /// multi-record checkpoints and incremental updates, atomic command batches for save
-/// deletion, and `wardrobe_close_checked` for durable finalization on close.
+/// deletion, Wardrobe's `DurabilityPolicy::Strict` for per-commit WAL durability on
+/// local embedded databases, and `wardrobe_close_checked` for checked finalization on close.
 final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
 {
     private string targetPath;
@@ -100,9 +118,10 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
     private WardrobeNativeClient client;
     private Mutex mutex;
 
-    /// Optional fault injection hooks for verifying interrupted-write resilience in tests.
+    /// Optional fault injection hooks for verifying interrupted-write and checked-close failure paths.
     bool failAfterEntriesBeforeManifestCommit = false;
     bool failNextWrite = false;
+    bool failNextClose = false;
     string injectedError = "Simulated interrupted Wardrobe write";
 
     private this(string target, string destinationId, PersistenceAccessMode mode,
@@ -162,10 +181,15 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         caps.crossDatabaseAtomicity = false;
         caps.binaryPayloads = true;
         caps.readOnly = (accessMode == PersistenceAccessMode.readOnly);
-        // Wardrobe commits each transaction durably to WAL under Strict durability and
-        // `close()` uses `wardrobe_close_checked` to sync drawer files and checkpoint WAL,
-        // while an explicit mid-session `wardrobe_flush`/`wardrobe_checkpoint` C API is not yet exposed.
-        caps.durableFlush = false;
+        // Embedded local Wardrobe opens through `wardrobe_open` with Wardrobe's default
+        // `DurabilityPolicy::Strict` (per-commit WAL durability). Remote targets delegate
+        // durability policy to the remote Wardrobe server configuration.
+        bool localTarget = isLocalWardrobeTarget(targetPath);
+        caps.durabilityPolicy = localTarget
+            ? PersistenceDurabilityPolicy.strict
+            : PersistenceDurabilityPolicy.relaxed;
+        caps.durableCommits = localTarget;
+        caps.checkedClose = true;
         return caps;
     }
 
@@ -195,6 +219,8 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         synchronized (mutex)
         {
             error = null;
+            bool injectCloseFailure = failNextClose;
+            failNextClose = false;
             if (client !is null)
             {
                 WardrobeNativeClient closing = client;
@@ -203,6 +229,11 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
                 {
                     return PersistenceStatus.storageError;
                 }
+            }
+            if (injectCloseFailure)
+            {
+                error = injectedError;
+                return PersistenceStatus.storageError;
             }
             return PersistenceStatus.success;
         }
@@ -641,20 +672,6 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             BsonValue batchResponse;
             if (!client.executeBatchDocuments(deleteCommands, batchResponse, error))
             {
-                return PersistenceStatus.storageError;
-            }
-            error = null;
-            return PersistenceStatus.success;
-        }
-    }
-
-    override PersistenceStatus flush(out string error)
-    {
-        synchronized (mutex)
-        {
-            if (client is null)
-            {
-                error = "Wardrobe persistence store is closed";
                 return PersistenceStatus.storageError;
             }
             error = null;

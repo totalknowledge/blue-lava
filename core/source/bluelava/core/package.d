@@ -18,6 +18,7 @@ public import bluelava.core.manifest;
 public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.persistence;
+public import bluelava.core.session;
 public import bluelava.core.content_package;
 public import bluelava.core.scripting;
 

@@ -496,6 +496,21 @@ public bool parseManifestJson(string jsonText, out GameManifest manifest, out st
                 manifest.persistence = parsePersistenceManifestJson(*pCfg);
             }
         }
+        if (auto sCfg = "session" in root)
+        {
+            if (sCfg.type == JSONType.object)
+            {
+                manifest.session.menuDomains = jStrList(*sCfg, "menuDomains");
+                manifest.session.gameplayDomains = jStrList(*sCfg, "gameplayDomains");
+                manifest.session.sessionPersistenceScopes = jStrList(*sCfg, "sessionPersistenceScopes");
+                manifest.session.defaultSaveScope = jStr(*sCfg, "defaultSaveScope");
+                manifest.session.continueCategories = jStrList(*sCfg, "continueCategories");
+                manifest.session.startInMainMenu = jBool(*sCfg, "startInMainMenu", false);
+                manifest.session.autoSaveOnSessionEnd = jBool(*sCfg, "autoSaveOnSessionEnd", false);
+                manifest.session.autoSaveOnPause = jBool(*sCfg, "autoSaveOnPause", false);
+                manifest.session.allowScriptSessionControl = jBool(*sCfg, "allowScriptSessionControl", true);
+            }
+        }
 
         error = null;
         return true;
