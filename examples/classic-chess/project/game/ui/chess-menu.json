@@ -1405,6 +1405,14 @@
                 "identifier": "status",
                 "visible": false,
                 "text": ""
+              },
+              {
+                "kind": "pane",
+                "identifier": "bottom-margin",
+                "placement": {
+                  "width": 1,
+                  "height": 14
+                }
               }
             ]
           }
