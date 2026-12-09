@@ -15,6 +15,7 @@ import bluelava.modules.scene.entity_api;
 import bluelava.modules.scene.script;
 import bluelava.modules.scene.sulfur_provider;
 import bluelava.core.scripting : ScriptApiSurface, ScriptFunction;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy,
     NativeModuleSource, TrustTier;
 import bluelava.sulfur : SulfurSceneAudioAccess;
@@ -161,6 +162,7 @@ private enum domainIdentifier = "bluelava.test.scene";
 
 private EngineContext sceneContext()
 {
+    import std.base64 : Base64;
     EngineContext context = EngineContext.create(EngineConfig.init);
     assert(context !is null);
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
@@ -180,6 +182,8 @@ private EngineContext sceneContext()
     memory.add("scenes/allowed.js", "function initialize(){position=[7,0,0];}");
     memory.add("scenes/audio.x3d", audioScene);
     memory.add("scenes/tone.wav", toneWave);
+    memory.add("scenes/panorama.png", cast(string) Base64.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP06jn+n4GBgQEAD9sCnsz0HKMAAAAASUVORK5CYII="));
     assert(context.resources().add("memory", memory));
     assert(context.modules().registerDescriptor(sulfurSceneModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
@@ -863,6 +867,238 @@ unittest
     assert(acquiredScenes(context) == 0);
 }
 
+// A particle component makes a Sulfur emitter on an anchor at its offset beneath the entity's node,
+// drawing a mesh of a scene placed hidden beside it. Bursts reach it, and removing the component
+// removes the emitter, the anchor and the mesh scene.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    EntityReference sparks = placedEntity(domain, 2, world);
+    assert(domain.components().attach(sparks, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    SceneParticlesComponent particles;
+    particles.rate = 0;
+    particles.emitting = false;
+    particles.maxParticles = 4;
+    particles.offsetY = 0.5;
+    particles.meshScene = "memory://scenes/attached.gltf";
+    assert(domain.components().attach(sparks, particles) == ComponentStatus.success);
+    uint emitted;
+    SceneFailure failure;
+    assert(association.emitParticles(sparks, 1, emitted, failure) == SceneStatus.instanceNotFound);
+    frame(context);
+
+    auto emitter = sulfur_scene_instance_next_particle_emitter(native, null);
+    assert(emitter !is null && sulfur_scene_instance_next_particle_emitter(native, emitter) is null);
+    SceneNode node;
+    SceneInstanceHandle host;
+    assert(association.entityNode(sparks, host, node));
+    uint anchor = sulfur_scene_particle_emitter_occurrence(emitter);
+    assert(sulfur_scene_instance_parent(native, anchor) == node.value);
+    sulfur_mat4d local;
+    assert(sulfur_scene_instance_get_local_f64(native, anchor, &local) == SULFUR_STATUS_SUCCESS);
+    assert(local.m[7] == 0.5);
+    bool visible;
+    assert(sulfur_scene_instance_get_visible(native, anchor, &visible) == SULFUR_STATUS_SUCCESS && visible);
+    uint meshNode = sulfur_scene_next_child(sulfur_scene_instance_get_asset(native), anchor, uint.max);
+    assert(meshNode != uint.max);
+    assert(sulfur_scene_instance_get_visible(native, meshNode, &visible) == SULFUR_STATUS_SUCCESS && !visible);
+    assert(sulfur_scene_particle_emitter_presentation(emitter).mesh != uint.max);
+
+    assert(association.emitParticles(sparks, 6, emitted, failure) == SceneStatus.success && emitted == 4);
+    assert(sulfur_scene_particle_emitter_count(emitter) == 4);
+    assert(association.restartParticles(sparks, failure) == SceneStatus.success);
+    assert(sulfur_scene_particle_emitter_count(emitter) == 0);
+
+    domain.components().get!SceneParticlesComponent(sparks).mesh = 99;
+    frame(context);
+    assert(sulfur_scene_instance_next_particle_emitter(native, null) is null);
+    assert(association.associationFailure(sparks).status == SceneStatus.invalidScene);
+    domain.components().get!SceneParticlesComponent(sparks).mesh = 0;
+    frame(context);
+    emitter = sulfur_scene_instance_next_particle_emitter(native, null);
+    assert(emitter !is null);
+    anchor = sulfur_scene_particle_emitter_occurrence(emitter);
+
+    assert(domain.components().remove!SceneParticlesComponent(sparks) == ComponentStatus.success);
+    frame(context);
+    assert(sulfur_scene_instance_next_particle_emitter(native, null) is null);
+    assert(!sulfur_scene_occurrence_exists(sulfur_scene_instance_get_asset(native), anchor));
+    assert(association.emitParticles(sparks, 1, emitted, failure) == SceneStatus.instanceNotFound);
+}
+
+private immutable(PropertyValue) curveNumber(double value)
+{
+    PropertyValue number;
+    number.kind = PropertyValueKind.floatingPoint;
+    number.floatingValue = value;
+    return cast(immutable) number;
+}
+
+private immutable(PropertyValue) curvePoint(double time, immutable(PropertyValue) value, string interpolation = "linear",
+    double incoming = 0, double outgoing = 0)
+{
+    PropertyValue text;
+    text.kind = PropertyValueKind.string;
+    text.stringValue = interpolation;
+    PropertyValue point;
+    point.kind = PropertyValueKind.map;
+    point.mapValue = [immutable PropertyMapEntry("time", curveNumber(time)), immutable PropertyMapEntry("value", value),
+        immutable PropertyMapEntry("interpolation", cast(immutable) text)];
+    if (incoming != 0)
+        point.mapValue ~= immutable PropertyMapEntry("incoming", curveNumber(incoming));
+    if (outgoing != 0)
+        point.mapValue ~= immutable PropertyMapEntry("outgoing", curveNumber(outgoing));
+    return cast(immutable) point;
+}
+
+private immutable(PropertyValue) curveColor(double red, double green, double blue, double alpha)
+{
+    PropertyValue color;
+    color.kind = PropertyValueKind.array;
+    color.arrayValue = [curveNumber(red), curveNumber(green), curveNumber(blue), curveNumber(alpha)];
+    return cast(immutable) color;
+}
+
+// The component's curves, damping, timing and planar emission reach Sulfur. A restart in the frame its
+// entity is deactivated still bursts where the entity was; the existing particles then finish and the
+// emitter is released once they expire. Paused components hold their particles still, and scripts
+// count, clear and destroy particles.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    assert(domain.start() == DomainStatus.success);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    EntityReference brick = placedEntity(domain, 2, world);
+    assert(domain.components().attach(brick, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    SceneParticlesComponent debris;
+    debris.rate = 0;
+    debris.emitting = false;
+    debris.maxParticles = 5;
+    debris.burst = 5;
+    debris.timeScale = 1.25;
+    debris.warmup = 0.1;
+    debris.space = "local";
+    debris.planar = true;
+    debris.shape = "sphere";
+    debris.dimensionX = 0.6;
+    debris.directionY = 10;
+    debris.angularSpread = 0.698132;
+    debris.speed = 5;
+    debris.speedVariation = 1;
+    debris.gravityY = -9.8;
+    debris.damping = 1.5;
+    debris.dampingVariation = 0.5;
+    debris.seeded = true;
+    debris.seed = 3;
+    debris.presentation = "mesh";
+    debris.alignVelocity = true;
+    debris.meshScene = "memory://scenes/attached.gltf";
+    debris.sizeCurve = [curvePoint(0.0075757504, curveNumber(0.8651686), "cubic", 0, 0.018773995),
+        curvePoint(0.9924243, curveNumber(0), "linear", -3.356592, 0)];
+    debris.colorCurve = [curvePoint(0, curveColor(0.996094, 0.910156, 0.351563, 1)), curvePoint(1, curveColor(1, 1, 1, 1))];
+    assert(domain.components().attach(brick, debris) == ComponentStatus.success);
+    frame(context);
+    auto emitter = sulfur_scene_instance_next_particle_emitter(native, null);
+    assert(emitter !is null && sulfur_scene_particle_emitter_count(emitter) == 0);
+    assert(sulfur_scene_particle_emitter_presentation(emitter).align_velocity);
+
+    SceneFailure failure;
+    assert(association.restartParticles(brick, failure) == SceneStatus.success);
+    assert(domain.components().get!SceneParticlesComponent(brick).emitting);
+    assert(domain.entities().deactivate(brick.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(sulfur_scene_instance_next_particle_emitter(native, null) is emitter);
+    assert(sulfur_scene_particle_emitter_occurrence(emitter) == uint.max);
+    assert(sulfur_scene_particle_emitter_count(emitter) == 5);
+    sulfur_scene_particle_sample sample;
+    foreach (uint i; 0 .. 5)
+    {
+        assert(sulfur_scene_particle_emitter_sample(emitter, i, &sample) == SULFUR_STATUS_SUCCESS);
+        assert(abs(sample.age - 0.125) < 1e-9 && sample.velocity.z == 0);
+        assert(abs(sample.color.y - (0.910156 + (1 - 0.910156) * 0.125)) < 1e-5 && sample.size > 0);
+    }
+    assert(sulfur_scene_instance_particles_pending(native));
+    assert(domain.advanceManual(400_000_000) == 400_000_000);
+    frame(context);
+    assert(sulfur_scene_particle_emitter_count(emitter) == 5);
+    assert(sulfur_scene_particle_emitter_sample(emitter, 0, &sample) == SULFUR_STATUS_SUCCESS);
+    assert(abs(sample.age - 0.625) < 1e-9);
+    assert(domain.advanceManual(400_000_000) == 400_000_000);
+    frame(context);
+    assert(sulfur_scene_instance_next_particle_emitter(native, null) is null);
+    assert(!sulfur_scene_instance_particles_pending(native));
+
+    EntityReference coin = placedEntity(domain, 3, world);
+    assert(domain.components().attach(coin, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+        ComponentStatus.success);
+    SceneParticlesComponent stars;
+    stars.rate = 10;
+    stars.maxParticles = 8;
+    stars.damping = 0.5;
+    stars.speed = 0.5;
+    stars.speedVariation = 0.5;
+    stars.sizeCurve = [curvePoint(0, curveNumber(1), "constant"), curvePoint(0.5, curveNumber(2), "smooth"),
+        curvePoint(0.75, curveNumber(0.5)), curvePoint(1, curveNumber(0))];
+    assert(domain.components().attach(coin, stars) == ComponentStatus.success);
+    frame(context);
+    assert(domain.advanceManual(500_000_000) == 500_000_000);
+    frame(context);
+    emitter = sulfur_scene_instance_next_particle_emitter(native, null);
+    uint count;
+    assert(association.particleCount(coin, count, failure) == SceneStatus.success && count == 5);
+    domain.components().get!SceneParticlesComponent(coin).paused = true;
+    frame(context);
+    assert(sulfur_scene_particle_emitter_sample(emitter, 0, &sample) == SULFUR_STATUS_SUCCESS);
+    const double age = sample.age;
+    assert(domain.advanceManual(2_000_000_000) == 2_000_000_000);
+    frame(context);
+    assert(association.particleCount(coin, count, failure) == SceneStatus.success && count == 5);
+    assert(sulfur_scene_particle_emitter_sample(emitter, 0, &sample) == SULFUR_STATUS_SUCCESS && sample.age == age);
+    domain.components().get!SceneParticlesComponent(coin).paused = false;
+    domain.components().get!SceneParticlesComponent(coin).emitting = false;
+    frame(context);
+    assert(domain.advanceManual(200_000_000) == 200_000_000);
+    frame(context);
+    assert(association.particleCount(coin, count, failure) == SceneStatus.success && count == 5);
+    assert(association.clearParticles(coin, failure) == SceneStatus.success);
+    assert(association.particleCount(coin, count, failure) == SceneStatus.success && count == 0);
+
+    domain.components().get!SceneParticlesComponent(coin).sizeCurve = [curvePoint(0.5, curveNumber(1)),
+        curvePoint(0.25, curveNumber(1))];
+    frame(context);
+    assert(association.associationFailure(coin).status == SceneStatus.failed);
+    domain.components().get!SceneParticlesComponent(coin).sizeCurve = null;
+    domain.components().get!SceneParticlesComponent(coin).emitting = true;
+    frame(context);
+    assert(domain.advanceManual(350_000_000) == 350_000_000);
+    frame(context);
+    assert(association.particleCount(coin, count, failure) == SceneStatus.success && count == 3);
+    assert(association.destroyParticles(coin, failure) == SceneStatus.success);
+    assert(domain.components().get!SceneParticlesComponent(coin) is null);
+    assert(sulfur_scene_instance_next_particle_emitter(native, null) is null);
+}
+
 // An inactive entity's representation is hidden, not destroyed, and shown again when the entity is
 // activated: a bound node, a placed scene, or the top of the entity's own instance.
 unittest
@@ -988,6 +1224,24 @@ unittest
     EntityReference model = createEntity(domain, 1);
     assert(domain.components().attach(model, SceneInstanceComponent("memory://scenes/animated.gltf")) ==
         ComponentStatus.success);
+    SceneEnvironmentComponent panorama;
+    panorama.texture = "memory://scenes/panorama.png";
+    panorama.specularIntensity = 0.25f;
+    assert(domain.components().attach(model, panorama) == ComponentStatus.success);
+    frame(context);
+    auto nativeModel = access.nativeInstance(association.entityInstance(model));
+    auto environment = sulfur_scene_instance_get_environment(nativeModel);
+    assert(environment !is null && environment.source.type == SULFUR_ENVIRONMENT_PANORAMA);
+    assert(environment.settings.background_visible && environment.settings.specular_intensity == 0.25f);
+    auto source = environment.source;
+    domain.components().get!SceneEnvironmentComponent(model).backgroundVisible = false;
+    frame(context);
+    environment = sulfur_scene_instance_get_environment(nativeModel);
+    assert(environment.source == source && !environment.settings.background_visible);
+    assert(environment.settings.specular_intensity == 0.25f);
+    assert(domain.components().remove!SceneEnvironmentComponent(model) == ComponentStatus.success);
+    frame(context);
+    assert(sulfur_scene_instance_get_environment(nativeModel) is null);
     EntityReference slider = placedEntity(domain, 2, model);
     assert(domain.components().attach(slider, SceneNodeComponent("Slider")) == ComponentStatus.success);
     assert(domain.components().attach(slider, SceneTransformComponent.init) == ComponentStatus.success);
@@ -1018,6 +1272,14 @@ unittest
     frame(context);
     if (abs(domain.components().get!SceneTransformComponent(slider).translationX - 2) >= 1e-3)
         throw new Exception("the prior document animation lost its saved position");
+
+    SceneFailure speedFailure;
+    assert(association.setAnimationSpeed(slider, 0.5, speedFailure) == SceneStatus.success, speedFailure.describe());
+    double speed;
+    assert(association.animationSpeed(slider, speed, speedFailure) == SceneStatus.success && speed == 0.5);
+    assert(domain.advanceManual(250_000_000) == 250_000_000);
+    frame(context);
+    assert(abs(domain.components().get!SceneTransformComponent(slider).translationX - 2.5) < 1e-3);
 
     ScriptCallResult unknown = invoke(functions, "scene_play_animation", domainId,
         integerValue(cast(long) slider.entityIdentifier), textValue("Jump"));

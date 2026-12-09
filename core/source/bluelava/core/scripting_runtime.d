@@ -1413,6 +1413,8 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
     private sulfur_runtime_hook updateHook;
     private sulfur_event_subscription lifecycleSubscription;
     private bool updateHookRegistered;
+    private bool deferGameScripts;
+    private bool gameScriptsStarted;
     private bool failed;
     private string lastFailure;
 
@@ -1424,9 +1426,10 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
     }
 
     static bool start(EngineContext engine, const GameManifest manifest, string provider,
-        out GameplayScripting scripting, out string error)
+        out GameplayScripting scripting, out string error, bool deferGameScripts = false)
     {
         auto created = new GameplayScripting(engine, provider, manifest.scripts);
+        created.deferGameScripts = deferGameScripts;
         ModuleDescriptor descriptor;
         descriptor.identifier = gameplayScriptingModuleIdentifier;
         descriptor.displayName = "Gameplay scripting";
@@ -1500,8 +1503,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
 
     bool startModule()
     {
-        if (!load(gameDefinitions, 0, 0, gameScripts) ||
-            !invoke(gameScripts, "activate"))
+        if (!deferGameScripts && !startGameScripts())
             return false;
         sulfur_status status = engine.registerEvent(&entityLifecycleEventType, 200,
             &entityLifecycle, cast(void*) this, &lifecycleSubscription);
@@ -1516,6 +1518,16 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         lastFailure = "unable to attach gameplay scripting to the Sulfur Runtime: " ~
             describeScriptFailure(status, null);
         return false;
+    }
+
+    bool startGameScripts()
+    {
+        if (!gameScriptsStarted)
+        {
+            gameScriptsStarted = load(gameDefinitions, 0, 0, gameScripts) &&
+                invoke(gameScripts, "activate");
+        }
+        return gameScriptsStarted;
     }
 
     bool executeModule(ulong deltaNanoseconds) { return true; }
@@ -1768,6 +1780,12 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             auto scripting = cast(GameplayScripting) user;
             if (scripting.failed)
                 return SULFUR_STATUS_COMPUTE_FAILED;
+            auto restart = scripting.engine.session().completeScriptRestart();
+            if (!restart.ok())
+            {
+                scripting.lastFailure = "gameplay script requested a new game: " ~ restart.error;
+                return SULFUR_STATUS_COMPUTE_FAILED;
+            }
             foreach (domain; scripting.engine.domains().enumerate())
             {
                 auto state = domain.id() in scripting.domains;
@@ -1902,7 +1920,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         ScriptSessionApi sessionApi;
         if (config.surfaceEnabled(ScriptApiSurface.session))
         {
-            sessionApi = new ScriptSessionApi(engine);
+            sessionApi = new ScriptSessionApi(engine, script.domain);
             bindings ~= sessionApi.functions();
             events ~= sessionScriptEvents();
             script.cleanup ~= () { auto keep = sessionApi; (cast(void) keep); };

@@ -47,8 +47,6 @@ version (BlueLavaPhysicsScene)
 
     unittest
     {
-        import bluelava.core.manifest : ConfigurationSettingPolicy, ManifestStatus;
-        import bluelava.core.types : PropertyValue, PropertyValueKind;
         import bluelava.modules.scene.api : sceneCapability;
         import bluelava.modules.scene.entity_api : SceneInstanceComponent;
         import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
@@ -56,12 +54,6 @@ version (BlueLavaPhysicsScene)
         auto engine = EngineContext.create(EngineConfig.init);
         scope (exit) engine.destroy();
         assert(engine.resources().add("physics-test", new AuthoredColliderProvider));
-        ConfigurationSettingPolicy rightAxis;
-        rightAxis.identifier = physicsCapability ~ ".rightAxis";
-        rightAxis.valueKind = PropertyValueKind.signedInteger;
-        rightAxis.hasDefault = true;
-        rightAxis.defaultValue = PropertyValue(PropertyValueKind.signedInteger, false, -1);
-        assert(engine.configuration().registerEngineDefault(rightAxis) == ManifestStatus.success);
         assert(engine.modules().registerDescriptor(sulfurSceneModuleDescriptor(engine)) ==
             ModuleRegistrationStatus.success);
         assert(engine.modules().registerDescriptor(sulfurPhysicsModuleDescriptor(engine)) ==

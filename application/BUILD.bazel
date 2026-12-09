@@ -1,0 +1,17 @@
+load("@rules_d//d:defs.bzl", "d_library")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "application",
+    srcs = [
+        "source/bluelava/application/host.d",
+        "source/bluelava/application/options.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "//core:bluelava_scripting_runtime",
+        "//integrations/wardrobe:bluelava_wardrobe",
+    ],
+)

@@ -45,6 +45,7 @@ function on_update() {
         api.persistence_set_integer(scope, "coins", coins + 1);
         const source = api.audio_source(domain, sound);
         api.audio_stop(source);
+        api.audio_set_pitch(source, 0.9 + Math.random() * 0.2);
         api.audio_play(source);
         api.entity_deactivate(domain, coin);
         return;

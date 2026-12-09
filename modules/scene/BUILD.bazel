@@ -40,6 +40,7 @@ d_library(
         ":scene_entity_api",
         "//core:bluelava_core",
         "@sulfur_sdk//:sulfur_format_scene",
+        "@sulfur_sdk//:sulfur_format_image",
     ],
 )
 

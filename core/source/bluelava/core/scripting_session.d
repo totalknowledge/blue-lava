@@ -17,10 +17,12 @@ import std.conv : to;
 final class ScriptSessionApi
 {
     private EngineContext engine;
+    private ulong owningDomain;
 
-    this(EngineContext owningContext)
+    this(EngineContext owningContext, ulong domain = 0)
     {
         engine = owningContext;
+        owningDomain = domain;
     }
 
     ScriptFunction[] functions()
@@ -190,7 +192,7 @@ final class ScriptSessionApi
         auto sm = manager(call);
         if (sm is null) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (!requireControlAllowed(sm, call)) return SULFUR_STATUS_INVALID_ARGUMENT;
-        SessionResult res = sm.startNewGame();
+        SessionResult res = sm.startNewGameFromScript(owningDomain);
         if (!res.ok()) return failSessionStatus(call, res.status, res.error);
         return call.returnInteger(1);
     }

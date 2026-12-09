@@ -70,6 +70,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ulong revision;
         ulong materialRevision;
         ulong lightingRevision;
+        ulong particleRevision;
+        bool particlesDrawn;
         uint viewpoint;
         // Post-processing chain, acquired at the first draw, when a graphics target exists.
         bool postProcessAcquired;
@@ -773,10 +775,15 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ulong revision = sulfur_scene_instance_revision(instance);
         ulong materialRevision = sulfur_scene_instance_material_revision(instance);
         ulong lightingRevision = sulfur_scene_instance_lighting_revision(instance);
+        ulong particleRevision = sulfur_scene_instance_particle_resource_revision(instance);
         uint viewpoint = cameraOccurrence(instance, boundViewpoint);
+        // Particles move every simulation step while any emitter has particles or emission, so a
+        // surface showing them is drawn again, and once more after the effects complete.
+        bool particlesLive = sulfur_scene_instance_particles_pending(instance);
         if (!presentation.prepared || presentation.cameraChanged || revision != presentation.revision ||
             materialRevision != presentation.materialRevision ||
-            lightingRevision != presentation.lightingRevision || viewpoint != presentation.viewpoint)
+            lightingRevision != presentation.lightingRevision || viewpoint != presentation.viewpoint ||
+            particleRevision != presentation.particleRevision || particlesLive || presentation.particlesDrawn)
             cast(void) graphics.invalidate(presentation.surface);
 
         sulfur_deformation_policy deformation = sulfur_deformation_policy.SULFUR_DEFORMATION_AUTO;
@@ -800,6 +807,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         presentation.revision = revision;
         presentation.materialRevision = materialRevision;
         presentation.lightingRevision = lightingRevision;
+        presentation.particleRevision = particleRevision;
+        presentation.particlesDrawn = particlesLive;
         presentation.viewpoint = viewpoint;
         return SULFUR_STATUS_SUCCESS;
     }

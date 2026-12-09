@@ -7,7 +7,7 @@
   "license": "MIT",
   "version": "1.0.0",
   "packageKind": "game",
-  "supportedEnvironments": ["headless", "client"],
+  "supportedEnvironments": ["headless", "client", "server"],
   "overridePolicy": {
     "allowOverrides": true,
     "protectedResources": ["@asset:core-seal.txt"]

@@ -3,12 +3,15 @@
 
 module bluelava.player.options;
 
+import bluelava.application.options : ApplicationOptions, applicationValueOptions, parseApplicationValue;
+public import bluelava.application.options : PlayerSaveSelection;
+
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.scene.api : sceneCapability;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.modules.window.api : windowCapability;
-import std.algorithm.searching : findSplit;
+import std.algorithm.searching : canFind, findSplit;
 import std.conv : ConvException, to;
 
 enum playerUsage = `Usage: bluelava-player [options]
@@ -62,51 +65,24 @@ immutable string[] defaultClientCapabilities = [windowCapability, inputCapabilit
 /// Vulkan device; request it with --capability to render offscreen targets.
 immutable string[] defaultHeadlessCapabilities = [sceneCapability];
 
-struct PlayerSaveSelection
-{
-    string scopeIdentifier;
-    string saveIdentifier;
-}
-
 struct PlayerOptions
 {
+    ApplicationOptions application;
+    alias application this;
     bool showHelp;
     bool headless;
-    ulong frames;
     string title;
     string iconResource;
     string resourceRoot;
     uint width = 1280;
     uint height = 720;
-    string[] capabilities;
-    string[string] providers;
-    string gamePath;
-    string contentRoot;
     string projectPath;
-    string[] modDirs;
-    string[] enabledExpansions;
-    string[] disabledExpansions;
-    string[] enabledMods;
-    string[] disabledMods;
-    string[] activationOrder;
-    string[] publisherKeysHex;
     bool devTrust;
     string buildDirOverride;
     string gameDatabaseNameOverride;
     ulong liveReloadIntervalMs = 250;
     bool hasLiveReloadInterval;
     bool noLiveReload;
-    string manifestIdentifier;
-    string userConfigPath;
-    string[string] saveStores;
-    PlayerSaveSelection[] loadSaves;
-    bool continueGame;
-    bool newGame;
-    bool localAuthority = true;
-    string[] modulePaths;
-    string[] allowedMods;
-    string[] deniedMods;
-    bool noScripts;
 }
 
 const(string)[] requestedCapabilities(const PlayerOptions options)
@@ -115,6 +91,9 @@ const(string)[] requestedCapabilities(const PlayerOptions options)
         return options.capabilities;
     return options.headless ? defaultHeadlessCapabilities : defaultClientCapabilities;
 }
+
+private enum playerValueOptions = ["--title", "--icon", "--resources", "--size", "--project",
+    "--live-reload-interval-ms", "--build-dir", "--game-db-name"];
 
 bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out string error)
 {
@@ -162,18 +141,7 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             continue;
         }
 
-        if (argument != "--frames" && argument != "--title" && argument != "--icon" &&
-            argument != "--resources" && argument != "--size" &&
-            argument != "--capability" && argument != "--provider" &&
-            argument != "--game" && argument != "--content-root" && argument != "--project" &&
-            argument != "--mod-dir" && argument != "--expansion" &&
-            argument != "--disable-expansion" && argument != "--mod" &&
-            argument != "--disable-mod" && argument != "--mod-order" &&
-            argument != "--publisher-key" && argument != "--live-reload-interval-ms" &&
-            argument != "--build-dir" && argument != "--game-db-name" &&
-            argument != "--manifest" && argument != "--user-config" &&
-            argument != "--save-store" && argument != "--load-save" &&
-            argument != "--module" && argument != "--allow-mod" && argument != "--deny-mod")
+        if (!applicationValueOptions.canFind(argument) && !playerValueOptions.canFind(argument))
         {
             error = "Unknown option '" ~ argument ~ "'.";
             return false;
@@ -185,22 +153,23 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         }
         string value = arguments[++index];
 
+        if (applicationValueOptions.canFind(argument))
+        {
+            if (!parseApplicationValue(argument, value, options.application, error))
+            {
+                return false;
+            }
+            continue;
+        }
+
         try
         {
-            if (argument == "--frames")
+            switch (argument)
             {
-                options.frames = value.to!ulong;
-                if (options.frames == 0)
-                {
-                    error = "--frames must be greater than zero.";
-                    return false;
-                }
-            }
-            else if (argument == "--title")
-            {
+            case "--title":
                 options.title = value;
-            }
-            else if (argument == "--icon")
+                break;
+            case "--icon":
             {
                 if (value.length == 0)
                 {
@@ -208,8 +177,9 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.iconResource = value;
+                break;
             }
-            else if (argument == "--resources")
+            case "--resources":
             {
                 if (value.length == 0)
                 {
@@ -217,8 +187,9 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.resourceRoot = value;
+                break;
             }
-            else if (argument == "--size")
+            case "--size":
             {
                 auto parts = value.findSplit("x");
                 if (parts[1].length == 0)
@@ -233,21 +204,9 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     error = "--size dimensions must be greater than zero.";
                     return false;
                 }
+                break;
             }
-            else if (argument == "--game")
-            {
-                options.gamePath = value;
-            }
-            else if (argument == "--content-root")
-            {
-                if (value.length == 0)
-                {
-                    error = "--content-root requires a directory path.";
-                    return false;
-                }
-                options.contentRoot = value;
-            }
-            else if (argument == "--project")
+            case "--project":
             {
                 if (value.length == 0)
                 {
@@ -255,53 +214,15 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.projectPath = value;
+                break;
             }
-            else if (argument == "--mod-dir")
-            {
-                if (value.length == 0)
-                {
-                    error = "--mod-dir requires a directory path.";
-                    return false;
-                }
-                options.modDirs ~= value;
-            }
-            else if (argument == "--expansion")
-            {
-                options.enabledExpansions ~= value;
-            }
-            else if (argument == "--disable-expansion")
-            {
-                options.disabledExpansions ~= value;
-            }
-            else if (argument == "--mod")
-            {
-                options.enabledMods ~= value;
-            }
-            else if (argument == "--disable-mod")
-            {
-                options.disabledMods ~= value;
-            }
-            else if (argument == "--mod-order")
-            {
-                import std.array : split;
-                foreach (part; value.split(","))
-                    if (part.length != 0) options.activationOrder ~= part;
-            }
-            else if (argument == "--publisher-key")
-            {
-                if (value.length != 64)
-                {
-                    error = "--publisher-key must be a 64-character hex Ed25519 public key.";
-                    return false;
-                }
-                options.publisherKeysHex ~= value;
-            }
-            else if (argument == "--live-reload-interval-ms")
+            case "--live-reload-interval-ms":
             {
                 options.liveReloadIntervalMs = value.to!ulong;
                 options.hasLiveReloadInterval = true;
+                break;
             }
-            else if (argument == "--build-dir")
+            case "--build-dir":
             {
                 if (value.length == 0)
                 {
@@ -309,8 +230,9 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.buildDirOverride = value;
+                break;
             }
-            else if (argument == "--game-db-name")
+            case "--game-db-name":
             {
                 if (value.length == 0)
                 {
@@ -318,69 +240,10 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
                     return false;
                 }
                 options.gameDatabaseNameOverride = value;
+                break;
             }
-            else if (argument == "--manifest")
-            {
-                options.manifestIdentifier = value;
-            }
-            else if (argument == "--user-config")
-            {
-                options.userConfigPath = value;
-            }
-            else if (argument == "--save-store")
-            {
-                auto parts = value.findSplit("=");
-                if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
-                {
-                    error = "--save-store must look like saves=/path/to/saves.wdb.";
-                    return false;
-                }
-                options.saveStores[parts[0]] = parts[2];
-            }
-            else if (argument == "--load-save")
-            {
-                auto parts = value.findSplit("=");
-                if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
-                {
-                    error = "--load-save must look like world=slot-1.";
-                    return false;
-                }
-                options.loadSaves ~= PlayerSaveSelection(parts[0], parts[2]);
-            }
-            else if (argument == "--module")
-            {
-                options.modulePaths ~= value;
-            }
-            else if (argument == "--allow-mod" || argument == "--deny-mod")
-            {
-                if (value.length == 0)
-                {
-                    error = argument ~ " requires a mod identifier.";
-                    return false;
-                }
-                if (argument == "--allow-mod")
-                    options.allowedMods ~= value;
-                else
-                    options.deniedMods ~= value;
-            }
-            else if (argument == "--capability")
-            {
-                if (value.length == 0)
-                {
-                    error = "--capability requires an identifier.";
-                    return false;
-                }
-                options.capabilities ~= value;
-            }
-            else
-            {
-                auto parts = value.findSplit("=");
-                if (parts[0].length == 0 || parts[1].length == 0 || parts[2].length == 0)
-                {
-                    error = "--provider must look like bluelava.window=bluelava.window.sulfur.";
-                    return false;
-                }
-                options.providers[parts[0]] = parts[2];
+            default:
+                assert(0);
             }
         }
         catch (ConvException)

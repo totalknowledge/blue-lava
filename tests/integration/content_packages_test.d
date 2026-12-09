@@ -227,6 +227,17 @@ unittest
     ]);
     assert(prodRun.status == 0, "prodPlayer bundled run failed:\n" ~ prodRun.output);
 
+    auto serverRun = execute([
+        "server/bluelava-server",
+        "--content-root", buildPath(bundleDir, "content"),
+        "--publisher-key", pubKeyHex,
+        "--module", absolutePath("native_module_test.so"),
+        "--capability", "native-test",
+        "--provider", "native-test=bluelava.test.native-c",
+        "--frames", "2",
+    ]);
+    assert(serverRun.status == 0, "Server bundled run failed:\n" ~ serverRun.output);
+
     // 5. Production Player explicitly rejects `--project` and dev-only live reload flags!
     auto prodRejectsDev = execute([
         prodPlayer,
@@ -284,4 +295,130 @@ unittest
     ]);
     assert(prodWithStandaloneMod.status == 0,
         "prodPlayer with standalone mod failed:\n" ~ prodWithStandaloneMod.output);
+}
+
+unittest
+{
+    import bluelava.core.context;
+    import bluelava.wardrobe : GameDatabase, WARDROBE_READ_WRITE, WardrobePersistenceStorageProvider,
+        openGameDatabase, openPersistenceDatabase;
+    import std.conv : to;
+
+    string work = buildPath(tempDir(), "bluelava-server-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+    string gamePath = buildPath(work, "game");
+    string deploymentPath = buildPath(work, "deployment");
+    string savePath = buildPath(work, "saves");
+    string error;
+
+    {
+        auto writer = WardrobeResourceProvider.open(gamePath, WARDROBE_READ_WRITE, error);
+        assert(writer !is null, error);
+        scope (exit) writer.destroy();
+
+        GameManifest manifest;
+        manifest.identifier = "dedicated";
+        manifest.title = "Dedicated Server";
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.server];
+        manifest.session.menuDomains = ["menu"];
+        manifest.session.gameplayDomains = ["world"];
+        manifest.session.startInMainMenu = true;
+        DomainConfig menu;
+        menu.identifier = "menu";
+        menu.name = "Menu";
+        menu.description = "Client menu";
+        DomainConfig world;
+        world.identifier = "world";
+        world.name = "World";
+        world.description = "Authoritative world";
+        world.stepMode = DomainStepMode.fixed;
+        world.fixedDeltaNanoseconds = 1_000_000;
+        manifest.startupDomains = [menu, world];
+        manifest.startupInstances = [StartupPrefabInstance("menu", "client-menu"),
+            StartupPrefabInstance("world", "hero")];
+
+        PersistencePolicy policy;
+        policy.identifier = "checkpoint";
+        policy.mode = PersistenceOperationMode.checkpoint;
+        policy.triggers = [PersistenceTriggerKind.lifecycleShutdown];
+        manifest.persistence.policies = [policy];
+
+        PersistenceScopeDefinition scopeDefinition;
+        scopeDefinition.identifier = "campaign";
+        scopeDefinition.providerIdentifier = "saves";
+        scopeDefinition.authority = PersistenceAuthority.authoritativeServer;
+        scopeDefinition.policyIdentifiers = [policy.identifier];
+        manifest.persistence.scopes = [scopeDefinition];
+        manifest.persistence.defaultActiveScopes = [scopeDefinition.identifier];
+
+        Prefab hero;
+        hero.identifier = "hero";
+        PrefabEntityTemplate entity;
+        entity.localId = "hero";
+        entity.name = "Hero";
+        hero.entities = [entity];
+        assert(writer.upsertPrefab(hero, error), error);
+        assert(validateGameManifest(manifest) == ManifestStatus.success,
+            validateGameManifest(manifest).to!string);
+        assert(writer.upsertManifest(manifest, error), error);
+        ConfigurationLayer defaults;
+        defaults.sourceIdentifier = "game-settings";
+        defaults.scopeLevel = ConfigurationScope.gameDeveloper;
+        defaults.entries = [ConfigurationEntry(persistenceShutdownSaveSetting, propBool(false))];
+        assert(writer.upsertConfiguration(defaults, error), error);
+        assert(writer.closeChecked(error), error);
+    }
+
+    {
+        auto writer = WardrobeResourceProvider.open(deploymentPath, WARDROBE_READ_WRITE, error);
+        assert(writer !is null, error);
+        scope (exit) writer.destroy();
+        ConfigurationLayer layer;
+        layer.sourceIdentifier = "production";
+        layer.scopeLevel = ConfigurationScope.deployment;
+        layer.entries = [ConfigurationEntry(persistenceShutdownSaveSetting, propBool(true))];
+        assert(writer.upsertConfiguration(layer, error), error);
+        assert(writer.closeChecked(error), error);
+    }
+
+    string[] command = ["server/bluelava-server", "--game", gamePath, "--tick-rate", "250",
+        "--frames", "3", "--deployment-config", deploymentPath, "--save-store", "saves=" ~ savePath];
+    auto initial = execute(command);
+    assert(initial.status == 0, initial.output);
+    auto restored = execute(command ~ ["--load-save", "campaign=shutdown"]);
+    assert(restored.status == 0, restored.output);
+    auto continued = execute(command ~ ["--continue-game"]);
+    assert(continued.status == 0, continued.output);
+
+    auto missingNetwork = execute(command ~ ["--capability", "bluelava.network"]);
+    assert(missingNetwork.status == 1 && missingNetwork.output.indexOf("bluelava.network") >= 0,
+        missingNetwork.output);
+    auto invalidScope = execute(command ~ ["--deployment-config", gamePath]);
+    assert(invalidScope.status == 1 && invalidScope.output.indexOf("may not supply") >= 0,
+        invalidScope.output);
+    auto missingSave = execute(command ~ ["--load-save", "campaign=missing"]);
+    assert(missingSave.status == 1 && missingSave.output.indexOf("unable to restore save") >= 0,
+        missingSave.output);
+
+    GameDatabase game;
+    assert(openGameDatabase(gamePath, null, game, error), error);
+    scope (exit) game.content.destroy();
+    auto inspection = EngineContext.create();
+    assert(inspection !is null);
+    scope (exit) inspection.destroy();
+    inspection.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
+    assert(inspection.applyManifest(game.manifest, false, false) == ManifestStatus.success);
+    WardrobePersistenceStorageProvider store;
+    assert(openPersistenceDatabase(savePath, PersistenceAccessMode.readOnly, "saves", store, error), error);
+    assert(inspection.persistence().registerStorageProvider("saves", store,
+        PersistenceAuthority.authoritativeServer, true) == PersistenceStatus.success);
+    auto result = inspection.persistence().restoreScope("campaign", "shutdown");
+    assert(result.ok(), result.error);
+    Domain domain;
+    assert(!inspection.domains().lookup("menu", domain));
+    assert(inspection.domains().lookup("world", domain));
+    assert(domain.entities().count() == 1);
+    assert(domain.elapsedSimulationNanoseconds() > 0);
 }

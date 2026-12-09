@@ -81,7 +81,8 @@ Alternative providers add their own `<name>_<library>` target. Modules are added
 bluelava/
 ├── core/             headless engine library
 ├── player/           generic game runtime
-├── server/           dedicated headless runtime (not started)
+├── server/           dedicated headless runtime
+├── application/      shared Player and Server initialization
 ├── designer/         GPL development environment (not started)
 ├── modules/          optional runtime modules
 │   ├── graphics/
@@ -115,7 +116,7 @@ The Player and runtime modules are developed in parallel. Each Player feature th
 | Physics | ✓ | ✓ | ✓ |
 | Audio | ✓ | | |
 | UI | ✓ | | |
-| Network | Optional | ✓ | Optional |
+| Network | Optional | Optional | Optional |
 | Scripting | Optional | Optional | Optional |
 | Wardrobe | Optional | Optional | Optional |
 
@@ -325,6 +326,10 @@ Proposed by Claude with AD-26, then revised and confirmed by the project owner o
   evaluates documents at the domain's simulation timestamp before sampling
   kinematic targets. Entity APIs capture and restore pose, velocity, and sleep
   state for game-owned persistence.
+- A 3D world without explicit axis settings adopts the presented axes when all
+  scene instances already in its domain agree on a complete convention. Sulfur
+  converts the default gravity into those axes. The world retains its chosen
+  axes for its lifetime, and the Scene Physics bridge converts individual scenes.
 - Audio lends a domain renderer to Scene documents and reuses the shared
   resource cache. Per-domain audio settings decide whether playback goes to
   Sulfur's system output, which the native renderer services. Offline callers
@@ -337,6 +342,12 @@ Proposed by Claude with AD-26, then revised and confirmed by the project owner o
 - `bluelava.video.presentation` bridges playback frames into Graphics. The Graphics provider retires each published texture when its current consumers release it. `bluelava.video.recording` is separately selected by the application and owns output destinations.
 - `bluelava.cutscene` coordinates optional capabilities in the Sulfur Runtime. Wardrobe stores a cutscene as one structured record in the `cutscene` drawer. Startup uses the manifest's `startupCutscene` field and the same controller applications can call directly.
 - Video and cutscene playback participate in game-selected persistence policies. Video reconstructs native playbacks from resource identity and position. Cutscene checkpoints that reconstruct active progress require an explicitly seekable definition. Presentation resources are recreated on demand.
+
+### AD-31. Networking is selected per application and deployment
+
+A game may run without gameplay networking or select only the capabilities it needs. Player and Server use the existing manifest requirements, execution environments, capability provider selection, and trusted native module loading. The dedicated Server runs authoritative gameplay regardless of transport selection. Networking providers consume Sulfur public transport APIs. Blue Lava owns gameplay protocols, remote sessions, authority, and replication.
+
+Numerical and scientific workloads use Sulfur's high-level Math API. Sulfur Scheduler distributes eligible Math work. Compute remains available for specialized programs and Graphics owns rendering shaders.
 
 ## Pending decisions
 
@@ -516,6 +527,13 @@ Proposed and implemented on 2026-12-08 for Complete Game Session Management and 
 - **Core session coordinator (`bluelava.core.session`, `EngineContext.session()`)**: Reuses existing `DomainManager`, `PrefabRegistry`, `PersistenceManager`, `ResourceCache`, and Sulfur events (`sessionLifecycleEventType`) without duplicating persistence or domain management. Supports `enterMainMenu`, `startNewGame`, `listSavedGames`, `findLatestSavedGame`, `continueLatestGame`, `saveGame`, `loadGame`, `pauseGameplay`, `resumeGameplay`, `endSession`, `returnToMainMenu`, and `requestExit` across menu and gameplay domains without restarting the executable.
 - **Manifest & extensibility (`SessionManifestConfig`, `SessionLifecycleHandler`)**: `GameManifest.session` declares menu vs. gameplay domains, session persistence scopes, startup mode (`startInMainMenu`), and policies (omitted from Wardrobe BSON when empty). Games and Player capability bridges register `SessionLifecycleHandler` hooks to customize initialization, restoration, cleanup, pause presentation, and UI/cutscene coordination while keeping Core independent of optional modules.
 - **Authority & scripting (`ScriptApiSurface.session`, `ScriptSessionApi`)**: Disabled by default per PD-1; enforces `allowScriptSessionControl`, client vs. authoritative execution boundaries, and per-scope script persistence permissions (`allowScriptRead`/`allowScriptSave`/`allowScriptRestore`) in Core. Player adds `--continue-game`, registers `PlayerSessionPresentationHandler`, and propagates shutdown persistence and checked-close errors as non-zero exit codes.
+
+### PD-16. Player and dedicated Server share runtime application initialization
+
+- `//application:application` owns the shared runtime application code for game content, module discovery and selection, Wardrobe persistence store initialization, startup restoration, and runtime execution. Player owns presentation and live development updates. Server owns deployment policy and process signals. Both continue to use Core's sessions, domains and configuration over the Sulfur Runtime.
+- `//server:bluelava-server` selects the server execution environment. It runs the manifest's gameplay domains and applies deployment settings from an operator-supplied read-only Wardrobe database before module activation. Runtime pacing is a host option. The manifest still defines each domain's simulation timing.
+- Server session completion runs configured shutdown persistence, waits for writes, and checks storage close. Stored saves can be selected by scope or through Core's latest-save selection.
+- The acquired Sulfur SDK contains the HTTP client. Sulfur distributes its WebTransport client and server separately. Network deployments can explicitly supply trusted modules using the capability registry. Wiring the optional Sulfur WebTransport companion to a Blue Lava gameplay provider belongs to the transport phase.
 
 ## Open questions
 

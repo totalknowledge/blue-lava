@@ -85,6 +85,7 @@ Options:
   --user-config PATH            Load user preferences from Wardrobe database PATH.
   --save-store ID=PATH          Mount writable Wardrobe persistence store. Repeatable.
   --load-save SCOPE=SAVE        Restore SAVE for persistence scope SCOPE. Repeatable.
+  --continue-game               Restore the latest applicable saved game.
   --new-game                    Start a new game without restoring saved state.
   --no-local-authority          Disable local authoritative persistence.
   --module PATH                 Load a native module from PATH. Repeatable.
@@ -175,7 +176,7 @@ Prints the bluelavacli and Blue Lava engine version.`;
 private bool isPlayerBoolFlag(string arg)
 {
     return arg == "--dev-trust" || arg == "--no-live-reload" ||
-        arg == "--new-game" || arg == "--no-local-authority" || arg == "--no-scripts";
+        arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority" || arg == "--no-scripts";
 }
 
 private bool isPlayerValueFlag(string arg)

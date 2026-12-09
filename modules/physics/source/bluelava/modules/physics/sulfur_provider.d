@@ -22,7 +22,7 @@ import std.string : fromStringz;
 
 version (BlueLavaPhysicsScene)
 {
-    import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode, sceneCapability;
+    import bluelava.modules.scene.api : SceneCapability, SceneInstanceHandle, SceneNode, sceneCapability;
     import bluelava.modules.scene.entity_api;
     import bluelava.modules.scene.sulfur_provider;
 }
@@ -399,6 +399,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                 return false;
             config.precision = option.unsignedValue == 32 ? SULFUR_PHYSICS_FLOAT32 : SULFUR_PHYSICS_FLOAT64;
         }
+        bool explicitAxes;
         foreach (i, name; ["rightAxis", "upAxis", "frontAxis"])
         {
             if (!setting(domain, name, option))
@@ -406,7 +407,13 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             if (option.kind != PropertyValueKind.signedInteger ||
                 option.signedValue < -3 || option.signedValue > 3)
                 return false;
+            explicitAxes = true;
             config.axes[i] = cast(int) option.signedValue;
+        }
+        version (BlueLavaPhysicsScene)
+        {
+            if (dimension == SULFUR_PHYSICS_3D && !explicitAxes)
+                adoptSceneAxes(domain, config);
         }
         foreach (name, field; [
             "gravityX": &config.gravity.x, "gravityY": &config.gravity.y, "gravityZ": &config.gravity.z,
@@ -431,6 +438,38 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             *field = cast(uint) option.unsignedValue;
         }
         return true;
+    }
+
+    version (BlueLavaPhysicsScene)
+    private void adoptSceneAxes(Domain domain, ref sulfur_physics_world_config config)
+    {
+        auto provider = engine.modules().capabilityProvider(sceneCapability);
+        auto scene = cast(SceneCapability) provider;
+        auto access = cast(SulfurSceneAccess) provider;
+        if (scene is null || access is null)
+            return;
+        int[3] sharedAxes;
+        foreach (handle; scene.instances(domain.identifier()))
+        {
+            auto instance = access.nativeInstance(handle);
+            sulfur_scene_axes axes;
+            double unit;
+            if (sulfur_scene_instance_get_axes(instance, &axes, &unit) != SULFUR_STATUS_SUCCESS)
+                return;
+            int[3] presented = [nativeAxis(axes.right), nativeAxis(axes.up), nativeAxis(axes.front)];
+            if (presented[0] == 0 || presented[1] == 0 || presented[2] == 0 ||
+                (sharedAxes[0] != 0 && sharedAxes != presented))
+                return;
+            sharedAxes = presented;
+        }
+        sulfur_mat4d conversion;
+        if (sharedAxes[0] != 0 && sharedAxes != config.axes &&
+            sulfur_coordinate_axes_transform_f64(config.axes.ptr, sharedAxes.ptr, 1, &conversion) ==
+                SULFUR_STATUS_SUCCESS)
+        {
+            config.gravity = sulfur_transform_direction_f64(conversion, config.gravity);
+            config.axes = sharedAxes;
+        }
     }
 
     bool initializeDomain(void* handle)

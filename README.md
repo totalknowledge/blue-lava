@@ -18,7 +18,7 @@ Blue Lava is a modular engine for games, scientific simulations, visualization, 
 - **Data-driven games.** Load game manifests, configuration, prefabs, and binary resources from Wardrobe with the generic Player. Keep mutable simulation state in memory.
 - **Extensible runtimes.** Select a provider by capability, embed scripts through configurable bindings, and load authorized native modules through a versioned C interface.
 
-Development is pre-release. The repository has a reusable Core, windowed and headless Players, runtime providers, and integration tests. The dedicated Server, graphical Designer, Builder, Patcher, and high-level multiplayer workflows are planned. See the [capability status](https://totalknowledge.github.io/blue-lava/capabilities.html) and [roadmap](https://totalknowledge.github.io/blue-lava/roadmap.html).
+Development is pre-release. The repository has a reusable Core, windowed and headless Players, a dedicated Server foundation, runtime providers, and integration tests. The graphical Designer, Builder, Patcher, and high-level multiplayer workflows are planned. See the [capability status](https://totalknowledge.github.io/blue-lava/capabilities.html) and [roadmap](https://totalknowledge.github.io/blue-lava/roadmap.html).
 
 ## Architecture
 

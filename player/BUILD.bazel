@@ -2,7 +2,7 @@ load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# Shared Player library: Core and Wardrobe only. Each executable supplies its own linked providers.
+# Player presentation and development hooks. Each executable supplies its own linked providers.
 PLAYER_SRCS = [
     "source/bluelava/player/options.d",
     "source/bluelava/player/player.d",
@@ -10,6 +10,7 @@ PLAYER_SRCS = [
 
 # The Player reads X3D scenes: Sulfur's generic scene loading discovers the linked X3D adapter.
 PLAYER_DEPS = [
+    "//application:application",
     "//core:bluelava_core",
     "//core:bluelava_scripting_runtime",
     "//integrations/wardrobe:bluelava_wardrobe",

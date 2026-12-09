@@ -2656,18 +2656,52 @@ unittest
         PrefabEntityTemplate heroTmpl;
         heroTmpl.localId = "hero";
         heroTmpl.name = "Hero";
+        heroTmpl.scripts = ["@script:session-restart"];
         heroPrefab.entities = [heroTmpl];
         assert(writer.upsertPrefab(heroPrefab, err), err);
 
-        enum string scriptSource = `
-            var step = 0;
+        enum string restartSource = `
             function update() {
-                step += 1;
-                if (step === 1) {
-                    if (bluelava.session_state() !== "mainMenu") {
-                        throw new Error("Expected mainMenu at startup, got " + bluelava.session_state());
+                const generation = bluelava.session_generation();
+                if (generation >= 4) return;
+                bluelava.session_start_new_game();
+                bluelava.session_start_new_game();
+                if (bluelava.session_generation() !== generation) {
+                    throw new Error("Restart occurred while the gameplay script was still running");
+                }
+            }
+        `;
+        ResourceMetadata scriptMeta;
+        scriptMeta.mediaType = "application/javascript";
+        assert(writer.upsertResource(ResourceId("@resource:session_restart"),
+            cast(const(ubyte)[]) restartSource, scriptMeta, err), err);
+        ScriptDefinition restartDefinition;
+        restartDefinition.identifier = "session-restart";
+        restartDefinition.language = "javascript";
+        restartDefinition.resource = "@resource:session_restart";
+        restartDefinition.entryPoints.update = "update";
+        restartDefinition.requiredSurfaces = [ScriptApiSurface.session];
+        assert(writer.upsertScriptDefinition(restartDefinition, err), err);
+
+        enum string scriptSource = `
+            let startupState;
+            function initialize() {
+                startupState = bluelava.session_state();
+            }
+            function update() {
+                if (bluelava.session_active_save() === "slot-alpha") {
+                    if (startupState !== "active" || bluelava.persistence_get_integer("campaign", "chapter") !== 5) {
+                        throw new Error("Startup scripts ran before checkpoint restoration");
                     }
+                    return;
+                }
+                if (bluelava.session_generation() === 0) {
+                    if (bluelava.session_state() !== "mainMenu") throw new Error("Expected mainMenu at startup");
                     bluelava.session_start_new_game();
+                    if (bluelava.session_generation() !== 1) throw new Error("Expected synchronous start from menu");
+                    return;
+                }
+                if (bluelava.session_generation() === 4) {
                     bluelava.persistence_set_integer("campaign", "chapter", 5);
                     bluelava.session_save_game("campaign", "slot-alpha", "Chapter 5");
                     bluelava.session_pause();
@@ -2687,8 +2721,6 @@ unittest
                 }
             }
         `;
-        ResourceMetadata scriptMeta;
-        scriptMeta.mediaType = "application/javascript";
         assert(writer.upsertResource(ResourceId("@resource:session_driver"),
             cast(const(ubyte)[]) scriptSource, scriptMeta, err), err);
 
@@ -2696,6 +2728,7 @@ unittest
         sDef.identifier = "session-driver";
         sDef.language = "javascript";
         sDef.resource = "@resource:session_driver";
+        sDef.entryPoints.initialize = "initialize";
         sDef.entryPoints.update = "update";
         sDef.requiredSurfaces = [ScriptApiSurface.session, ScriptApiSurface.persistence];
         assert(writer.upsertScriptDefinition(sDef, err), err);
@@ -2779,18 +2812,21 @@ unittest
     run1.saveStores["saves"] = savePath;
     assert(runPlayer(run1, &registerHeadlessProviders) == 0);
 
-    // Run 2: Launches with --continue-game --no-scripts against the same Wardrobe save store
+    // Run 2: Launches with --continue-game against the same Wardrobe save store
     // and verifies the durably persisted save restores cleanly!
     PlayerOptions run2;
     run2.headless = true;
     run2.gamePath = gamePath;
     run2.saveStores["saves"] = savePath;
     run2.continueGame = true;
-    run2.noScripts = true;
     run2.frames = 2;
     assert(runPlayer(run2, &registerHeadlessProviders) == 0);
 
-    // Run 3: Verify checked-close failure during runLocalAuthority shutdown returns non-zero exit code!
+    run2.continueGame = false;
+    run2.loadSaves = [PlayerSaveSelection("campaign", "slot-alpha")];
+    assert(runPlayer(run2, &registerHeadlessProviders) == 0);
+
+    // Verify checked-close failure during runLocalAuthority shutdown returns non-zero exit code.
     PlayerOptions closeFailOpts;
     closeFailOpts.headless = true;
     closeFailOpts.frames = 1;

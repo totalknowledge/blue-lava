@@ -58,6 +58,7 @@ function showPage(next) {
     page = next;
     for (const name of pages) visible(name + "-page", name === next);
     visible("logo", next === "menu" || next === "options");
+    visible("game-title", next === "menu" || next === "options");
     visible("paused-label", next === "menu" && state === "paused");
     const first = { options: "resolution", controls: "move_forward-key", load: "restore", credits: "credits-back" }[next]
         ?? (state === "paused" ? "resume" : "new-game");
@@ -201,7 +202,7 @@ function handle(id) {
             break;
         case "resume": api.session_resume(); break;
         case "save-game":
-            api.session_save_game(scope, saveIdentifier, "Starter Kit 3D Platformer");
+            api.session_save_game(scope, saveIdentifier, "Starter Kit: 3D Platformer");
             enabled("load-game", true);
             notice("Game saved.");
             break;
@@ -250,7 +251,7 @@ function handle(id) {
 
 function on_init() {
     menu = api.ui_find_interface("platformer");
-    splash = api.cutscene_start("content://@cutscene:splash", "menu");
+    if (api.session_state() !== "active") splash = api.cutscene_start("content://@cutscene:splash", "menu");
     api.event_on("ui_event", event => {
         if (splash || Number(event.interface) !== Number(menu)) return;
         const id = event.control_id;

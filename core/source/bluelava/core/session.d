@@ -368,6 +368,7 @@ final class GameSessionManager
     private bool exitRequestedFlag = false;
     private SessionResult lastExitOutcome;
     private SessionLifecycleHandler[] handlers;
+    private Domain scriptRestartDomain;
     private bool destroyed = false;
 
     package this(EngineContext owningContext)
@@ -661,6 +662,28 @@ final class GameSessionManager
     /// user preferences (supporting repeated new-game operations safely).
     SessionResult startNewGame(SessionStartOptions opts = SessionStartOptions.init)
     {
+        return startNewGame(opts, 0);
+    }
+
+    package SessionResult startNewGameFromScript(ulong scriptDomain)
+    {
+        return startNewGame(SessionStartOptions.init, scriptDomain);
+    }
+
+    package SessionResult completeScriptRestart()
+    {
+        auto source = scriptRestartDomain;
+        scriptRestartDomain = null;
+        if (source is null || exitRequestedFlag ||
+            (source.state() != DomainLifecycleState.running && source.state() != DomainLifecycleState.paused))
+        {
+            return SessionResult.init;
+        }
+        return startNewGame();
+    }
+
+    private SessionResult startNewGame(SessionStartOptions opts, ulong scriptDomain)
+    {
         SessionResult res;
         res.transition = SessionTransitionKind.startNewGame;
         if (!checkReady(res))
@@ -681,6 +704,21 @@ final class GameSessionManager
             res.state = currentState;
             res.error = "No gameplay domains are configured for starting a new game";
             return finishResult(res, currentState);
+        }
+
+        if (scriptDomain != 0)
+        {
+            foreach (id; gameplayIds)
+            {
+                Domain source;
+                if (engine.domains().lookup(id, source) && source.id() == scriptDomain)
+                {
+                    scriptRestartDomain = source;
+                    res.state = currentState;
+                    res.sessionGeneration = generation;
+                    return res;
+                }
+            }
         }
 
         inTransition = true;
@@ -1637,6 +1675,7 @@ final class GameSessionManager
     package void destroy()
     {
         destroyed = true;
+        scriptRestartDomain = null;
         handlers = null;
         currentState = SessionState.inactive;
     }

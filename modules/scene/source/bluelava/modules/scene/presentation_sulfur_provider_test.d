@@ -10,7 +10,10 @@ import bluelava.core.module_registry;
 import bluelava.core.resource;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider;
+import bluelava.core.component : ComponentStatus;
+import bluelava.core.entity_model : Entity, EntityConfig, EntityReference, EntityStatus;
 import bluelava.modules.scene.api;
+import bluelava.modules.scene.entity_api;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.presentation_sulfur_provider;
 import bluelava.modules.scene.sulfur_provider;
@@ -287,6 +290,57 @@ unittest
     assert(modules.presentation.destroyPresentation(presentation));
     assert(graphics.destroyBuffer(replacement.vertices));
     assert(graphics.destroyBuffer(replacement.indices));
+}
+
+// Particles of an entity's emitter are drawn by the presentation of its scene, and the surface is
+// drawn again once they are gone.
+unittest
+{
+    Modules modules = presentationModules();
+    scope (exit) modules.context.destroy();
+    Domain domain = manualDomain(modules.context);
+    EntityConfig config;
+    config.identifier = 1;
+    config.name = "sparks";
+    Entity created;
+    assert(domain.entities().create(config, created) == EntityStatus.success);
+    EntityReference entity = created.reference();
+    assert(domain.components().attach(entity, SceneInstanceComponent("memory://scenes/box.x3d")) ==
+        ComponentStatus.success);
+    SceneParticlesComponent particles;
+    particles.emitting = false;
+    particles.rate = 0;
+    particles.lifetime = 100;
+    particles.size = 0.8;
+    particles.offsetX = 1.6;
+    particles.offsetY = 1.6;
+    assert(domain.components().attach(entity, particles) == ComponentStatus.success);
+    auto association = cast(SceneEntityAssociation) modules.scene;
+    SceneInstanceHandle instance = association.entityInstance(entity);
+
+    ScenePresentationHandle presentation;
+    GraphicsHandle surface;
+    ScenePresentationFailure failure;
+    assert(modules.presentation.presentOffscreen(instance, offscreenTarget(), blueBackground(), presentation,
+        surface, failure) == ScenePresentationStatus.success, failure.describe());
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    enum uint sparkX = 14, sparkY = 2;
+    assert(pixel(modules.graphics, surface, sparkX, sparkY) == [0, 0, 255, 255]);
+
+    uint emitted;
+    SceneFailure sceneFailure;
+    assert(association.emitParticles(entity, 1, emitted, sceneFailure) == SceneStatus.success && emitted == 1,
+        sceneFailure.describe());
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    ubyte[4] spark = pixel(modules.graphics, surface, sparkX, sparkY);
+    assert(spark[0] > 200 && spark[1] > 200 && spark[2] > 200, "the particle is not drawn");
+    ubyte[4] center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
+    assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
+
+    assert(association.restartParticles(entity, sceneFailure) == SceneStatus.success);
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(pixel(modules.graphics, surface, sparkX, sparkY) == [0, 0, 255, 255]);
+    assert(modules.presentation.destroyPresentation(presentation));
 }
 
 // A presentation needs a camera. A scene that authors none is viewed through the framed viewpoint

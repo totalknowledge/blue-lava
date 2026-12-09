@@ -4,7 +4,7 @@
 module bluelava.modules.scene.entity_api;
 
 import bluelava.core.entity_model : EntityReference;
-import bluelava.core.types : Component, Editable, Property;
+import bluelava.core.types : Component, Editable, Property, PropertyValue;
 import bluelava.modules.scene.api;
 
 /// Relationship from an entity placed in another entity's scene, through `SceneNodeComponent` or
@@ -90,6 +90,105 @@ struct SceneTransformComponent
     @Editable double scaleZ = 1;
 }
 
+@Component("bluelava.scene.environment")
+struct SceneEnvironmentComponent
+{
+    @Editable string source = "panorama";
+    @Editable string texture;
+    @Editable bool enabled = true;
+    @Editable bool backgroundVisible = true;
+    @Editable bool includeAmbient = true;
+    @Editable float rotationX = 0, rotationY = 0, rotationZ = 0, rotationW = 1;
+    @Editable float intensity = 1;
+    @Editable float diffuseIntensity = 1;
+    @Editable float specularIntensity = 1;
+    @Editable float backgroundIntensity = 1;
+    @Editable float exposureEV = 0;
+}
+
+/// A particle emitter on the node that represents the entity, simulated in the scene's instance at
+/// its domain's simulation time and drawn by the instance's presentations. The emitter sits at
+/// `offset` from that node. Distances are in the node's coordinates, times in seconds and angles in
+/// radians.
+///
+/// `shape` is `point`, `line`, `box`, `sphere`, `cone` or `disc`, sized by the dimensions as Sulfur
+/// Scene defines them. `space` is `world`, where particles keep the frame they were born in, or
+/// `local`, where they move with the node. `planar` keeps particles in the emitter's XY plane and
+/// spreads their direction within it. Each particle gets the velocity plus `speed` along a direction
+/// within `angularSpread` of `direction`, accelerates by `gravity` plus `acceleration`, loses
+/// `damping` units of speed and `angularDamping` radians per second of turning each second, and turns
+/// at `angularVelocity` from `rotation` about `spinAxis`. Each `...Variation` widens its value
+/// uniformly on either side for every particle. `timeScale` speeds up the emitter's whole simulation;
+/// damped or curve-driven particles advance in `step` seconds of particle time, so the frame rate does
+/// not change them. `seed`, when `seeded`, repeats the same particles on every restart.
+///
+/// Over its lifetime a particle's size is scaled by `sizeStart`, `sizeMiddle` at half its life and
+/// `sizeEnd`, and its color (linear RGBA, multiplied with the mesh's material) blends from the start
+/// to the end color. The curves multiply these by authored points: `sizeCurve`, `velocityCurve` and
+/// `angularVelocityCurve` take a number `value` and `colorCurve` a `[red, green, blue, alpha]` value.
+/// Each point has a `time` in normalized age from 0 to 1, in increasing order, and an `interpolation`
+/// of `constant`, `linear` (the default), `smooth` or `cubic` for the segment that follows it; cubic
+/// segments use the point's `outgoing` and the next point's `incoming` slopes per unit of normalized
+/// age. Any number of points may be given.
+///
+/// `meshScene` names a scene whose mesh at index `mesh` gives each particle its geometry, drawn with
+/// that mesh's materials and textures; the scene is placed hidden beside the emitter, so only the
+/// particles show it. An empty `meshScene` draws a plain unit quad. `presentation` is `billboard`
+/// (facing the camera; author billboard meshes in the XY plane facing +Z), `axisBillboard` (turning
+/// about `billboardAxis`) or `mesh` (turned by the particle's rotation about `spinAxis`, lit by the
+/// scene when `lit`). `alignVelocity` turns mesh particles' Y axis toward their motion and billboards
+/// about it. `atlasColumns` by `atlasRows` cells animate each particle at `atlasFramesPerSecond`, or
+/// once over its lifetime at zero.
+///
+/// The emitter emits `rate` particles per second while `emitting` is true and `burst` particles each
+/// time emission starts, after which `warmup` seconds are simulated at once. `paused` holds its
+/// particles still. Stopping emission leaves existing particles to finish their lifetimes. When the
+/// component is removed, or its entity is deactivated or destroyed, the emitter stops and its existing
+/// particles finish where they are; the emitter is released after the last one expires. Scripts emit
+/// bursts, restart, clear, destroy and count particles through the scene script functions.
+@Component("bluelava.scene.particles")
+struct SceneParticlesComponent
+{
+    @Editable string shape = "point";
+    @Editable double dimensionX = 0, dimensionY = 0, dimensionZ = 0;
+    @Editable double offsetX = 0, offsetY = 0, offsetZ = 0;
+    @Editable string space = "world";
+    @Editable bool planar = false;
+    @Editable ulong maxParticles = 256;
+    @Editable double rate = 10;
+    @Editable ulong burst = 0;
+    @Editable double lifetime = 1, lifetimeVariation = 0;
+    @Editable double velocityX = 0, velocityY = 0, velocityZ = 0;
+    @Editable double velocityVariationX = 0, velocityVariationY = 0, velocityVariationZ = 0;
+    @Editable double directionX = 0, directionY = 1, directionZ = 0;
+    @Editable double speed = 0, speedVariation = 0, angularSpread = 0;
+    @Editable double gravityX = 0, gravityY = 0, gravityZ = 0;
+    @Editable double accelerationX = 0, accelerationY = 0, accelerationZ = 0;
+    @Editable double damping = 0, dampingVariation = 0;
+    @Editable double size = 0.1, sizeVariation = 0;
+    @Editable double rotation = 0, rotationVariation = 0;
+    @Editable double angularVelocity = 0, angularVelocityVariation = 0;
+    @Editable double angularDamping = 0, angularDampingVariation = 0;
+    @Editable double spinAxisX = 0, spinAxisY = 0, spinAxisZ = 1;
+    @Editable double timeScale = 1, step = 1.0 / 60, warmup = 0;
+    @Editable bool seeded = false;
+    @Editable ulong seed = 0;
+    @Editable double sizeStart = 1, sizeMiddle = 1, sizeEnd = 1;
+    @Editable double colorStartRed = 1, colorStartGreen = 1, colorStartBlue = 1, colorStartAlpha = 1;
+    @Editable double colorEndRed = 1, colorEndGreen = 1, colorEndBlue = 1, colorEndAlpha = 1;
+    @Editable immutable(PropertyValue)[] sizeCurve, colorCurve, velocityCurve, angularVelocityCurve;
+    @Editable string meshScene;
+    @Editable ulong mesh = 0;
+    @Editable string presentation = "billboard";
+    @Editable double billboardAxisX = 0, billboardAxisY = 1, billboardAxisZ = 0;
+    @Editable bool alignVelocity = false;
+    @Editable ulong atlasColumns = 0, atlasRows = 0;
+    @Editable double atlasFramesPerSecond = 0;
+    @Editable bool lit = false;
+    @Editable bool emitting = true;
+    @Editable bool paused = false;
+}
+
 /// Associations between entities and scene instances, kept by the scene provider from the entities'
 /// scene components. Nodes reported here are occurrences: one placement of a node in the instance's
 /// hierarchy. An inactive entity's representation is hidden, not destroyed, and shown again when the
@@ -114,7 +213,10 @@ interface SceneEntityAssociation
     /// from its start, replacing the animation the entity was playing. Animations other entities play
     /// in the same scene continue and blend with it. For an entity placed with `SceneMountComponent`,
     /// the animation is one of the mounted scene's own.
-    SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure);
+    SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure,
+        double speed = 1);
+    SceneStatus setAnimationSpeed(EntityReference entity, double speed, out SceneFailure failure);
+    SceneStatus animationSpeed(EntityReference entity, out double speed, out SceneFailure failure);
 
     /// Stops the animation the entity plays.
     SceneStatus stopAnimation(EntityReference entity, out SceneFailure failure);
@@ -122,6 +224,25 @@ interface SceneEntityAssociation
     /// Sets the color of every light in the entity's representation: its node and the nodes beneath it,
     /// or every light of its own instance.
     SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure);
+
+    /// Emits a burst of up to `count` particles from the entity's `SceneParticlesComponent` emitter at
+    /// once; `emitted` is the number its capacity admitted. The emitter is created when the scene
+    /// is next evaluated, so a burst in the frame the component is attached reports `instanceNotFound`.
+    SceneStatus emitParticles(EntityReference entity, uint count, out uint emitted, out SceneFailure failure);
+
+    /// Clears the entity's particles, restores the emitter's random sequence and, when the component's
+    /// `emitting` is true, starts emission again with its `burst` and `warmup`.
+    SceneStatus restartParticles(EntityReference entity, out SceneFailure failure);
+
+    /// Removes the entity's live particles at once. Emission continues as the component sets it.
+    SceneStatus clearParticles(EntityReference entity, out SceneFailure failure);
+
+    /// Destroys the entity's emitter and its particles at once and removes its `SceneParticlesComponent`.
+    /// Removing the component instead lets the existing particles finish.
+    SceneStatus destroyParticles(EntityReference entity, out SceneFailure failure);
+
+    /// The number of live particles of the entity's emitter.
+    SceneStatus particleCount(EntityReference entity, out uint count, out SceneFailure failure);
 }
 
 /// An application can temporarily own an entity's animation and restore its prior playback.

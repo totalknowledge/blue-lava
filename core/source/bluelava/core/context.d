@@ -100,6 +100,12 @@ extern(C) private sulfur_status collectResourceCache(sulfur_runtime* runtime,
     }
 }
 
+extern(C) private sulfur_status dispatchRemainingEvents(sulfur_runtime*,
+    const(sulfur_runtime_context)*, void* user)
+{
+    return (cast(EngineContext) user).dispatchEvents(size_t.max);
+}
+
 /// Reusable Blue Lava engine context that owns exactly one Sulfur Runtime.
 ///
 /// Native resources are released only by `destroy()`, never by garbage collection: a context has
@@ -164,8 +170,11 @@ final class EngineContext
         context.renderOnDemandEnabled = config.render_on_demand;
         context.systemClock = config.clock is null;
         context.runtimeMode = config.mode;
+        sulfur_runtime_hook eventDispatchHook;
         if (ResourceCache.create(context.resourceProviders, config.resourceCacheBudgetBytes,
                 context.resourceCacheInstance) != SULFUR_STATUS_SUCCESS ||
+            context.registerRuntimeHook(SULFUR_RUNTIME_DISPATCH, 0, &dispatchRemainingEvents,
+                cast(void*) context, &eventDispatchHook) != SULFUR_STATUS_SUCCESS ||
             context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &collectResourceCache,
                 cast(void*) context.resourceCacheInstance, &context.resourceCacheHook) !=
                 SULFUR_STATUS_SUCCESS)
@@ -313,6 +322,14 @@ final class EngineContext
         bool createStartupDomains = true,
         bool instantiateStartupInstances = true)
     {
+        return applyManifest(gameManifest, failure, activateRequiredModules, createStartupDomains,
+            instantiateStartupInstances, null);
+    }
+
+    ManifestStatus applyManifest(GameManifest gameManifest, out ManifestFailure failure,
+        bool activateRequiredModules, bool createStartupDomains, bool instantiateStartupInstances,
+        scope ManifestStatus delegate() configureBeforeActivation)
+    {
         if (destroyed)
         {
             failure.status = ManifestStatus.invalidMetadata;
@@ -343,6 +360,15 @@ final class EngineContext
             sessionManager.bindManifest(gameManifest);
         }
 
+        if (configureBeforeActivation !is null)
+        {
+            failure.status = configureBeforeActivation();
+            if (failure.status != ManifestStatus.success)
+            {
+                return failure.status;
+            }
+        }
+
         if (activateRequiredModules)
         {
             ManifestStatus activation = activateManifestModules(gameManifest, failure.moduleActivation);
@@ -356,12 +382,22 @@ final class EngineContext
         if (createStartupDomains)
         {
             import std.algorithm.searching : canFind;
+            bool server = moduleRegistry.actualExecutionEnvironment() == ModuleExecutionEnvironment.server;
             bool menuOnlyStartup = gameManifest.session.startInMainMenu &&
                 gameManifest.session.menuDomains.length != 0;
+            const(string)[] startupDomainFilter;
+            if (server)
+            {
+                startupDomainFilter = sessionManager.effectiveGameplayDomains();
+            }
+            else if (menuOnlyStartup)
+            {
+                startupDomainFilter = gameManifest.session.menuDomains;
+            }
             Domain[string] createdDomains;
             foreach (domConfig; gameManifest.startupDomains)
             {
-                if (menuOnlyStartup && !gameManifest.session.menuDomains.canFind(domConfig.identifier))
+                if ((server || menuOnlyStartup) && !startupDomainFilter.canFind(domConfig.identifier))
                 {
                     continue;
                 }

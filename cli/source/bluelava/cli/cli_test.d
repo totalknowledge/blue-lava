@@ -54,13 +54,13 @@ unittest
     assert(!parseCliOptions(["version", "extra"], opts, err));
 
     assert(parseCliOptions(["run", ".", "--headless", "--frames", "4", "--dev-trust",
-        "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--", "--title", "Hi"], opts, err), err);
+        "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--continue-game", "--", "--title", "Hi"], opts, err), err);
     assert(opts.command == CliCommand.run);
     assert(opts.projectPath == ".");
     assert(opts.headless);
     assert(opts.gameDatabaseName == "my_db");
     assert(opts.playerArgs == ["--frames", "4", "--dev-trust", "--live-reload-interval-ms", "0",
-        "--title", "Hi"]);
+        "--continue-game", "--title", "Hi"]);
 
     assert(parseCliOptions(["build", "path/to/proj", "-o", "dist/out", "--build-dir", "tmp/build",
         "--executable-name", "mygame", "--game-db-name", "resources",

@@ -19,9 +19,11 @@ d_test(
         "//modules/ui:ui_api",
     ],
     data = [
+        "//:native_module_test.so",
         "//tests/integration:frontier_package_fixture",
         "//player:bluelava-player-dev-headless",
         "//player:bluelava-player-headless",
+        "//server:bluelava-server",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
@@ -34,7 +36,11 @@ d_test(
 
 d_test(
     name = "persistence_examples_test",
-    srcs = ["//examples/persistence:persistence_example_sources"],
+    srcs = [
+        "fixtures/persistence/authoritative_world_client_prefs.d",
+        "fixtures/persistence/headless_scientific_checkpoint.d",
+        "fixtures/persistence/single_player_saves.d",
+    ],
     deps = [
         "//core:bluelava_core",
         "//integrations/wardrobe:bluelava_wardrobe",

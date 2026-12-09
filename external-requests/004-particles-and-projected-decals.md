@@ -1,8 +1,13 @@
 # 004. GPU particle emitters and projected decals
 
+## Status
+
+- **Particle emitters: delivered.** Sulfur `e8d7436` ("Particles") adds the `sulfur_scene_particle_emitter_*` API to `<sulfur/scene.h>`, along with Scene renderer drawing. Sulfur then added emitter pause and resume, linear and angular damping, multi-point lifetime curves for size, color, velocity and angular velocity, rotation and damping variation, time scale, start bursts, warmup, planar emission, velocity alignment, clear, retirement with automatic release, and `sulfur_scene_instance_particles_pending`. Blue Lava consumes it through the `bluelava.scene.particles` component and the `scene_particles_emit`, `scene_particles_restart`, `scene_particles_clear`, `scene_particles_destroy` and `scene_particles_count` script functions. The platformer uses it for the dust trail, coin stars and brick debris. Proximity fading for the coin stars and Godot’s negative acceleration behavior remain open. Particles are simulated on the CPU, not through Graphics compute as proposed below. X3D `ParticleSystem` is not imported.
+- **Projected decals: still missing.** The platformer still has no blob shadow.
+
 ## Missing capabilities
 
-Porting Kenney's Starter Kit 3D Platformer (`examples/platformer/`) needed two rendering features that the acquired Sulfur SDK (`external/sulfur/include/sulfur/`) does not provide. No public header declares a particle system or a decal.
+The platformer uses the particle emitter declarations in `<sulfur/scene.h>`. The acquired SDK has no generic scene decal descriptor, occurrence attachment, or projection and receiver filtering API.
 
 1. **Particle emitters (Graphics or Scene)**
    - The original game emits billboard sprites for three effects:
@@ -39,7 +44,8 @@ Porting Kenney's Starter Kit 3D Platformer (`examples/platformer/`) needed two r
 - `sulfur_status sulfur_scene_decal_create(sulfur_scene_instance *instance, uint32_t occurrence, const sulfur_scene_decal_desc *desc, sulfur_scene_decal **decal);`
 - `void sulfur_scene_decal_destroy(sulfur_scene_decal *decal);`
 
-## Blue Lava code waiting for it
+## Blue Lava integration remaining
 
-- A particle and decal component in `modules/scene/` (`bluelava.scene.particles`, `bluelava.scene.decal`), with script control to start and restart emission.
-- `examples/platformer/project/game/script/player.js`, `coin.js` and `brick.js`. These scripts currently omit the dust trail, coin stars, brick debris and blob shadow.
+The `bluelava.scene.decal` component and character blob shadow need a Sulfur
+projected decal API. Coin-star proximity fading needs support in Sulfur's
+particle renderer.

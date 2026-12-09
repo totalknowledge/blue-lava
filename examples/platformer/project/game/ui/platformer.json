@@ -177,10 +177,28 @@
             "kind": "label",
             "identifier": "logo",
             "image": "content://@asset:icon.png",
-            "accessibilityName": "Starter Kit 3D Platformer",
+            "accessibilityName": "Starter Kit: 3D Platformer",
             "placement": {
-              "width": 128,
-              "height": 128,
+              "width": 104,
+              "height": 104,
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "game-title",
+            "text": "Starter Kit: 3D Platformer",
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "font": "content://@font:lilita_one_regular.ttf",
+                  "fontSize": 26,
+                  "text": "#3b2a80"
+                }
+              ]
+            },
+            "placement": {
               "horizontal": "center"
             }
           },
@@ -4337,7 +4355,7 @@
               {
                 "kind": "label",
                 "identifier": "credits-original",
-                "text": "Starter Kit 3D Platformer by Kenney (kenney.nl)",
+                "text": "Starter Kit: 3D Platformer by Kenney (kenney.nl)",
                 "style": {
                   "states": [
                     {

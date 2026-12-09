@@ -47,8 +47,7 @@ between scene and gameplay authority without applying the convention twice. Game
 axes and units on a <code>SceneInstanceComponent</code> and update an instance's convention in place. Mixed-convention
 audio within a shared renderer has a further requirement under 019.</p>
 <h3 id="016-math-graphics-and-shader-resources">016 Math, Graphics, and shader resources</h3>
-<p>The optional <code>bluelava.math</code> interface submits double-precision array operations through Sulfur
-the device-agnostic Math interface in headless contexts. Sulfur Scheduler distributes eligible Math workloads across available resources. The specialized Compute API exposes ordered asynchronous batches independently of the public Scheduler API.
+<p>Blue Lava uses Sulfur's high-level Math API for device-agnostic numerical workloads, including double-precision array operations through <code>bluelava.math</code>. Sulfur Scheduler distributes eligible Math workloads across available resources. The specialized Compute API executes custom programs, including ordered asynchronous batches.
 Graphics creates shared storage, uniform, vertex, index, and indirect buffers and writable textures.
 Scene presentations can replace a mesh's geometry buffers in place. The shader provider resolves
 compiled shader resources and default images through the cache, supports entity texture overrides and
@@ -83,6 +82,7 @@ component scripting API.</p>
 dependencies with Core's cache. The Runtime uses document readiness and deadlines to schedule
 evaluation and rendering. Scene also queries whether the document uses scripting or audio and
 attaches audio while the document runs.</p>
+<p>Attach <code>bluelava.scene.environment</code> to an entity that owns a scene instance. Set <code>source</code> to <code>panorama</code> for an equirectangular image or <code>cubemap</code> for a cubemap image, and set <code>texture</code> to its resource URI. The component exposes quaternion rotation, background visibility and intensity, diffuse and specular intensity, ambient participation, and exposure. Sulfur handles environment sampling and rendering.</p>
 <ul>
 <li>The native pane router forwards pointer, keyboard, and text. <code>sulfur_pane_route_input</code> does not
   dispatch touch contact events, and <code>sulfur_scene_document_runtime_input</code> has no touch-contact
@@ -124,6 +124,7 @@ script callers can save and restore pose, velocity, and sleep state.</p>
 uses the renderer's output gain. Gameplay scripts can assign group membership and set group gain.
 Audio can follow an entity, occurrence, or camera, or use an independent listener, and Scene
 documents can attach and detach Audio while running.</p>
+<p>Blue Lava retains the decoded source sample rate and configures Sulfur sound playback for the renderer's sample rate. Sulfur performs conversion during playback. Sources expose initial and live pitch, and buffered sounds expose playback rate.</p>
 <ul>
 <li><code>sulfur_audio_sound_seek</code> returns <code>UNSUPPORTED</code> for streamed sounds. Streamed sounds retain the
   existing decoder seek and source-queue clear path. A native streamed-sound seek that also

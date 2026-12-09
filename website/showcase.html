@@ -19,11 +19,11 @@
   </div>
 </header>
 <main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Community</p><h1 id="projects-and-showcase">Projects and showcase</h1>
-<p>Run Classic Chess or the Starter Kit 3D Platformer with the Blue Lava CLI, or explore demonstrations from the engine’s integration tests.</p>
+<p>Run Classic Chess or the Starter Kit: 3D Platformer with the Blue Lava CLI, or explore demonstrations from the engine’s integration tests.</p>
 <h2 id="classic-chess">Classic Chess</h2>
 <p>The Phase 1 example uses a prerecorded Blue Lava startup splash, native menus, and a fixed 3D view of the standard chess starting position. See the <a href="getting-started.html#run-classic-chess">launch and build instructions</a>.</p>
-<h2 id="starter-kit-3d-platformer">Starter Kit 3D Platformer</h2>
-<p>This example ports Kenney’s <a href="https://github.com/KenneyNL/Starter-Kit-3D-Platformer">Starter Kit 3D Platformer</a> to Blue Lava as an ordinary content project with no build files or native code. It uses the original models, sprites and sounds. The level is a prefab of glTF scenes, and the gameplay is in JavaScript: the camera-relative controller with double jump, the orbiting and zooming camera, coins, breakable bricks, falling platforms and drifting clouds. Kenney-styled SVG controls in the Lilita One font cover the coin HUD, the main and pause menus, options, key and controller rebinding, and save and load.</p>
+<h2 id="starter-kit-3d-platformer">Starter Kit: 3D Platformer</h2>
+<p>This example ports Kenney’s <a href="https://github.com/KenneyNL/Starter-Kit-3D-Platformer">Starter Kit: 3D Platformer</a> to Blue Lava as an ordinary content project with no build files or native code. It uses the original models, sprites and sounds. The level is a prefab of glTF scenes, and the gameplay is in JavaScript: the camera-relative controller with double jump, the orbiting and zooming camera, coins, breakable bricks, falling platforms and drifting clouds. Particle emitters draw the dust trail, coin stars and brick debris. The original panorama is the scene background. Movement speed controls the walk animation and footstep pitch. Kenney-styled SVG controls in the Lilita One font cover the coin HUD, the main and pause menus, options, key and controller rebinding, and save and load. The packaged game has the rendered character icon and can restore a checkpoint directly at startup.</p>
 <p>Run it with <code>bluelavacli run examples/platformer/</code> and package it with <code>bluelavacli build examples/platformer/</code>. The <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/platformer">example’s README</a> describes the controls and what the port does not yet reproduce.</p>
 <h2 id="scene-study">Scene study</h2>
 <p>This scene uses a camera, directional lights, materials, and primitive geometry. The image was captured from Blue Lava’s offscreen Scene Presentation provider using the same render and pixel readback path as the integration test.</p>
@@ -60,7 +60,7 @@ Graphics-owned compute shader into the same storage buffer. Pixel readback verif
 <ul>
 <li><a href="#projects-and-showcase">Projects and showcase</a><ul>
 <li><a href="#classic-chess">Classic Chess</a></li>
-<li><a href="#starter-kit-3d-platformer">Starter Kit 3D Platformer</a></li>
+<li><a href="#starter-kit-3d-platformer">Starter Kit: 3D Platformer</a></li>
 <li><a href="#scene-study">Scene study</a></li>
 <li><a href="#offscreen-scene-presentation">Offscreen scene presentation</a></li>
 <li><a href="#headless-math-and-specialized-compute">Headless Math and specialized Compute</a></li>

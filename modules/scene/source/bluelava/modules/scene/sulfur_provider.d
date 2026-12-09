@@ -306,7 +306,7 @@ private SceneConvention authoredConventionOf(sulfur_scene_asset* asset)
     return convention;
 }
 
-private int nativeAxis(sulfur_scene_axis axis)
+package(bluelava.modules) int nativeAxis(sulfur_scene_axis axis)
 {
     int axisIndex = (cast(int) axis + 1) / 2;
     return (cast(int) axis & 1) != 0 ? axisIndex : -axisIndex;
@@ -347,9 +347,17 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         string animationName;
         bool animationLoop;
         double animationTime;
+        double animationSpeed = 1;
         float animationWeight = 1.0f;
         bool animationPaused;
         LightColorOverride lightColor;
+    }
+
+    private static final class InstanceEnvironment
+    {
+        SceneEnvironmentComponent applied;
+        sulfur_environment_source source;
+        sulfur_image* image;
     }
 
     private static final class Instance
@@ -360,6 +368,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         ResourceHandle scene;
         sulfur_scene_instance* native;
         sulfur_scene_document_runtime* behavior;
+        InstanceEnvironment environment;
         float aspect = 1;
         SulfurSceneAudioAccess audio;
         sulfur_audio_renderer* audioRenderer;
@@ -369,6 +378,23 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         bool usesAuthoredConvention = true;
         sulfur_scene_axes authoredAxes;
         double authoredUnit;
+        /// The domain simulation time, in seconds, the instance's particles were last advanced to.
+        double particleSeconds = double.nan;
+    }
+
+    /// The Sulfur emitter made for an entity's `SceneParticlesComponent`. It sits on an anchor node
+    /// placed beneath the node that represents the entity, at the component's offset; the scene that
+    /// gives the particles their mesh is placed hidden beneath the anchor. The host instance owns all
+    /// of them and destroys them with itself.
+    private static final class ParticleEmitter
+    {
+        SceneInstanceHandle host;
+        uint parent = uint.max;
+        uint anchorDefinition = uint.max, anchor = uint.max;
+        uint meshDefinition = uint.max;
+        sulfur_scene_particle_emitter* native;
+        SceneParticlesComponent applied;
+        SceneFailure failure;
     }
 
     /// A clip of a mounted scene, played on the host instance through Sulfur Animation: the host's
@@ -429,6 +455,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneConvention convention;
         SceneInstanceHandle instance;
         SceneFailure instanceFailure;
+        SceneFailure environmentFailure;
 
         bool holdsNode;
         bool holdsMount;
@@ -500,6 +527,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private sulfur_event_subscription componentSubscription;
     private bool componentSubscribed;
     private SceneEntity[EntityKey] sceneEntities;
+    private ParticleEmitter[EntityKey] particleEmitters;
     private EntityReference[NodeKey] placedNodes;
 
     private this(EngineContext context, SulfurSceneLoader loader, string scriptWorker)
@@ -526,7 +554,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             loader.registered = true;
         }
         if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
-            !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent())
+            !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent() ||
+            !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent())
             return false;
         events = context.eventContext();
         if (context.registerEvent(&domainDestroyedEventType, 0, &releaseDestroyedDomain,
@@ -1028,17 +1057,21 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneEntity record = sceneEntity(entity);
         if (record is null)
             return SceneFailure.init;
-        foreach (failure; [record.instanceFailure, record.placementFailure, record.transformFailure])
+        foreach (failure; [record.instanceFailure, record.environmentFailure, record.placementFailure, record.transformFailure])
             if (failure.status != SceneStatus.success)
                 return failure;
-        return SceneFailure.init;
+        ParticleEmitter* particles = keyOf(entity) in particleEmitters;
+        return particles is null ? SceneFailure.init : (*particles).failure;
     }
 
-    SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure)
+    SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure,
+        double speed = 1)
     {
+        if (!isFinite(speed))
+            return fail(failure, SceneStatus.failed, "animation speed must be finite");
         SceneEntity mounted = sceneEntity(entity);
         if (mounted !is null && mounted.placed() && mounted.mountDefinition != uint.max)
-            return playMountedAnimation(mounted, animation, loop, failure);
+            return playMountedAnimation(mounted, animation, loop, speed, failure);
         Instance target;
         if (!animatedScene(entity, target, failure))
             return failure.status;
@@ -1049,7 +1082,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             {
                 SceneEntity record = sceneEntity(entity);
                 stopEntityAnimation(record);
-                sulfur_animation_playback playback = sulfur_animation_playback(0, 1, loop, false);
+                sulfur_animation_playback playback = sulfur_animation_playback(0, speed, loop, false);
                 sulfur_status status = sulfur_scene_document_runtime_set_animation(target.behavior, index,
                     &playback, 1.0f);
                 if (status != SULFUR_STATUS_SUCCESS)
@@ -1061,6 +1094,67 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             }
         }
         return fail(failure, SceneStatus.animationNotFound, "no animation named '" ~ animation ~ "'");
+    }
+
+    SceneStatus setAnimationSpeed(EntityReference entity, double speed, out SceneFailure failure)
+    {
+        if (!isFinite(speed))
+            return fail(failure, SceneStatus.failed, "animation speed must be finite");
+        auto record = sceneEntity(entity);
+        if (record !is null && record.mountedAnimation !is null)
+        {
+            record.mountedAnimation.playback.speed = speed;
+            return SceneStatus.success;
+        }
+        sulfur_animation_playback playback;
+        float weight;
+        auto target = documentAnimation(record, playback, weight, failure);
+        if (target is null)
+            return failure.status;
+        if (playback.speed == speed)
+            return SceneStatus.success;
+        playback.speed = speed;
+        auto status = sulfur_scene_document_runtime_set_animation(target.behavior, record.animation, &playback, weight);
+        return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success : fail(failure, SceneStatus.failed, statusText(status));
+    }
+
+    SceneStatus animationSpeed(EntityReference entity, out double speed, out SceneFailure failure)
+    {
+        auto record = sceneEntity(entity);
+        if (record !is null && record.mountedAnimation !is null)
+        {
+            speed = record.mountedAnimation.playback.speed;
+            return SceneStatus.success;
+        }
+        sulfur_animation_playback playback;
+        float weight;
+        if (documentAnimation(record, playback, weight, failure) is null)
+            return failure.status;
+        speed = playback.speed;
+        return SceneStatus.success;
+    }
+
+    private Instance documentAnimation(SceneEntity record, out sulfur_animation_playback playback,
+        out float weight, ref SceneFailure failure)
+    {
+        if (record !is null && record.animation != noDocumentAnimation)
+        {
+            auto target = find(record.animationInstance);
+            if (target !is null && target.behavior !is null)
+            {
+                auto status = sulfur_scene_document_runtime_get_animation(target.behavior, record.animation,
+                    &playback, &weight);
+                if (status == SULFUR_STATUS_SUCCESS && weight > 0)
+                    return target;
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    fail(failure, SceneStatus.failed, statusText(status));
+                    return null;
+                }
+            }
+        }
+        fail(failure, SceneStatus.animationNotFound, "the entity has no active animation");
+        return null;
     }
 
     SceneStatus playTemporaryAnimation(EntityReference entity, string animation, bool loop,
@@ -1143,7 +1237,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     }
 
     /// Plays a clip of the scene mounted for the entity, by name, replacing the clip it played there.
-    private SceneStatus playMountedAnimation(SceneEntity record, string animation, bool loop, ref SceneFailure failure)
+    private SceneStatus playMountedAnimation(SceneEntity record, string animation, bool loop, double speed,
+        ref SceneFailure failure)
     {
         Instance host = find(record.host);
         if (host is null)
@@ -1159,7 +1254,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             if (clip.name is null || clip.name.fromStringz != animation)
                 continue;
             playing.clip = clip;
-            playing.playback = sulfur_animation_playback(clip.start, 1, loop, false);
+            playing.playback = sulfur_animation_playback(clip.start, speed, loop, false);
             playing.seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
             record.mountedAnimation = playing;
             ++record.animationRevision;
@@ -1274,6 +1369,520 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         record.animationInstance = SceneInstanceHandle.init;
         record.animation = noDocumentAnimation;
         return status;
+    }
+
+    /// The entity's emitter, or a failure when it has none.
+    private ParticleEmitter particleEmitter(EntityReference entity, ref SceneFailure failure)
+    {
+        ParticleEmitter* emitter = keyOf(entity) in particleEmitters;
+        if (emitter is null || (*emitter).native is null || sceneEntity(entity) is null)
+        {
+            fail(failure, SceneStatus.instanceNotFound, "the entity has no particle emitter");
+            return null;
+        }
+        return *emitter;
+    }
+
+    SceneStatus emitParticles(EntityReference entity, uint count, out uint emitted, out SceneFailure failure)
+    {
+        ParticleEmitter emitter = particleEmitter(entity, failure);
+        if (emitter is null)
+            return failure.status;
+        sulfur_status status = sulfur_scene_particle_emitter_emit(emitter.native, count, &emitted);
+        return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success :
+            fail(failure, SceneStatus.failed, statusText(status));
+    }
+
+    /// Restarts emission with its burst and warmup and sets the component's `emitting`, as starting a
+    /// stopped emitter does. A restart requested in the frame the entity is deactivated still emits its
+    /// burst where the entity was.
+    SceneStatus restartParticles(EntityReference entity, out SceneFailure failure)
+    {
+        ParticleEmitter emitter = particleEmitter(entity, failure);
+        if (emitter is null)
+            return failure.status;
+        sulfur_scene_particle_emitter_restart(emitter.native);
+        SceneEntity* record = keyOf(entity) in sceneEntities;
+        SceneParticlesComponent* component = (*record).domain.components().get!SceneParticlesComponent(entity);
+        if (component !is null)
+            component.emitting = true;
+        emitter.applied.emitting = true;
+        if (emitter.applied.paused)
+            sulfur_scene_particle_emitter_pause(emitter.native);
+        return SceneStatus.success;
+    }
+
+    SceneStatus clearParticles(EntityReference entity, out SceneFailure failure)
+    {
+        ParticleEmitter emitter = particleEmitter(entity, failure);
+        if (emitter is null)
+            return failure.status;
+        sulfur_scene_particle_emitter_clear(emitter.native);
+        return SceneStatus.success;
+    }
+
+    SceneStatus destroyParticles(EntityReference entity, out SceneFailure failure)
+    {
+        if (particleEmitter(entity, failure) is null)
+            return failure.status;
+        SceneEntity* record = keyOf(entity) in sceneEntities;
+        releaseParticles(keyOf(entity), false);
+        cast(void) (*record).domain.components().remove!SceneParticlesComponent(entity);
+        return SceneStatus.success;
+    }
+
+    SceneStatus particleCount(EntityReference entity, out uint count, out SceneFailure failure)
+    {
+        ParticleEmitter emitter = particleEmitter(entity, failure);
+        if (emitter is null)
+            return failure.status;
+        count = sulfur_scene_particle_emitter_count(emitter.native);
+        return SceneStatus.success;
+    }
+
+    /// Creates, reconfigures, starts, stops, pauses and resumes the entities' emitters from their
+    /// particle components, then advances every instance's particles to its domain's simulation time.
+    /// Paused domains keep their particles still. An emitter whose component is removed, whose entity
+    /// is inactive or whose node is replaced is retired: Sulfur stops it where it is and releases it
+    /// once its existing particles expire.
+    private sulfur_status advanceParticles()
+    {
+        foreach (key, record; sceneEntities)
+        {
+            SceneParticlesComponent* component = record.domain.components().get!SceneParticlesComponent(record.entity);
+            Entity live;
+            if (component is null || record.domain.entities().resolve(record.entity, live) != EntityStatus.success ||
+                live.state() != EntityLifecycleState.active)
+            {
+                releaseParticles(key, true);
+                continue;
+            }
+            uint occurrence;
+            Instance target = representation(record, occurrence);
+            ParticleEmitter* existing = key in particleEmitters;
+            if (existing !is null && (target is null || !particlesAnchored(*existing, target, occurrence) ||
+                (*existing).applied.meshScene != component.meshScene || (*existing).applied.mesh != component.mesh ||
+                (*existing).applied.offsetX != component.offsetX || (*existing).applied.offsetY != component.offsetY ||
+                (*existing).applied.offsetZ != component.offsetZ ||
+                ((*existing).native is null && (*existing).applied != *component)))
+            {
+                releaseParticles(key, true);
+                existing = null;
+            }
+            if (target is null)
+                continue;
+            if (existing is null)
+            {
+                SceneFailure failure;
+                ParticleEmitter created = createParticles(*component, target, occurrence, failure);
+                if (created.native is null)
+                {
+                    if (failure.resource.length == 0)
+                        failure.resource = target.resource;
+                    reportEntityFailure(record.entity, failure);
+                }
+                created.failure = failure;
+                particleEmitters[key] = created;
+                continue;
+            }
+            ParticleEmitter emitter = *existing;
+            if (emitter.native is null || emitter.applied == *component)
+                continue;
+            SceneParticlesComponent configuration = emitter.applied;
+            configuration.emitting = component.emitting;
+            configuration.paused = component.paused;
+            if (configuration != *component)
+            {
+                SceneFailure failure;
+                ParticleCurves curves;
+                sulfur_scene_particle_emitter_desc description;
+                sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
+                if (particleDescription(*component, curves, description, failure))
+                {
+                    description.presentation.mesh = sulfur_scene_particle_emitter_presentation(emitter.native).mesh;
+                    if (component.maxParticles < sulfur_scene_particle_emitter_count(emitter.native))
+                        sulfur_scene_particle_emitter_stop(emitter.native, true);
+                    status = sulfur_scene_particle_emitter_configure(emitter.native, &description);
+                    if (status != SULFUR_STATUS_SUCCESS)
+                        fail(failure, SceneStatus.failed, "the particle emitter cannot be configured: " ~
+                            statusText(status));
+                }
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    failure.resource = target.resource;
+                    reportEntityFailure(record.entity, failure);
+                }
+                emitter.failure = failure;
+            }
+            if (component.emitting)
+                sulfur_scene_particle_emitter_start(emitter.native);
+            else if (emitter.applied.emitting)
+                sulfur_scene_particle_emitter_stop(emitter.native, false);
+            if (component.paused)
+                sulfur_scene_particle_emitter_pause(emitter.native);
+            else
+                sulfur_scene_particle_emitter_resume(emitter.native);
+            emitter.applied = *component;
+        }
+        foreach (domainRecord; domains)
+        {
+            double seconds = domainRecord.domain.elapsedSimulationNanoseconds() / 1e9;
+            foreach (instance; domainRecord.instances)
+            {
+                double elapsed = instance.particleSeconds.isFinite && seconds > instance.particleSeconds
+                    ? seconds - instance.particleSeconds : 0;
+                instance.particleSeconds = seconds;
+                if (sulfur_scene_instance_next_particle_emitter(instance.native, null) is null)
+                    continue;
+                sulfur_status status = sulfur_scene_instance_advance_particles(instance.native, elapsed);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Whether the emitter's anchor is still placed beneath `parent` of `target`: removing or
+    /// replacing the entity's node removes the anchor with it.
+    private static bool particlesAnchored(ParticleEmitter emitter, Instance target, uint parent)
+    {
+        if (emitter.host != target.handle || emitter.parent != parent)
+            return false;
+        if (emitter.native is null)
+            return true;
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+        uint definition;
+        return sulfur_scene_occurrence_exists(asset, emitter.anchor) &&
+            sulfur_scene_get_occurrence_definition(asset, emitter.anchor, &definition) == SULFUR_STATUS_SUCCESS &&
+            definition == emitter.anchorDefinition && asset.nodes[emitter.anchor].parent == parent;
+    }
+
+    /// Places the anchor and the hidden mesh scene for `component` beneath `parent` of `target` and
+    /// creates the emitter on the anchor. On failure the result holds no emitter and nothing stays
+    /// placed.
+    private ParticleEmitter createParticles(const SceneParticlesComponent component, Instance target, uint parent,
+        ref SceneFailure failure)
+    {
+        ParticleEmitter created = new ParticleEmitter;
+        created.host = target.handle;
+        created.parent = parent;
+        created.applied = component;
+        ParticleCurves curves;
+        sulfur_scene_particle_emitter_desc description;
+        if (!particleDescription(component, curves, description, failure))
+            return created;
+        sulfur_scene_node anchorNode = sulfur_scene_node_default();
+        anchorNode.rest.translation = sulfur_vec3f(cast(float) component.offsetX, cast(float) component.offsetY,
+            cast(float) component.offsetZ);
+        anchorNode.local = sulfur_transform_translation_f32(anchorNode.rest.translation);
+        sulfur_status status = sulfur_scene_instance_add_definition(target.native, &anchorNode,
+            &created.anchorDefinition);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_scene_instance_instantiate(target.native, created.anchorDefinition, parent, &created.anchor);
+        if (status == SULFUR_STATUS_SUCCESS && component.meshScene.length != 0)
+        {
+            sulfur_scene_node meshNode = sulfur_scene_node_default();
+            meshNode.visible = false;
+            uint meshOccurrence;
+            status = sulfur_scene_instance_add_definition(target.native, &meshNode, &created.meshDefinition);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_scene_instance_instantiate(target.native, created.meshDefinition, created.anchor,
+                    &meshOccurrence);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_scene_instance_set_hidden(target.native, meshOccurrence, true);
+            if (status != SULFUR_STATUS_SUCCESS)
+                fail(failure, SceneStatus.failed, statusText(status));
+            else if (mountScene(target, created.meshDefinition, component.meshScene, failure) != SceneStatus.success)
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+            else
+            {
+                sulfur_scene_asset* mounted;
+                sulfur_scene_subscene_mapping mapping;
+                status = sulfur_scene_get_subscene(sulfur_scene_instance_get_asset(target.native),
+                    created.meshDefinition, &mounted, &mapping);
+                if (status != SULFUR_STATUS_SUCCESS || mounted is null || component.mesh >= mounted.mesh_count)
+                {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                    failure.resource = component.meshScene;
+                    fail(failure, SceneStatus.invalidScene, "the scene has no mesh " ~ to!string(component.mesh));
+                }
+                else
+                    description.presentation.mesh = mapping.mesh + cast(uint) component.mesh;
+            }
+        }
+        else if (status != SULFUR_STATUS_SUCCESS)
+            fail(failure, SceneStatus.failed, statusText(status));
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_scene_particle_emitter_create(target.native, created.anchor, &description, &created.native);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                created.native = null;
+                fail(failure, SceneStatus.failed, "the particle emitter cannot be created: " ~ statusText(status));
+            }
+        }
+        if (created.native is null)
+        {
+            removeParticleNodes(created, target);
+            return created;
+        }
+        if (component.emitting)
+            sulfur_scene_particle_emitter_start(created.native);
+        if (component.paused)
+            sulfur_scene_particle_emitter_pause(created.native);
+        return created;
+    }
+
+    /// Removes the entity's emitter record and its anchor. `keepParticles` retires the Sulfur emitter,
+    /// which stops where it is and is released after its particles expire; otherwise it is destroyed
+    /// with its particles.
+    private void releaseParticles(EntityKey key, bool keepParticles)
+    {
+        ParticleEmitter* found = key in particleEmitters;
+        if (found is null)
+            return;
+        Instance target = find((*found).host);
+        if (target !is null)
+        {
+            if ((*found).native !is null)
+            {
+                if (keepParticles)
+                    sulfur_scene_particle_emitter_retire((*found).native);
+                else
+                    sulfur_scene_particle_emitter_destroy((*found).native);
+            }
+            removeParticleNodes(*found, target);
+        }
+        particleEmitters.remove(key);
+    }
+
+    /// Removes the emitter's anchor and hidden mesh scene from the host.
+    private static void removeParticleNodes(ParticleEmitter emitter, Instance target)
+    {
+        foreach (definition; [emitter.meshDefinition, emitter.anchorDefinition])
+        {
+            if (definition == uint.max)
+                continue;
+            sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
+            for (uint occurrence = sulfur_scene_next_occurrence(asset, definition, uint.max); occurrence != uint.max;
+                occurrence = sulfur_scene_next_occurrence(asset, definition, uint.max))
+            {
+                if (sulfur_scene_instance_remove_occurrence(target.native, occurrence) != SULFUR_STATUS_SUCCESS)
+                    break;
+                asset = sulfur_scene_instance_get_asset(target.native);
+            }
+            cast(void) sulfur_scene_instance_remove_definition(target.native, definition);
+        }
+        emitter.meshDefinition = emitter.anchorDefinition = emitter.anchor = uint.max;
+    }
+
+    /// Sulfur particle curves for a component, which its description points into.
+    private static struct ParticleCurves
+    {
+        sulfur_scene_particle_key[3] keys;
+        sulfur_scene_particle_curve_point[] size, color, velocity, angularVelocity;
+    }
+
+    /// The Sulfur description of `component`, drawing the plain quad; `curves` holds the lifetime keys
+    /// and curve points it points to.
+    private static bool particleDescription(const SceneParticlesComponent component, ref ParticleCurves curves,
+        out sulfur_scene_particle_emitter_desc description, ref SceneFailure failure)
+    {
+        description = sulfur_scene_particle_emitter_default();
+        switch (component.shape)
+        {
+            case "point": description.shape = SULFUR_SAMPLE_POINT; break;
+            case "line": description.shape = SULFUR_SAMPLE_LINE; break;
+            case "box": description.shape = SULFUR_SAMPLE_BOX; break;
+            case "sphere": description.shape = SULFUR_SAMPLE_SPHERE; break;
+            case "cone": description.shape = SULFUR_SAMPLE_CONE; break;
+            case "disc": description.shape = SULFUR_SAMPLE_DISC; break;
+            default:
+                fail(failure, SceneStatus.unsupported, "unknown particle shape '" ~ component.shape ~ "'");
+                return false;
+        }
+        switch (component.space)
+        {
+            case "world": description.space = SULFUR_SCENE_PARTICLE_WORLD; break;
+            case "local": description.space = SULFUR_SCENE_PARTICLE_LOCAL; break;
+            default:
+                fail(failure, SceneStatus.unsupported, "unknown particle space '" ~ component.space ~ "'");
+                return false;
+        }
+        switch (component.presentation)
+        {
+            case "billboard": description.presentation.mode = SULFUR_SCENE_PARTICLE_BILLBOARD; break;
+            case "axisBillboard": description.presentation.mode = SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD; break;
+            case "mesh": description.presentation.mode = SULFUR_SCENE_PARTICLE_MESH; break;
+            default:
+                fail(failure, SceneStatus.unsupported, "unknown particle presentation '" ~ component.presentation ~ "'");
+                return false;
+        }
+        if (component.maxParticles > uint.max || component.burst > uint.max || component.atlasColumns > uint.max ||
+            component.atlasRows > uint.max)
+        {
+            fail(failure, SceneStatus.unsupported, "too many particles or atlas cells");
+            return false;
+        }
+        if (!particleCurve(component.sizeCurve, false, "sizeCurve", curves.size, description.size_curve, failure) ||
+            !particleCurve(component.colorCurve, true, "colorCurve", curves.color, description.color_curve, failure) ||
+            !particleCurve(component.velocityCurve, false, "velocityCurve", curves.velocity,
+                description.velocity_curve, failure) ||
+            !particleCurve(component.angularVelocityCurve, false, "angularVelocityCurve", curves.angularVelocity,
+                description.angular_velocity_curve, failure))
+            return false;
+        description.dimensions = sulfur_vec3d(component.dimensionX, component.dimensionY, component.dimensionZ);
+        description.planar = component.planar;
+        description.max_particles = cast(uint) component.maxParticles;
+        description.emission_rate = component.rate;
+        description.burst = cast(uint) component.burst;
+        description.lifetime = component.lifetime;
+        description.lifetime_variation = component.lifetimeVariation;
+        description.velocity = sulfur_vec3d(component.velocityX, component.velocityY, component.velocityZ);
+        description.velocity_variation = sulfur_vec3d(component.velocityVariationX, component.velocityVariationY,
+            component.velocityVariationZ);
+        description.direction = sulfur_vec3d(component.directionX, component.directionY, component.directionZ);
+        description.gravity = sulfur_vec3d(component.gravityX, component.gravityY, component.gravityZ);
+        description.acceleration = sulfur_vec3d(component.accelerationX, component.accelerationY,
+            component.accelerationZ);
+        description.damping = component.damping;
+        description.damping_variation = component.dampingVariation;
+        description.speed = component.speed;
+        description.speed_variation = component.speedVariation;
+        description.angular_spread = component.angularSpread;
+        description.size = component.size;
+        description.size_variation = component.sizeVariation;
+        description.rotation = component.rotation;
+        description.rotation_variation = component.rotationVariation;
+        description.angular_velocity = component.angularVelocity;
+        description.angular_velocity_variation = component.angularVelocityVariation;
+        description.angular_damping = component.angularDamping;
+        description.angular_damping_variation = component.angularDampingVariation;
+        description.spin_axis = sulfur_vec3d(component.spinAxisX, component.spinAxisY, component.spinAxisZ);
+        description.time_scale = component.timeScale;
+        description.step = component.step;
+        description.warmup = component.warmup;
+        description.seeded = component.seeded;
+        description.seed = component.seed;
+        description.presentation.lit = component.lit;
+        description.presentation.align_velocity = component.alignVelocity;
+        description.presentation.billboard_axis = sulfur_vec3d(component.billboardAxisX, component.billboardAxisY,
+            component.billboardAxisZ);
+        description.presentation.atlas_columns = cast(uint) component.atlasColumns;
+        description.presentation.atlas_rows = cast(uint) component.atlasRows;
+        description.presentation.atlas_frames_per_second = component.atlasFramesPerSecond;
+        sulfur_vec4f start = sulfur_vec4f(cast(float) component.colorStartRed, cast(float) component.colorStartGreen,
+            cast(float) component.colorStartBlue, cast(float) component.colorStartAlpha);
+        sulfur_vec4f end = sulfur_vec4f(cast(float) component.colorEndRed, cast(float) component.colorEndGreen,
+            cast(float) component.colorEndBlue, cast(float) component.colorEndAlpha);
+        sulfur_vec4f middle = sulfur_vec4f((start.x + end.x) / 2, (start.y + end.y) / 2, (start.z + end.z) / 2,
+            (start.w + end.w) / 2);
+        curves.keys[0] = sulfur_scene_particle_key(0, cast(float) component.sizeStart, start);
+        curves.keys[1] = sulfur_scene_particle_key(0.5f, cast(float) component.sizeMiddle, middle);
+        curves.keys[2] = sulfur_scene_particle_key(1, cast(float) component.sizeEnd, end);
+        description.keys = curves.keys.ptr;
+        description.key_count = cast(uint) curves.keys.length;
+        return true;
+    }
+
+    /// Reads the points of a curve property: maps with a `time`, a number `value` (or for a color an
+    /// array of red, green, blue and alpha), an `interpolation` and, for cubic segments, `incoming`
+    /// and `outgoing` slopes shaped like the value. Sulfur validates the ordering and ranges.
+    private static bool particleCurve(const(PropertyValue)[] property, bool color, string name,
+        ref sulfur_scene_particle_curve_point[] points, out sulfur_scene_particle_curve curve, ref SceneFailure failure)
+    {
+        points.length = property.length;
+        foreach (index, item; property)
+        {
+            bool invalid(string detail)
+            {
+                fail(failure, SceneStatus.unsupported, name ~ " point " ~ to!string(index) ~ " " ~ detail);
+                return false;
+            }
+            if (item.kind != PropertyValueKind.map)
+                return invalid("is not an object");
+            sulfur_scene_particle_curve_point point;
+            point.interpolation = SULFUR_SCENE_PARTICLE_LINEAR;
+            bool timed, valued;
+            foreach (entry; item.mapValue)
+            {
+                switch (entry.key)
+                {
+                    case "time":
+                        double time;
+                        if (!particleNumber(entry.value, time))
+                            return invalid("has a time that is not a number");
+                        point.time = cast(float) time;
+                        timed = true;
+                        break;
+                    case "value":
+                        if (!particleVector(entry.value, color, point.value))
+                            return invalid(color ? "needs a [red, green, blue, alpha] value" : "needs a number value");
+                        valued = true;
+                        break;
+                    case "incoming":
+                        if (!particleVector(entry.value, color, point.incoming))
+                            return invalid("has an incoming slope shaped unlike its value");
+                        break;
+                    case "outgoing":
+                        if (!particleVector(entry.value, color, point.outgoing))
+                            return invalid("has an outgoing slope shaped unlike its value");
+                        break;
+                    case "interpolation":
+                        switch (entry.value.kind == PropertyValueKind.string ? entry.value.stringValue : "")
+                        {
+                            case "constant": point.interpolation = SULFUR_SCENE_PARTICLE_CONSTANT; break;
+                            case "linear": point.interpolation = SULFUR_SCENE_PARTICLE_LINEAR; break;
+                            case "smooth": point.interpolation = SULFUR_SCENE_PARTICLE_SMOOTH; break;
+                            case "cubic": point.interpolation = SULFUR_SCENE_PARTICLE_CUBIC; break;
+                            default: return invalid("has an interpolation other than constant, linear, smooth or cubic");
+                        }
+                        break;
+                    default:
+                        return invalid("has an unknown field '" ~ entry.key ~ "'");
+                }
+            }
+            if (!timed || !valued)
+                return invalid("needs a time and a value");
+            points[index] = point;
+        }
+        curve.points = points.ptr;
+        curve.count = cast(uint) points.length;
+        return true;
+    }
+
+    private static bool particleNumber(const PropertyValue value, out double number)
+    {
+        switch (value.kind)
+        {
+            case PropertyValueKind.floatingPoint: number = value.floatingValue; return true;
+            case PropertyValueKind.signedInteger: number = value.signedValue; return true;
+            case PropertyValueKind.unsignedInteger: number = value.unsignedValue; return true;
+            default: return false;
+        }
+    }
+
+    private static bool particleVector(const PropertyValue value, bool color, out sulfur_vec4f vector)
+    {
+        double number;
+        if (!color)
+        {
+            if (!particleNumber(value, number))
+                return false;
+            vector = sulfur_vec4f(cast(float) number, 0, 0, 0);
+            return true;
+        }
+        if (value.kind != PropertyValueKind.array || value.arrayValue.length != 4)
+            return false;
+        float[4] channels;
+        foreach (i, channel; value.arrayValue)
+        {
+            if (!particleNumber(channel, number))
+                return false;
+            channels[i] = cast(float) number;
+        }
+        vector = sulfur_vec4f(channels[0], channels[1], channels[2], channels[3]);
+        return true;
     }
 
     SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure)
@@ -1501,6 +2110,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (found is null)
             return;
         SceneEntity record = *found;
+        releaseParticles(key, true);
         unplace(record);
         replaceInstance(record, null);
         reveal(record);
@@ -2011,7 +2621,10 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private void refreshAssociations()
     {
         foreach (record; sceneEntities.byValue)
+        {
             refreshInstance(record);
+            refreshEnvironment(record);
+        }
         foreach (record; sceneEntities.byValue)
             refreshPlacement(record);
         foreach (record; sceneEntities.byValue)
@@ -2019,6 +2632,98 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             refreshVisibility(record);
             pushTransform(record);
         }
+    }
+
+    private void refreshEnvironment(SceneEntity record)
+    {
+        auto target = find(record.instance);
+        if (target is null)
+            return;
+        auto component = record.domain.components().get!SceneEnvironmentComponent(record.entity);
+        auto previous = target.environment;
+        if (component is null || !component.enabled)
+        {
+            if (previous !is null &&
+                sulfur_scene_instance_set_environment(target.native, null) == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_image_destroy(previous.image);
+                target.environment = null;
+            }
+            record.environmentFailure = SceneFailure.init;
+            return;
+        }
+        if (previous !is null && previous.applied == *component)
+        {
+            record.environmentFailure = SceneFailure.init;
+            return;
+        }
+
+        bool newSource = previous is null || previous.applied.texture != component.texture ||
+            previous.applied.source != component.source;
+        auto environment = newSource ? new InstanceEnvironment : previous;
+        bool applied;
+        scope (exit)
+            if (newSource && !applied)
+                sulfur_image_destroy(environment.image);
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (newSource)
+        {
+            switch (component.source)
+            {
+                case "panorama": environment.source.type = SULFUR_ENVIRONMENT_PANORAMA; break;
+                case "cubemap": environment.source.type = SULFUR_ENVIRONMENT_CUBEMAP; break;
+                default: status = SULFUR_STATUS_INVALID_ARGUMENT; break;
+            }
+            ResourceHandle texture;
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = context.resourceCache().acquireBytes(component.texture, texture);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                auto bytes = texture.bytes();
+                status = sulfur_image_decode_memory(bytes.ptr, bytes.length, 16384, 64 * 1024 * 1024,
+                    &environment.image);
+                environment.source.image = environment.image;
+            }
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_image_layout layout;
+                status = sulfur_image_get_layout(environment.image, &layout);
+                uint faces = environment.source.type == SULFUR_ENVIRONMENT_CUBEMAP ? 6 : 1;
+                if (status == SULFUR_STATUS_SUCCESS && (layout.faces != faces || layout.array))
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            auto native = sulfur_scene_environment_default(&environment.source);
+            native.settings.background_visible = component.backgroundVisible;
+            native.settings.include_ambient = component.includeAmbient;
+            native.settings.intensity = component.intensity;
+            native.settings.diffuse_intensity = component.diffuseIntensity;
+            native.settings.specular_intensity = component.specularIntensity;
+            native.settings.background_intensity = component.backgroundIntensity;
+            native.exposure_ev = component.exposureEV;
+            status = sulfur_quatf_to_mat3(sulfur_quatf(component.rotationX, component.rotationY,
+                component.rotationZ, component.rotationW), &native.settings.orientation);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_scene_instance_set_environment(target.native, &native);
+        }
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (record.environmentFailure.status == SceneStatus.success)
+            {
+                fail(record.environmentFailure, SceneStatus.invalidScene, statusText(status));
+                record.environmentFailure.resource = component.texture;
+                reportEntityFailure(record.entity, record.environmentFailure);
+            }
+            return;
+        }
+        applied = true;
+        environment.applied = *component;
+        target.environment = environment;
+        if (newSource && previous !is null)
+            sulfur_image_destroy(previous.image);
+        record.environmentFailure = SceneFailure.init;
     }
 
     /// Drops every association with an instance that is being destroyed. Placements wait for their
@@ -2068,6 +2773,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             instance.pendingLoad = null;
         }
         forgetInstance(instance.handle);
+        foreach (key; particleEmitters.keys)
+            if (particleEmitters[key].host == instance.handle)
+                particleEmitters.remove(key);
         if (events !is null)
         {
             SceneInstanceDestroyingEvent payload = SceneInstanceDestroyingEvent(context.id(), instance.handle);
@@ -2078,6 +2786,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         instance.behavior = null;
         sulfur_scene_instance_destroy(instance.native);
         instance.native = null;
+        if (instance.environment !is null)
+            sulfur_image_destroy(instance.environment.image);
         instance.scene.release();
         if (instance.audioRenderer !is null)
         {
@@ -2254,6 +2964,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 return animated;
             foreach (entity; self.sceneEntities.byValue)
                 self.pullTransform(entity);
+            sulfur_status particles = self.advanceParticles();
+            if (particles != SULFUR_STATUS_SUCCESS)
+                return particles;
             if (self.context.executionMode() == EngineExecutionMode.eventDriven)
                 return self.serviceDocumentState(runtime, false);
             return SULFUR_STATUS_SUCCESS;
@@ -2434,6 +3147,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             string animName;
             bool animLoop = false;
             double animTime = 0.0;
+            double animSpeed = 1;
             float animWeight = 1.0f;
             bool animPaused = false;
 
@@ -2444,6 +3158,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                     ? se.animationName : se.mountedAnimation.clip.name.fromStringz.idup;
                 animLoop = se.mountedAnimation.playback.loop;
                 animTime = se.mountedAnimation.playback.time;
+                animSpeed = se.mountedAnimation.playback.speed;
                 animPaused = se.mountedAnimation.playback.paused;
             }
             else if (se.animation != noDocumentAnimation && se.animationInstance.isValid())
@@ -2459,6 +3174,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                         hasAnim = true;
                         animLoop = pb.loop;
                         animTime = pb.time;
+                        animSpeed = pb.speed;
                         animWeight = w;
                         animPaused = pb.paused;
                         sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(inst.native);
@@ -2486,6 +3202,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                     PropertyMapEntry("animationName", propString(animName)),
                     PropertyMapEntry("animationLoop", propBool(animLoop)),
                     PropertyMapEntry("animationTime", propFloat(animTime)),
+                    PropertyMapEntry("animationSpeed", propFloat(animSpeed)),
                     PropertyMapEntry("animationWeight", propFloat(animWeight)),
                     PropertyMapEntry("animationPaused", propBool(animPaused)),
                     PropertyMapEntry("hasLightColor", propBool(se.lightColor.applied)),
@@ -2584,6 +3301,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 pr.animationName = propMapString(entry.payload, "animationName");
                 pr.animationLoop = propMapBool(entry.payload, "animationLoop", false);
                 pr.animationTime = propMapFloat(entry.payload, "animationTime", 0.0);
+                pr.animationSpeed = propMapFloat(entry.payload, "animationSpeed", 1.0);
                 pr.animationWeight = cast(float) propMapFloat(entry.payload, "animationWeight", 1.0);
                 pr.animationPaused = propMapBool(entry.payload, "animationPaused", false);
                 pr.lightColor = LightColorOverride(
@@ -2610,7 +3328,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             SceneFailure failure;
             if (pr.hasAnimation && pr.animationName.length != 0)
             {
-                if (playAnimation(liveRef, pr.animationName, pr.animationLoop, failure) == SceneStatus.success)
+                if (playAnimation(liveRef, pr.animationName, pr.animationLoop, failure, pr.animationSpeed) ==
+                    SceneStatus.success)
                 {
                     if (auto se = sceneEntity(liveRef))
                     {

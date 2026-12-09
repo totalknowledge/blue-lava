@@ -1,7 +1,7 @@
 {
   "identifier": "platformer",
-  "title": "Starter Kit 3D Platformer",
-  "description": "Blue Lava port of Kenney's Starter Kit 3D Platformer.",
+  "title": "Starter Kit: 3D Platformer",
+  "description": "Blue Lava port of Kenney's Starter Kit: 3D Platformer.",
   "version": "1.0.0",
   "license": "MIT (code); CC0 1.0 (models, sprites, sounds); SIL OFL 1.1 (Lilita One)",
   "author": "Kenney (original game); Blue Lava port by Bryan Patrick Coleman",
@@ -116,16 +116,6 @@
       "description": "The player script applies gravity itself, as the original CharacterBody3D did.",
       "valueKind": "float",
       "defaultValue": 0.0,
-      "overridableScopes": [
-        "gameDeveloper"
-      ]
-    },
-    {
-      "identifier": "bluelava.physics.level.rightAxis",
-      "displayName": "Level physics right axis",
-      "description": "The level's scenes, like the original glTF models, place right along negative X; the physics world uses the same axes so its bodies follow the scene without a mirror.",
-      "valueKind": "signedInteger",
-      "defaultValue": -1,
       "overridableScopes": [
         "gameDeveloper"
       ]

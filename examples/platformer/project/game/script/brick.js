@@ -61,7 +61,11 @@ function on_update() {
     exploded = true;
     const source = api.audio_source(domain, sound);
     api.audio_stop(source);
+    api.audio_set_pitch(source, 0.9 + Math.random() * 0.2);
     api.audio_play(source);
+    // particles.restart(): the burst of debris outlives the brick, and its emitter is released once
+    // the last piece expires.
+    api.scene_particles_restart(domain, brick);
     api.entity_deactivate(domain, detector);
     api.entity_deactivate(domain, brick);
 }

@@ -25,6 +25,7 @@ struct SoundSourceComponent
     @Editable bool looping;
     @Editable bool autoplay;
     @Editable float gain = 1;
+    @Editable float pitch = 1;
     @Editable double x = 0, y = 0, z = 0;
 }
 
@@ -66,6 +67,9 @@ interface AudioCapability
     AudioStatus seek(SoundHandle sound, ulong sourceFrame);
     AudioStatus setLooping(SoundHandle sound, bool looping);
     AudioStatus setGain(SoundHandle sound, float gain);
+    AudioStatus setPitch(SoundHandle sound, float pitch);
+    AudioStatus pitch(SoundHandle sound, out float pitch);
+    AudioStatus setPlaybackRate(SoundHandle sound, float rate);
     AudioStatus state(SoundHandle sound, out SoundState state);
     AudioStatus setGroupGain(string domain, string group, float gain);
     AudioStatus groupGain(string domain, string group, out float gain);

@@ -1,6 +1,6 @@
 {
   "projectIdentifier": "platformer",
-  "displayName": "Starter Kit 3D Platformer",
+  "displayName": "Starter Kit: 3D Platformer",
   "sourceRoot": "project",
   "buildRoot": "build",
   "bundleRoot": "bundle",

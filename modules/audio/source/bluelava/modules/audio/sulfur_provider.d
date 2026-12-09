@@ -86,17 +86,6 @@ private final class AudioResourceLoader : ResourceLoader
             return status;
         sulfur_audio_buffer_view view;
         status = sulfur_audio_resource_get_view(resource, &view);
-        if (status == SULFUR_STATUS_SUCCESS && view.format.sample_rate != outputRate)
-        {
-            sulfur_audio_resource* resampled;
-            status = resampleToOutputRate(view, resampled);
-            if (status == SULFUR_STATUS_SUCCESS)
-            {
-                sulfur_audio_resource_destroy(resource);
-                resource = resampled;
-                status = sulfur_audio_resource_get_view(resource, &view);
-            }
-        }
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_format_storage_size(&view.format, view.frames, &residentBytes);
         if (status == SULFUR_STATUS_SUCCESS)
@@ -112,60 +101,6 @@ private final class AudioResourceLoader : ResourceLoader
         return SULFUR_STATUS_SUCCESS;
     }
 
-    /// Converts a decoded clip to the renderers' sample rate with Sulfur's resampler, because a
-    /// Sulfur renderer only mixes sounds at its own rate. Silence follows the clip so the resampler
-    /// can complete its final frames.
-    private static sulfur_status resampleToOutputRate(sulfur_audio_buffer_view source,
-        out sulfur_audio_resource* resampled)
-    {
-        sulfur_audio_resampler* resampler;
-        auto status = sulfur_audio_resampler_create(&source.format, outputRate, &resampler);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return status;
-        scope (exit) sulfur_audio_resampler_destroy(resampler);
-
-        sulfur_audio_format format = source.format;
-        format.sample_rate = outputRate;
-        size_t frames = cast(size_t) ((cast(ulong) source.frames * outputRate + source.format.sample_rate - 1) /
-            source.format.sample_rate);
-        sulfur_audio_buffer* output;
-        status = sulfur_audio_buffer_create(&format, frames, &output);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return status;
-        scope (exit) sulfur_audio_buffer_destroy(output);
-        sulfur_audio_buffer* silence;
-        status = sulfur_audio_buffer_create(&source.format, renderBlock, &silence);
-        if (status != SULFUR_STATUS_SUCCESS)
-            return status;
-        scope (exit) sulfur_audio_buffer_destroy(silence);
-
-        sulfur_audio_buffer_view outputView, silenceView;
-        status = sulfur_audio_buffer_get_view(output, &outputView);
-        if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_audio_buffer_get_view(silence, &silenceView);
-        if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_audio_buffer_view_silence(&silenceView);
-        size_t read, written;
-        while (status == SULFUR_STATUS_SUCCESS && written < frames)
-        {
-            sulfur_audio_buffer_view input = silenceView, destination;
-            if (read < source.frames)
-                status = sulfur_audio_buffer_view_slice(&source, read, source.frames - read, &input);
-            if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_audio_buffer_view_slice(&outputView, written, frames - written, &destination);
-            size_t consumed, produced;
-            if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_audio_resampler_process(resampler, &input, &consumed, &destination, &produced);
-            if (status == SULFUR_STATUS_SUCCESS && consumed == 0 && produced == 0)
-                status = SULFUR_STATUS_COMPUTE_FAILED;
-            if (read < source.frames)
-                read += consumed;
-            written += produced;
-        }
-        if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_audio_resource_create(&outputView, &resampled);
-        return status;
-    }
 }
 
 private final class DomainAudio
@@ -603,8 +538,15 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         }
         if (status != SULFUR_STATUS_SUCCESS)
             return statusOf(status);
-        status = description.spatial ? sulfur_audio_element_create_object_based(voice.sound, &voice.element) :
-            sulfur_audio_element_create_channel_based(voice.sound, &voice.element);
+        sulfur_audio_format format;
+        status = sulfur_audio_sound_get_format(voice.sound, &format);
+        if (status == SULFUR_STATUS_SUCCESS && format.sample_rate != outputRate)
+            status = sulfur_audio_sound_set_sample_rate(voice.sound, outputRate);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_sound_set_pitch(voice.sound, description.pitch);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = description.spatial ? sulfur_audio_element_create_object_based(voice.sound, &voice.element) :
+                sulfur_audio_element_create_channel_based(voice.sound, &voice.element);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_sound_set_gain(voice.sound, description.gain);
         if (status == SULFUR_STATUS_SUCCESS && voice.decoder is null)
@@ -760,6 +702,25 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         if (status == SULFUR_STATUS_SUCCESS)
             voice.gain = gain;
         return statusOf(status);
+    }
+
+    AudioStatus setPitch(SoundHandle handle, float pitch)
+    {
+        auto voice = voiceFor(handle);
+        return voice is null ? AudioStatus.notFound : statusOf(sulfur_audio_sound_set_pitch(voice.sound, pitch));
+    }
+
+    AudioStatus pitch(SoundHandle handle, out float pitch)
+    {
+        auto voice = voiceFor(handle);
+        return voice is null ? AudioStatus.notFound : statusOf(sulfur_audio_sound_get_pitch(voice.sound, &pitch));
+    }
+
+    AudioStatus setPlaybackRate(SoundHandle handle, float rate)
+    {
+        auto voice = voiceFor(handle);
+        return voice is null ? AudioStatus.notFound :
+            statusOf(sulfur_audio_sound_set_playback_rate(voice.sound, rate));
     }
 
     AudioStatus state(SoundHandle handle, out SoundState state)
@@ -1619,6 +1580,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             context.recordRequiredResource(voice.description.resource);
             float actualGain = voice.gain;
             sulfur_audio_sound_get_gain(voice.sound, &actualGain);
+            float actualPitch = voice.description.pitch;
+            sulfur_audio_sound_get_pitch(voice.sound, &actualPitch);
 
             entries ~= PersistenceEntry(participantIdentifier(),
                 "audio_voice:" ~ domName ~ ":" ~ vid.to!string,
@@ -1628,6 +1591,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                     PropertyMapEntry("resource", propString(voice.description.resource)),
                     PropertyMapEntry("group", propString(voice.group)),
                     PropertyMapEntry("gain", propFloat(actualGain)),
+                    PropertyMapEntry("pitch", propFloat(actualPitch)),
                     PropertyMapEntry("looping", propBool(voice.looping)),
                     PropertyMapEntry("spatial", propBool(voice.description.spatial)),
                     PropertyMapEntry("streaming", propBool(voice.description.streaming)),
@@ -1706,6 +1670,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 vr.description.resource = propMapString(entry.payload, "resource");
                 vr.description.group = propMapString(entry.payload, "group", "effects");
                 vr.description.gain = cast(float) propMapFloat(entry.payload, "gain", 1.0);
+                vr.description.pitch = cast(float) propMapFloat(entry.payload, "pitch", 1.0);
                 vr.description.looping = propMapBool(entry.payload, "looping", false);
                 vr.description.spatial = propMapBool(entry.payload, "spatial", false);
                 vr.description.streaming = propMapBool(entry.payload, "streaming", false);
@@ -1766,6 +1731,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                     continue;
             }
             cast(void) setGain(handle, vr.description.gain);
+            cast(void) setPitch(handle, vr.description.pitch);
             cast(void) setLooping(handle, vr.description.looping);
             if (vr.description.group.length != 0)
             {

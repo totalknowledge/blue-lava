@@ -162,7 +162,6 @@ unittest
 
 unittest
 {
-    // A clip recorded at 44.1 kHz is resampled to the renderer's 48 kHz when it loads, so it plays.
     auto engine = EngineContext.create(EngineConfig.init);
     scope (exit) engine.destroy();
     assert(engine.resources().add("audio-test", new SampleProvider));
@@ -179,8 +178,16 @@ unittest
     assert(domain.start() == DomainStatus.success);
     SoundSourceComponent description;
     description.resource = "audio-test://sample-44100";
+    description.pitch = 0.75f;
     SoundHandle sound;
     assert(audio.createSound(config.identifier, description, sound) == AudioStatus.success);
+    float pitch;
+    assert(audio.pitch(sound, pitch) == AudioStatus.success && pitch == 0.75f);
+    assert(audio.setPitch(sound, 1.25f) == AudioStatus.success);
+    assert(audio.setPitch(sound, 0) == AudioStatus.invalid);
+    assert(audio.pitch(sound, pitch) == AudioStatus.success && pitch == 1.25f);
+    assert(audio.setPlaybackRate(sound, 1) == AudioStatus.success);
+    assert(audio.pitch(sound, pitch) == AudioStatus.success && pitch == 1);
     assert(audio.play(sound) == AudioStatus.success);
     float[] samples;
     assert(audio.render(config.identifier, 128, samples) == AudioStatus.success);

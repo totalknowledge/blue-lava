@@ -23,6 +23,7 @@ let jumpDouble = true;
 let rotationY = 0;
 let rotationDirection = 0;
 let scale = [1, 1, 1];
+let trailEmitting = false;
 let animation = "";
 let footstepsPlaying = false;
 
@@ -57,6 +58,7 @@ function lerpAngle(from, to, weight) {
 function play(name) {
     const sound = api.audio_source(domain, sounds[name]);
     api.audio_stop(sound);
+    api.audio_set_pitch(sound, 0.9 + Math.random() * 0.2);
     api.audio_play(sound);
 }
 
@@ -76,10 +78,13 @@ function viewYaw() {
     return Math.atan2(2 * (qw * qy + qx * qz), 1 - 2 * (qx * qx + qy * qy));
 }
 
-function animate(name) {
-    if (animation === name) return;
+function animate(name, speed = 1) {
+    if (animation === name) {
+        if (name === "walk") api.scene_set_animation_speed(domain, model, speed);
+        return;
+    }
     animation = name;
-    api.scene_play_animation(domain, model, name, name === "jump" ? 0 : 1);
+    api.scene_play_animation(domain, model, name, name === "jump" ? 0 : 1, speed);
 }
 
 function jump() {
@@ -130,12 +135,17 @@ function on_update(domainId, entity, deltaNs) {
         gravity = 0;
     }
 
-    // Effects: footsteps and idle, walk and jump animations.
+    // Effects: footsteps, the dust trail and idle, walk and jump animations.
     const speedFactor = Math.hypot(Number(state[8]), Number(state[10])) / movementSpeed / delta;
     let footstepsWanted = false;
+    const trailWanted = floored && speedFactor > 0.75;
+    if (trailWanted !== trailEmitting) {
+        trailEmitting = trailWanted;
+        api.component_set(domain, model, "bluelava.scene.particles", "emitting", trailWanted);
+    }
     if (floored) {
         if (speedFactor > 0.05) {
-            animate("walk");
+            animate("walk", speedFactor);
             footstepsWanted = speedFactor > 0.3;
         } else {
             animate("idle");
@@ -143,6 +153,7 @@ function on_update(domainId, entity, deltaNs) {
     } else {
         animate("jump");
     }
+    if (footstepsWanted) api.audio_set_pitch(footsteps, speedFactor);
     if (footstepsWanted !== footstepsPlaying) {
         footstepsPlaying = footstepsWanted;
         if (footstepsWanted && Number(api.audio_state(footsteps)) === 0) api.audio_play(footsteps);

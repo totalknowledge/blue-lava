@@ -69,6 +69,13 @@ unittest
     assert(first.emitEvent(&eventType, &payload) == SULFUR_STATUS_SUCCESS);
     assert(eventCount == 1);
 
+    foreach (i; 0 .. 192)
+    {
+        assert(first.enqueueEvent(&eventType, &payload) == SULFUR_STATUS_SUCCESS);
+    }
+    assert(first.tick() == SULFUR_STATUS_SUCCESS);
+    assert(eventCount == 193);
+
     assert(first.requestStop() == SULFUR_STATUS_SUCCESS);
     assert(first.shutdown() == SULFUR_STATUS_SUCCESS);
     assert(first.state() == sulfur_runtime_state.SULFUR_RUNTIME_STOPPED);

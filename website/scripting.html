@@ -307,8 +307,8 @@ errors (a trap in WebAssembly).</p>
 </tr>
 <tr>
 <td>scene</td>
-<td><code>scene_play_animation</code>, <code>scene_stop_animation</code>, <code>scene_set_light_color</code></td>
-<td>Animate or light an entity's scene representation.</td>
+<td><code>scene_play_animation</code>, <code>scene_set_animation_speed</code>, <code>scene_animation_speed</code>, <code>scene_stop_animation</code>, <code>scene_set_light_color</code>, <code>scene_particles_emit</code>, <code>scene_particles_restart</code>, <code>scene_particles_clear</code>, <code>scene_particles_destroy</code>, <code>scene_particles_count</code></td>
+<td>Animate or light an entity's scene representation, or burst, restart, clear, destroy and count the particles of its emitter.</td>
 <td>See <code>ScriptSceneApi.functions</code>.</td>
 </tr>
 <tr>
@@ -331,13 +331,15 @@ errors (a trap in WebAssembly).</p>
 </tr>
 <tr>
 <td>audio</td>
-<td><code>audio_source</code>, <code>audio_listener</code>, <code>audio_play</code>, <code>audio_pause</code>, <code>audio_resume</code>, <code>audio_stop</code>, <code>audio_gain</code>, <code>audio_looping</code>, <code>audio_seek</code>, <code>audio_state</code></td>
+<td><code>audio_source</code>, <code>audio_listener</code>, <code>audio_play</code>, <code>audio_pause</code>, <code>audio_resume</code>, <code>audio_stop</code>, <code>audio_gain</code>, <code>audio_set_pitch</code>, <code>audio_pitch</code>, <code>audio_set_playback_rate</code>, <code>audio_looping</code>, <code>audio_seek</code>, <code>audio_state</code></td>
 <td>Resolve a source or listener and control playback using identifiers.</td>
 <td>See <code>ScriptAudioApi.functions</code>.</td>
 </tr>
 </tbody>
 </table>
 <p><code>I</code> is a 64-bit integer, <code>F</code> a 64-bit float, <code>S</code> a string and <code>B</code> bytes. — marks an untyped function.</p>
+<p>JavaScript can pass an initial speed in <code>scene_play_animation(domain, entity, name, loop, speed)</code>. Use <code>scene_set_animation_speed(domain, entity, speed)</code> to change the rate at the current playhead, and <code>scene_animation_speed(domain, entity)</code> to read it.</p>
+<p><code>audio_set_pitch(sound, pitch)</code> controls pitch and <code>audio_pitch(sound)</code> reads it. An authored <code>bluelava.audio.source</code> can provide the initial <code>pitch</code>. Use <code>audio_set_playback_rate(sound, rate)</code> on buffered sounds for forward, reverse, or held playback.</p>
 <p>Component properties use the <code>TypeRegistry</code> metadata of the component type, so scripts see the
 same properties, validation and limits as the designer and serialization.
 The typed <code>component_get_array</code>, <code>component_get_map</code>, <code>component_get_bytes</code> and matching

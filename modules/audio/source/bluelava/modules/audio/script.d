@@ -40,6 +40,15 @@ final class ScriptAudioApi
             ScriptFunction(ScriptApiSurface.audio, "audio_gain",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
                 &scriptCallTrampoline!(ScriptAudioApi, "gain", "audio_gain"), self),
+            ScriptFunction(ScriptApiSurface.audio, "audio_set_pitch",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
+                &scriptCallTrampoline!(ScriptAudioApi, "setPitch", "audio_set_pitch"), self),
+            ScriptFunction(ScriptApiSurface.audio, "audio_pitch",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_F64),
+                &scriptCallTrampoline!(ScriptAudioApi, "pitch", "audio_pitch"), self),
+            ScriptFunction(ScriptApiSurface.audio, "audio_set_playback_rate",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_F64]),
+                &scriptCallTrampoline!(ScriptAudioApi, "setPlaybackRate", "audio_set_playback_rate"), self),
             ScriptFunction(ScriptApiSurface.audio, "audio_group",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptAudioApi, "group", "audio_group"), self),
@@ -192,7 +201,24 @@ final class ScriptAudioApi
             call.failRuntime(to!string(status));
     }
 
-    sulfur_status gain(ref ScriptCall call)
+    sulfur_status pitch(ref ScriptCall call)
+    {
+        SoundHandle handle;
+        if (!call.expectArguments(1) || !call.identifier(0, handle.value))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto audio = provider();
+        if (audio is null)
+            return call.failRuntime("audio is unavailable");
+        float value;
+        auto status = audio.pitch(handle, value);
+        return status == AudioStatus.success ? call.returnFloat(value) : call.failRuntime(to!string(status));
+    }
+
+    sulfur_status gain(ref ScriptCall call) { return setParameter!"setGain"(call); }
+    sulfur_status setPitch(ref ScriptCall call) { return setParameter!"setPitch"(call); }
+    sulfur_status setPlaybackRate(ref ScriptCall call) { return setParameter!"setPlaybackRate"(call); }
+
+    private sulfur_status setParameter(string operation)(ref ScriptCall call)
     {
         SoundHandle handle;
         double value;
@@ -200,7 +226,7 @@ final class ScriptAudioApi
             return SULFUR_STATUS_INVALID_ARGUMENT;
         auto audio = provider();
         return audio is null ? call.failRuntime("audio is unavailable") :
-            result(call, audio.setGain(handle, cast(float) value));
+            result(call, __traits(getMember, audio, operation)(handle, cast(float) value));
     }
 }
 

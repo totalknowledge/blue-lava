@@ -76,6 +76,7 @@ function on_update(domainId, entity, deltaNs) {
         if (!sound) sound = entityNamed("Sound-fall");
         const source = api.audio_source(domain, sound);
         api.audio_stop(source);
+        api.audio_set_pitch(source, 0.9 + Math.random() * 0.2);
         api.audio_play(source);
         scale = 1.25;
         falling = true;

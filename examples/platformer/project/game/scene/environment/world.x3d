@@ -4,14 +4,6 @@
     <meta name="description" content="Environment of Kenney's Starter Kit 3D Platformer: panorama sky, sun with shadows, and the follow camera rig."/>
   </head>
   <Scene>
-    <Background skyColor="0.753 0.776 0.827"/>
-    <Shape castShadow="false">
-      <Appearance>
-        <UnlitMaterial/>
-        <ImageTexture url='"skybox.png"'/>
-      </Appearance>
-      <Sphere radius="400" solid="false"/>
-    </Shape>
     <DirectionalLight DEF="Sun" direction="-0.582563 -0.766044 0.271654" color="1 1 1" intensity="1" ambientIntensity="0.35" shadows="true" shadowIntensity="0.75"/>
     <Transform DEF="View">
       <Transform DEF="Camera" translation="0 0 10">
