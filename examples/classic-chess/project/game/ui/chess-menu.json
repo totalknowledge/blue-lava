@@ -102,6 +102,17 @@
                 }
               },
               {
+                "kind": "pane",
+                "identifier": "top-space",
+                "placement": {
+                  "width": 1,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
+                }
+              },
+              {
                 "kind": "column",
                 "identifier": "menu-page",
                 "children": [
@@ -110,10 +121,7 @@
                     "identifier": "new-game-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -189,10 +197,7 @@
                     "identifier": "resume-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -269,10 +274,7 @@
                     "identifier": "save-game-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -349,10 +351,7 @@
                     "identifier": "load-game-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -429,10 +428,7 @@
                     "identifier": "options-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -508,10 +504,7 @@
                     "identifier": "exit-game-slot",
                     "placement": {
                       "width": 300,
-                      "height": {
-                        "mode": "fill",
-                        "value": 1
-                      }
+                      "height": 44
                     },
                     "children": [
                       {
@@ -583,12 +576,12 @@
                     ]
                   }
                 ],
-                "gap": 0,
+                "gap": 16,
                 "placement": {
                   "width": 300,
                   "height": {
-                    "mode": "fill",
-                    "value": 1
+                    "mode": "content",
+                    "value": 0
                   },
                   "horizontal": "center"
                 }
@@ -1405,6 +1398,17 @@
                 "identifier": "status",
                 "visible": false,
                 "text": ""
+              },
+              {
+                "kind": "pane",
+                "identifier": "bottom-space",
+                "placement": {
+                  "width": 1,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
+                }
               },
               {
                 "kind": "pane",
