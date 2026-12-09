@@ -69,345 +69,511 @@
           {
             "kind": "label",
             "identifier": "paused-label",
-            "text": "Game paused",
-            "visible": false
+            "text": "GAME PAUSED",
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 28,
+                  "text": "#fff4d6"
+                }
+              ]
+            }
           },
           {
             "kind": "column",
             "identifier": "menu-page",
             "children": [
               {
-                "kind": "button",
-                "identifier": "new-game",
+                "kind": "row",
+                "identifier": "new-game-slot",
                 "placement": {
-                  "width": 346,
-                  "height": 44
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
                 },
-                "text": "New Game",
-                "skins": [
+                "children": [
                   {
-                    "resource": "content://@asset:gold-button.svg",
-                    "elementId": "normal",
-                    "appearance": "normal",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:gold-button.svg",
-                    "elementId": "hovered",
-                    "appearance": "hovered",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:gold-button.svg",
-                    "elementId": "pressed",
-                    "appearance": "pressed",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:gold-button.svg",
-                    "elementId": "disabled",
-                    "appearance": "disabled",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:gold-button.svg",
-                    "elementId": "focus",
-                    "layer": "focus",
-                    "sizing": "stretch"
+                    "kind": "button",
+                    "identifier": "new-game",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "text": "New Game",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:gold-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:gold-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:gold-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:gold-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:gold-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
                   }
                 ]
               },
               {
-                "kind": "button",
-                "identifier": "resume",
+                "kind": "row",
+                "identifier": "resume-slot",
                 "placement": {
-                  "width": 346,
-                  "height": 44
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
                 },
-                "visible": false,
-                "text": "Resume",
-                "skins": [
+                "children": [
                   {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "normal",
-                    "appearance": "normal",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
+                    "kind": "button",
+                    "identifier": "resume",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "text": "Resume",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
+                  }
+                ],
+                "visible": false
+              },
+              {
+                "kind": "row",
+                "identifier": "save-game-slot",
+                "placement": {
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
+                },
+                "children": [
                   {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "hovered",
-                    "appearance": "hovered",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "pressed",
-                    "appearance": "pressed",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "disabled",
-                    "appearance": "disabled",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "focus",
-                    "layer": "focus",
-                    "sizing": "stretch"
+                    "kind": "button",
+                    "identifier": "save-game",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "enabled": false,
+                    "text": "Save Game",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
                   }
                 ]
               },
               {
-                "kind": "button",
-                "identifier": "save-game",
+                "kind": "row",
+                "identifier": "load-game-slot",
                 "placement": {
-                  "width": 346,
-                  "height": 44
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
                 },
-                "enabled": false,
-                "text": "Save Game",
-                "skins": [
+                "children": [
                   {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "normal",
-                    "appearance": "normal",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "hovered",
-                    "appearance": "hovered",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "pressed",
-                    "appearance": "pressed",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "disabled",
-                    "appearance": "disabled",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "focus",
-                    "layer": "focus",
-                    "sizing": "stretch"
+                    "kind": "button",
+                    "identifier": "load-game",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "enabled": false,
+                    "text": "Load Game",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
                   }
                 ]
               },
               {
-                "kind": "button",
-                "identifier": "load-game",
+                "kind": "row",
+                "identifier": "options-slot",
                 "placement": {
-                  "width": 346,
-                  "height": 44
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
                 },
-                "enabled": false,
-                "text": "Load Game",
-                "skins": [
+                "children": [
                   {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "normal",
-                    "appearance": "normal",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "hovered",
-                    "appearance": "hovered",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "pressed",
-                    "appearance": "pressed",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "disabled",
-                    "appearance": "disabled",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "focus",
-                    "layer": "focus",
-                    "sizing": "stretch"
+                    "kind": "button",
+                    "identifier": "options",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "text": "Options",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
                   }
                 ]
               },
               {
-                "kind": "button",
-                "identifier": "options",
+                "kind": "row",
+                "identifier": "exit-game-slot",
                 "placement": {
-                  "width": 346,
-                  "height": 44
+                  "width": 320,
+                  "height": {
+                    "mode": "fill",
+                    "value": 1
+                  }
                 },
-                "text": "Options",
-                "skins": [
+                "children": [
                   {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "normal",
-                    "appearance": "normal",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "hovered",
-                    "appearance": "hovered",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "pressed",
-                    "appearance": "pressed",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "disabled",
-                    "appearance": "disabled",
-                    "sizing": "nineSlice",
-                    "nineSlice": {
-                      "left": 12,
-                      "right": 12,
-                      "top": 9,
-                      "bottom": 9
-                    }
-                  },
-                  {
-                    "resource": "content://@asset:walnut-button.svg",
-                    "elementId": "focus",
-                    "layer": "focus",
-                    "sizing": "stretch"
+                    "kind": "button",
+                    "identifier": "exit-game",
+                    "placement": {
+                      "width": 320,
+                      "height": 44,
+                      "vertical": "center"
+                    },
+                    "text": "Exit Game",
+                    "skins": [
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "normal",
+                        "appearance": "normal",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "hovered",
+                        "appearance": "hovered",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "pressed",
+                        "appearance": "pressed",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "disabled",
+                        "appearance": "disabled",
+                        "sizing": "nineSlice",
+                        "nineSlice": {
+                          "left": 12,
+                          "right": 12,
+                          "top": 9,
+                          "bottom": 9
+                        }
+                      },
+                      {
+                        "resource": "content://@asset:walnut-button.svg",
+                        "elementId": "focus",
+                        "layer": "focus",
+                        "sizing": "stretch"
+                      }
+                    ]
                   }
                 ]
               }
             ],
-            "gap": 9,
+            "gap": 0,
             "placement": {
-              "width": 346
+              "width": 320,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              },
+              "horizontal": "center"
             }
           },
           {
@@ -423,7 +589,7 @@
                     "identifier": "resolution-label",
                     "text": "Window resolution",
                     "placement": {
-                      "width": 346
+                      "width": 320
                     }
                   },
                   {
@@ -431,7 +597,7 @@
                     "identifier": "resolution",
                     "accessibilityName": "Window resolution",
                     "placement": {
-                      "width": 346,
+                      "width": 320,
                       "height": 39
                     },
                     "dropdown": {
@@ -523,7 +689,7 @@
                 ],
                 "gap": 9,
                 "placement": {
-                  "width": 346
+                  "width": 320
                 }
               },
               {
@@ -531,7 +697,7 @@
                 "identifier": "display-toggles",
                 "gap": 10,
                 "placement": {
-                  "width": 346
+                  "width": 320
                 },
                 "children": [
                   {
@@ -539,7 +705,7 @@
                     "identifier": "fullscreen",
                     "placement": {
                       "height": 35,
-                      "width": 168
+                      "width": 155
                     },
                     "text": "Fullscreen",
                     "skins": [
@@ -627,7 +793,7 @@
                     "identifier": "vsync",
                     "placement": {
                       "height": 35,
-                      "width": 168
+                      "width": 155
                     },
                     "text": "Vertical sync",
                     "skins": [
@@ -721,7 +887,7 @@
                     "identifier": "frame-rate-label",
                     "text": "Frame-rate limit",
                     "placement": {
-                      "width": 346
+                      "width": 320
                     }
                   },
                   {
@@ -729,7 +895,7 @@
                     "identifier": "frame-rate",
                     "accessibilityName": "Frame-rate limit",
                     "placement": {
-                      "width": 346,
+                      "width": 320,
                       "height": 39
                     },
                     "dropdown": {
@@ -821,7 +987,7 @@
                 ],
                 "gap": 9,
                 "placement": {
-                  "width": 346
+                  "width": 320
                 }
               },
               {
@@ -829,7 +995,7 @@
                 "identifier": "volume-label",
                 "text": "Master audio volume",
                 "placement": {
-                  "width": 346
+                  "width": 320
                 }
               },
               {
@@ -845,7 +1011,7 @@
                 },
                 "placement": {
                   "height": 32,
-                  "width": 346
+                  "width": 320
                 },
                 "skins": [
                   {
@@ -924,14 +1090,14 @@
                 "identifier": "option-actions",
                 "gap": 10,
                 "placement": {
-                  "width": 346
+                  "width": 320
                 },
                 "children": [
                   {
                     "kind": "button",
                     "identifier": "apply",
                     "placement": {
-                      "width": 168,
+                      "width": 155,
                       "height": 44
                     },
                     "text": "Apply",
@@ -996,7 +1162,7 @@
                     "kind": "button",
                     "identifier": "back",
                     "placement": {
-                      "width": 168,
+                      "width": 155,
                       "height": 44
                     },
                     "text": "Back",
@@ -1063,7 +1229,8 @@
             "gap": 7,
             "visible": false,
             "placement": {
-              "width": 346
+              "width": 320,
+              "horizontal": "center"
             }
           },
           {
@@ -1075,14 +1242,14 @@
                 "identifier": "save-slot",
                 "text": "Chessboard",
                 "placement": {
-                  "width": 346
+                  "width": 320
                 }
               },
               {
                 "kind": "button",
                 "identifier": "restore",
                 "placement": {
-                  "width": 346,
+                  "width": 320,
                   "height": 44
                 },
                 "text": "Load Board",
@@ -1147,7 +1314,7 @@
                 "kind": "button",
                 "identifier": "cancel-load",
                 "placement": {
-                  "width": 346,
+                  "width": 320,
                   "height": 44
                 },
                 "text": "Back",
@@ -1212,7 +1379,8 @@
             "gap": 9,
             "visible": false,
             "placement": {
-              "width": 346
+              "width": 320,
+              "horizontal": "center"
             }
           },
           {
@@ -1223,11 +1391,11 @@
           }
         ],
         "gap": 9,
-        "padding": 25,
+        "padding": 30,
         "overflow": "clip",
         "placement": {
-          "width": 396,
-          "height": 560,
+          "width": 420,
+          "height": 640,
           "vertical": "center"
         }
       },

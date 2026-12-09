@@ -13,6 +13,8 @@
     "scripting.api.scene": true,
     "scripting.api.session": true,
     "scripting.api.settings": true,
-    "scripting.api.ui": true
+    "scripting.api.ui": true,
+    "window.width": 1440,
+    "window.height": 900
   }
 }

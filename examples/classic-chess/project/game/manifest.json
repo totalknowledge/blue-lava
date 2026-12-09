@@ -5,6 +5,7 @@
   "license": "MIT",
   "author": "Bryan Patrick Coleman",
   "packageKind": "game",
+  "icon": "content://@asset:rook-icon.png",
   "supportedEnvironments": [
     "client"
   ],

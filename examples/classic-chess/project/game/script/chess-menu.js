@@ -13,6 +13,12 @@ const liftHeight = 0.024;
 const backRank = ["rook", "knight", "bishop", "queen", "king", "bishop", "knight", "rook"];
 const homeRanks = [0, 1, 6, 7];
 const sideNames = ["White", "Black"];
+const menuButtons = {
+    menu: ["new-game", "resume", "save-game", "load-game", "options", "exit-game"],
+    load: ["restore", "cancel-load"]
+};
+// Fixed steps the computer waits before it moves, so its turn reads as "thinking" on screen.
+const computerDelaySteps = 45;
 
 let menu = 0;
 let statusInterface = 0;
@@ -37,6 +43,10 @@ let castlingRights = 15;
 let enPassant = -1;
 let promotions = 0;
 let gameOver = false;
+let computerWait = 0;
+let focusedControl = "";
+const shownControls = {};
+const enabledControls = {};
 
 function squareAt(x, z) {
     const file = Math.floor((x + boardHalfWidth) / squareSize);
@@ -72,6 +82,7 @@ function initializeBoard() {
     squares = Array(64).fill(null);
     pieces = [];
     selected = null;
+    computerWait = 0;
     for (const rank of homeRanks) {
         for (let file = 0; file < 8; file++) {
             const pawn = rank === 1 || rank === 6;
@@ -231,12 +242,12 @@ function updateBoardStatus() {
         squares.some((_, square) => legalMove(piece, square)));
     const check = inCheck(turn);
     const status = gameOver ? check ? sideNames[1 - turn] + " wins by checkmate" : "Stalemate"
-        : sideNames[turn] + " to move" + (check ? " · Check" : "");
-    api.ui_set_text(hud, "You are " + sideNames[viewSide] + "  ·  " + status);
+        : turn === viewSide ? sideNames[turn] + "'s Turn to Move" : sideNames[turn] + " is Thinking";
+    api.ui_set_text(hud, status + (check && !gameOver ? "  ·  Check" : ""));
 }
 
 function clickBoard(x, y) {
-    if (gameOver) return;
+    if (gameOver || turn !== viewSide) return;
     const hit = api.cutscene_pick_scene(boardView, "scene", x, y);
     if (!hit.found) {
         clearSelection();
@@ -260,16 +271,311 @@ function clickBoard(x, y) {
     }
 }
 
+// The computer opponent. It searches a compact copy of the board, so looking ahead never moves
+// a piece in the scene; the chosen move is then played through legalMove and movePiece.
+const pieceCodes = { pawn: 1, knight: 2, bishop: 3, rook: 4, queen: 5, king: 6 };
+const pieceValues = [0, 100, 320, 330, 500, 900, 0];
+const knightSteps = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+const kingSteps = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const bishopRays = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+const rookRays = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const searchDepth = 2;
+const searchNodeBudget = 6000;
+const mateScore = 100000;
+
+function computerBoard() {
+    return {
+        cells: squares.map(piece => piece ? pieceCodes[piece.type] | (piece.side << 3) : 0),
+        castling: castlingRights,
+        enPassant,
+        nodes: 0
+    };
+}
+
+function onBoard(file, rank) {
+    return file >= 0 && file < 8 && rank >= 0 && rank < 8;
+}
+
+function attackedOn(cells, square, bySide) {
+    const file = square % 8;
+    const rank = square >> 3;
+    const enemy = bySide << 3;
+    const pawnRank = rank - (bySide === 0 ? 1 : -1);
+    for (const df of [-1, 1]) {
+        if (onBoard(file + df, pawnRank) && cells[pawnRank * 8 + file + df] === (enemy | 1)) return true;
+    }
+    for (const [df, dr] of knightSteps) {
+        if (onBoard(file + df, rank + dr) && cells[(rank + dr) * 8 + file + df] === (enemy | 2)) return true;
+    }
+    for (const [df, dr] of kingSteps) {
+        if (onBoard(file + df, rank + dr) && cells[(rank + dr) * 8 + file + df] === (enemy | 6)) return true;
+    }
+    for (const [rays, slider] of [[bishopRays, 3], [rookRays, 4]]) {
+        for (const [df, dr] of rays) {
+            for (let f = file + df, r = rank + dr; onBoard(f, r); f += df, r += dr) {
+                const cell = cells[r * 8 + f];
+                if (!cell) continue;
+                if (cell === (enemy | slider) || cell === (enemy | 5)) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+function kingSquare(cells, side) {
+    return cells.indexOf((side << 3) | 6);
+}
+
+function pseudoMoves(board, side, capturesOnly = false) {
+    const { cells } = board;
+    const moves = [];
+    const add = (from, to) => {
+        const target = cells[to];
+        if (target && (target >> 3) === side) return false;
+        if (!capturesOnly || target) moves.push({ from, to, capture: target & 7 });
+        return !target;
+    };
+    for (let from = 0; from < 64; from++) {
+        const cell = cells[from];
+        if (!cell || (cell >> 3) !== side) continue;
+        const type = cell & 7;
+        const file = from % 8;
+        const rank = from >> 3;
+        if (type === 1) {
+            const step = side === 0 ? 8 : -8;
+            const one = from + step;
+            const lastRank = side === 0 ? 7 : 0;
+            if (!cells[one] && (!capturesOnly || (one >> 3) === lastRank)) {
+                moves.push({ from, to: one, capture: 0 });
+                const two = one + step;
+                if (!capturesOnly && rank === (side === 0 ? 1 : 6) && !cells[two]) moves.push({ from, to: two, capture: 0 });
+            }
+            for (const df of [-1, 1]) {
+                if (file + df < 0 || file + df > 7) continue;
+                const to = one + df;
+                const target = cells[to];
+                if (target && (target >> 3) !== side) moves.push({ from, to, capture: target & 7 });
+                else if (to === board.enPassant) moves.push({ from, to, capture: 1 });
+            }
+        } else if (type === 2 || type === 6) {
+            for (const [df, dr] of type === 2 ? knightSteps : kingSteps) {
+                if (onBoard(file + df, rank + dr)) add(from, (rank + dr) * 8 + file + df);
+            }
+            if (type === 6 && !capturesOnly && from === (side === 0 ? 4 : 60)) {
+                for (const kingside of [true, false]) {
+                    const flag = 1 << (side * 2 + (kingside ? 1 : 0));
+                    const rookFrom = from + (kingside ? 3 : -4);
+                    const between = kingside ? [from + 1, from + 2] : [from - 1, from - 2, from - 3];
+                    if (!(board.castling & flag) || cells[rookFrom] !== ((side << 3) | 4) ||
+                        between.some(square => cells[square])) continue;
+                    const pass = from + (kingside ? 1 : -1);
+                    if (attackedOn(cells, from, 1 - side) || attackedOn(cells, pass, 1 - side)) continue;
+                    moves.push({ from, to: from + (kingside ? 2 : -2), capture: 0 });
+                }
+            }
+        } else {
+            const rays = type === 3 ? bishopRays : type === 4 ? rookRays : bishopRays.concat(rookRays);
+            for (const [df, dr] of rays) {
+                for (let f = file + df, r = rank + dr; onBoard(f, r); f += df, r += dr) {
+                    if (!add(from, r * 8 + f)) break;
+                }
+            }
+        }
+    }
+    return moves;
+}
+
+const cornerRights = { 0: 1, 7: 2, 56: 4, 63: 8 };
+
+function makeMove(board, move) {
+    const { cells } = board;
+    const piece = cells[move.from];
+    const side = piece >> 3;
+    const undo = { move, piece, captured: cells[move.to], castling: board.castling, enPassant: board.enPassant,
+        passedSquare: -1, rookFrom: -1, rookTo: -1 };
+    if ((piece & 7) === 1 && move.to === board.enPassant && !cells[move.to]) {
+        undo.passedSquare = move.to + (side === 0 ? -8 : 8);
+        undo.captured = cells[undo.passedSquare];
+        cells[undo.passedSquare] = 0;
+    }
+    if ((piece & 7) === 6 && Math.abs(move.to - move.from) === 2) {
+        undo.rookFrom = move.to > move.from ? move.from + 3 : move.from - 4;
+        undo.rookTo = (move.from + move.to) >> 1;
+        cells[undo.rookTo] = cells[undo.rookFrom];
+        cells[undo.rookFrom] = 0;
+    }
+    cells[move.to] = (piece & 7) === 1 && ((move.to >> 3) === 0 || (move.to >> 3) === 7) ? (side << 3) | 5 : piece;
+    cells[move.from] = 0;
+    if ((piece & 7) === 6) board.castling &= ~(3 << (side * 2));
+    board.castling &= ~((cornerRights[move.from] || 0) | (cornerRights[move.to] || 0));
+    board.enPassant = (piece & 7) === 1 && Math.abs(move.to - move.from) === 16 ? (move.from + move.to) >> 1 : -1;
+    return undo;
+}
+
+function unmakeMove(board, undo) {
+    const { cells } = board;
+    const { move } = undo;
+    cells[move.from] = undo.piece;
+    if (undo.passedSquare >= 0) {
+        cells[move.to] = 0;
+        cells[undo.passedSquare] = undo.captured;
+    } else cells[move.to] = undo.captured;
+    if (undo.rookFrom >= 0) {
+        cells[undo.rookFrom] = cells[undo.rookTo];
+        cells[undo.rookTo] = 0;
+    }
+    board.castling = undo.castling;
+    board.enPassant = undo.enPassant;
+}
+
+function positionBonus(type, side, square) {
+    const file = square % 8;
+    const rank = side === 0 ? square >> 3 : 7 - (square >> 3);
+    const centre = 3.5 - Math.max(Math.abs(file - 3.5), Math.abs(rank - 3.5));
+    switch (type) {
+        case 1: return rank * 6 + (file >= 2 && file <= 5 ? rank * 3 : 0);
+        case 2: return centre * 10;
+        case 3: return centre * 6;
+        case 4: return rank === 6 ? 15 : 0;
+        case 5: return centre * 3;
+        case 6: return rank === 0 && (file <= 2 || file >= 6) ? 20 : -rank * 8;
+    }
+    return 0;
+}
+
+// Scores the position from the point of view of the side to move.
+function evaluate(cells, side) {
+    let score = 0;
+    for (let square = 0; square < 64; square++) {
+        const cell = cells[square];
+        if (!cell) continue;
+        const value = pieceValues[cell & 7] + positionBonus(cell & 7, cell >> 3, square);
+        score += (cell >> 3) === side ? value : -value;
+    }
+    return score;
+}
+
+function orderMoves(moves, cells) {
+    return moves.sort((a, b) => (b.capture ? pieceValues[b.capture] * 10 - pieceValues[cells[b.from] & 7] : 0) -
+        (a.capture ? pieceValues[a.capture] * 10 - pieceValues[cells[a.from] & 7] : 0));
+}
+
+function quiescence(board, side, alpha, beta, depth) {
+    board.nodes++;
+    const standing = evaluate(board.cells, side);
+    if (standing >= beta) return standing;
+    if (standing > alpha) alpha = standing;
+    if (depth <= 0) return alpha;
+    for (const move of orderMoves(pseudoMoves(board, side, true), board.cells)) {
+        const undo = makeMove(board, move);
+        if (!attackedOn(board.cells, kingSquare(board.cells, side), 1 - side)) {
+            const score = -quiescence(board, 1 - side, -beta, -alpha, depth - 1);
+            if (score > alpha) alpha = score;
+        }
+        unmakeMove(board, undo);
+        if (alpha >= beta) break;
+    }
+    return alpha;
+}
+
+function search(board, side, depth, alpha, beta, ply) {
+    if (depth <= 0) return quiescence(board, side, alpha, beta, 4);
+    board.nodes++;
+    let legal = 0;
+    for (const move of orderMoves(pseudoMoves(board, side), board.cells)) {
+        const undo = makeMove(board, move);
+        if (!attackedOn(board.cells, kingSquare(board.cells, side), 1 - side)) {
+            legal++;
+            const score = -search(board, 1 - side, depth - 1, -beta, -alpha, ply + 1);
+            if (score > alpha) alpha = score;
+        }
+        unmakeMove(board, undo);
+        if (alpha >= beta || board.nodes > searchNodeBudget) break;
+    }
+    if (legal === 0) {
+        return attackedOn(board.cells, kingSquare(board.cells, side), 1 - side) ? -mateScore + ply : 0;
+    }
+    return alpha;
+}
+
+// Picks the computer's move with an iteratively deepened alpha-beta search, finishing the
+// deepest search that fits the node budget. Near-equal moves are broken at random for variety.
+function chooseComputerMove(side) {
+    const board = computerBoard();
+    const rootMoves = pseudoMoves(board, side).filter(move => {
+        const undo = makeMove(board, move);
+        const legal = !attackedOn(board.cells, kingSquare(board.cells, side), 1 - side);
+        unmakeMove(board, undo);
+        return legal;
+    });
+    if (rootMoves.length === 0) return null;
+    let best = rootMoves[0];
+    for (let depth = 1; depth <= searchDepth; depth++) {
+        let bestScore = -Infinity;
+        let bestMove = null;
+        for (const move of orderMoves(rootMoves.slice(), board.cells)) {
+            const undo = makeMove(board, move);
+            const floor = Math.max(bestScore, -mateScore) - 8;
+            const score = -search(board, 1 - side, depth - 1, -mateScore - 1, -floor, 1) + Math.random() * 8;
+            unmakeMove(board, undo);
+            if (score > bestScore) {
+                bestScore = score;
+                bestMove = move;
+            }
+        }
+        if (board.nodes > searchNodeBudget && depth > 1) break;
+        best = bestMove;
+    }
+    return best;
+}
+
+function updateComputer() {
+    if (gameOver || turn === viewSide) {
+        computerWait = 0;
+        return;
+    }
+    if (++computerWait < computerDelaySteps) return;
+    computerWait = 0;
+    clearSelection();
+    const choice = chooseComputerMove(turn);
+    const piece = choice && squares[choice.from];
+    const move = piece && legalMove(piece, choice.to);
+    if (!move) throw new Error("The computer could not find a legal move.");
+    movePiece(piece, choice.to, move);
+}
+
 function control(id) {
     return api.ui_interface_find(menu, id);
 }
 
 function visible(id, value) {
+    shownControls[id] = Boolean(value);
     api.ui_set_visible(control(id), Number(value));
 }
 
 function enabled(id, value) {
+    enabledControls[id] = Boolean(value);
     api.ui_set_enabled(control(id), Number(value));
+}
+
+function focus(id) {
+    focusedControl = id;
+    api.ui_focus(control(id));
+}
+
+function selectable(id) {
+    return shownControls[id + "-slot"] !== false && enabledControls[id] !== false;
+}
+
+// Moves the keyboard highlight to the next usable button above or below the current one.
+function moveFocus(step) {
+    const order = (menuButtons[page] || []).filter(selectable);
+    if (order.length === 0) return;
+    const current = order.indexOf(focusedControl);
+    const next = current < 0 ? (step > 0 ? 0 : order.length - 1)
+        : (current + step + order.length) % order.length;
+    focus(order[next]);
 }
 
 function notice(message) {
@@ -303,7 +609,7 @@ function showPage(next) {
     const firstControl = next === "options" ? "resolution"
         : next === "load" ? "restore"
         : state === "paused" ? "resume" : "new-game";
-    api.ui_focus(control(firstControl));
+    focus(firstControl);
 }
 
 function updateSession(next) {
@@ -323,7 +629,7 @@ function updateSession(next) {
     if (inMenu || paused) {
         visible("backdrop", inMenu);
         visible("paused-label", paused);
-        visible("resume", paused);
+        visible("resume-slot", paused);
         notice("");
         refreshSaves();
         showPage("menu");
@@ -404,6 +710,7 @@ function handle(id) {
             }
             break;
         case "options": openOptions(); break;
+        case "exit-game": api.session_exit(0); break;
         case "apply": applyOptions(); break;
         case "back":
         case "cancel-load":
@@ -438,6 +745,8 @@ function on_init() {
         if (splash || Number(event.interface) !== Number(menu)) return;
         const id = event.control_id;
         if (event.kind === "activated") actions.push(id);
+        if (event.kind === "focusGained") focusedControl = id;
+        if (event.kind === "focusLost" && focusedControl === id) focusedControl = "";
         if (event.kind === "dropdownSelectionChanged") {
             if (id === "resolution") resolutionIndex = Number(event.item_id) - 1;
             if (id === "frame-rate") frameRateIndex = Number(event.item_id) - 1;
@@ -455,6 +764,10 @@ function on_update() {
     if (next !== state) updateSession(next);
     const pausePressed = api.input_action_pressed("pause-menu");
     if (pausePressed) actions.push("escape");
+    if (next === "mainMenu" || next === "paused") {
+        if (api.input_action_pressed("menu-up")) moveFocus(-1);
+        if (api.input_action_pressed("menu-down")) moveFocus(1);
+    }
     const clicks = boardClicks.splice(0);
     if (next === "active") {
         const generation = api.session_generation();
@@ -476,6 +789,11 @@ function on_update() {
                 } catch (error) {
                     api.ui_set_text(hud, String(error));
                 }
+            }
+            try {
+                updateComputer();
+            } catch (error) {
+                api.ui_set_text(hud, String(error));
             }
         }
     }
