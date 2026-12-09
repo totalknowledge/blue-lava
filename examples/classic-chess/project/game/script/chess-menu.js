@@ -33,6 +33,7 @@ let resolutionIndex = -1;
 let frameRateIndex = -1;
 const actions = [];
 const boardClicks = [];
+const keyPresses = [];
 let boardDomain;
 let squares = [];
 let pieces = [];
@@ -736,9 +737,17 @@ function on_init() {
     api.event_on("cutscene_event", event => {
         if (Number(event.handle) === Number(boardView) && event.kind === 4) actions.push("view-failed");
     });
+    // Keys are read from input events, which arrive once per press. Polling input_action_pressed
+    // every update reports a press again on each frame until the key is released, so a held
+    // Escape toggled the pause menu on and off.
     api.event_on("input_action", event => {
-        if (state === "active" && event.action === "board-click" && Number(event.owner) === 0 && event.pressed) {
+        if (Number(event.owner) !== 0) return;
+        if (state === "active" && event.action === "board-click" && event.pressed) {
             boardClicks.push([event.x, event.y]);
+        }
+        if (event.action === "pause-menu" && event.pressed) keyPresses.push("escape");
+        if ((event.action === "menu-up" || event.action === "menu-down") && (event.pressed || event.repeated)) {
+            keyPresses.push(event.action);
         }
     });
     api.event_on("ui_event", event => {
@@ -756,17 +765,21 @@ function on_init() {
 
 function on_update() {
     if (splash) {
+        keyPresses.length = 0;
         if (Number(api.cutscene_state(splash)) < 2) return;
         api.cutscene_destroy(splash);
         splash = 0;
     }
     const next = api.session_state();
     if (next !== state) updateSession(next);
-    const pausePressed = api.input_action_pressed("pause-menu");
+    const keys = keyPresses.splice(0);
+    const pausePressed = keys.includes("escape");
     if (pausePressed) actions.push("escape");
     if (next === "mainMenu" || next === "paused") {
-        if (api.input_action_pressed("menu-up")) moveFocus(-1);
-        if (api.input_action_pressed("menu-down")) moveFocus(1);
+        for (const key of keys) {
+            if (key === "menu-up") moveFocus(-1);
+            if (key === "menu-down") moveFocus(1);
+        }
     }
     const clicks = boardClicks.splice(0);
     if (next === "active") {
