@@ -52,8 +52,8 @@ bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player
 </code></pre></div>
 
 <p>Use <code>--user-config</code> to load a separate preferences database. Use <code>--capability</code> to add a capability to a loaded game's requested set, or replace the default set for a game-less run. Choose among registered providers with <code>--provider CAPABILITY=ID</code>. To see all supported flags, run the Player with <code>--help</code>.</p>
-<h2 id="run-the-frontier-example">Run the Frontier example</h2>
-<p>Frontier keeps editable game, expansion, and mod content in <code>examples/frontier/</code>. See <a href="content-packages-and-cooking.html">Content packages and cooking</a> for the source layout and <a href="cli.html">CLI guide</a> for launching and cooking the project.</p>
+<h2 id="run-classic-chess">Run Classic Chess</h2>
+<p>With <code>bluelavacli</code> on your path, run <code>bluelavacli run examples/classic-chess/</code> to cook the example and open it in the development Player. Use <code>bluelavacli build examples/classic-chess/</code> to make a standalone bundle. See the <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/classic-chess">Classic Chess README</a> for controls and persistent preferences and saves.</p>
 <h2 id="embed-a-headless-domain">Embed a headless domain</h2>
 <p>Link <code>//core:bluelava_core</code> from your D target. This example advances a domain by one manual step without activating providers. Check the return statuses and destroy the context explicitly so domain and native resources are released.</p>
 <div class="codehilite"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="n">bluelava</span><span class="p">.</span><span class="n">core</span><span class="p">;</span>
@@ -91,7 +91,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player
 <li><a href="#acquire-the-sdks">Acquire the SDKs</a></li>
 <li><a href="#build-and-test">Build and test</a></li>
 <li><a href="#launch-the-player">Launch the Player</a></li>
-<li><a href="#run-the-frontier-example">Run the Frontier example</a></li>
+<li><a href="#run-classic-chess">Run Classic Chess</a></li>
 <li><a href="#embed-a-headless-domain">Embed a headless domain</a></li>
 </ul>
 </li>

@@ -1,0 +1,21 @@
+{
+  "identifier": "board-view-black",
+  "skip": "never",
+  "fullWindow": true,
+  "stackingOrder": -20,
+  "segments": [
+    {
+      "identifier": "board-view",
+      "durationNanoseconds": 9223372036854775807,
+      "cues": [
+        {
+          "identifier": "scene",
+          "kind": "scene",
+          "durationNanoseconds": 9223372036854775807,
+          "entity": 1,
+          "target": "565"
+        }
+      ]
+    }
+  ]
+}

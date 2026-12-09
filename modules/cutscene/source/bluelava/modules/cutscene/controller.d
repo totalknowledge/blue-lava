@@ -305,6 +305,25 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
         return CutsceneStatus.success;
     }
 
+    ScenePresentationStatus pickScene(CutsceneHandle handle, string cue, double x, double y,
+        out bool found, out ScenePresentationHit hit, out ScenePresentationFailure failure)
+    {
+        auto sequence = find(handle);
+        auto display = sequence is null ? null : cue in sequence.sceneDisplays;
+        if (display is null)
+        {
+            failure.status = ScenePresentationStatus.presentationNotFound;
+            return failure.status;
+        }
+        auto picking = provider!ScenePresentationPicking(scenePresentationCapability);
+        if (picking is null)
+        {
+            failure.status = ScenePresentationStatus.unsupported;
+            return failure.status;
+        }
+        return picking.pick(*display, x, y, found, hit, failure);
+    }
+
     CutsceneStatus queue(CutsceneHandle handle, string resource)
     {
         auto sequence = find(handle);
@@ -939,34 +958,45 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
         if (scene is null || sequence.domain is null)
             return false;
         SceneInstanceHandle instance;
-        SceneFailure failure;
-        if (scene.createInstance(sequence.request.domain, scopedResource(sequence, cue.resource),
-            instance, failure) != SceneStatus.success)
-            return false;
+        const bool ownsInstance = cue.entity == 0;
+        if (ownsInstance)
+        {
+            SceneFailure failure;
+            if (scene.createInstance(sequence.request.domain, scopedResource(sequence, cue.resource),
+                instance, failure) != SceneStatus.success)
+                return false;
+        }
+        else
+        {
+            auto association = cast(SceneEntityAssociation) scene;
+            auto entity = entityFor(sequence, cue.entity);
+            if (association is null || entity is null)
+                return false;
+            instance = association.entityInstance(entity.reference());
+            if (!instance.isValid())
+                return false;
+        }
+        bool started;
+        scope (exit)
+            if (!started && ownsInstance) cast(void) scene.destroyInstance(instance);
+
         auto presentation = provider!ScenePresentationCapability(scenePresentationCapability);
         auto graphics = provider!GraphicsCapability(graphicsCapability);
         ScenePresentationHandle display;
+        ScenePresentationDescription description;
         auto definition = sequence.definition;
         if (definition.bounds.width != 0 || definition.fullWindow)
         {
             PaneBounds bounds;
             if (presentation is null || graphics is null || !surfaceBounds(graphics, definition, bounds))
-            {
-                cast(void) scene.destroyInstance(instance);
                 return false;
-            }
             GraphicsHandle surface;
             ScenePresentationFailure presentationFailure;
-            ScenePresentationDescription description;
             if (cue.target.length != 0)
             {
                 uint camera;
                 try { camera = to!uint(cue.target); }
-                catch (Exception)
-                {
-                    cast(void) scene.destroyInstance(instance);
-                    return false;
-                }
+                catch (Exception) { return false; }
                 description.camera = SceneNode(camera);
             }
             auto status = graphics.windowed() ?
@@ -975,24 +1005,36 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
                 presentation.presentOffscreen(instance, OffscreenTargetDescription(GraphicsExtent(
                     bounds.width, bounds.height)), description, display, surface, presentationFailure);
             if (status != ScenePresentationStatus.success)
-            {
-                cast(void) scene.destroyInstance(instance);
                 return false;
+            if (graphics.windowed() && definition.fullWindow)
+            {
+                auto previousBounds = bounds;
+                running.advance = (delta) {
+                    PaneBounds currentBounds;
+                    if (!surfaceBounds(graphics, definition, currentBounds) || currentBounds == previousBounds)
+                        return true;
+                    if (!graphics.setPaneBounds(surface, currentBounds))
+                        return false;
+                    previousBounds = currentBounds;
+                    return true;
+                };
             }
         }
         string identifier = cue.identifier;
         if (display.isValid())
         {
             sequence.sceneDisplays[identifier] = display;
-            sequence.cameras[identifier] = cue.target.length == 0 ? boundViewpoint : SceneNode(to!uint(cue.target));
+            sequence.cameras[identifier] = description.camera;
         }
         running.cleanup = () {
             sequence.sceneDisplays.remove(identifier);
             sequence.cameras.remove(identifier);
             if (display.isValid())
                 cast(void) presentation.destroyPresentation(display);
-            return scene.destroyInstance(instance) || sequence.domain.state() == DomainLifecycleState.destroyed;
+            return !ownsInstance || scene.destroyInstance(instance) ||
+                sequence.domain.state() == DomainLifecycleState.destroyed;
         };
+        started = true;
         return true;
     }
 
@@ -1476,9 +1518,9 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
 
 private final class CutsceneScript
 {
-    private CutsceneCapability cutscenes;
+    private CutsceneController cutscenes;
 
-    this(CutsceneCapability cutscenes) { this.cutscenes = cutscenes; }
+    this(CutsceneController cutscenes) { this.cutscenes = cutscenes; }
 
     ScriptBindings bindings()
     {
@@ -1493,6 +1535,10 @@ private final class CutsceneScript
             ScriptFunction(ScriptApiSurface.cutscene, "cutscene_queue",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(CutsceneScript, "queue", "cutscene_queue"), self),
+            ScriptFunction(ScriptApiSurface.cutscene, "cutscene_pick_scene", null,
+                &scriptCallTrampoline!(CutsceneScript, "pickScene", "cutscene_pick_scene"), self,
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_F64,
+                    SULFUR_EMBED_F64], SULFUR_EMBED_MAP)),
         ];
         static foreach (name; ["pause", "resume", "stop", "restart", "skip", "next", "destroy"])
             functions ~= ScriptFunction(ScriptApiSurface.cutscene, "cutscene_" ~ name,
@@ -1534,6 +1580,42 @@ private final class CutsceneScript
         if (!call.expectArguments(2) || !call.identifier(0, handle.value) || !call.text(1, resource))
             return SULFUR_STATUS_INVALID_ARGUMENT;
         return result(call, cutscenes.queue(handle, resource));
+    }
+
+    sulfur_status pickScene(ref ScriptCall call)
+    {
+        CutsceneHandle handle;
+        string cue;
+        double x, y;
+        if (!call.expectArguments(4) || !call.identifier(0, handle.value) || !call.text(1, cue) ||
+            !call.floating(2, x) || !call.floating(3, y))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        ScenePresentationHit hit;
+        ScenePresentationFailure failure;
+        bool found;
+        if (cutscenes.pickScene(handle, cue, x, y, found, hit, failure) != ScenePresentationStatus.success)
+            return call.failRuntime(failure.describe());
+        if (call.result is null)
+            return SULFUR_STATUS_SUCCESS;
+        static sulfur_embed_pair coordinate(string key, double number)
+        {
+            sulfur_embed_pair pair;
+            pair.key = key.ptr;
+            pair.key_size = key.length;
+            pair.value.kind = SULFUR_EMBED_F64;
+            pair.value.as.f64 = number;
+            return pair;
+        }
+        sulfur_embed_pair[5] fields = [
+            integerPair("found", found ? 1 : 0),
+            integerPair("entity", hit.entity.entityIdentifier),
+            coordinate("x", hit.x), coordinate("y", hit.y), coordinate("z", hit.z),
+        ];
+        sulfur_embed_value map;
+        map.kind = SULFUR_EMBED_MAP;
+        map.as.map.items = fields.ptr;
+        map.as.map.count = fields.length;
+        return sulfur_embed_value_retain(&map, call.result);
     }
 
     sulfur_status command(string name)(ref ScriptCall call)

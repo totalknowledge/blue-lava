@@ -1,0 +1,21 @@
+{
+  "identifier": "bishop",
+  "displayName": "Bishop",
+  "entities": [
+    {
+      "localId": "bishop",
+      "name": "Bishop",
+      "tags": [
+        "chess.type.bishop"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:bishop.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

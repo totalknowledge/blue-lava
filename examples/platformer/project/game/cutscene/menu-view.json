@@ -1,0 +1,10 @@
+{
+  "identifier": "menu-view",
+  "skip": "never",
+  "fullWindow": true,
+  "stackingOrder": -30,
+  "segments": [
+    { "identifier": "menu-view", "durationNanoseconds": 9223372036854775807,
+      "cues": [ { "identifier": "scene", "kind": "scene", "durationNanoseconds": 9223372036854775807, "entity": 1 } ] }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "identifier": "king",
+  "displayName": "King",
+  "entities": [
+    {
+      "localId": "king",
+      "name": "King",
+      "tags": [
+        "chess.type.king"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:king.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

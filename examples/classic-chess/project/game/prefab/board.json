@@ -1,0 +1,21 @@
+{
+  "identifier": "board",
+  "displayName": "Board",
+  "entities": [
+    {
+      "localId": "board",
+      "name": "Board",
+      "tags": [
+        "chess.type.board"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:board.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

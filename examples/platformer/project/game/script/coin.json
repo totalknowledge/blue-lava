@@ -1,0 +1,7 @@
+{
+  "identifier": "coin",
+  "resource": "game://@script:coin.js",
+  "language": "javascript",
+  "entryPoints": { "initialize": "on_init", "update": "on_update" },
+  "requiredSurfaces": ["audio", "component", "domain", "entity", "event", "persistence", "physics"]
+}

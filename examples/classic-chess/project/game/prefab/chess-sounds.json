@@ -1,0 +1,29 @@
+{
+  "identifier": "chess-sounds",
+  "entities": [
+    {
+      "localId": "select",
+      "name": "Select piece",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:select.wav"
+          }
+        }
+      ]
+    },
+    {
+      "localId": "place",
+      "name": "Place piece",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.audio.source",
+          "properties": {
+            "resource": "content://@audio:place.wav"
+          }
+        }
+      ]
+    }
+  ]
+}

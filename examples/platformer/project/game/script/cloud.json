@@ -1,0 +1,7 @@
+{
+  "identifier": "cloud",
+  "resource": "game://@script:cloud.js",
+  "language": "javascript",
+  "entryPoints": { "initialize": "on_init", "update": "on_update" },
+  "requiredSurfaces": ["component", "domain"]
+}

@@ -1,0 +1,15 @@
+{
+  "identifier": "splash",
+  "skip": "always",
+  "fullWindow": true,
+  "stackingOrder": 200,
+  "segments": [
+    {
+      "identifier": "splash",
+      "durationNanoseconds": 2000000000,
+      "cues": [
+        { "identifier": "splash-screen", "kind": "ui", "resource": "show", "target": "platformer/splash", "durationNanoseconds": 2000000000 }
+      ]
+    }
+  ]
+}

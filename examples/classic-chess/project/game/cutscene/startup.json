@@ -1,0 +1,21 @@
+{
+  "identifier": "startup",
+  "skip": "never",
+  "fullWindow": true,
+  "stackingOrder": 200,
+  "segments": [
+    {
+      "identifier": "startup",
+      "durationNanoseconds": 2800000000,
+      "cues": [
+        {
+          "identifier": "video",
+          "kind": "video",
+          "resource": "content://@video:bluelava.webm",
+          "durationNanoseconds": 2800000000,
+          "muted": true
+        }
+      ]
+    }
+  ]
+}

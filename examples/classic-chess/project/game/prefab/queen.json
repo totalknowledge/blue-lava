@@ -1,0 +1,21 @@
+{
+  "identifier": "queen",
+  "displayName": "Queen",
+  "entities": [
+    {
+      "localId": "queen",
+      "name": "Queen",
+      "tags": [
+        "chess.type.queen"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:queen.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

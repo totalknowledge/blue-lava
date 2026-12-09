@@ -1,0 +1,41 @@
+{
+  "identifier": "chess-menu",
+  "contexts": [
+    {
+      "identifier": "chess-navigation",
+      "displayName": "Chess menus",
+      "activeByDefault": true
+    }
+  ],
+  "actions": [
+    {
+      "identifier": "pause-menu",
+      "displayName": "Pause or resume",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation"
+    },
+    {
+      "identifier": "board-click",
+      "displayName": "Select or place a piece",
+      "valueKind": "vector2",
+      "contextIdentifier": "chess-navigation"
+    }
+  ],
+  "bindings": [
+    {
+      "identifier": "escape",
+      "action": "pause-menu",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.escape"
+    },
+    {
+      "identifier": "chess-click",
+      "action": "board-click",
+      "context": "chess-navigation",
+      "kind": "control",
+      "interpretation": "absolute",
+      "primary": "mouse.left"
+    }
+  ]
+}

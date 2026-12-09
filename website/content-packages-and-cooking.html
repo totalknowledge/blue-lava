@@ -104,7 +104,7 @@
 <li><strong>Persistence</strong>: Saves stamp active game/expansion/mod versions (<code>contentDependencies</code>) and <code>packageActivationOrder</code>, honoring <code>PersistenceScopeDefinition.missingPackagePolicy</code> without silently discarding authoritative state or authorizing executable content.</li>
 </ul>
 <h2 id="end-to-end-example-project">End-to-End Example Project</h2>
-<p>See <code>examples/frontier/</code> and <code>//tests/integration:content_packages_example_test</code> for a complete file-based base game, official expansion (<code>northern-reaches</code>), and community mod (<code>enhanced-weather</code>) exercised with both <code>bluelava-player-dev-headless</code> and production <code>bluelava-player-headless</code>.</p>
+<p>The <code>examples/classic-chess/</code> directory is a standalone Blue Lava content project. The <code>//tests/integration:content_packages_example_test</code> target exercises a separate fixture with a base game, official expansion, and community mod on the development and production headless Players.</p>
 <p>For day-to-day project execution, validation, cooking, cleaning, and production bundle building, see the command-line tool guide in the <a href="cli.html">CLI guide</a> (<code>//cli:bluelavacli</code>).</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
 <ul>
 <li><a href="#blue-lava-project-structure-cooking-expansions-and-mods">Blue Lava Project Structure, Cooking, Expansions and Mods</a><ul>

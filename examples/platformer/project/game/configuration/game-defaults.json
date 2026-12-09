@@ -1,0 +1,21 @@
+{
+  "scopeLevel": "gameDeveloper",
+  "sourceIdentifier": "platformer-defaults",
+  "entries": {
+    "scripting.language.javascript": true,
+    "scripting.api.audio": true,
+    "scripting.api.component": true,
+    "scripting.api.cutscene": true,
+    "scripting.api.domain": true,
+    "scripting.api.entity": true,
+    "scripting.api.event": true,
+    "scripting.api.input": true,
+    "scripting.api.persistence": true,
+    "scripting.api.physics": true,
+    "scripting.api.scene": true,
+    "scripting.api.session": true,
+    "scripting.api.settings": true,
+    "scripting.api.ui": true,
+    "bluelava.physics.level.gravityY": 0.0
+  }
+}

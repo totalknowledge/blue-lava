@@ -86,6 +86,17 @@ private final class AudioResourceLoader : ResourceLoader
             return status;
         sulfur_audio_buffer_view view;
         status = sulfur_audio_resource_get_view(resource, &view);
+        if (status == SULFUR_STATUS_SUCCESS && view.format.sample_rate != outputRate)
+        {
+            sulfur_audio_resource* resampled;
+            status = resampleToOutputRate(view, resampled);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_audio_resource_destroy(resource);
+                resource = resampled;
+                status = sulfur_audio_resource_get_view(resource, &view);
+            }
+        }
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_format_storage_size(&view.format, view.frames, &residentBytes);
         if (status == SULFUR_STATUS_SUCCESS)
@@ -99,6 +110,61 @@ private final class AudioResourceLoader : ResourceLoader
     {
         sulfur_audio_resource_destroy(cast(sulfur_audio_resource*) object);
         return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Converts a decoded clip to the renderers' sample rate with Sulfur's resampler, because a
+    /// Sulfur renderer only mixes sounds at its own rate. Silence follows the clip so the resampler
+    /// can complete its final frames.
+    private static sulfur_status resampleToOutputRate(sulfur_audio_buffer_view source,
+        out sulfur_audio_resource* resampled)
+    {
+        sulfur_audio_resampler* resampler;
+        auto status = sulfur_audio_resampler_create(&source.format, outputRate, &resampler);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        scope (exit) sulfur_audio_resampler_destroy(resampler);
+
+        sulfur_audio_format format = source.format;
+        format.sample_rate = outputRate;
+        size_t frames = cast(size_t) ((cast(ulong) source.frames * outputRate + source.format.sample_rate - 1) /
+            source.format.sample_rate);
+        sulfur_audio_buffer* output;
+        status = sulfur_audio_buffer_create(&format, frames, &output);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        scope (exit) sulfur_audio_buffer_destroy(output);
+        sulfur_audio_buffer* silence;
+        status = sulfur_audio_buffer_create(&source.format, renderBlock, &silence);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        scope (exit) sulfur_audio_buffer_destroy(silence);
+
+        sulfur_audio_buffer_view outputView, silenceView;
+        status = sulfur_audio_buffer_get_view(output, &outputView);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_buffer_get_view(silence, &silenceView);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_buffer_view_silence(&silenceView);
+        size_t read, written;
+        while (status == SULFUR_STATUS_SUCCESS && written < frames)
+        {
+            sulfur_audio_buffer_view input = silenceView, destination;
+            if (read < source.frames)
+                status = sulfur_audio_buffer_view_slice(&source, read, source.frames - read, &input);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_audio_buffer_view_slice(&outputView, written, frames - written, &destination);
+            size_t consumed, produced;
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_audio_resampler_process(resampler, &input, &consumed, &destination, &produced);
+            if (status == SULFUR_STATUS_SUCCESS && consumed == 0 && produced == 0)
+                status = SULFUR_STATUS_COMPUTE_FAILED;
+            if (read < source.frames)
+                read += consumed;
+            written += produced;
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_resource_create(&outputView, &resampled);
+        return status;
     }
 }
 

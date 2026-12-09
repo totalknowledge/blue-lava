@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Bryan Patrick Coleman. Starter Kit 3D Platformer UI skins in the colors of Kenney's artwork. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="56" viewBox="0 0 320 56">
+  <defs>
+    <linearGradient id="primary-normal-fill" x2="0%" y2="100%"><stop stop-color="#ffcb2e"/><stop offset="1" stop-color="#ffb100"/></linearGradient>
+    <linearGradient id="primary-hovered-fill" x2="0%" y2="100%"><stop stop-color="#ffd95c"/><stop offset="1" stop-color="#ffbf1f"/></linearGradient>
+    <linearGradient id="primary-pressed-fill" x2="0%" y2="100%"><stop stop-color="#f2a900"/><stop offset="1" stop-color="#ffbf1f"/></linearGradient>
+    <linearGradient id="primary-disabled-fill" x2="0%" y2="100%"><stop stop-color="#d9d6e3"/><stop offset="1" stop-color="#c3bfd2"/></linearGradient>
+    <linearGradient id="normal-fill" x2="0%" y2="100%"><stop stop-color="#a184ff"/><stop offset="1" stop-color="#8a68f0"/></linearGradient>
+    <linearGradient id="hovered-fill" x2="0%" y2="100%"><stop stop-color="#b59cff"/><stop offset="1" stop-color="#9878f7"/></linearGradient>
+    <linearGradient id="pressed-fill" x2="0%" y2="100%"><stop stop-color="#7c5ce0"/><stop offset="1" stop-color="#9070f0"/></linearGradient>
+    <linearGradient id="disabled-fill" x2="0%" y2="100%"><stop stop-color="#d9d6e3"/><stop offset="1" stop-color="#c3bfd2"/></linearGradient>
+    <linearGradient id="selected-fill" x2="0%" y2="100%"><stop stop-color="#5fd8a8"/><stop offset="1" stop-color="#3cc58f"/></linearGradient>
+  </defs>
+  <g id="primary-normal">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#d68a00"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#primary-normal-fill)" stroke="#fff2c2" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".45"/>
+  </g>
+  <g id="primary-hovered">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#d68a00"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#primary-hovered-fill)" stroke="#fff7da" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".55"/>
+  </g>
+  <g id="primary-pressed">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#d68a00"/>
+    <rect x="2" y="6" width="316" height="46" rx="16" fill="url(#primary-pressed-fill)" stroke="#f7d27a" stroke-width="2"/>
+    <rect x="16" y="12" width="288" height="6" rx="3" fill="#ffffff" opacity=".25"/>
+  </g>
+  <g id="primary-disabled">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#aaa6bb"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#primary-disabled-fill)" stroke="#e9e7f0" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".3"/>
+  </g>
+  <g id="normal">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#5c3fbf"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#normal-fill)" stroke="#cbbcff" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".35"/>
+  </g>
+  <g id="hovered">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#5c3fbf"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#hovered-fill)" stroke="#ddd2ff" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".45"/>
+  </g>
+  <g id="pressed">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#5c3fbf"/>
+    <rect x="2" y="6" width="316" height="46" rx="16" fill="url(#pressed-fill)" stroke="#b5a3f5" stroke-width="2"/>
+    <rect x="16" y="12" width="288" height="6" rx="3" fill="#ffffff" opacity=".2"/>
+  </g>
+  <g id="disabled">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#aaa6bb"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#disabled-fill)" stroke="#e9e7f0" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".3"/>
+  </g>
+  <g id="selected">
+    <rect x="2" y="8" width="316" height="46" rx="16" fill="#249a6c"/>
+    <rect x="2" y="2" width="316" height="46" rx="16" fill="url(#selected-fill)" stroke="#b8f2da" stroke-width="2"/>
+    <rect x="16" y="8" width="288" height="6" rx="3" fill="#ffffff" opacity=".4"/>
+  </g>
+  <rect id="focus" x="1" y="1" width="318" height="54" rx="18" fill="none" stroke="#ffffff" stroke-width="3"/>
+  <g id="panel">
+    <rect x="0" y="10" width="320" height="46" rx="24" fill="#7b5fd9"/>
+    <rect x="0" y="0" width="320" height="48" rx="24" fill="#f4f3fb" stroke="#ffffff" stroke-width="2"/>
+  </g>
+  <g id="field">
+    <rect x="2" y="6" width="316" height="48" rx="14" fill="#c9c3e6"/>
+    <rect x="2" y="2" width="316" height="48" rx="14" fill="#ffffff" stroke="#b9b0e6" stroke-width="2"/>
+  </g>
+  <g id="field-hovered">
+    <rect x="2" y="6" width="316" height="48" rx="14" fill="#c9c3e6"/>
+    <rect x="2" y="2" width="316" height="48" rx="14" fill="#ffffff" stroke="#8a68f0" stroke-width="3"/>
+  </g>
+  <g id="blank-box">
+    <rect x="1" y="4" width="30" height="28" rx="9" fill="#5c3fbf"/>
+    <rect x="1" y="1" width="30" height="28" rx="9" fill="#ffffff" stroke="#8a68f0" stroke-width="2"/>
+  </g>
+  <g id="checked-box">
+    <rect x="1" y="4" width="30" height="28" rx="9" fill="#d68a00"/>
+    <rect x="1" y="1" width="30" height="28" rx="9" fill="#ffbf1f" stroke="#ffe08a" stroke-width="2"/>
+  </g>
+  <path id="check-mark" d="M8 15l6 6 11-12" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect id="slider-track" x="0" y="0" width="300" height="14" rx="7" fill="#d9d4f2"/>
+  <rect id="slider-level" x="0" y="0" width="300" height="14" rx="7" fill="#ffbf1f"/>
+  <g id="slider-knob">
+    <circle cx="16" cy="18" r="14" fill="#d68a00"/>
+    <circle cx="16" cy="15" r="14" fill="#ffffff" stroke="#ffbf1f" stroke-width="4"/>
+  </g>
+</svg>

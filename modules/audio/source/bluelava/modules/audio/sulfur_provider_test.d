@@ -47,7 +47,7 @@ import bluelava.sulfur.native;
 private final class SampleProvider : ResourceProvider
 {
     size_t loads;
-    bool exists(ResourceId id) { return id.value == "sample"; }
+    bool exists(ResourceId id) { return id.value == "sample" || id.value == "sample-44100"; }
     ResourceMetadata metadata(ResourceId id)
     {
         ResourceMetadata info;
@@ -64,6 +64,11 @@ private final class SampleProvider : ResourceProvider
             0x64, 0x61, 0x74, 0x61, 0, 2, 0, 0,
         ];
         auto bytes = header.dup;
+        if (id.value == "sample-44100")
+        {
+            bytes[24 .. 28] = [0x44, 0xac, 0, 0];
+            bytes[28 .. 32] = [0x88, 0x58, 1, 0];
+        }
         foreach (index; 0 .. 256)
             bytes ~= [cast(ubyte) 0x00, cast(ubyte) 0x30];
         OwnedResource result;
@@ -153,4 +158,32 @@ unittest
     assert(started == 2);
     assert(audio.destroySound(first) == AudioStatus.success);
     assert(audio.play(first) == AudioStatus.notFound);
+}
+
+unittest
+{
+    // A clip recorded at 44.1 kHz is resampled to the renderer's 48 kHz when it loads, so it plays.
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    assert(engine.resources().add("audio-test", new SampleProvider));
+    assert(engine.modules().registerDescriptor(sulfurAudioModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([audioCapability]) == ModuleActivationStatus.success);
+    auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+    DomainConfig config;
+    config.identifier = "resampled";
+    config.name = "Resampled playback";
+    config.description = "Offline playback of a 44.1 kHz clip";
+    Domain domain;
+    assert(engine.domains().create(config, domain) == DomainStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    SoundSourceComponent description;
+    description.resource = "audio-test://sample-44100";
+    SoundHandle sound;
+    assert(audio.createSound(config.identifier, description, sound) == AudioStatus.success);
+    assert(audio.play(sound) == AudioStatus.success);
+    float[] samples;
+    assert(audio.render(config.identifier, 128, samples) == AudioStatus.success);
+    import std.algorithm.searching : any;
+    assert(samples.any!(sample => sample != 0));
 }

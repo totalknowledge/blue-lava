@@ -430,6 +430,41 @@ private BsonValue encodeUiControl(const UiControlDescription c)
     if (c.icon.length != 0) doc.set("icon", BsonValue.fromString(c.icon));
     if (c.image.length != 0) doc.set("image", BsonValue.fromString(c.image));
     if (c.skin.length != 0) doc.set("skin", BsonValue.fromString(c.skin));
+    if (c.skins.length != 0)
+    {
+        BsonValue[] skins;
+        foreach (ref skin; c.skins)
+        {
+            skins ~= BsonValue.makeDocument([
+                BsonEntry("layer", BsonValue.fromString(to!string(skin.layer))),
+                BsonEntry("appearance", BsonValue.fromString(to!string(skin.appearance))),
+                BsonEntry("selected", BsonValue.fromBool(skin.selected)),
+                BsonEntry("resource", BsonValue.fromString(skin.resource)),
+                BsonEntry("elementId", BsonValue.fromString(skin.elementId)),
+                BsonEntry("sizing", BsonValue.fromString(to!string(skin.sizing))),
+                BsonEntry("nineSlice", encodeInsets(skin.nineSlice)),
+            ]);
+        }
+        doc.set("skins", BsonValue.fromArray(skins));
+    }
+    if (c.hasStyle)
+    {
+        BsonValue[] states;
+        foreach (ref state; c.style.states)
+        {
+            states ~= BsonValue.makeDocument([
+                BsonEntry("state", BsonValue.fromString(to!string(state.state))),
+                BsonEntry("fields", BsonValue.fromInt64(state.fields)),
+                BsonEntry("text", encodeColor(state.text)),
+                BsonEntry("fontSize", BsonValue.fromDouble(state.fontSize)),
+                BsonEntry("font", BsonValue.fromString(state.font)),
+            ]);
+        }
+        doc.set("style", BsonValue.makeDocument([
+            BsonEntry("variant", BsonValue.fromString(to!string(c.style.variant))),
+            BsonEntry("states", BsonValue.fromArray(states)),
+        ]));
+    }
     if (!c.enabled) doc.set("enabled", BsonValue.fromBool(false));
     if (!c.visible) doc.set("visible", BsonValue.fromBool(false));
     if (c.selected) doc.set("selected", BsonValue.fromBool(true));
@@ -691,6 +726,42 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     c.accessibilityDescription = bsonStr(doc, "a11yDesc");
 
     BsonValue f;
+    if (doc.tryGet("skins", f) && f.kind == BsonKind.array)
+    {
+        foreach (ref item; f.arrayValues)
+        {
+            UiSkinDescription skin;
+            skin.layer = parseEnum!UiArtworkLayer(bsonStr(item, "layer"), skin.layer);
+            skin.appearance = parseEnum!UiArtworkAppearance(bsonStr(item, "appearance"), skin.appearance);
+            skin.selected = bsonBool(item, "selected");
+            skin.resource = bsonStr(item, "resource");
+            skin.elementId = bsonStr(item, "elementId");
+            skin.sizing = parseEnum!UiSkinSizing(bsonStr(item, "sizing"), skin.sizing);
+            BsonValue insets;
+            if (item.tryGet("nineSlice", insets)) skin.nineSlice = decodeInsets(insets);
+            c.skins ~= skin;
+        }
+    }
+    if (doc.tryGet("style", f) && f.kind == BsonKind.document)
+    {
+        c.hasStyle = true;
+        c.style.variant = parseEnum!UiStyleVariant(bsonStr(f, "variant"), UiStyleVariant.standard);
+        BsonValue states;
+        if (f.tryGet("states", states) && states.kind == BsonKind.array)
+        {
+            foreach (ref item; states.arrayValues)
+            {
+                UiStyleStateOverride state;
+                state.state = parseEnum!UiVisualState(bsonStr(item, "state"), UiVisualState.normal);
+                state.fields = cast(uint) bsonInt(item, "fields");
+                BsonValue color;
+                if (item.tryGet("text", color)) state.text = decodeColor(color);
+                state.fontSize = bsonFloat(item, "fontSize", state.fontSize);
+                state.font = bsonStr(item, "font");
+                c.style.states ~= state;
+            }
+        }
+    }
     if (doc.tryGet("placement", f) && f.kind == BsonKind.document)
     {
         BsonValue sf;

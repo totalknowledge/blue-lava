@@ -1,0 +1,9 @@
+{
+  "projectIdentifier": "platformer",
+  "displayName": "Starter Kit 3D Platformer",
+  "sourceRoot": "project",
+  "buildRoot": "build",
+  "bundleRoot": "bundle",
+  "gameDatabaseName": "platformer",
+  "developmentTrustEnabled": true
+}

@@ -1,8 +1,0 @@
-{
-  "sourceIdentifier": "northern-reaches-defaults",
-  "scopeLevel": "officialContent",
-  "entries": {
-    "game.weatherIntensity": 1.5,
-    "game.coreRule": "arctic"
-  }
-}

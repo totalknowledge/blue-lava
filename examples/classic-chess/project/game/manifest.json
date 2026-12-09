@@ -1,0 +1,123 @@
+{
+  "identifier": "classic-chess",
+  "title": "Classic Chess",
+  "version": "1.0.0",
+  "license": "MIT",
+  "author": "Bryan Patrick Coleman",
+  "packageKind": "game",
+  "supportedEnvironments": [
+    "client"
+  ],
+  "startupDomains": [
+    {
+      "identifier": "menu",
+      "name": "Classic Chess menus",
+      "stepMode": "fixed",
+      "description": "Shared main and pause menus.",
+      "fixedDeltaNanoseconds": 16666667
+    },
+    {
+      "identifier": "board",
+      "name": "Chessboard",
+      "stepMode": "fixed",
+      "description": "The current chessboard and its pieces.",
+      "fixedDeltaNanoseconds": 16666667
+    }
+  ],
+  "startupInstances": [
+    {
+      "domainIdentifier": "menu",
+      "prefabIdentifier": "chess-sounds"
+    },
+    {
+      "domainIdentifier": "board",
+      "prefabIdentifier": "starting-position"
+    }
+  ],
+  "requiredCapabilities": [
+    "bluelava.window",
+    "bluelava.input",
+    "bluelava.ui",
+    "bluelava.scene.presentation",
+    "bluelava.audio",
+    "bluelava.cutscene",
+    "bluelava.video.presentation"
+  ],
+  "startupInterfaces": [
+    {
+      "interfaceIdentifier": "content://@ui:chess-menu",
+      "instanceIdentifier": "chess-menu",
+      "visible": false
+    },
+    {
+      "interfaceIdentifier": "content://@ui:chess-status",
+      "instanceIdentifier": "chess-status",
+      "visible": false
+    }
+  ],
+  "inputDefinitions": [
+    "content://@input:chess-menu"
+  ],
+  "scripts": [
+    "@script:chess-menu"
+  ],
+  "settings": [
+    {
+      "identifier": "bluelava.audio.menu.output",
+      "valueKind": "boolean",
+      "defaultValue": true,
+      "overridableScopes": ["userPreferences", "deployment"]
+    }
+  ],
+  "session": {
+    "menuDomains": [
+      "menu"
+    ],
+    "gameplayDomains": [
+      "board"
+    ],
+    "sessionPersistenceScopes": [
+      "chess"
+    ],
+    "defaultSaveScope": "chess",
+    "startInMainMenu": true,
+    "allowScriptSessionControl": true
+  },
+  "persistence": {
+    "defaultActiveScopes": [
+      "chess"
+    ],
+    "scopes": [
+      {
+        "identifier": "chess",
+        "providerIdentifier": "saves",
+        "authority": "authoritativeServer",
+        "allowScriptRead": true,
+        "allowScriptWrite": true,
+        "allowScriptSave": true,
+        "allowScriptRestore": true,
+        "policyIdentifiers": [
+          "chess-board"
+        ]
+      }
+    ],
+    "policies": [
+      {
+        "identifier": "chess-board",
+        "mode": "checkpoint",
+        "scopes": [
+          "chess"
+        ],
+        "domainRules": [
+          {
+            "target": "board",
+            "include": true
+          }
+        ],
+        "includeSystems": false,
+        "includeGameData": true,
+        "includeCapabilities": false
+      }
+    ]
+  }
+}

@@ -202,6 +202,14 @@ unittest
     ubyte[4] center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60, "the box is not drawn in the center");
     assert(pixel(modules.graphics, surface, 0, 0) == [0, 0, 255, 255]);
+    auto picking = cast(ScenePresentationPicking) modules.presentation;
+    assert(picking !is null);
+    ScenePresentationHit hit;
+    bool found;
+    assert(picking.pick(presentation, targetSide / 2, targetSide / 2, found, hit, failure) ==
+        ScenePresentationStatus.success && found, failure.describe());
+    assert(picking.pick(presentation, 0, 0, found, hit, failure) ==
+        ScenePresentationStatus.success && !found, failure.describe());
 
     auto configuration = modules.context.configuration();
     PropertyValue scale;
@@ -233,6 +241,8 @@ unittest
         ScenePresentationStatus.success, failure.describe());
     assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
     assert(pixel(modules.graphics, surface, targetSide / 2, targetSide / 2) == [0, 0, 255, 255]);
+    assert(picking.pick(presentation, targetSide / 2, targetSide / 2, found, hit, failure) ==
+        ScenePresentationStatus.success && !found, failure.describe());
 
     assert(modules.presentation.selectCamera(presentation, boundViewpoint, failure) ==
         ScenePresentationStatus.success);

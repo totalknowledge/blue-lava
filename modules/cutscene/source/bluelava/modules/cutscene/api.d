@@ -221,9 +221,10 @@ private bool validCue(const CutsceneCue cue)
     final switch (cue.kind)
     {
         case CutsceneCueKind.video:
-        case CutsceneCueKind.scene:
         case CutsceneCueKind.audio:
             return cue.resource.length != 0 && cue.durationNanoseconds != 0;
+        case CutsceneCueKind.scene:
+            return (cue.resource.length != 0) != (cue.entity != 0) && cue.durationNanoseconds != 0;
         case CutsceneCueKind.animation:
             return cue.entity != 0 && cue.target.length != 0 && cue.durationNanoseconds != 0;
         case CutsceneCueKind.caption:

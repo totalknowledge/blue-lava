@@ -1,5 +1,0 @@
-filegroup(
-    name = "frontier_project_files",
-    srcs = ["project.json"] + glob(["project/**"]),
-    visibility = ["//visibility:public"],
-)

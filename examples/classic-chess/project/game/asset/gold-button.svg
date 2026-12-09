@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="348" height="44" viewBox="0 0 348 44">
+  <defs>
+    <linearGradient id="normal-fill" x2="0%" y2="100%"><stop stop-color="#a37644"/><stop offset="1" stop-color="#614328"/></linearGradient>
+    <linearGradient id="hovered-fill" x2="0%" y2="100%"><stop stop-color="#b88953"/><stop offset="1" stop-color="#795233"/></linearGradient>
+    <linearGradient id="pressed-fill" x2="0%" y2="100%"><stop stop-color="#684626"/><stop offset="1" stop-color="#986b3b"/></linearGradient>
+    <linearGradient id="disabled-fill" x2="0%" y2="100%"><stop stop-color="#5e5347"/><stop offset="1" stop-color="#433930"/></linearGradient>
+    <linearGradient id="selected-fill" x2="0%" y2="100%"><stop stop-color="#b3844c"/><stop offset="1" stop-color="#6d482b"/></linearGradient>
+  </defs>
+  <g id="normal">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#normal-fill)" stroke="#c99755"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="hovered">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#hovered-fill)" stroke="#e6b46d"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="pressed">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#pressed-fill)" stroke="#d6a058"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="disabled">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#disabled-fill)" stroke="#71604c"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="selected">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#selected-fill)" stroke="#f1bb71"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <rect id="focus" x="1" y="1" width="346" height="41" rx="8" fill="none" stroke="#f5d69c" stroke-width="2"/>
+</svg>

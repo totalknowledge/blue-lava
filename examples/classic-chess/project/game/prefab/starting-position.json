@@ -1,0 +1,949 @@
+{
+  "identifier": "starting-position",
+  "displayName": "Standard chess starting position",
+  "entities": [
+    {
+      "localId": "board",
+      "name": "Walnut chessboard",
+      "tags": [
+        "chess.board"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:starting-position.glb"
+          }
+        }
+      ]
+    },
+    {
+      "localId": "a1",
+      "name": "White rook · a1",
+      "tags": [
+        "chess.type.rook",
+        "chess.side.white",
+        "chess.square.a1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "a1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "b1",
+      "name": "White knight · b1",
+      "tags": [
+        "chess.type.knight",
+        "chess.side.white",
+        "chess.square.b1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "b1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "c1",
+      "name": "White bishop · c1",
+      "tags": [
+        "chess.type.bishop",
+        "chess.side.white",
+        "chess.square.c1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "c1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "d1",
+      "name": "White queen · d1",
+      "tags": [
+        "chess.type.queen",
+        "chess.side.white",
+        "chess.square.d1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "d1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "e1",
+      "name": "White king · e1",
+      "tags": [
+        "chess.type.king",
+        "chess.side.white",
+        "chess.square.e1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "e1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "f1",
+      "name": "White bishop · f1",
+      "tags": [
+        "chess.type.bishop",
+        "chess.side.white",
+        "chess.square.f1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "f1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "g1",
+      "name": "White knight · g1",
+      "tags": [
+        "chess.type.knight",
+        "chess.side.white",
+        "chess.square.g1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "g1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "h1",
+      "name": "White rook · h1",
+      "tags": [
+        "chess.type.rook",
+        "chess.side.white",
+        "chess.square.h1"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "h1"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "a2",
+      "name": "White pawn · a2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.a2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "a2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "b2",
+      "name": "White pawn · b2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.b2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "b2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "c2",
+      "name": "White pawn · c2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.c2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "c2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "d2",
+      "name": "White pawn · d2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.d2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "d2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "e2",
+      "name": "White pawn · e2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.e2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "e2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "f2",
+      "name": "White pawn · f2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.f2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "f2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "g2",
+      "name": "White pawn · g2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.g2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "g2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "h2",
+      "name": "White pawn · h2",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.white",
+        "chess.square.h2"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "h2"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "a7",
+      "name": "Black pawn · a7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.a7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "a7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "b7",
+      "name": "Black pawn · b7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.b7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "b7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "c7",
+      "name": "Black pawn · c7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.c7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "c7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "d7",
+      "name": "Black pawn · d7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.d7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "d7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "e7",
+      "name": "Black pawn · e7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.e7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "e7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "f7",
+      "name": "Black pawn · f7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.f7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "f7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "g7",
+      "name": "Black pawn · g7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.g7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "g7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "h7",
+      "name": "Black pawn · h7",
+      "tags": [
+        "chess.type.pawn",
+        "chess.side.black",
+        "chess.square.h7"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "h7"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "a8",
+      "name": "Black rook · a8",
+      "tags": [
+        "chess.type.rook",
+        "chess.side.black",
+        "chess.square.a8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "a8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "b8",
+      "name": "Black knight · b8",
+      "tags": [
+        "chess.type.knight",
+        "chess.side.black",
+        "chess.square.b8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "b8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "c8",
+      "name": "Black bishop · c8",
+      "tags": [
+        "chess.type.bishop",
+        "chess.side.black",
+        "chess.square.c8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "c8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "d8",
+      "name": "Black queen · d8",
+      "tags": [
+        "chess.type.queen",
+        "chess.side.black",
+        "chess.square.d8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "d8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "e8",
+      "name": "Black king · e8",
+      "tags": [
+        "chess.type.king",
+        "chess.side.black",
+        "chess.square.e8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "e8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "f8",
+      "name": "Black bishop · f8",
+      "tags": [
+        "chess.type.bishop",
+        "chess.side.black",
+        "chess.square.f8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "f8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "g8",
+      "name": "Black knight · g8",
+      "tags": [
+        "chess.type.knight",
+        "chess.side.black",
+        "chess.square.g8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "g8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "h8",
+      "name": "Black rook · h8",
+      "tags": [
+        "chess.type.rook",
+        "chess.side.black",
+        "chess.square.h8"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "h8"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    }
+  ]
+}

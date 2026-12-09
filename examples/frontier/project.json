@@ -1,9 +1,0 @@
-{
-  "projectIdentifier": "frontier",
-  "displayName": "Frontier Example",
-  "sourceRoot": "project",
-  "buildRoot": "build",
-  "bundleRoot": "bundle",
-  "gameDatabaseName": "frontier",
-  "developmentTrustEnabled": true
-}

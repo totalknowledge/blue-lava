@@ -253,8 +253,15 @@ unittest
             "gap": 8,
             "padding": 12,
             "children": [
-                { "kind": "label", "identifier": "status_label", "text": "Frontier Ready" },
-                { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true },
+                { "kind": "label", "identifier": "status_label", "text": "Frontier Ready",
+                  "style": { "states": [ { "state": "normal", "font": "content://@font:title.ttf",
+                    "fontSize": 48, "text": "#ffffff80" } ] } },
+                { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
+                  "skins": [
+                    { "resource": "content://@asset:button.svg", "appearance": "hovered",
+                      "layer": "focus", "selected": true, "elementId": "highlight",
+                      "sizing": "nineSlice", "nineSlice": { "left": 6, "top": 4 } }
+                  ] },
                 { "kind": "slider", "identifier": "volume_slider", "minimum": 0, "maximum": 100, "value": 75 }
             ]
         },
@@ -501,6 +508,19 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(cookedUi.identifier == "hud" && cookedUi.theme == "dark");
         assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 3);
         assert(cookedUi.root.children[0].text == "Frontier Ready");
+        auto labelStyle = cookedUi.root.children[0];
+        assert(labelStyle.hasStyle && labelStyle.style.states.length == 1);
+        assert(labelStyle.style.states[0].fields == (UiStyleField.font | UiStyleField.fontSize | UiStyleField.text));
+        assert(labelStyle.style.states[0].font == "content://@font:title.ttf" &&
+            labelStyle.style.states[0].fontSize == 48);
+        assert(labelStyle.style.states[0].text == UiColor(1.0f, 1.0f, 1.0f, 128 / 255.0f));
+        auto skins = cookedUi.root.children[1].skins;
+        assert(skins.length == 1 && skins[0].resource == "content://@asset:button.svg");
+        assert(skins[0].selected && skins[0].elementId == "highlight");
+        assert(skins[0].appearance == UiArtworkAppearance.hovered && skins[0].layer == UiArtworkLayer.focus);
+        assert(skins[0].sizing == UiSkinSizing.nineSlice);
+        assert(skins[0].nineSlice.left == 6 && skins[0].nineSlice.top == 4 &&
+            skins[0].nineSlice.right == 0 && skins[0].nineSlice.bottom == 0);
         assert(cookedUi.actions.length == 1 && cookedUi.actions[0].actionIdentifier == "jump");
 
         CutsceneDefinition cookedCutscene;

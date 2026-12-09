@@ -135,3 +135,16 @@ interface ScenePresentationCapability
     /// renderer is running.
     bool destroyPresentation(ScenePresentationHandle presentation);
 }
+
+struct ScenePresentationHit
+{
+    EntityReference entity;
+    double x = 0, y = 0, z = 0;
+}
+
+/// Picks the nearest visible scene mesh using the camera and viewport of a presentation.
+interface ScenePresentationPicking
+{
+    ScenePresentationStatus pick(ScenePresentationHandle presentation, double x, double y,
+        out bool found, out ScenePresentationHit hit, out ScenePresentationFailure failure);
+}

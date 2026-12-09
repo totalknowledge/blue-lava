@@ -12,7 +12,7 @@
 # Build output
 build/
 /dist/
-/examples/frontier/bundle/
+/examples/*/bundle/
 /bin/
 /lib/
 

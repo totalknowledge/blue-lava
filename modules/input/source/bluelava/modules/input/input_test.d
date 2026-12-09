@@ -469,13 +469,22 @@ unittest
     assert(input.bindingCaptureState().state == InputCaptureState.cancelled);
 
     capture.applyImmediately = false;
+    auto pointerAction = InputActionDefinition("pick", "Pick", "", InputActionValueKind.vector2, "play");
+    assert(input.registerAction(pointerAction, failure) == InputStatus.success);
+    InputBindingDefinition pointerBinding;
+    pointerBinding.identifier = "pick.button";
+    pointerBinding.action = "pick";
+    pointerBinding.context = "play";
+    pointerBinding.interpretation = InputInterpretation.absolute;
+    pointerBinding.primary = InputControlMatch(InputDeviceClassification.pointer, "", InputControlKind.button, "mouse.left");
+    assert(input.registerBinding(pointerBinding, failure) == InputStatus.success);
     foreach (deviceClass; [InputDeviceClassification.pointer, InputDeviceClassification.controller])
     {
         InputDeviceInfo deviceInfo;
         deviceInfo.classification = deviceClass;
         deviceInfo.name = "Virtual capture test";
         InputDeviceHandle device;
-        string controlName = deviceClass == InputDeviceClassification.pointer ? "pointer.left" : "controller.south";
+        string controlName = deviceClass == InputDeviceClassification.pointer ? "mouse.left" : "controller.south";
         uint code = deviceClass == InputDeviceClassification.pointer ? 272 : 304;
         assert(input.registerVirtualDevice(deviceInfo,
             [InputControlInfo(0, InputControlKind.button, 0, code, code, controlName, 0, 1)], device) ==
@@ -485,6 +494,15 @@ unittest
         assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
         assert(input.bindingCaptureState().state == InputCaptureState.captured);
         assert(input.bindingCaptureState().capturedControl.deviceClass == deviceClass);
+        if (deviceClass == InputDeviceClassification.pointer)
+        {
+            assert(input.injectControlEvent(device, 0, InputControlEventKind.buttonReleased, 0.0) == InputStatus.success);
+            assert(input.injectControlEvent(device, 0, InputControlEventKind.buttonPressed, 1.0, 210, 124) == InputStatus.success);
+            assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+            InputActionState pointerState;
+            assert(input.actionState("pick", pointerState) && pointerState.active);
+            assert(pointerState.current.x == 210 && pointerState.current.y == 124);
+        }
     }
     capture.timeoutNanoseconds = 100_000;
     assert(context.initialize() == SULFUR_STATUS_SUCCESS);

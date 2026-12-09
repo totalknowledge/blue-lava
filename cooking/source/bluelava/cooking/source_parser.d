@@ -621,6 +621,17 @@ private PersistenceManifestConfig parsePersistenceManifestJson(const JSONValue o
                 p.scopes = jStrList(item, "scopes");
                 p.destinationProvider = jStr(item, "destinationProvider");
                 p.maxRetainedSaves = cast(uint) jInt(item, "maxRetainedSaves", 0);
+                p.includeSystems = jBool(item, "includeSystems", p.includeSystems);
+                p.includeGameData = jBool(item, "includeGameData", p.includeGameData);
+                p.includeCapabilities = jBool(item, "includeCapabilities", p.includeCapabilities);
+                if (auto rules = "domainRules" in item)
+                {
+                    if (rules.type == JSONType.array)
+                    {
+                        foreach (ref rule; rules.array)
+                            p.domainRules ~= PersistenceRule(jStr(rule, "target"), jBool(rule, "include", true));
+                    }
+                }
                 string mode = jStr(item, "mode", "checkpoint").toLower();
                 if (mode == "incremental") p.mode = PersistenceOperationMode.incremental;
                 else if (mode == "selectiveupdate") p.mode = PersistenceOperationMode.selectiveUpdate;
@@ -1410,6 +1421,53 @@ private bool parseUiControlArrayJson(const ref JSONValue obj, string key, ref Ui
     return true;
 }
 
+/// Parses a UI color written as `#rrggbb`, `#rrggbbaa` or an array of three or four components in [0, 1].
+private bool parseUiColorJson(const ref JSONValue value, out UiColor color, string fieldName, out string error)
+{
+    import std.conv : ConvException, parse;
+
+    if (value.type == JSONType.string)
+    {
+        string hex = value.str;
+        if (hex.length > 0 && hex[0] == '#' && (hex.length == 7 || hex.length == 9))
+        {
+            try
+            {
+                float component(size_t index)
+                {
+                    string digits = hex[1 + 2 * index .. 3 + 2 * index];
+                    return parse!ubyte(digits, 16) / 255.0f;
+                }
+                color = UiColor(component(0), component(1), component(2), hex.length == 9 ? component(3) : 1.0f);
+                return true;
+            }
+            catch (ConvException)
+            {
+            }
+        }
+    }
+    else if (value.type == JSONType.array && (value.array.length == 3 || value.array.length == 4))
+    {
+        float[4] components = [0, 0, 0, 1];
+        foreach (index, ref item; value.array)
+        {
+            if (item.type == JSONType.float_)
+                components[index] = cast(float) item.floating;
+            else if (item.type == JSONType.integer)
+                components[index] = cast(float) item.integer;
+            else if (item.type == JSONType.uinteger)
+                components[index] = cast(float) item.uinteger;
+            else
+                goto invalid;
+        }
+        color = UiColor(components[0], components[1], components[2], components[3]);
+        return true;
+    }
+invalid:
+    error = "Field '" ~ fieldName ~ "' must be a #rrggbb or #rrggbbaa color or an array of 3 or 4 numbers";
+    return false;
+}
+
 private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescription c, out string error)
 {
     c = UiControlDescription.init;
@@ -1454,6 +1512,100 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
         !readOptStr(obj, "accessibilityDescription", c.accessibilityDescription, error, "a11yDesc"))
     {
         return false;
+    }
+
+    if (auto skins = "skins" in obj)
+    {
+        if (skins.type != JSONType.array)
+        {
+            error = "Field 'skins' must be an array";
+            return false;
+        }
+        foreach (ref item; skins.array)
+        {
+            if (item.type != JSONType.object)
+            {
+                error = "Each skin must be an object";
+                return false;
+            }
+            UiSkinDescription skin;
+            if (!readOptEnum!UiArtworkLayer(item, "layer", skin.layer, error) ||
+                !readOptEnum!UiArtworkAppearance(item, "appearance", skin.appearance, error) ||
+                !readOptBool(item, "selected", skin.selected, error) ||
+                !readOptStr(item, "resource", skin.resource, error) ||
+                !readOptStr(item, "elementId", skin.elementId, error) ||
+                !readOptEnum!UiSkinSizing(item, "sizing", skin.sizing, error))
+                return false;
+            if (skin.resource.length == 0)
+            {
+                error = "Each skin requires a resource reference";
+                return false;
+            }
+            if (auto insets = "nineSlice" in item)
+            {
+                if (insets.type != JSONType.object)
+                {
+                    error = "Field 'nineSlice' must be an object";
+                    return false;
+                }
+                if (!readOptDouble(*insets, "left", skin.nineSlice.left, error) ||
+                    !readOptDouble(*insets, "top", skin.nineSlice.top, error) ||
+                    !readOptDouble(*insets, "right", skin.nineSlice.right, error) ||
+                    !readOptDouble(*insets, "bottom", skin.nineSlice.bottom, error))
+                    return false;
+            }
+            c.skins ~= skin;
+        }
+    }
+
+    if (auto style = "style" in obj)
+    {
+        if (style.type != JSONType.object)
+        {
+            error = "Field 'style' must be an object";
+            return false;
+        }
+        if (!readOptEnum!UiStyleVariant(*style, "variant", c.style.variant, error))
+            return false;
+        if (auto states = "states" in *style)
+        {
+            if (states.type != JSONType.array)
+            {
+                error = "Field 'style.states' must be an array";
+                return false;
+            }
+            foreach (ref item; states.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each style state must be an object";
+                    return false;
+                }
+                UiStyleStateOverride state;
+                if (!readOptEnum!UiVisualState(item, "state", state.state, error))
+                    return false;
+                if (auto text = "text" in item)
+                {
+                    if (!parseUiColorJson(*text, state.text, "style.states.text", error))
+                        return false;
+                    state.fields |= UiStyleField.text;
+                }
+                if ("fontSize" in item)
+                {
+                    if (!readOptDouble(item, "fontSize", state.fontSize, error))
+                        return false;
+                    state.fields |= UiStyleField.fontSize;
+                }
+                if ("font" in item)
+                {
+                    if (!readOptStr(item, "font", state.font, error))
+                        return false;
+                    state.fields |= UiStyleField.font;
+                }
+                c.style.states ~= state;
+            }
+        }
+        c.hasStyle = true;
     }
 
     if (auto p = "placement" in obj)

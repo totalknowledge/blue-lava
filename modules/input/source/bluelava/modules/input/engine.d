@@ -1517,7 +1517,15 @@ final class InputActionEngine
                 const double shaped = normScalar(rawValue != 0.0 ? rawValue : 1.0);
                 livePtr.active = true;
                 livePtr.scalar = shaped;
-                applyTargetAxis(*livePtr, binding.targetAxis, shaped);
+                if (kind == InputControlEventKind.buttonPressed && binding.interpretation == InputInterpretation.absolute &&
+                    device.classification == InputDeviceClassification.pointer)
+                {
+                    const double factor = (binding.invert ? -1.0 : 1.0) * binding.scale * binding.sensitivity * sensScale;
+                    livePtr.x = x * factor;
+                    livePtr.y = y * factor;
+                }
+                else
+                    applyTargetAxis(*livePtr, binding.targetAxis, shaped);
                 livePtr.device = device.handle;
                 if (!isRepeat)
                 {

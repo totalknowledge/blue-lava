@@ -1,0 +1,20 @@
+{
+  "identifier": "chess-status",
+  "root": {
+    "kind": "row",
+    "identifier": "status-area",
+    "children": [
+      {
+        "kind": "label",
+        "identifier": "status-text",
+        "placement": {
+          "absolute": true,
+          "x": 24,
+          "y": 20,
+          "width": 384,
+          "height": 32
+        }
+      }
+    ]
+  }
+}

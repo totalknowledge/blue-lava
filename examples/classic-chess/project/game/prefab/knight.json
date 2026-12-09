@@ -1,0 +1,21 @@
+{
+  "identifier": "knight",
+  "displayName": "Knight",
+  "entities": [
+    {
+      "localId": "knight",
+      "name": "Knight",
+      "tags": [
+        "chess.type.knight"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:knight.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

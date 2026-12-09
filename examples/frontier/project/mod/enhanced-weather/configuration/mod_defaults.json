@@ -1,7 +1,0 @@
-{
-  "sourceIdentifier": "enhanced-weather-defaults",
-  "scopeLevel": "modification",
-  "entries": {
-    "game.weatherIntensity": 2.0
-  }
-}

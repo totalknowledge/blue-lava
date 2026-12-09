@@ -1,0 +1,21 @@
+{
+  "identifier": "rook",
+  "displayName": "Rook",
+  "entities": [
+    {
+      "localId": "rook",
+      "name": "Rook",
+      "tags": [
+        "chess.type.rook"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:rook.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

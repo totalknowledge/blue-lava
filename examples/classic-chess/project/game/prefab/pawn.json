@@ -1,0 +1,21 @@
+{
+  "identifier": "pawn",
+  "displayName": "Pawn",
+  "entities": [
+    {
+      "localId": "pawn",
+      "name": "Pawn",
+      "tags": [
+        "chess.type.pawn"
+      ],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.instance",
+          "properties": {
+            "scene": "content://@scene:pawn.glb"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -82,6 +82,7 @@ private struct SulfurControl
     bool modalBlocking;
 
     sulfur_visual* icon;
+    sulfur_image* image;
     sulfur_svg*[] ownedSvgs;
     sulfur_graphics_texture*[] ownedTextures;
     ulong[] collectionItemIds;
@@ -115,6 +116,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
     private sulfur_ui_context* ui;
+    /// Fonts named by authored control styles, created once per resource and destroyed with the UI.
+    private sulfur_graphics_font*[string] styleFonts;
     private double uiScaleFactor = 1.0;
     private double textScaleFactor = 1.0;
     private ulong windowIdentifier;
@@ -282,6 +285,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             sulfur_ui_context_destroy(ui);
             ui = null;
         }
+        foreach (font; styleFonts)
+            cast(void) sulfur_graphics_font_destroy(font);
+        styleFonts = null;
         windowAccess = null;
         defaultPane = null;
     }
@@ -388,6 +394,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.progress !is null) sulfur_ui_progress_destroy(found.progress);
         if (found.pane !is null) sulfur_pane_destroy(found.pane);
         if (found.icon !is null) sulfur_visual_destroy(found.icon);
+        if (found.image !is null) sulfur_image_destroy(found.image);
         foreach (svg; found.ownedSvgs)
             if (svg !is null) sulfur_svg_destroy(svg);
         controls.remove(control.value);
@@ -616,7 +623,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.modal !is null)
             return visible ? openModal(control) : closeModal(control, UiModalCloseReason.programmatic);
         if (found.pane !is null && found.nativeControl() is null)
-            return result(sulfur_pane_set_visible(found.pane, visible));
+        {
+            auto status = sulfur_pane_set_visible(found.pane, visible);
+            if (status == SULFUR_STATUS_SUCCESS)
+                cast(void) context.requestRender();
+            return result(status);
+        }
         if (found.nativeControl() !is null)
             return result(sulfur_ui_control_set_visible(found.nativeControl(), visible));
         return UiStatus.unsupportedOperation;
@@ -2016,22 +2028,25 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 context.resourceCache().acquireBytes(description.image, bytes) == SULFUR_STATUS_SUCCESS)
             {
                 scope (exit) bytes.release();
-                sulfur_image* decoded;
-                if (sulfur_image_decode_memory(bytes.bytes().ptr, bytes.bytes().length, 0, 0, &decoded) ==
+                if (sulfur_image_decode_memory(bytes.bytes().ptr, bytes.bytes().length, 0, 0, &control.image) ==
                     SULFUR_STATUS_SUCCESS)
                 {
-                    scope (exit) sulfur_image_destroy(decoded);
-                    status = sulfur_ui_control_set_image_data(native, decoded);
+                    status = sulfur_ui_control_set_image_data(native, control.image);
+                    if (status == SULFUR_STATUS_SUCCESS && control.label !is null &&
+                        !description.hasContentLayout && description.text.length == 0)
+                    {
+                        status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
+                        if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
+                            status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+                    }
                 }
             }
         }
         if (status == SULFUR_STATUS_SUCCESS && description.skin.length != 0)
         {
-            sulfur_ui_artwork artwork;
-            artwork.layer = SULFUR_UI_ARTWORK_BACKGROUND;
-            artwork.sizing = SULFUR_UI_SKIN_STRETCH;
-            status = sulfur_ui_control_set_skin_file(native, &artwork,
-                context.resources().nativeLocation(description.skin).toStringz);
+            UiSkinDescription skin;
+            skin.resource = description.skin;
+            status = applySkin(control, native, skin);
         }
         foreach (ref sk; description.skins)
         {
@@ -2039,17 +2054,83 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 break;
             if (sk.resource.length == 0)
                 continue;
-            sulfur_ui_artwork art;
-            art.layer = cast(sulfur_ui_artwork_layer) sk.layer;
-            art.selected = sk.selected;
-            art.appearance = cast(sulfur_ui_artwork_appearance) sk.appearance;
-            art.element_id = sk.elementId.length != 0 ? sk.elementId.toStringz : null;
-            art.sizing = cast(sulfur_ui_skin_sizing) sk.sizing;
-            art.nine_slice = toNativeInsets(sk.nineSlice);
-            status = sulfur_ui_control_set_skin_file(native, &art,
-                context.resources().nativeLocation(sk.resource).toStringz);
+            status = applySkin(control, native, sk);
         }
         return status;
+    }
+
+    private sulfur_status applySkin(ref SulfurControl control, sulfur_ui_control* native,
+        const UiSkinDescription skin)
+    {
+        auto location = context.resources().nativeLocation(skin.resource).toStringz;
+        auto element = skin.elementId.length != 0 ? skin.elementId.toStringz : null;
+        auto sizing = cast(sulfur_ui_skin_sizing) skin.sizing;
+        auto insets = toNativeInsets(skin.nineSlice);
+        auto state = skin.selected ? SULFUR_UI_VISUAL_SELECTED : SULFUR_UI_VISUAL_NORMAL;
+        final switch (skin.appearance)
+        {
+            case UiArtworkAppearance.normal: break;
+            case UiArtworkAppearance.hovered:
+                state = skin.selected ? SULFUR_UI_VISUAL_SELECTED_HOVERED : SULFUR_UI_VISUAL_HOVERED;
+                break;
+            case UiArtworkAppearance.pressed:
+                state = skin.selected ? SULFUR_UI_VISUAL_SELECTED_PRESSED : SULFUR_UI_VISUAL_PRESSED;
+                break;
+            case UiArtworkAppearance.disabled: state = SULFUR_UI_VISUAL_DISABLED; break;
+        }
+        if (skin.layer == UiArtworkLayer.focus)
+            state = SULFUR_UI_VISUAL_FOCUS;
+
+        if (control.button !is null)
+        {
+            if (skin.layer == UiArtworkLayer.overlay)
+                return sulfur_ui_button_set_overlay_file(control.button, state, location, element, sizing, insets);
+            if (skin.layer == UiArtworkLayer.background || skin.layer == UiArtworkLayer.focus)
+                return sulfur_ui_button_set_skin_file(control.button, state, location, element, sizing, insets);
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (control.checkbox !is null)
+        {
+            sulfur_ui_checkbox_layer layer;
+            switch (skin.layer)
+            {
+                case UiArtworkLayer.background: layer = SULFUR_UI_CHECKBOX_BACKGROUND; break;
+                case UiArtworkLayer.indicator: layer = SULFUR_UI_CHECKBOX_INDICATOR; break;
+                case UiArtworkLayer.selectionMark: layer = SULFUR_UI_CHECKBOX_MARK; break;
+                case UiArtworkLayer.focus:
+                case UiArtworkLayer.overlay: layer = SULFUR_UI_CHECKBOX_OVERLAY; break;
+                default: return SULFUR_STATUS_UNSUPPORTED;
+            }
+            auto value = skin.selected ? SULFUR_UI_CHECKBOX_CHECKED : SULFUR_UI_CHECKBOX_UNCHECKED;
+            auto appearance = skin.layer == UiArtworkLayer.focus ? SULFUR_UI_CHECKBOX_FOCUS :
+                cast(sulfur_ui_checkbox_appearance) skin.appearance;
+            return sulfur_ui_checkbox_set_skin_file(control.checkbox, layer, value, appearance,
+                location, element, sizing, insets);
+        }
+        if (control.slider !is null)
+        {
+            sulfur_ui_slider_layer layer;
+            switch (skin.layer)
+            {
+                case UiArtworkLayer.background: layer = SULFUR_UI_SLIDER_BACKGROUND; break;
+                case UiArtworkLayer.track: layer = SULFUR_UI_SLIDER_TRACK; break;
+                case UiArtworkLayer.trackContent: layer = SULFUR_UI_SLIDER_FILLED_TRACK; break;
+                case UiArtworkLayer.thumb: layer = SULFUR_UI_SLIDER_HANDLE; break;
+                case UiArtworkLayer.overlay: layer = SULFUR_UI_SLIDER_FOREGROUND; break;
+                case UiArtworkLayer.focus: layer = SULFUR_UI_SLIDER_FOCUS_INDICATOR; break;
+                default: return SULFUR_STATUS_UNSUPPORTED;
+            }
+            return sulfur_ui_slider_set_skin_file(control.slider, layer, state, location, element, sizing, insets);
+        }
+
+        sulfur_ui_artwork artwork;
+        artwork.layer = cast(sulfur_ui_artwork_layer) skin.layer;
+        artwork.selected = skin.selected;
+        artwork.appearance = cast(sulfur_ui_artwork_appearance) skin.appearance;
+        artwork.element_id = element;
+        artwork.sizing = sizing;
+        artwork.nine_slice = insets;
+        return sulfur_ui_control_set_skin_file(native, &artwork, location);
     }
 
     private sulfur_status configureModal(ref SulfurControl control, const UiControlDescription desc)
@@ -2341,7 +2422,26 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return sulfur_ui_control_set_style(control.nativeControl(), &style);
     }
 
-    private static sulfur_ui_style toNativeStyle(const UiStyle style)
+    /// The font created from the font resource `identifier`, or null when it cannot be read.
+    private sulfur_graphics_font* styleFont(string identifier)
+    {
+        if (auto existing = identifier in styleFonts)
+            return *existing;
+        if (windowAccess is null || context.resourceCache() is null)
+            return null;
+        ResourceHandle bytes;
+        if (context.resourceCache().acquireBytes(identifier, bytes) != SULFUR_STATUS_SUCCESS)
+            return null;
+        scope (exit) bytes.release();
+        sulfur_graphics_font* font;
+        if (sulfur_graphics_font_create(windowAccess.nativeGraphics(), bytes.bytes().ptr, bytes.bytes().length,
+                &font) != SULFUR_STATUS_SUCCESS)
+            return null;
+        styleFonts[identifier] = font;
+        return font;
+    }
+
+    private sulfur_ui_style toNativeStyle(const UiStyle style)
     {
         sulfur_ui_style native;
         sulfur_ui_style_init(&native, cast(sulfur_ui_style_variant) style.variant);
@@ -2365,6 +2465,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             slot.values.min_width = st.minWidth;
             slot.values.min_height = st.minHeight;
             slot.values.focus_width = st.focusWidth;
+            if (st.fields & UiStyleField.font)
+            {
+                slot.values.font = styleFont(st.font);
+                if (slot.values.font is null)
+                {
+                    import std.stdio : stderr;
+                    stderr.writeln(sulfurUiModuleIdentifier, ": cannot load style font ", st.font);
+                    slot.fields &= ~UiStyleField.font;
+                }
+            }
         }
         return native;
     }

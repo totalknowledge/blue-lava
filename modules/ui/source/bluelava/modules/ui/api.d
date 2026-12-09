@@ -258,10 +258,14 @@ enum UiStyleField : uint
     gap = 1U << 9,
     minSize = 1U << 10,
     focusWidth = 1U << 11,
+    font = 1U << 12,
 }
 
 struct UiStyleStateOverride
 {
+    /// Resource identifier of the TrueType or OpenType font used for the control's text when
+    /// `fields` includes `UiStyleField.font`.
+    string font;
     UiVisualState state = UiVisualState.normal;
     uint fields;
     UiColor background;

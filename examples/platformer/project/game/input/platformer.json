@@ -1,0 +1,47 @@
+{
+  "identifier": "platformer",
+  "contexts": [
+    { "identifier": "gameplay", "displayName": "Gameplay", "activeByDefault": true },
+    { "identifier": "menus", "displayName": "Menus", "activeByDefault": true }
+  ],
+  "actions": [
+    { "identifier": "move_right", "displayName": "Move right", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "move_left", "displayName": "Move left", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "move_forward", "displayName": "Move forward", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "move_back", "displayName": "Move back", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "jump", "displayName": "Jump", "valueKind": "digital", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_left", "displayName": "Camera left", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_right", "displayName": "Camera right", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_up", "displayName": "Camera up", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_down", "displayName": "Camera down", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "zoom_in", "displayName": "Zoom in", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "zoom_out", "displayName": "Zoom out", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "pause", "displayName": "Pause or resume", "valueKind": "digital", "contextIdentifier": "menus" }
+  ],
+  "bindings": [
+    { "identifier": "move_right-key", "action": "move_right", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.d" } },
+    { "identifier": "move_right-pad", "action": "move_right", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.left_x" }, "deadZone": 0.2 },
+    { "identifier": "move_left-key", "action": "move_left", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.a" } },
+    { "identifier": "move_left-pad", "action": "move_left", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.left_x" }, "deadZone": 0.2, "invert": true },
+    { "identifier": "move_forward-key", "action": "move_forward", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.w" } },
+    { "identifier": "move_forward-pad", "action": "move_forward", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.left_y" }, "deadZone": 0.2, "invert": true },
+    { "identifier": "move_back-key", "action": "move_back", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.s" } },
+    { "identifier": "move_back-pad", "action": "move_back", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.left_y" }, "deadZone": 0.2 },
+    { "identifier": "jump-key", "action": "jump", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.space" } },
+    { "identifier": "jump-pad", "action": "jump", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "button", "control": "controller.east" } },
+    { "identifier": "camera_left-key", "action": "camera_left", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.left" } },
+    { "identifier": "camera_left-pad", "action": "camera_left", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.right_x" }, "deadZone": 0.2, "invert": true },
+    { "identifier": "camera_right-key", "action": "camera_right", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.right" } },
+    { "identifier": "camera_right-pad", "action": "camera_right", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.right_x" }, "deadZone": 0.2 },
+    { "identifier": "camera_up-key", "action": "camera_up", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.up" } },
+    { "identifier": "camera_up-pad", "action": "camera_up", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.right_y" }, "deadZone": 0.2, "invert": true },
+    { "identifier": "camera_down-key", "action": "camera_down", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.down" } },
+    { "identifier": "camera_down-pad", "action": "camera_down", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.right_y" }, "deadZone": 0.2 },
+    { "identifier": "zoom_in-key", "action": "zoom_in", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.78" } },
+    { "identifier": "zoom_in-pad", "action": "zoom_in", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "trigger", "control": "controller.right_trigger" } },
+    { "identifier": "zoom_out-key", "action": "zoom_out", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.74" } },
+    { "identifier": "zoom_out-pad", "action": "zoom_out", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "trigger", "control": "controller.left_trigger" } },
+    { "identifier": "pause-key", "action": "pause", "context": "menus", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.escape" } },
+    { "identifier": "pause-pad", "action": "pause", "context": "menus", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "button", "control": "controller.start" } }
+  ]
+}

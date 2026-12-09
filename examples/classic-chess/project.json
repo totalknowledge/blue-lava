@@ -1,0 +1,9 @@
+{
+  "projectIdentifier": "classic-chess",
+  "displayName": "Classic Chess",
+  "sourceRoot": "project",
+  "buildRoot": "build",
+  "bundleRoot": "bundle",
+  "gameDatabaseName": "classic-chess",
+  "developmentTrustEnabled": true
+}

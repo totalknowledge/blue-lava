@@ -12,6 +12,7 @@ import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.scene.api;
+import bluelava.modules.scene.entity_api : SceneEntityAssociation;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess, SulfurSceneDocumentAccess,
     sceneInstanceDestroyingEventType, sulfurSceneModuleIdentifier;
@@ -51,7 +52,7 @@ interface SulfurScenePresentationInput
 /// alternating between two offscreen targets, the last writing the surface. Shader execution
 /// stays in Sulfur.
 final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability,
-    SulfurScenePresentationInput, PersistenceParticipant
+    ScenePresentationPicking, SulfurScenePresentationInput, PersistenceParticipant
 {
     private static final class Presentation
     {
@@ -347,6 +348,38 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             return fail(failure, ScenePresentationStatus.invalidCamera, problem);
         presentation.description.camera = camera;
         presentation.cameraChanged = true;
+        return ScenePresentationStatus.success;
+    }
+
+    ScenePresentationStatus pick(ScenePresentationHandle handle, double x, double y, out bool found,
+        out ScenePresentationHit hit, out ScenePresentationFailure failure)
+    {
+        Presentation presentation = find(handle);
+        if (presentation is null)
+            return fail(failure, ScenePresentationStatus.presentationNotFound, null);
+        sulfur_scene_viewport viewport;
+        if (!graphicsAccess.surfaceViewport(presentation.surface, viewport))
+            return fail(failure, ScenePresentationStatus.surfaceUnavailable, null);
+        auto instance = presentation.nativeInstance;
+        uint camera = cameraOccurrence(instance, presentation.description.camera);
+        sulfur_scene_camera_pose pose;
+        auto status = sulfur_scene_instance_camera_pose(instance, camera, cast(float)(viewport.width / viewport.height), &pose);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ScenePresentationStatus.invalidCamera, statusText(status));
+        sulfur_rayd ray;
+        sulfur_scene_pick_hit nativeHit;
+        status = sulfur_scene_instance_pick_viewport(instance, &pose, viewport, sulfur_vec2d(x, y),
+            true, null, null, &ray, &nativeHit, &found);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(failure, ScenePresentationStatus.failed, statusText(status));
+        if (found)
+        {
+            if (auto association = cast(SceneEntityAssociation) scene)
+                association.nodeEntity(presentation.instance, SceneNode(nativeHit.occurrence), hit.entity);
+            hit.x = nativeHit.position.x;
+            hit.y = nativeHit.position.y;
+            hit.z = nativeHit.position.z;
+        }
         return ScenePresentationStatus.success;
     }
 

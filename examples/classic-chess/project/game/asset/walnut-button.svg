@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="348" height="44" viewBox="0 0 348 44">
+  <defs>
+    <linearGradient id="normal-fill" x2="0%" y2="100%"><stop stop-color="#67503c"/><stop offset="1" stop-color="#3a2a21"/></linearGradient>
+    <linearGradient id="hovered-fill" x2="0%" y2="100%"><stop stop-color="#815f40"/><stop offset="1" stop-color="#513626"/></linearGradient>
+    <linearGradient id="pressed-fill" x2="0%" y2="100%"><stop stop-color="#35231c"/><stop offset="1" stop-color="#533723"/></linearGradient>
+    <linearGradient id="disabled-fill" x2="0%" y2="100%"><stop stop-color="#423a34"/><stop offset="1" stop-color="#332c28"/></linearGradient>
+    <linearGradient id="selected-fill" x2="0%" y2="100%"><stop stop-color="#86653d"/><stop offset="1" stop-color="#533721"/></linearGradient>
+  </defs>
+  <g id="normal">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#normal-fill)" stroke="#987454"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="hovered">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#hovered-fill)" stroke="#c69a6b"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="pressed">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#pressed-fill)" stroke="#b88652"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="disabled">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#disabled-fill)" stroke="#655649"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <g id="selected">
+    <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#selected-fill)" stroke="#d6a764"/>
+    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+  </g>
+  <rect id="focus" x="1" y="1" width="346" height="41" rx="8" fill="none" stroke="#f5d69c" stroke-width="2"/>
+  <rect id="blank-box" x="0.5" y="0.5" width="17" height="17" rx="4" fill="#29211c" stroke="#aa8052"/>
+  <rect id="checked-box" x="0.5" y="0.5" width="17" height="17" rx="4" fill="#79562d" stroke="#d4a565"/>
+  <path id="check-mark" d="M4 9l3 3 6-7" fill="none" stroke="#f6e4be" stroke-width="2"/>
+  <rect id="volume-track" x="0" y="0" width="320" height="6" rx="3" fill="#291d16"/>
+  <rect id="volume-level" x="0" y="0" width="320" height="6" rx="3" fill="#c49154"/>
+  <circle id="volume-knob" cx="9" cy="9" r="8" fill="#ebc487" stroke="#8c6137"/>
+</svg>
