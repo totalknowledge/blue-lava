@@ -397,6 +397,16 @@ returns through the Sulfur event loop.</p>
 <p>Active providers advertise <code>physics_collision</code>, <code>physics_contact</code>, <code>physics_trigger</code>, <code>audio_playback</code>,
 <code>input_action</code>, <code>input_device</code>, and <code>ui_event</code>. Enable the <code>event</code> surface and the corresponding
 provider surface.</p>
+<h2 id="networking">Networking scripts</h2>
+<p>Enable <code>scripting.api.network</code> and request the <code>network</code> surface in the script definition. The host chooses the TLS identity, listener, and permitted peer. See <a href="engine-internals.html#webtransport">WebTransport setup</a>.</p>
+<ul>
+<li><code>network_listener()</code> gets the configured listener handle, or zero when the host has no listener. <code>network_connect()</code> starts a connection to the configured peer. <code>network_accept(listener)</code> accepts a pending session.</li>
+<li><code>network_session_state(session)</code> returns one of connecting (0), open (1), closing (2), closed (3), or failed (4). <code>network_session_close(session, code, reason)</code> begins graceful shutdown. Inspect the reported code with <code>network_session_close_code(session)</code> and release the finished session with <code>network_session_release(session)</code>.</li>
+<li><code>network_stream_open(session, direction)</code> opens a stream. Direction 0 is bidirectional and direction 1 is unidirectional. Use <code>network_stream_accept(session)</code> for incoming streams. Connect, accept, and open return zero when they would block.</li>
+<li><code>network_stream_write(stream, bytes)</code> returns the number of bytes accepted, which can be zero or less than the input size. Retry the unwritten tail when the stream becomes writable. <code>network_stream_read(stream, capacity)</code> returns bytes, null when waiting for data, or an empty buffer at EOF. Finish sending with <code>network_stream_finish(stream)</code>, or use <code>network_stream_reset(stream, code)</code> or <code>network_stream_cancel(stream, code)</code> to abort sending or receiving. Call <code>network_stream_release(stream)</code> after use.</li>
+<li><code>network_datagram_max_payload(session)</code> reports the negotiated size limit. <code>network_datagram_send(session, bytes, lifetimeMs)</code> returns 1 when queued and 0 when blocked. A lifetime of zero uses no application deadline. <code>network_datagram_receive(session)</code> returns one whole datagram or null. <code>network_datagram_discard(session)</code> drops one queued datagram.</li>
+</ul>
+<p>Byte transfers use dynamic bindings. JavaScript passes an <code>ArrayBuffer</code>. To subscribe to <code>network_event</code>, enable the <code>event</code> surface too. Its fields are <code>kind</code>, <code>endpoint</code>, <code>session</code>, <code>stream</code>, and <code>status</code>. Kinds in order from 0 are session opened, session available, session rejected, stream available, stream readable, stream writable, stream completed, stream reset, datagram available, session closed, and transport error. Use accept to obtain handles for newly available sessions and streams.</p>
 <h2 id="configuration">Configuration</h2>
 <p><code>registerScriptingSettings(ConfigurationManager)</code> registers the settings as engine defaults;
 <code>resolveScriptingConfig</code> reads them with the normal precedence. Only the engine defaults and
@@ -557,8 +567,10 @@ Sulfur's payload transport and remain subject to the worker's execution limits. 
 requires a worker for a compiled artifact, Blue Lava grants the digest of the program selected by
 the authorized definition. See <a href="sulfur-integration.html#020-portable-gameplay-scripting">Sulfur integration request 020</a>
 for the remaining adapter and component gaps.</p>
-<p><code>GameplayScripting.start</code> is shared by windowed and headless Player. Server and Designer hosts can
-call it after registering content and activating capabilities. Call <code>finish</code> after stopping domains
+<p><code>GameplayScripting.start</code> is shared by the windowed Player, headless Player, and dedicated Server.
+The Server loads gameplay scripts using the manifest's language and surface settings. During startup checkpoint
+restoration it initializes game-wide scripts after the old session state has been restored.
+Call <code>finish</code> after stopping domains
 for cleanup diagnostics. <code>EngineContext.destroy()</code> also releases the module and its contexts.</p>
 <h2 id="document-authored-scripts">Document-authored scripts</h2>
 <p>Scene documents use Sulfur's sandbox worker. Blue Lava checks each document origin and external script
@@ -569,6 +581,7 @@ Use the Player's <code>--no-scripts</code> flag to disable document and gameplay
 <li><a href="#ownership">Ownership</a></li>
 <li><a href="#modules-and-targets">Modules and targets</a></li>
 <li><a href="#api-surface">API surface</a></li>
+<li><a href="#networking">Networking scripts</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#authoring-gameplay-scripts">Authoring gameplay scripts</a></li>
 <li><a href="#document-authored-scripts">Document-authored scripts</a></li>

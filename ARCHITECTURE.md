@@ -89,7 +89,8 @@ bluelava/
 │   ├── window/
 │   ├── input/
 │   ├── scene/
-│   └── ui/           (physics, animation, audio, network to follow)
+│   ├── network/
+│   └── ui/
 ├── integrations/
 │   ├── sulfur/       Sulfur native bindings
 │   └── wardrobe/     Wardrobe storage integration
@@ -109,12 +110,14 @@ The Player and runtime modules are developed in parallel. Each Player feature th
 | Module | Single-player game | Dedicated server | Headless scientific simulation |
 | --- | --- | --- | --- |
 | Core | ✓ | ✓ | ✓ |
-| Graphics | ✓ | | Optional (offscreen) |
+| Graphics and shaders | ✓ | Optional (offscreen) | Optional (offscreen) |
+| Math | Optional | Optional | ✓ |
 | Scene | ✓ | Optional | ✓ |
 | Window | ✓ | | |
 | Input | ✓ | | |
-| Physics | ✓ | ✓ | ✓ |
-| Audio | ✓ | | |
+| Physics | ✓ | Optional | ✓ |
+| Audio | ✓ | Optional | |
+| Video | Optional | Optional | Optional |
 | UI | ✓ | | |
 | Network | Optional | Optional | Optional |
 | Scripting | Optional | Optional | Optional |
@@ -146,7 +149,7 @@ Both Player builds link WebAssembly and JavaScript. Core selects the adapter thr
 - `EngineContext.applyManifest` activates required modules and required capabilities as one unit. When any of them fails, it deactivates every module it activated and returns `invalidModuleRequirement`. Optional modules and optional capabilities then activate where a provider can run in the current execution environment, and are skipped otherwise.
 - With a game loaded, the Player's capability set is the manifest's set plus any `--capability` values. The built-in client set applies only when no game is loaded.
 - `applyStoredConfiguration` (`bluelava.wardrobe.game_database`) applies the layers stored in a Wardrobe database, ordered by scope and then by source identifier. It rejects any layer whose scope that database may not supply. Installed game content may supply only `gameDeveloper` and `officialContent` layers. The user preferences database, given with `--user-config`, may supply only `userPreferences` layers and is a separate storage boundary.
-- The manifest title is the window title unless `--title` is given.
+- The Player uses the loaded game's manifest title for the window.
 
 ### AD-13. Prefab definitions are Wardrobe records
 
@@ -179,7 +182,7 @@ Both Player builds link WebAssembly and JavaScript. Core selects the adapter thr
 
 ### AD-17. Local authoritative execution runs on Sulfur's runtime
 
-- In local play the Player process is the only authority for its startup domains. No network transport, replication or remote session is involved. Multiplayer authority remains with the Server, which is not started yet.
+- In local play the Player process is the authority for its startup domains. A game can also choose a dedicated Server and select a transport provider for remote play.
 - `runLocalAuthority` (Player) starts each startup domain in manifest order. The existing `DomainManager` runtime hook advances them on every Sulfur Runtime tick, so modules and systems execute only through Sulfur's runtime and scheduler. On exit the domains stop in reverse order before the runtime shuts down.
 - A failed domain update makes the hook return `SULFUR_STATUS_COMPUTE_FAILED`. Sulfur's `run` then stops and returns that status, and the Player exits with status 1. A domain whose last status is not success after a normal stop also produces exit status 1.
 
@@ -202,8 +205,8 @@ Revised by the project owner on 2026-12-05: the headless Player now links the sc
 - `BuiltinResourceProvider` (`bluelava.core.builtin_resource`, part of `bluelava_core`) implements Core's `ResourceProvider` and is registered under `builtin`, so `builtin://branding/icon.png` resolves through the existing provider registry, its Sulfur asset provider and `ResourceCache`. It is read-only: the interface has no write operations, identifiers are relative paths that may not leave the resources directory, and files are only read. It reads a file on each request and keeps nothing; caching stays in `ResourceCache` (AD-14). It imports neither Wardrobe nor Sulfur.
 - The Player registers it during initialization: `locateBuiltinResources` runs before the engine context is created (PD-4), and `registerBuiltinResources` registers the provider after the context is created and before the game is adopted.
 - `WindowRequest.iconResource` is an optional resource identifier. Empty means no icon. The Sulfur window provider acquires the bytes through the context's `ResourceCache`, decodes them with Sulfur's `sulfur_image_decode_memory`, and calls `sulfur_window_set_title_icon`.
-- A missing or broken icon does not stop the window (confirmed by the project owner on 2026-12-04). When the icon cannot be resolved, loaded or decoded, or Sulfur rejects it, the window provider writes a warning naming the icon and the Sulfur status, opens the window without an icon, and the Player continues normally.
-- `GameManifest.icon` is the game's icon resource, stored in the Wardrobe manifest record next to `title`.
+- If a game icon fails to resolve, decode or apply, the window provider reports its URI and Sulfur status and tries `builtin://branding/icon.png`.
+- `GameManifest.icon` is the game's icon resource, stored in the Wardrobe manifest record next to `title`. The Player resolves the manifest before registering the window provider, and defaults to Blue Lava's icon when the manifest omits it.
 - Bazel ships the resources as runtime data: `//resources:branding` and `//resources:builtin` are filegroups, and `//player:bluelava-player` and `//player:player_test` list `//resources:builtin` in `data`. `//player:bluelava-player-headless` does not.
 - The icon was derived from the logo with Pillow 12.1.1: crop the 988×988 square centered on the logo's circle (center 758,510, radius 494), mask it with a 4× supersampled anti-aliased circle, and resize to 256×256 with Lanczos filtering. The logo is unchanged.
 
@@ -347,6 +350,11 @@ Proposed by Claude with AD-26, then revised and confirmed by the project owner o
 
 A game may run without gameplay networking or select only the capabilities it needs. Player and Server use the existing manifest requirements, execution environments, capability provider selection, and trusted native module loading. The dedicated Server runs authoritative gameplay regardless of transport selection. Networking providers consume Sulfur public transport APIs. Blue Lava owns gameplay protocols, remote sessions, authority, and replication.
 
+- `//modules/network:network_api` is the shared, library-neutral endpoint, session, stream, and datagram API. The current provider, `bluelava.network.webtransport`, attaches endpoints to each host's Sulfur Runtime event loop and uses Sulfur's TLS, lifetime, and buffering. Its module descriptor is reusable by Player, Server, and Designer.
+- `--define=bluelava_webtransport=1` links the optional Sulfur SDK companion in Player and Server. A manifest, capability request, or explicit host endpoint option activates the capability. The default SDK and standalone Player can run offline.
+- The host supplies listening addresses, TLS certificate and private-key paths, and any permitted outgoing peer and CA. Gameplay scripts acquire sessions through the opt-in `scripting.api.network` surface. The provider gives scripts handles and byte transfers for host-approved endpoints.
+- `network_event` publishes transport readiness and lifecycle notifications through Sulfur Events. A stream write reports partial progress, a read can report would-block or EOF, and a datagram remains one message. Callers release stream, session, and endpoint handles after use.
+
 Numerical and scientific workloads use Sulfur's high-level Math API. Sulfur Scheduler distributes eligible Math work. Compute remains available for specialized programs and Graphics owns rendering shaders.
 
 ## Pending decisions
@@ -380,10 +388,6 @@ The project owner asked for these to differ between development runs and bundled
 - The executable path comes from `thisExePath()`, never from the working directory or `argv[0]`. A relative `--resources` or `BLUELAVA_RESOURCES` value is taken relative to the working directory, because the user typed it there. An option or environment directory that does not exist is an error in either mode.
 - The Player locates the resources before creating the engine context and logs the mode and the resource root once at startup.
 
-### PD-5. Icon override precedence
-
-Chosen by Claude at the owner's request (2026-12-04); awaiting the owner's review. The window icon is `--icon RESOURCE`, then the manifest's `icon`, then `builtin://branding/icon.png`, in both modes. This mirrors the title (AD-12). The icon is a manifest field rather than a configuration setting because the window request is built before configuration layers are applied. A game points at its own content, such as `game://@image:icon.png`.
-
 ### PD-6. Missing built-in resources and unsupported title icons
 
 Chosen by Claude at the owner's request (2026-12-04); awaiting the owner's review.
@@ -413,8 +417,8 @@ Proposed by Claude for milestone 11 "Game-defined UI" (2026-12-05); awaiting the
 
 Proposed by Claude for "Scene presentation" (2026-12-05); awaiting the owner's review. Blue Lava adds no rendering, camera, viewport, lighting, material or mesh system: Sulfur's `sulfur_graphics_scene_renderer` (`graphics_scene.h`) draws the scene with the scene's own cameras, lights, materials, meshes and background.
 
-- `bluelava.scene.presentation` is an overridable capability, separate from `bluelava.scene` so the scene provider keeps linking no Vulkan library (AD-26) and a server never links graphics. `//modules/scene:scene_presentation_api` (`scene_api` and `graphics_api` only) holds `ScenePresentationCapability`, `ScenePresentationDescription`, `ScenePresentationHandle`, `ScenePresentationStatus`, `ScenePresentationFailure`, `boundViewpoint` and `scenePresentationPriority`.
-- The Sulfur provider `bluelava.scene.presentation.sulfur` requires the Sulfur scene and graphics modules (AD-4), so Core tears it down before both. Like graphics (AD-23), one source builds two targets: `scene_presentation_sulfur` over `graphics_sulfur` and `scene_presentation_sulfur_offscreen` over `graphics_sulfur_offscreen`. It runs in the `client`, `designer` and `headless` environments.
+- `bluelava.scene.presentation` is an overridable capability, separate from `bluelava.scene` so simulation-only builds can link Scene without Graphics. `//modules/scene:scene_presentation_api` (`scene_api` and `graphics_api` only) holds `ScenePresentationCapability`, `ScenePresentationDescription`, `ScenePresentationHandle`, `ScenePresentationStatus`, `ScenePresentationFailure`, `boundViewpoint` and `scenePresentationPriority`.
+- The Sulfur provider `bluelava.scene.presentation.sulfur` requires the Sulfur scene and graphics modules (AD-4), so Core tears it down before both. Like graphics (AD-23), one source builds two targets: `scene_presentation_sulfur` over `graphics_sulfur` and `scene_presentation_sulfur_offscreen` over `graphics_sulfur_offscreen`. The latter is also eligible in the `server` environment.
 - Association: `presentInPane` and `presentOffscreen` take a scene instance, the graphics module's own `PaneDescription` or `OffscreenTargetDescription`, and a `ScenePresentationDescription`. The provider creates the pane or target through `GraphicsCapability` with its own graphics renderer and returns its `GraphicsHandle`, so the game moves, resizes, restacks and samples it through the graphics capability. The surface is destroyed only with its presentation.
 - Renderer: one `sulfur_graphics_scene_renderer` per presentation, created on the graphics module's context (`SulfurGraphicsAccess.nativeGraphics`) over the instance (`SulfurSceneAccess.nativeInstance`).
 - Preparation: one `SULFUR_RUNTIME_PREPARE` hook at `scenePresentationPriority` (-150) calls `sulfur_graphics_scene_renderer_prepare` (automatic deformation) for every presentation, after the scene module evaluates instances at -100. A change to the instance's spatial, material or lighting revision, its bound viewpoint or the selected camera invalidates the surface, so on-demand targets and panes are drawn again and a pane's retained frame no longer holds renderer resources. When preparation reports `RESOURCE_BUSY`, the surface is invalidated, a target's submission is awaited with `sulfur_graphics_target_wait`, and preparation runs once more. A failed preparation returns its status, so Sulfur's run stops (as in AD-17).
@@ -465,7 +469,7 @@ Revised by the project owner on 2026-12-05 (shader definitions, compute device m
   - A shader identifier is `provider://definition`. `ResourceProviderRegistry.resolve` (now public) finds the provider, which must implement `ShaderDefinitionProvider`. Stage program identifiers are absolute resource identifiers in any provider.
 - **Resource management.** `loadShaderSource` (`//modules/shader:shader_resource`) loads the definition, validates it, reads each stage program through the context's `ResourceCache`, checks the SPIR-V magic number and makes the entry depend on each program, so invalidating a program reloads every shader built from it for later users. Cache classes: `bluelava.shader.program` (`ShaderProgramLibrary`: definition and code), `bluelava.shader.sulfur_graphics` (Sulfur graphics shaders) and `bluelava.compute.program` (Sulfur compute programs). Blue Lava adds no shader cache of its own.
 - **Content trust.** `ExecutableKind.shader` joins AD-22's kinds. Core's per-context `ContentTrust` holds the policy and each resource provider's `ContentOrigin` (source, origin, integrity verification). Installed games and verified official expansions are trusted. A mod's shaders need an `ExecutableKind.shader` authorization, and `--allow-mod` and `--deny-mod` apply to them. A provider with no recorded origin is refused. The check covers the definition's provider and every stage program's provider before Sulfur sees any code (`ShaderStatus.untrusted`, `ComputeStatus.untrusted`), because Sulfur's structural validation is not a security sandbox. The Player records the game database provider as `installedGame`.
-- **Graphics shaders and associations.** `bluelava.shader.sulfur` (`//modules/shader:shader_sulfur`, and `shader_sulfur_offscreen` for the headless Player) requires the Sulfur graphics provider and runs in the `client`, `headless` and `designer` environments. It creates shaders with `sulfur_graphics_shader_create` from the definition's stages (Sulfur supplies the default vertex stage) once a graphics target exists, shares one per definition through the cache, and destroys them through the cache before the graphics context goes (`retireAll` at shutdown).
+- **Graphics shaders and associations.** `bluelava.shader.sulfur` requires the Sulfur graphics provider and runs in the `client`, `headless` and `designer` environments. The `shader_sulfur_offscreen` build is also eligible for the `server` environment. It creates shaders with `sulfur_graphics_shader_create` from the definition's stages (Sulfur supplies the default vertex stage) once a graphics target exists, shares one per definition through the cache, and destroys them through the cache before the graphics context goes (`retireAll` at shutdown).
   - Entities: `ShaderMaterialComponent` (`bluelava.shader.material`: editable `shader` and `section`, -1 for every mesh section) gives an entity a geometry shader and a parameter block starting from the definition's defaults. Prefabs carry it as component data. Edits apply from a `SULFUR_RUNTIME_PREPARE` hook at -120, before presentations prepare.
   - Scene presentation applies each binding to the occurrences that represent the entity, through PD-9's associations, with `sulfur_graphics_scene_renderer_set_occurrence_shader` (deepest binding wins, cleared when removed). `ScenePresentationDescription.postProcessShaders` runs post-processing shaders in order with `sulfur_graphics_draw_post_process`, through two intermediate targets, the last pass writing the surface. Without an active shader provider a non-empty list is refused.
   - Draw definitions declare uniform or storage buffer bindings and may name byte resources for defaults. Shader cache entries keep the programs and defaults alive. Scene Presentation owns native shader variants for per-entity and per-pass buffer overrides. It retires each variant once Sulfur releases the renderer's references.
@@ -532,8 +536,16 @@ Proposed and implemented on 2026-12-08 for Complete Game Session Management and 
 
 - `//application:application` owns the shared runtime application code for game content, module discovery and selection, Wardrobe persistence store initialization, startup restoration, and runtime execution. Player owns presentation and live development updates. Server owns deployment policy and process signals. Both continue to use Core's sessions, domains and configuration over the Sulfur Runtime.
 - `//server:bluelava-server` selects the server execution environment. It runs the manifest's gameplay domains and applies deployment settings from an operator-supplied read-only Wardrobe database before module activation. Runtime pacing is a host option. The manifest still defines each domain's simulation timing.
+- The dedicated Server is an optional executable. The base build registers Math, Compute, Scene and Physics, and the game manifest or the deployment selects what to activate. Offscreen Graphics, Scene presentation and shaders, Audio, and Video are independently available with the `bluelava_server_offscreen`, `bluelava_server_audio`, and `bluelava_server_video` build definitions. Combining offscreen and Video enables video presentation and recording providers. Server video defaults to silent playback. Audio device output is a deployment or game setting.
+- Authoritative gameplay uses the existing GameplayScripting module and the game's configured script surfaces. During startup restoration the Server activates scripting support for the gameplay domains and begins game-wide scripts after restoring the saved session.
 - Server session completion runs configured shutdown persistence, waits for writes, and checks storage close. Stored saves can be selected by scope or through Core's latest-save selection.
-- The acquired Sulfur SDK contains the HTTP client. Sulfur distributes its WebTransport client and server separately. Network deployments can explicitly supply trusted modules using the capability registry. Wiring the optional Sulfur WebTransport companion to a Blue Lava gameplay provider belongs to the transport phase.
+- The optional Sulfur WebTransport SDK companion supplies both transport roles. Network deployments can also supply trusted modules using the capability registry.
+
+### PD-17. Artifact-scoped redistribution notices
+
+- The CLI uses the SDK publisher's `redistribution-notices.json` for each shared library and worker it already selected. Entries identify the artifact by its package-relative path and SHA-256 digest. SDK publishers own the associated license text and statically incorporated dependency notices. System libraries supplied by the operating system are outside the bundle.
+- The CLI copies applicable notice text into `licenses/THIRD-PARTY-NOTICES.txt`, retaining every component attribution when two entries share the same text. A publisher can request a separate, flat destination for a notice that must remain a standalone file. Blue Lava's MIT license and notices supplied by the game author retain their own names.
+- Custom Player executables and built-in resource trees can supply an adjacent `.notices.json` with the same format. A licensing inventory determines the notices in the bundle.
 
 ## Open questions
 
@@ -557,7 +569,7 @@ No written definition existed for milestones P04 to P11, so each scope below was
 - When a game is loaded, the manifest decides the capability set: its required capabilities must all activate (atomically, with rollback), and its optional capabilities activate when a provider supports the current execution environment. `--capability` adds to that set. The built-in client default set applies only when no game is loaded.
 - Required and optional modules named by the manifest are activated the same way. Optional ones that cannot run in the current environment are skipped and reported.
 - Configuration is applied in precedence order: manifest defaults, then the game database's `configuration` drawer (only `gameDeveloper` and `officialContent` layers are accepted from installed content), then user preferences from a separate Wardrobe database given by `--user-config PATH` (only `userPreferences` layers are accepted). Policy violations stop the Player.
-- The manifest title is used as the window title unless `--title` is given.
+- The loaded manifest supplies the window title and icon in both development and packaged launches. The Player uses Blue Lava branding when launched without a game and uses the built-in icon when a game omits its icon.
 
 ### P06. Wardrobe-backed PrefabProvider
 

@@ -186,7 +186,7 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
         auto bytes = source.bytes();
         sulfur_video_load_options options;
         PropertyValue output;
-        bool outputEnabled = true;
+        bool outputEnabled = engine.modules().actualExecutionEnvironment() != ModuleExecutionEnvironment.server;
         if ((description.domain.length != 0 &&
             engine.configuration().get("bluelava.audio." ~ description.domain ~ ".output", output)) ||
             engine.configuration().get("bluelava.audio.output", output))
@@ -194,8 +194,8 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
             if (output.kind != PropertyValueKind.boolean)
                 return VideoStatus.invalidArgument;
             outputEnabled = output.booleanValue;
-            config.muted = config.muted || !outputEnabled;
         }
+        config.muted = config.muted || !outputEnabled;
         if (!config.muted && (config.timing != VideoTiming.realTime || !engine.usesSystemClock()))
             return VideoStatus.unsupported;
         bool audioAllowed = outputEnabled && config.timing == VideoTiming.realTime && engine.usesSystemClock();

@@ -1521,12 +1521,20 @@ ModuleDescriptor sulfurScenePresentationModuleDescriptor(EngineContext context)
     ModuleDescriptor descriptor;
     descriptor.identifier = sulfurScenePresentationModuleIdentifier;
     descriptor.displayName = "Sulfur Scene Presentation";
-    descriptor.description = "Scene instances drawn into graphics panes and offscreen targets by Sulfur's scene renderer.";
     descriptor.semanticVersion = ModuleVersion(0, 1, 0);
     descriptor.providedCapabilities = [scenePresentationCapability];
     descriptor.requiredDependencies = [sulfurSceneModuleIdentifier, sulfurGraphicsModuleIdentifier];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.designer,
         ModuleExecutionEnvironment.headless];
+    version (BlueLavaScenePaneInput)
+    {
+        descriptor.description = "Scene instances drawn into panes and offscreen targets by Sulfur's scene renderer.";
+    }
+    else
+    {
+        descriptor.description = "Scene instances drawn into offscreen targets by Sulfur's scene renderer.";
+        descriptor.executionEnvironments ~= ModuleExecutionEnvironment.server;
+    }
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurScenePresentationModule(context);
     return descriptor;
 }

@@ -80,7 +80,7 @@ private struct ExampleSigner
     }
 }
 
-unittest
+version (BlueLavaWebTransportLoopback) {} else unittest
 {
     string work = buildPath(tempDir(), "bluelava-example-pkg-" ~ randomUUID().toString());
     mkdirRecurse(work);
@@ -297,9 +297,13 @@ unittest
         "prodPlayer with standalone mod failed:\n" ~ prodWithStandaloneMod.output);
 }
 
-unittest
+version (BlueLavaWebTransportLoopback) {} else unittest
 {
+    import bluelava.application.host : adoptGameDatabase;
     import bluelava.core.context;
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
+    import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
     import bluelava.wardrobe : GameDatabase, WARDROBE_READ_WRITE, WardrobePersistenceStorageProvider,
         openGameDatabase, openPersistenceDatabase;
     import std.conv : to;
@@ -322,6 +326,8 @@ unittest
         manifest.title = "Dedicated Server";
         manifest.gameVersion = ModuleVersion(1, 0, 0);
         manifest.supportedEnvironments = [ModuleExecutionEnvironment.server];
+        manifest.requiredCapabilities = ["bluelava.math", "bluelava.scene", "bluelava.physics"];
+        manifest.scripts = ["@script:simulation"];
         manifest.session.menuDomains = ["menu"];
         manifest.session.gameplayDomains = ["world"];
         manifest.session.startInMainMenu = true;
@@ -350,6 +356,8 @@ unittest
         scopeDefinition.providerIdentifier = "saves";
         scopeDefinition.authority = PersistenceAuthority.authoritativeServer;
         scopeDefinition.policyIdentifiers = [policy.identifier];
+        scopeDefinition.allowScriptRead = true;
+        scopeDefinition.allowScriptWrite = true;
         manifest.persistence.scopes = [scopeDefinition];
         manifest.persistence.defaultActiveScopes = [scopeDefinition.identifier];
 
@@ -358,8 +366,63 @@ unittest
         PrefabEntityTemplate entity;
         entity.localId = "hero";
         entity.name = "Hero";
+        entity.components = [
+            PrefabComponentTemplate("bluelava.scene.instance",
+                [PrefabPropertyValue("scene", propString("game://simulation.gltf"))]),
+            PrefabComponentTemplate("bluelava.physics.body", [PrefabPropertyValue("y", propFloat(2.0))]),
+            PrefabComponentTemplate("bluelava.physics.collider"),
+        ];
         hero.entities = [entity];
         assert(writer.upsertPrefab(hero, error), error);
+
+        enum sceneSource = `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],`
+            ~ `"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":`
+            ~ `{"lights":[{"type":"directional","intensity":1}]}},`
+            ~ `"nodes":[{"mesh":0,"extensions":{"KHR_lights_punctual":{"light":0}}}],`
+            ~ `"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],`
+            ~ `"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,`
+            ~ `AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],`
+            ~ `"bufferViews":[{"buffer":0,"byteLength":36}],`
+            ~ `"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",`
+            ~ `"min":[0,0,0],"max":[1,1,0]}]}`;
+        assert(writer.upsertResource(ResourceId("simulation.gltf"), cast(const(ubyte)[]) sceneSource,
+            ResourceMetadata.init, error), error);
+
+        enum scriptSource = `
+            let result;
+            let initializedSave;
+            function initialize() {
+                if (!Number(bluelava.session_has_authority())) throw new Error("Server lacks authority");
+                initializedSave = bluelava.session_active_save();
+                result = bluelava.math_array("multiply", [2, 3, 4], [1, 5, 6]);
+                if (result.join(",") !== "2,15,24") throw new Error("Unexpected Math result");
+            }
+            function update() {
+                const domain = bluelava.domain_find("world");
+                if (Number(bluelava.domain_count()) !== 1 || Number(bluelava.entity_count(domain)) !== 1) {
+                    throw new Error("Expected exactly one authoritative simulation entity");
+                }
+                if (bluelava.session_active_save() !== initializedSave) {
+                    throw new Error("Script initialized before the checkpoint was restored");
+                }
+                bluelava.scene_set_light_color(domain, 1, 1, 0.5, 0.25);
+                const body = bluelava.physics_body_state(domain, 1);
+                if (body[9] < 0 && body[2] < 2) {
+                    bluelava.persistence_set_integer("campaign", "simulation-result", result[0] + result[1] + result[2]);
+                }
+            }
+        `;
+        ScriptDefinition script;
+        script.identifier = "simulation";
+        script.language = "javascript";
+        script.resource = "game://simulation.js";
+        script.entryPoints.initialize = "initialize";
+        script.entryPoints.update = "update";
+        script.requiredSurfaces = [ScriptApiSurface.compute, ScriptApiSurface.domain, ScriptApiSurface.entity,
+            ScriptApiSurface.persistence, ScriptApiSurface.physics, ScriptApiSurface.scene, ScriptApiSurface.session];
+        assert(writer.upsertScriptDefinition(script, error), error);
+        assert(writer.upsertResource(ResourceId("simulation.js"), cast(const(ubyte)[]) scriptSource,
+            ResourceMetadata.init, error), error);
         assert(validateGameManifest(manifest) == ManifestStatus.success,
             validateGameManifest(manifest).to!string);
         assert(writer.upsertManifest(manifest, error), error);
@@ -367,6 +430,11 @@ unittest
         defaults.sourceIdentifier = "game-settings";
         defaults.scopeLevel = ConfigurationScope.gameDeveloper;
         defaults.entries = [ConfigurationEntry(persistenceShutdownSaveSetting, propBool(false))];
+        defaults.entries ~= ConfigurationEntry("scripting.language.javascript", propBool(true));
+        foreach (surface; ["compute", "domain", "entity", "persistence", "physics", "scene", "session"])
+        {
+            defaults.entries ~= ConfigurationEntry("scripting.api." ~ surface, propBool(true));
+        }
         assert(writer.upsertConfiguration(defaults, error), error);
         assert(writer.closeChecked(error), error);
     }
@@ -391,10 +459,38 @@ unittest
     assert(restored.status == 0, restored.output);
     auto continued = execute(command ~ ["--continue-game"]);
     assert(continued.status == 0, continued.output);
+    string[] optionalProviders;
+    version (BlueLavaServerOffscreen)
+        optionalProviders ~= ["--capability", "bluelava.scene.presentation", "--capability", "bluelava.shader"];
+    version (BlueLavaServerAudio)
+        optionalProviders ~= ["--capability", "bluelava.audio"];
+    version (BlueLavaServerVideo)
+    {
+        optionalProviders ~= ["--capability", "bluelava.video"];
+        version (BlueLavaServerOffscreen)
+            optionalProviders ~= ["--capability", "bluelava.video.presentation", "--capability",
+                "bluelava.video.recording"];
+    }
+    if (optionalProviders.length != 0)
+    {
+        auto extended = execute(command ~ ["--continue-game"] ~ optionalProviders);
+        assert(extended.status == 0, extended.output);
+    }
 
-    auto missingNetwork = execute(command ~ ["--capability", "bluelava.network"]);
-    assert(missingNetwork.status == 1 && missingNetwork.output.indexOf("bluelava.network") >= 0,
-        missingNetwork.output);
+    auto missingWindow = execute(command ~ ["--capability", "bluelava.window"]);
+    assert(missingWindow.status == 1 && missingWindow.output.indexOf("bluelava.window") >= 0,
+        missingWindow.output);
+    version (BlueLavaWebTransport)
+    {
+        auto registeredNetwork = execute(command ~ ["--capability", "bluelava.network"]);
+        assert(registeredNetwork.status == 0, registeredNetwork.output);
+    }
+    else
+    {
+        auto missingNetwork = execute(command ~ ["--capability", "bluelava.network"]);
+        assert(missingNetwork.status == 1 && missingNetwork.output.indexOf("bluelava.network") >= 0,
+            missingNetwork.output);
+    }
     auto invalidScope = execute(command ~ ["--deployment-config", gamePath]);
     assert(invalidScope.status == 1 && invalidScope.output.indexOf("may not supply") >= 0,
         invalidScope.output);
@@ -404,11 +500,17 @@ unittest
 
     GameDatabase game;
     assert(openGameDatabase(gamePath, null, game, error), error);
-    scope (exit) game.content.destroy();
     auto inspection = EngineContext.create();
     assert(inspection !is null);
     scope (exit) inspection.destroy();
     inspection.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
+    assert(adoptGameDatabase(inspection, game, error), error);
+    assert(inspection.modules().registerDescriptor(sulfurSceneModuleDescriptor(inspection)) ==
+        ModuleRegistrationStatus.success);
+    assert(inspection.modules().registerDescriptor(sulfurPhysicsModuleDescriptor(inspection)) ==
+        ModuleRegistrationStatus.success);
+    assert(inspection.modules().activateCapabilities(["bluelava.scene", "bluelava.physics"]) ==
+        ModuleActivationStatus.success);
     assert(inspection.applyManifest(game.manifest, false, false) == ManifestStatus.success);
     WardrobePersistenceStorageProvider store;
     assert(openPersistenceDatabase(savePath, PersistenceAccessMode.readOnly, "saves", store, error), error);
@@ -421,4 +523,229 @@ unittest
     assert(inspection.domains().lookup("world", domain));
     assert(domain.entities().count() == 1);
     assert(domain.elapsedSimulationNanoseconds() > 0);
+    PropertyValue computed;
+    assert(inspection.persistence().getGameData("campaign", "simulation-result", computed));
+    assert(computed.kind == PropertyValueKind.signedInteger && computed.signedValue == 41);
+}
+
+version (BlueLavaWebTransportLoopback)
+unittest
+{
+    import bluelava.core.context;
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.wardrobe : WARDROBE_READ_WRITE;
+    import std.conv : to;
+    import std.file : readText;
+    import std.process : Pid, spawnProcess, wait;
+    import std.socket : InternetAddress, UdpSocket;
+    import std.stdio : File;
+
+    string work = buildPath(tempDir(), "bluelava-webtransport-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+    string gamePath = buildPath(work, "game");
+    string certificate = buildPath(work, "server.pem");
+    string key = buildPath(work, "server.key");
+    auto tls = execute(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        "-noenc", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+        "-keyout", key, "-out", certificate]);
+    assert(tls.status == 0, tls.output);
+
+    string error;
+    {
+        auto writer = WardrobeResourceProvider.open(gamePath, WARDROBE_READ_WRITE, error);
+        assert(writer !is null, error);
+        scope (exit) writer.destroy();
+        GameManifest manifest;
+        manifest.identifier = "webtransport";
+        manifest.title = "WebTransport Loopback";
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.server, ModuleExecutionEnvironment.headless];
+        manifest.requiredCapabilities = ["bluelava.network"];
+        manifest.scripts = ["@script:exchange"];
+        assert(writer.upsertManifest(manifest, error), error);
+
+        ConfigurationLayer settings;
+        settings.scopeLevel = ConfigurationScope.gameDeveloper;
+        settings.sourceIdentifier = "network-test";
+        foreach (setting; ["scripting.language.javascript", "scripting.api.network", "scripting.api.event",
+            "scripting.api.session"])
+        {
+            settings.entries ~= ConfigurationEntry(setting, propBool(true));
+        }
+        assert(writer.upsertConfiguration(settings, error), error);
+
+        ScriptDefinition definition;
+        definition.identifier = "exchange";
+        definition.language = "javascript";
+        definition.resource = "game://exchange.js";
+        definition.entryPoints.initialize = "initialize";
+        definition.entryPoints.update = "update";
+        definition.entryPoints.destroy = "destroy";
+        definition.requiredSurfaces = [ScriptApiSurface.network, ScriptApiSurface.event, ScriptApiSurface.session];
+        assert(writer.upsertScriptDefinition(definition, error), error);
+        enum source = `
+            const net = bluelava;
+            const open = 1, closed = 3, failed = 4, writable = 5;
+            const payload = new Uint8Array(40000);
+            payload.fill(255);
+            payload[0] = 0;
+            const ping = new Uint8Array([0, 255, 17]).buffer;
+            const pong = new Uint8Array([17, 255, 0]).buffer;
+            let listener, session, stream, sent = 0;
+            let receivedStream = false, streamEOF = false, sentDatagram = false, receivedDatagram = false;
+            let writableEvent = false, closing = false, complete = false;
+            let completedPeers = 0;
+            const peers = new Map();
+
+            function initialize() {
+                listener = net.network_listener();
+                net.event_on("network_event", event => {
+                    if (event.kind === writable && event.stream === stream) writableEvent = true;
+                });
+                if (!listener) session = net.network_connect();
+            }
+
+            function server() {
+                for (let accepted; (accepted = net.network_accept(listener)) !== 0;) {
+                    peers.set(accepted, {stream: 0, received: 0, reply: null, replied: false});
+                }
+                for (const [handle, peer] of peers) {
+                    const state = net.network_session_state(handle);
+                    if (state === closed) {
+                        if (!peer.replied || !peer.reply || net.network_session_close_code(handle) !== 19) {
+                            throw new Error("Missing data or close code from peer");
+                        }
+                        net.network_session_release(handle);
+                        peers.delete(handle);
+                        completedPeers++;
+                        continue;
+                    }
+                    if (state !== open) throw new Error("A peer failed");
+                    if (!peer.stream) peer.stream = net.network_stream_accept(handle);
+                    if (peer.stream && !peer.replied) {
+                        let chunk;
+                        while ((chunk = net.network_stream_read(peer.stream, 4096)) !== null) {
+                            if (!chunk.byteLength) {
+                                if (peer.received !== payload.length) throw new Error("Stream length mismatch");
+                                if (net.network_stream_write(peer.stream, pong) !== pong.byteLength) {
+                                    throw new Error("Unable to send stream reply");
+                                }
+                                net.network_stream_finish(peer.stream);
+                                peer.replied = true;
+                                break;
+                            }
+                            for (const byte of new Uint8Array(chunk)) {
+                                if (byte !== payload[peer.received++]) throw new Error("Stream payload mismatch");
+                            }
+                        }
+                    }
+                    if (!peer.reply) {
+                        const datagram = net.network_datagram_receive(handle);
+                        if (datagram !== null) {
+                            if (new Uint8Array(datagram).join(",") !== "0,255,17") {
+                                throw new Error("Datagram payload mismatch");
+                            }
+                            peer.reply = pong;
+                        }
+                    }
+                    if (peer.reply && !peer.sentDatagram) {
+                        peer.sentDatagram = net.network_datagram_send(handle, peer.reply, 1000) === 1;
+                    }
+                }
+                if (completedPeers === 2) {
+                    complete = true;
+                    net.session_exit(0);
+                }
+            }
+
+            function client() {
+                const state = net.network_session_state(session);
+                if (state === failed && !closing) throw new Error("WebTransport handshake failed");
+                if (closing) {
+                    if (state === closed) {
+                        net.network_session_release(session);
+                        complete = true;
+                        net.session_exit(0);
+                    }
+                    return;
+                }
+                if (state !== open) return;
+                if (!stream) {
+                    stream = net.network_stream_open(session, 0);
+                    if (!stream) return;
+                    sent = net.network_stream_write(stream, payload.buffer);
+                    if (sent <= 0 || sent >= payload.length ||
+                        net.network_stream_write(stream, payload.buffer.slice(sent)) !== 0) {
+                        throw new Error("Expected a partial write followed by backpressure");
+                    }
+                } else if (sent < payload.length) {
+                    sent += net.network_stream_write(stream, payload.buffer.slice(sent));
+                    if (sent === payload.length) net.network_stream_finish(stream);
+                }
+                if (!sentDatagram && net.network_datagram_max_payload(session) >= ping.byteLength) {
+                    sentDatagram = net.network_datagram_send(session, ping, 1000) === 1;
+                }
+                if (!streamEOF) {
+                    const reply = net.network_stream_read(stream, 4);
+                    if (reply !== null) {
+                        if (reply.byteLength) {
+                            if (new Uint8Array(reply).join(",") !== "17,255,0") throw new Error("Wrong stream reply");
+                            receivedStream = true;
+                        } else {
+                            streamEOF = true;
+                            net.network_stream_release(stream);
+                        }
+                    }
+                }
+                if (!receivedDatagram) {
+                    const reply = net.network_datagram_receive(session);
+                    if (reply !== null) {
+                        if (new Uint8Array(reply).join(",") !== "17,255,0") throw new Error("Wrong datagram reply");
+                        receivedDatagram = true;
+                    }
+                }
+                if (receivedStream && streamEOF && receivedDatagram && writableEvent) {
+                    net.network_session_close(session, 19, "exchange complete");
+                    closing = true;
+                }
+            }
+
+            function update() { if (listener) server(); else client(); }
+            function destroy() { if (!complete) throw new Error("Incomplete WebTransport exchange"); }
+        `;
+        assert(writer.upsertResource(ResourceId("exchange.js"), cast(const(ubyte)[]) source,
+            ResourceMetadata.init, error), error);
+        assert(writer.closeChecked(error), error);
+    }
+
+    auto reservation = new UdpSocket;
+    reservation.bind(new InternetAddress("127.0.0.1", 0));
+    auto port = (cast(InternetAddress) reservation.localAddress).port.to!string;
+    reservation.close();
+
+    string[] logs = [buildPath(work, "server.log"), buildPath(work, "player-1.log"),
+        buildPath(work, "player-2.log"), buildPath(work, "untrusted.log")];
+    string[] serverCommand = ["server/bluelava-server", "--game", gamePath, "--network-listen", "127.0.0.1:" ~ port,
+        "--network-certificate", certificate, "--network-private-key", key, "--frames", "1500"];
+    string[] playerCommand = ["player/bluelava-player-headless", "--game", gamePath, "--network-connect",
+        "localhost:" ~ port, "--frames", "1500"];
+    string[][] commands = [serverCommand, playerCommand ~ ["--network-ca", certificate],
+        playerCommand ~ ["--network-ca", certificate], playerCommand];
+    Pid[] processes;
+    foreach (index, command; commands)
+    {
+        File log = File(logs[index], "w");
+        processes ~= spawnProcess(command, File("/dev/null", "r"), log, log);
+    }
+    int[] results;
+    foreach (process; processes)
+    {
+        results ~= wait(process);
+    }
+    foreach (index, result; results[0 .. 3])
+    {
+        assert(result == 0, logs[index] ~ ":\n" ~ readText(logs[index]));
+    }
+    assert(results[3] == 1 && readText(logs[3]).indexOf("WebTransport handshake failed") >= 0, readText(logs[3]));
 }

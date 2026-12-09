@@ -70,7 +70,7 @@ unittest
     if (engine is null)
         throw new Exception("engine");
     scope (exit) engine.destroy();
-    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
     foreach (descriptor; [sulfurGraphicsModuleDescriptor(engine), sulfurVideoModuleDescriptor(engine),
         sulfurVideoPresentationModuleDescriptor(engine), sulfurVideoRecordingModuleDescriptor(engine),
         sulfurSceneModuleDescriptor(engine), sulfurScenePresentationModuleDescriptor(engine), cutsceneModuleDescriptor(engine)])
@@ -209,7 +209,6 @@ unittest
     VideoDescription description;
     description.resource = "game://@resource:clip";
     description.configuration.timing = VideoTiming.manual;
-    description.configuration.muted = true;
     VideoHandle first, second;
     check(video.create(description, first));
     check(video.create(description, second));

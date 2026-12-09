@@ -62,6 +62,7 @@ enum ScriptApiSurface
     /// Authorized game session management (new game, continue, load/save, pause/resume, menu, exit).
     session,
     settings,
+    network,
 }
 
 /// Binding namespace of every Blue Lava script function. Sulfur qualifies a binding as

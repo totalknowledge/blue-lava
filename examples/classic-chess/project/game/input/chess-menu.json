@@ -19,6 +19,18 @@
       "displayName": "Select or place a piece",
       "valueKind": "vector2",
       "contextIdentifier": "chess-navigation"
+    },
+    {
+      "identifier": "menu-up",
+      "displayName": "Highlight the previous menu button",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation"
+    },
+    {
+      "identifier": "menu-down",
+      "displayName": "Highlight the next menu button",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation"
     }
   ],
   "bindings": [
@@ -36,6 +48,20 @@
       "kind": "control",
       "interpretation": "absolute",
       "primary": "mouse.left"
+    },
+    {
+      "identifier": "up-arrow",
+      "action": "menu-up",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.up"
+    },
+    {
+      "identifier": "down-arrow",
+      "action": "menu-down",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.down"
     }
   ]
 }

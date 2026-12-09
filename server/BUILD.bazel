@@ -2,28 +2,109 @@ load("@rules_d//d:defs.bzl", "d_binary")
 
 package(default_visibility = ["//visibility:public"])
 
+config_setting(
+    name = "with_offscreen",
+    define_values = {"bluelava_server_offscreen": "1"},
+)
+
+config_setting(
+    name = "with_audio",
+    define_values = {"bluelava_server_audio": "1"},
+)
+
+config_setting(
+    name = "with_video",
+    define_values = {"bluelava_server_video": "1"},
+)
+
+config_setting(
+    name = "with_offscreen_video",
+    define_values = {
+        "bluelava_server_offscreen": "1",
+        "bluelava_server_video": "1",
+    },
+)
+
+SERVER_FEATURES = select({
+    ":with_offscreen": ["BlueLavaServerOffscreen"],
+    "//conditions:default": [],
+}) + select({
+    ":with_audio": ["BlueLavaServerAudio"],
+    "//conditions:default": [],
+}) + select({
+    ":with_video": ["BlueLavaServerVideo"],
+    "//conditions:default": [],
+}) + select({
+    "//modules/network:with_webtransport": ["BlueLavaWebTransport"],
+    "//conditions:default": [],
+})
+
 d_binary(
     name = "bluelava-server",
     srcs = ["source/bluelava/server/main.d"],
     imports = ["source"],
+    versions = SERVER_FEATURES,
     deps = [
         "//application:application",
         "//core:bluelava_core",
         "//core:bluelava_scripting_runtime",
         "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/compute:compute_sulfur",
         "//modules/physics:physics_sulfur_scene",
         "//modules/scene:scene_sulfur",
         "@sulfur_sdk//:sulfur_embed_javascript",
         "@sulfur_sdk//:sulfur_embed_webassembly",
-    ],
+    ] + select({
+        ":with_offscreen": [
+            "//modules/graphics:graphics_sulfur_offscreen",
+            "//modules/scene:scene_presentation_sulfur_offscreen",
+            "//modules/shader:shader_sulfur_offscreen",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":with_audio": ["//modules/audio:audio_sulfur_scene"],
+        "//conditions:default": [],
+    }) + select({
+        ":with_video": ["//modules/video:video_sulfur"],
+        "//conditions:default": [],
+    }) + select({
+        ":with_offscreen_video": [
+            "//modules/video:video_presentation_sulfur_offscreen",
+            "//modules/video:video_recording_sulfur_offscreen",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//modules/network:with_webtransport": ["//modules/network:network_webtransport"],
+        "//conditions:default": [],
+    }),
     data = [
+        "@sulfur_sdk//:sulfur_compute_runfiles",
         "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
         "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_format_scene_runfiles",
         "@sulfur_sdk//:sulfur_scene_physics_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
-    ],
+    ] + select({
+        ":with_offscreen": ["@sulfur_sdk//:sulfur_graphics_runfiles"],
+        "//conditions:default": [],
+    }) + select({
+        ":with_audio": [
+            "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
+            "@sulfur_sdk//:sulfur_format_audio_runfiles",
+            "@sulfur_sdk//:sulfur_scene_audio_runfiles",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":with_video": ["@sulfur_sdk//:sulfur_format_video_runfiles"],
+        "//conditions:default": [],
+    }) + select({
+        ":with_offscreen_video": ["@sulfur_sdk//:sulfur_graphics_video_runfiles"],
+        "//conditions:default": [],
+    }) + select({
+        "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
+        "//conditions:default": [],
+    }),
     linkopts = [
         "-Wl,-rpath,$ORIGIN/lib",
         "-Wl,-rpath,$ORIGIN/../lib",

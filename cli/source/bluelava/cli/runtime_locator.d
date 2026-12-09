@@ -8,10 +8,17 @@ import bluelava.core.builtin_resource : builtinResourceRootEnvironment;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import std.algorithm.searching : canFind, startsWith;
 import std.algorithm.sorting : sort;
+import std.array : appender, join, split;
+import std.digest : LetterCase, toHexString;
+import std.digest.sha : sha256Of;
+import std.json : JSONValue, parseJSON;
 import std.conv : to;
-import std.file : exists, isDir, isFile, read, thisExePath;
-import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName;
+import std.file : dirEntries, exists, isDir, isFile, read, readText, SpanMode, thisExePath;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, relativePath;
 import std.process : environment;
+import std.string : fromStringz, strip, toStringz;
+import core.stdc.stdlib : free;
+import core.sys.posix.stdlib : realpath;
 
 private ushort readU16LE(const(ubyte)[] data, size_t off)
 {
@@ -420,16 +427,15 @@ struct CliRuntimeLocator
 
     /// Collects the exact redistributable shared library closure, required embed workers,
     /// and applicable MIT/third-party license notices for a production Player binary.
-    bool collectRuntimeBundleAssets(string playerExePath, string projectRoot,
+    bool collectRuntimeBundleAssets(string playerExePath, string projectRoot, string builtinResources,
         string gameIdentifier, string gameLicense,
         out BundleAssetEntry[] libraries, out BundleAssetEntry[] workers,
-        out BundleAssetEntry[] licenseFiles, out BundleAssetEntry[] licenseDirs,
+        out BundleAssetEntry[] licenseFiles,
         out string generatedNotices, out string error) const
     {
         libraries = null;
         workers = null;
         licenseFiles = null;
-        licenseDirs = null;
 
         string[] libDirs = candidateLibraryDirs();
         string[] initialNeeded;
@@ -519,62 +525,15 @@ struct CliRuntimeLocator
         maybeAddWorker("libsulfur-embed-webassembly.so.0", "sulfur-embed-webassembly-worker");
 
         // Collect Blue Lava MIT runtime license notices (never GPL development-tool license).
-        string[] mainRoots = candidateMainRoots();
         bool foundMit = false;
-        bool foundLicenseOverview = false;
-        foreach (root; mainRoots)
+        foreach (root; candidateMainRoots())
         {
-            if (!foundMit)
+            string mitPath = buildPath(root, "LICENSES", "MIT.txt");
+            if (exists(mitPath) && isFile(mitPath))
             {
-                string mitPath = buildPath(root, "LICENSES", "MIT.txt");
-                if (exists(mitPath) && isFile(mitPath))
-                {
-                    licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
-                    foundMit = true;
-                }
-            }
-            if (!foundLicenseOverview)
-            {
-                string ovPath = buildPath(root, "LICENSE.md");
-                if (exists(ovPath) && isFile(ovPath))
-                {
-                    licenseFiles ~= BundleAssetEntry(ovPath, "BLUE-LAVA-LICENSE.md", false);
-                    foundLicenseOverview = true;
-                }
-            }
-        }
-
-        // Collect third-party Sulfur and Wardrobe license files/directories when available.
-        bool addedSulfurLicenses = false;
-        bool addedWardrobeLicense = false;
-        foreach (dir; libDirs)
-        {
-            string sdkRoot = dirName(dir);
-            if (!addedSulfurLicenses)
-            {
-                string sulfurLicDir = buildPath(sdkRoot, "share", "sulfur", "licenses");
-                if (exists(sulfurLicDir) && isDir(sulfurLicDir))
-                {
-                    licenseDirs ~= BundleAssetEntry(sulfurLicDir, buildPath("third_party", "sulfur"), false);
-                    addedSulfurLicenses = true;
-                }
-            }
-            if (!addedWardrobeLicense)
-            {
-                string wardrobeLic = buildPath(sdkRoot, "LICENSE");
-                if (exists(wardrobeLic) && isFile(wardrobeLic))
-                {
-                    licenseFiles ~= BundleAssetEntry(wardrobeLic,
-                        buildPath("third_party", "wardrobe", "LICENSE"), false);
-                    addedWardrobeLicense = true;
-                }
-                string wardrobeLicDir = buildPath(sdkRoot, "licenses");
-                if (exists(wardrobeLicDir) && isDir(wardrobeLicDir))
-                {
-                    licenseDirs ~= BundleAssetEntry(wardrobeLicDir,
-                        buildPath("third_party", "wardrobe", "licenses"), false);
-                    addedWardrobeLicense = true;
-                }
+                licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
+                foundMit = true;
+                break;
             }
         }
 
@@ -595,19 +554,237 @@ struct CliRuntimeLocator
             BlueLavaEngineVersion.minor.to!string ~ "." ~
             BlueLavaEngineVersion.patch.to!string;
         generatedNotices =
-            "Blue Lava Runtime Distribution Notices\n" ~
-            "======================================\n\n" ~
+            "Third-party notices\n===================\n\n" ~
             "Game Identifier: " ~ gameIdentifier ~ "\n" ~
             "Game Declared License: " ~ (gameLicense.length != 0 ? gameLicense : "Unspecified") ~ "\n" ~
-            "Blue Lava Engine Runtime: " ~ verStr ~ " (MIT License, Copyright (c) 2026 Bryan Patrick Coleman)\n\n" ~
-            "This redistributable bundle contains only the MIT-licensed Blue Lava runtime,\n" ~
-            "required Sulfur and Wardrobe runtime libraries, cooked content databases, and\n" ~
-            "built-in runtime resources. Development tooling (bluelavacli, cooking library,\n" ~
-            "and editable source projects) is excluded from this bundle.\n\n" ~
-            "See BLUE-LAVA-MIT.txt, BLUE-LAVA-LICENSE.md, and third_party/ (when present)\n" ~
-            "for full license texts and third-party attributions.\n";
+            "Blue Lava Engine Runtime: " ~ verStr ~ " (MIT License, Copyright (c) 2026 Bryan Patrick Coleman)\n";
 
-        error = null;
+        if (!foundMit)
+        {
+            error = "The Blue Lava MIT runtime license could not be located.";
+            return false;
+        }
+
+        try
+        {
+            RuntimeNotices notices;
+            foreach (entry; libraries ~ workers)
+            {
+                string artifactDir = dirName(entry.sourcePath);
+                string manifest = buildPath(dirName(artifactDir), redistributionNoticeManifest);
+                string path = buildPath(baseName(artifactDir), baseName(entry.sourcePath));
+                if (!exists(manifest))
+                {
+                    error = "Missing redistribution notices for '" ~ entry.sourcePath ~ "'. " ~
+                        "Acquire a current SDK containing " ~ redistributionNoticeManifest ~ ".";
+                    return false;
+                }
+                if (!notices.addArtifact(manifest, path, entry.sourcePath, error))
+                {
+                    return false;
+                }
+            }
+            string playerManifest = playerExePath ~ ".notices.json";
+            if (exists(playerManifest) &&
+                !notices.addArtifact(playerManifest, baseName(playerExePath), playerExePath, error))
+            {
+                return false;
+            }
+            if (builtinResources.length != 0)
+            {
+                string resourceManifest = builtinResources ~ ".notices.json";
+                if (exists(resourceManifest))
+                {
+                    foreach (entry; dirEntries(builtinResources, SpanMode.depth))
+                    {
+                        if (entry.isFile &&
+                            !notices.addArtifact(resourceManifest, relativePath(entry.name, dirName(builtinResources)),
+                                entry.name, error))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return notices.finish(licenseFiles, generatedNotices, error);
+        }
+        catch (Exception exception)
+        {
+            error = "Unable to collect redistribution notices: " ~ exception.msg;
+            return false;
+        }
+    }
+}
+
+private enum redistributionNoticeManifest = "redistribution-notices.json";
+
+package struct RuntimeNotices
+{
+    private struct Section
+    {
+        string[] components;
+        string text;
+        BundleAssetEntry separate;
+    }
+
+    private JSONValue[string] inventories;
+    private bool[string] seenRecords;
+    private size_t[string] sectionByText;
+    private size_t[string] sectionByFilename;
+    private Section[] sections;
+
+    bool addArtifact(string manifest, string artifact, string source, out string error)
+    {
+        string canonicalManifest = canonicalNoticePath(manifest);
+        if ((canonicalManifest in inventories) is null)
+        {
+            auto document = parseJSON(readText(canonicalManifest));
+            if (document["format"].integer != 1)
+            {
+                error = "Unsupported redistribution notice format in '" ~ manifest ~ "'.";
+                return false;
+            }
+            inventories[canonicalManifest] = document["artifacts"];
+        }
+        auto inventory = inventories[canonicalManifest].object;
+        auto entry = artifact in inventory;
+        if (entry is null)
+        {
+            error = "No redistribution notice entry for '" ~ artifact ~ "' in '" ~ manifest ~ "'.";
+            return false;
+        }
+        if ((*entry)["sha256"].str != sha256Of(cast(ubyte[]) read(source)).toHexString!(LetterCase.lower))
+        {
+            error = "Redistribution notices for '" ~ artifact ~ "' do not match the file being bundled.";
+            return false;
+        }
+        string root = dirName(canonicalManifest);
+        foreach (record; (*entry)["notices"].array)
+        {
+            string component = record["component"].str;
+            string relative = record["path"].str;
+            auto parts = relative.split("/");
+            if (component.strip.length == 0 || parts.canFind("") || parts.canFind(".") ||
+                parts.canFind("..") || relative.canFind('\\') || relative.canFind('\0'))
+            {
+                error = "Invalid redistribution notice entry in '" ~ manifest ~ "'.";
+                return false;
+            }
+            string path = canonicalNoticePath(buildPath(root, relative));
+            if (!path.startsWith(root ~ "/"))
+            {
+                error = "Redistribution notice '" ~ relative ~ "' resolves outside its SDK or content directory.";
+                return false;
+            }
+
+            string filename;
+            if (auto destination = "separate" in record.object)
+            {
+                filename = destination.str;
+                if (filename.length == 0 || filename == "." || filename == ".." ||
+                    filename.canFind('/') || filename.canFind('\\') || filename.canFind('\0') ||
+                    filename == "THIRD-PARTY-NOTICES.txt")
+                {
+                    error = "Invalid standalone notice filename in '" ~ manifest ~ "'.";
+                    return false;
+                }
+            }
+            string recordId = path ~ "\0" ~ component ~ "\0" ~ filename;
+            if (recordId in seenRecords)
+            {
+                continue;
+            }
+            seenRecords[recordId] = true;
+
+            size_t index = sections.length;
+            if (filename.length != 0)
+            {
+                if (auto previous = filename in sectionByFilename)
+                {
+                    index = *previous;
+                    if (read(sections[index].separate.sourcePath) != read(path))
+                    {
+                        error = "Conflicting standalone redistribution notices named '" ~ filename ~ "'.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    sectionByFilename[filename] = index;
+                    sections ~= Section(null, null, BundleAssetEntry(path, filename));
+                }
+            }
+            else
+            {
+                string text = readText(path);
+                if (text.strip.length == 0)
+                {
+                    error = "Empty redistribution notice '" ~ relative ~ "'.";
+                    return false;
+                }
+                if (auto previous = text in sectionByText)
+                {
+                    index = *previous;
+                }
+                else
+                {
+                    sectionByText[text] = index;
+                    sections ~= Section(null, text);
+                }
+            }
+            if (!sections[index].components.canFind(component))
+            {
+                sections[index].components ~= component;
+            }
+        }
         return true;
     }
+
+    bool finish(ref BundleAssetEntry[] files, ref string text, out string error)
+    {
+        auto output = appender!string();
+        output.put(text);
+        foreach (ref section; sections)
+        {
+            output.put("\n--- ");
+            section.components.sort();
+            output.put(section.components.join(", "));
+            output.put(" ---\n\n");
+            string filename = section.separate.relativeDestination;
+            if (filename.length != 0)
+            {
+                foreach (ref existing; files)
+                {
+                    if (existing.relativeDestination == filename)
+                    {
+                        error = "Standalone redistribution notice conflicts with '" ~ filename ~ "'.";
+                        return false;
+                    }
+                }
+                files ~= section.separate;
+                output.put("See " ~ filename ~ ".\n");
+            }
+            else
+            {
+                output.put(section.text);
+                if (section.text[$ - 1] != '\n')
+                {
+                    output.put("\n");
+                }
+            }
+        }
+        text = output.data;
+        return true;
+    }
+}
+
+private string canonicalNoticePath(string path)
+{
+    auto resolved = realpath(path.toStringz, null);
+    if (resolved is null)
+    {
+        throw new Exception("Unable to resolve notice file '" ~ path ~ "'.");
+    }
+    scope (exit) free(resolved);
+    return resolved.fromStringz.idup;
 }

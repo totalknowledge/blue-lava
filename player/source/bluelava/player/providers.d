@@ -22,6 +22,9 @@ import bluelava.modules.window.api : WindowRequest;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
 import bluelava.player.options : PlayerOptions;
 
+version (BlueLavaWebTransport)
+    import bluelava.modules.network.webtransport : sulfurWebTransportModuleDescriptor;
+
 ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const PlayerOptions options,
     WindowRequest window)
 {
@@ -41,6 +44,8 @@ ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const Pl
         sulfurVideoPresentationModuleDescriptor(context),
         sulfurVideoRecordingModuleDescriptor(context),
     ];
+    version (BlueLavaWebTransport)
+        linked ~= sulfurWebTransportModuleDescriptor(context, options.network);
     foreach (descriptor; linked)
     {
         ModuleRegistrationStatus status = context.modules().registerDescriptor(descriptor);

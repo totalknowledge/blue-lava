@@ -30,3 +30,6 @@
 #include <sulfur/video_playback.h>
 #include <sulfur/graphics_video.h>
 #include <sulfur/format/video/recording.h>
+#if __has_include(<sulfur/webtransport.h>)
+#include <sulfur/webtransport.h>
+#endif

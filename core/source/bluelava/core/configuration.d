@@ -376,20 +376,7 @@ final class ConfigurationManager
             if ((entry.identifier in seen) !is null || entry.identifier == settingGraphicsQualityPreset ||
                 policy.confidential)
                 return ManifestStatus.invalidSettingPolicy;
-            PropertyValue value = entry.value;
-            if (value.kind == PropertyValueKind.signedInteger && policy.valueKind == PropertyValueKind.unsignedInteger &&
-                value.signedValue >= 0)
-            {
-                value.kind = PropertyValueKind.unsignedInteger;
-                value.unsignedValue = cast(ulong) value.signedValue;
-            }
-            if (policy.valueKind == PropertyValueKind.floatingPoint)
-            {
-                if (value.kind == PropertyValueKind.signedInteger)
-                    value = makeFloat(cast(double) value.signedValue);
-                else if (value.kind == PropertyValueKind.unsignedInteger)
-                    value = makeFloat(cast(double) value.unsignedValue);
-            }
+            PropertyValue value = coerceToPolicyKind(*policy, entry.value);
             if (!validateSettingValue(*policy, value))
                 return ManifestStatus.invalidSettingValue;
             seen[entry.identifier] = true;
@@ -545,6 +532,26 @@ final class ConfigurationManager
         return ManifestStatus.success;
     }
 
+    /// Converts a non-negative signed integer to an unsigned one, and any integer to a float, when
+    /// the setting's policy asks for that kind. Other values are returned unchanged.
+    private static PropertyValue coerceToPolicyKind(const ConfigurationSettingPolicy policy, PropertyValue value)
+    {
+        if (value.kind == PropertyValueKind.signedInteger && policy.valueKind == PropertyValueKind.unsignedInteger &&
+            value.signedValue >= 0)
+        {
+            value.kind = PropertyValueKind.unsignedInteger;
+            value.unsignedValue = cast(ulong) value.signedValue;
+        }
+        if (policy.valueKind == PropertyValueKind.floatingPoint)
+        {
+            if (value.kind == PropertyValueKind.signedInteger)
+                value = makeFloat(cast(double) value.signedValue);
+            else if (value.kind == PropertyValueKind.unsignedInteger)
+                value = makeFloat(cast(double) value.unsignedValue);
+        }
+        return value;
+    }
+
     private ManifestStatus checkOverrideAllowed(
         const ConfigurationSettingPolicy policy,
         ConfigurationScope scopeLevel,
@@ -626,13 +633,20 @@ final class ConfigurationManager
             return ManifestStatus.success;
         }
 
-        foreach (entry; layer.entries)
+        // JSON numbers arrive as signed integers, so a layer such as a game's defaults may write
+        // `"window.width": 1440` for an unsigned setting. Convert them to the policy's kind first.
+        ConfigurationLayer copied;
+        copied.scopeLevel = layer.scopeLevel;
+        copied.sourceIdentifier = layer.sourceIdentifier;
+        copied.entries = layer.entries.dup;
+        foreach (ref entry; copied.entries)
         {
             const(ConfigurationSettingPolicy)* policy = entry.identifier in policies;
             if (policy is null)
             {
                 return ManifestStatus.unknownSetting;
             }
+            entry.value = coerceToPolicyKind(*policy, entry.value);
             ManifestStatus status = checkOverrideAllowed(*policy,
                 layer.scopeLevel, entry.value, activeEnvironment, onlineSession);
             if (status != ManifestStatus.success)
@@ -640,11 +654,6 @@ final class ConfigurationManager
                 return status;
             }
         }
-
-        ConfigurationLayer copied;
-        copied.scopeLevel = layer.scopeLevel;
-        copied.sourceIdentifier = layer.sourceIdentifier;
-        copied.entries = layer.entries.dup;
 
         uint key = cast(uint) layer.scopeLevel;
         ConfigurationLayer[] existing = (key in scopedLayers) !is null

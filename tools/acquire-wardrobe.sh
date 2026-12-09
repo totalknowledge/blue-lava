@@ -145,6 +145,11 @@ filegroup(
     name = "wardrobe_shared_runfiles",
     srcs = ["lib/libwardrobe-client.so"],
 )
+
+filegroup(
+    name = "redistribution_notices",
+    srcs = glob(["redistribution-notices.json", "LICENSE", "licenses/**"]),
+)
 EOF
 
 old_destination=""

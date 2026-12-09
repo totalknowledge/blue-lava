@@ -64,7 +64,8 @@ Everything is under `project/game/`.
 | `script/` | One script per original object: `player`, `view`, `coin`, `brick`, `cloud` and `platform-falling`. Also `game` for the HUD and menus, and `backdrop` for the orbiting menu camera. |
 | `ui/platformer.json` | The HUD and menu layout. |
 | `asset/ui-skins.svg` | The skins for every control state. |
-| `asset/icon.png` | A transparent render of the original character for the window and menu. |
+| `asset/icon.png` | A transparent render of the original character for the window decoration. |
+| `asset/menu-logo.png` | The original menu artwork. |
 | `font/` | The Lilita One font. |
 | `input/platformer.json` | Input actions and contexts. |
 

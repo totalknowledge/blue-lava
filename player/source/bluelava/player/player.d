@@ -68,10 +68,10 @@ alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
 alias LinkedProviderRegistration = ModuleRegistrationStatus function(EngineContext context,
     const PlayerOptions options, WindowRequest window);
 
-/// Window title used when neither the options nor a game supply one.
+/// Window title when the Player runs without a game.
 enum defaultWindowTitle = "Blue Lava Player";
 
-/// Window icon used when neither the options nor a game supply one.
+/// Built-in window icon when no usable game icon is available.
 enum defaultWindowIcon = builtinBrandingIcon;
 
 private final class LiveUpdateMonitor
@@ -192,19 +192,15 @@ private extern(C) sulfur_status pollDevelopmentLiveUpdates(sulfur_runtime* runti
     }
 }
 
-/// Window title chosen by `--title`, then by the game's manifest, then the Player default.
-string windowTitle(const PlayerOptions options, string gameTitle)
+/// Window title from the game manifest, or the Player title when no game is loaded.
+string windowTitle(string gameTitle)
 {
-    if (options.title.length != 0)
-        return options.title;
     return gameTitle.length != 0 ? gameTitle : defaultWindowTitle;
 }
 
-/// Window icon resource chosen by `--icon`, then by the game's manifest, then Blue Lava's icon.
-string windowIcon(const PlayerOptions options, string gameIcon)
+/// Window icon resource from the game manifest, with a built-in default.
+string windowIcon(string gameIcon)
 {
-    if (options.iconResource.length != 0)
-        return options.iconResource;
     return gameIcon.length != 0 ? gameIcon : defaultWindowIcon;
 }
 
@@ -275,19 +271,26 @@ EngineContext createPlayerContext(const PlayerOptions options, string gameTitle 
     {
         return null;
     }
-    WindowRequest window;
-    window.title = windowTitle(options, gameTitle);
-    window.iconResource = windowIcon(options, gameIcon);
-    window.width = options.width;
-    window.height = options.height;
-    window.developmentDiagnostics = resourceMode == BuiltinResourceMode.development;
     if (linkedProviders !is null &&
-        linkedProviders(context, options, window) != ModuleRegistrationStatus.success)
+        registerPlayerProviders(context, options, linkedProviders, gameTitle, gameIcon, resourceMode) !=
+            ModuleRegistrationStatus.success)
     {
         context.destroy();
         return null;
     }
     return context;
+}
+
+private ModuleRegistrationStatus registerPlayerProviders(EngineContext context, const PlayerOptions options,
+    LinkedProviderRegistration linkedProviders, string gameTitle, string gameIcon, BuiltinResourceMode resourceMode)
+{
+    WindowRequest window;
+    window.title = windowTitle(gameTitle);
+    window.iconResource = windowIcon(gameIcon);
+    window.width = options.width;
+    window.height = options.height;
+    window.developmentDiagnostics = resourceMode == BuiltinResourceMode.development;
+    return linkedProviders(context, options, window);
 }
 
 /// Binds the game's manifest, activates its modules and capabilities, and applies configuration
@@ -720,8 +723,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    EngineContext context = createPlayerContext(options, game.manifest.title, linkedProviders,
-        game.manifest.icon, builtinResources.mode);
+    EngineContext context = createPlayerContext(options);
     if (context is null)
     {
         if (hasGame)
@@ -752,6 +754,17 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
+    }
+
+    if (linkedProviders !is null)
+    {
+        auto registration = registerPlayerProviders(context, options, linkedProviders,
+            game.manifest.title, game.manifest.icon, builtinResources.mode);
+        if (registration != ModuleRegistrationStatus.success)
+        {
+            stderr.writeln("bluelava-player: unable to register providers: ", registration.to!string, ".");
+            return 1;
+        }
     }
 
     if (!configureApplication(context, options, hasGame ? &game : null, error))

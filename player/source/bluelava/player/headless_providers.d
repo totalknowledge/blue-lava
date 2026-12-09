@@ -19,6 +19,9 @@ import bluelava.modules.shader.sulfur_provider : sulfurShaderModuleDescriptor;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options : PlayerOptions;
 
+version (BlueLavaWebTransport)
+    import bluelava.modules.network.webtransport : sulfurWebTransportModuleDescriptor;
+
 /// Registers the providers the headless Player links: Sulfur scenes, Sulfur graphics for
 /// offscreen targets, scene presentation into those targets, shader programs and Sulfur compute.
 /// No window, input or UI provider is linked, so no display server is needed.
@@ -38,6 +41,8 @@ ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const 
         sulfurVideoPresentationModuleDescriptor(context),
         sulfurVideoRecordingModuleDescriptor(context),
     ];
+    version (BlueLavaWebTransport)
+        linked ~= sulfurWebTransportModuleDescriptor(context, options.network);
     foreach (descriptor; linked)
     {
         ModuleRegistrationStatus status = context.modules().registerDescriptor(descriptor);

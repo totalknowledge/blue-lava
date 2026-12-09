@@ -7,9 +7,11 @@ import bluelava.application.host : adoptGameDatabase, applyApplicationManifest, 
     createApplicationContext, discoverAndActivateContentPackages, gameResourceProvider,
     reportUnavailableOptionalModules, restoreStartupSaves,
     runApplicationRuntime, startStartupDomains;
-import bluelava.application.options : ApplicationOptions, applicationValueOptions, parseApplicationValue;
+import bluelava.application.options : ApplicationOptions, applicationValueOptions, finalizeNetworkOptions,
+    networkUsage, parseApplicationValue;
 import bluelava.core.context;
 import bluelava.core.scripting_runtime : GameplayScripting;
+import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
 import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
 import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
@@ -24,6 +26,29 @@ import std.array : join;
 import std.conv : ConvException, to;
 import std.path : buildPath, dirName;
 import std.stdio : stderr, writeln;
+
+version (BlueLavaWebTransport)
+    import bluelava.modules.network.webtransport : sulfurWebTransportModuleDescriptor;
+
+version (BlueLavaServerOffscreen)
+{
+    import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
+    import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
+    import bluelava.modules.shader.sulfur_provider : sulfurShaderModuleDescriptor;
+}
+
+version (BlueLavaServerAudio)
+    import bluelava.modules.audio.sulfur_provider : sulfurAudioModuleDescriptor;
+
+version (BlueLavaServerVideo)
+{
+    import bluelava.modules.video.sulfur_provider : sulfurVideoModuleDescriptor;
+    version (BlueLavaServerOffscreen)
+    {
+        import bluelava.modules.video.presentation_sulfur : sulfurVideoPresentationModuleDescriptor;
+        import bluelava.modules.video.recording_sulfur : sulfurVideoRecordingModuleDescriptor;
+    }
+}
 
 private enum applicationName = "bluelava-server";
 private enum serverUsage = `Usage: bluelava-server (--game PATH | --content-root PATH) [options]
@@ -47,7 +72,7 @@ private enum serverUsage = `Usage: bluelava-server (--game PATH | --content-root
   --mod-order ID1,ID2,...     Set preferred package activation order.
   --allow-mod ID             Authorize executable content from a mod.
   --deny-mod ID              Refuse executable content from a mod.
-  --help                     Show this help.`;
+  --help                     Show this help.` ~ networkUsage;
 
 private struct ServerOptions
 {
@@ -140,7 +165,7 @@ private bool parseServerOptions(const string[] arguments, out ServerOptions opti
             return false;
         }
     }
-    return true;
+    return options.showHelp || finalizeNetworkOptions(options.application, error);
 }
 
 private shared int terminationRequested;
@@ -180,7 +205,24 @@ private int runServer(const ServerOptions options, out string error)
         return 1;
     }
 
-    foreach (descriptor; [sulfurSceneModuleDescriptor(context), sulfurPhysicsModuleDescriptor(context)])
+    auto descriptors = [sulfurSceneModuleDescriptor(context), sulfurPhysicsModuleDescriptor(context),
+        sulfurComputeModuleDescriptor(context)];
+    version (BlueLavaWebTransport)
+        descriptors ~= sulfurWebTransportModuleDescriptor(context, app.network);
+    version (BlueLavaServerOffscreen)
+        descriptors ~= [sulfurGraphicsModuleDescriptor(context), sulfurScenePresentationModuleDescriptor(context),
+            sulfurShaderModuleDescriptor(context)];
+    version (BlueLavaServerAudio)
+        descriptors ~= sulfurAudioModuleDescriptor(context);
+    version (BlueLavaServerVideo)
+    {
+        descriptors ~= sulfurVideoModuleDescriptor(context);
+        version (BlueLavaServerOffscreen)
+            descriptors ~= [sulfurVideoPresentationModuleDescriptor(context),
+                sulfurVideoRecordingModuleDescriptor(context)];
+    }
+
+    foreach (descriptor; descriptors)
     {
         auto registered = context.modules().registerDescriptor(descriptor);
         if (registered != ModuleRegistrationStatus.success)
@@ -263,7 +305,9 @@ private int runServer(const ServerOptions options, out string error)
     }
 
     GameplayScripting scripting;
-    if (!app.noScripts && !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error))
+    bool restoring = app.continueGame || app.loadSaves.length != 0;
+    if (!app.noScripts &&
+        !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error, restoring))
     {
         return 1;
     }
@@ -295,6 +339,12 @@ private int runServer(const ServerOptions options, out string error)
             }
             return 1;
         }
+    }
+
+    if (scripting !is null && !scripting.startGameScripts())
+    {
+        error = scripting.error();
+        return 1;
     }
 
     return runApplicationRuntime(context, app.frames, applicationName, scripting);

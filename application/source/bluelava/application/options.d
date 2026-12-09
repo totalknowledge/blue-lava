@@ -3,8 +3,10 @@
 
 module bluelava.application.options;
 
-import std.algorithm.searching : findSplit;
+import bluelava.modules.network.api : NetworkHostOptions, networkCapability;
+import std.algorithm.searching : canFind, findSplit;
 import std.conv : ConvException, to;
+import std.string : lastIndexOf;
 
 struct PlayerSaveSelection
 {
@@ -37,12 +39,25 @@ struct ApplicationOptions
     string[] allowedMods;
     string[] deniedMods;
     bool noScripts;
+    NetworkHostOptions network;
 }
+
+enum networkValueOptions = ["--network-listen", "--network-connect", "--network-path",
+    "--network-certificate", "--network-private-key", "--network-ca"];
+
+enum networkUsage = `
+  --network-listen HOST:PORT   Listen for WebTransport, using the supplied TLS certificate and key.
+  --network-connect HOST:PORT  Authorize scripts to connect to this WebTransport peer.
+  --network-path PATH          WebTransport route (default /game).
+  --network-certificate PATH   TLS certificate for a listening endpoint.
+  --network-private-key PATH   TLS private key for a listening endpoint.
+  --network-ca PATH            Trusted CA file for outgoing connections.
+`;
 
 enum applicationValueOptions = ["--frames", "--capability", "--provider", "--game", "--content-root",
     "--mod-dir", "--expansion", "--disable-expansion", "--mod", "--disable-mod", "--mod-order",
     "--publisher-key", "--manifest", "--user-config", "--save-store", "--load-save", "--module",
-    "--allow-mod", "--deny-mod"];
+    "--allow-mod", "--deny-mod"] ~ networkValueOptions;
 
 bool parseApplicationValue(string argument, string value, ref ApplicationOptions options, out string error)
 {
@@ -144,6 +159,22 @@ bool parseApplicationValue(string argument, string value, ref ApplicationOptions
         case "--user-config":
             options.userConfigPath = value;
             break;
+        case "--network-listen":
+            return parseHostPort(value, true, options.network.listener.bindAddress, options.network.listener.port, error);
+        case "--network-connect":
+            return parseHostPort(value, false, options.network.peer.host, options.network.peer.port, error);
+        case "--network-path":
+            options.network.peer.path = value;
+            break;
+        case "--network-certificate":
+            options.network.listener.certificateFile = value;
+            break;
+        case "--network-private-key":
+            options.network.listener.privateKeyFile = value;
+            break;
+        case "--network-ca":
+            options.network.clientCaFile = value;
+            break;
         case "--save-store":
         {
             auto parts = value.findSplit("=");
@@ -196,6 +227,71 @@ bool parseApplicationValue(string argument, string value, ref ApplicationOptions
     {
         error = "Option '" ~ argument ~ "' has an invalid value '" ~ value ~ "'.";
         return false;
+    }
+    return true;
+}
+
+private bool parseHostPort(string value, bool allowEphemeral, out string host, out ushort port, out string error)
+{
+    auto colon = value.lastIndexOf(':');
+    if (colon > 0 && colon < value.length - 1)
+    {
+        host = value[0 .. colon];
+        if (host.length > 2 && host[0] == '[' && host[$ - 1] == ']')
+        {
+            host = host[1 .. $ - 1];
+        }
+        else if (host.canFind(':') || host.canFind('[') || host.canFind(']'))
+        {
+            error = "IPv6 endpoints require the form [ADDRESS]:PORT.";
+            return false;
+        }
+        port = value[colon + 1 .. $].to!ushort;
+        if (port != 0 || allowEphemeral)
+        {
+            return true;
+        }
+    }
+    error = "A WebTransport endpoint must have the form HOST:PORT.";
+    return false;
+}
+
+bool finalizeNetworkOptions(ref ApplicationOptions options, out string error)
+{
+    auto listener = &options.network.listener;
+    bool listening = listener.bindAddress.length != 0;
+    bool connecting = options.network.peer.host.length != 0;
+    if (listening && (listener.certificateFile.length == 0 || listener.privateKeyFile.length == 0))
+    {
+        error = "--network-listen requires --network-certificate and --network-private-key.";
+        return false;
+    }
+    if (!listening && (listener.certificateFile.length != 0 || listener.privateKeyFile.length != 0))
+    {
+        error = "--network-certificate and --network-private-key require --network-listen.";
+        return false;
+    }
+    if (!connecting && options.network.clientCaFile.length != 0)
+    {
+        error = "--network-ca requires --network-connect.";
+        return false;
+    }
+    if (listening || connecting)
+    {
+        auto path = options.network.peer.path;
+        if (path.length == 0 || path.length > 512 || path[0] != '/' || path.canFind!(c => " \r\n\t#".canFind(c)))
+        {
+            error = "--network-path must be a route beginning with '/'.";
+            return false;
+        }
+        if (listening)
+        {
+            listener.serverPath = path;
+        }
+        if (!options.capabilities.canFind(networkCapability))
+        {
+            options.capabilities ~= networkCapability;
+        }
     }
     return true;
 }

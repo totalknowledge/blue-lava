@@ -939,17 +939,20 @@ ModuleDescriptor sulfurGraphicsModuleDescriptor(EngineContext context)
     ModuleDescriptor descriptor;
     descriptor.identifier = sulfurGraphicsModuleIdentifier;
     descriptor.displayName = "Sulfur Graphics";
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.client,
+        ModuleExecutionEnvironment.designer, ModuleExecutionEnvironment.headless];
     version (BlueLavaGraphicsWindowPanes)
     {
         descriptor.description = "Vulkan rendering through Sulfur Graphics: window panes and offscreen targets.";
         descriptor.optionalDependencies = [sulfurWindowModuleIdentifier];
     }
     else
+    {
         descriptor.description = "Vulkan rendering through Sulfur Graphics: offscreen targets, without a window.";
+        descriptor.executionEnvironments ~= ModuleExecutionEnvironment.server;
+    }
     descriptor.semanticVersion = ModuleVersion(0, 1, 0);
     descriptor.providedCapabilities = [graphicsCapability];
-    descriptor.executionEnvironments = [ModuleExecutionEnvironment.client,
-        ModuleExecutionEnvironment.designer, ModuleExecutionEnvironment.headless];
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurGraphicsModule(context);
     return descriptor;
 }

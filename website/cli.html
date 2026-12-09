@@ -40,7 +40,7 @@ bluelavacli<span class="w"> </span>run<span class="w"> </span>path/to/myproject<
 - <code>--build-dir PATH</code>: Override the cooked output directory.
 - <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override Wardrobe database base names.
 - <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>: Development trust and live reload controls.
-- Applicable Player options (<code>--frames</code>, <code>--title</code>, <code>--icon</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
+- Applicable Player options (<code>--frames</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--continue-game</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
 <h3 id="bluelavacli-build-project-options"><code>bluelavacli build [project] [options]</code></h3>
 <p>Cooks the project and assembles a self-contained redistributable production bundle.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>build<span class="w"> </span>.
@@ -68,9 +68,11 @@ bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myprojec
     expansion/&lt;id&gt;/&lt;dbName&gt;/
   mod/&lt;id&gt;/&lt;dbName&gt;/
   resources/            # Blue Lava built-in resources (windowed builds or explicit --resources)
-  licenses/             # Blue Lava MIT license, NOTICES.txt, third-party &amp; project notices
+  licenses/             # THIRD-PARTY-NOTICES.txt, Blue Lava MIT license, and any game notices
 </code></pre></div>
 
+<p>The bundler uses <code>redistribution-notices.json</code> from each SDK to match notices to the libraries and workers in the bundle. Acquire a current Sulfur and Wardrobe SDK if a selected artifact has no matching notice entry. The bundle puts third-party notices in <code>licenses/THIRD-PARTY-NOTICES.txt</code> and preserves standalone files named by the publisher.</p>
+<p>For a custom Player or built-in resource tree, supply a sibling <code>&lt;executable&gt;.notices.json</code> or <code>&lt;resource-directory&gt;.notices.json</code>. Use format <code>1</code> and key the <code>artifacts</code> object by paths relative to the sidecar. Each entry supplies a lowercase <code>sha256</code> digest and a <code>notices</code> array. Each notice has a <code>component</code> and a relative <code>path</code>. Use <code>separate</code> for a notice that requires a standalone filename.</p>
 <p>Launching <code>&lt;bundle&gt;/&lt;executableName&gt;</code> automatically detects bundled mode from <code>bundle.json</code>, resolves shared libraries from <code>&lt;bundle&gt;/lib/</code>, and discovers cooked packages under <code>&lt;bundle&gt;/content/</code> and <code>&lt;bundle&gt;/mod/</code> without requiring Bazel, development tools, or editable source files.</p>
 <h3 id="bluelavacli-cook-project-options"><code>bluelavacli cook [project] [options]</code></h3>
 <p>Incrementally cooks editable project sources into Wardrobe databases using <code>ContentCooker</code>.</p>

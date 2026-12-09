@@ -44,7 +44,7 @@ bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span
 <h2 id="launch-the-player">Launch the Player</h2>
 <p>A smoke run of the headless Player stops after ten Runtime ticks.</p>
 <div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player-headless<span class="w"> </span>--<span class="w"> </span>--frames<span class="w"> </span><span class="m">10</span>
-bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player<span class="w"> </span>--<span class="w"> </span>--title<span class="w"> </span><span class="s2">&quot;Blue Lava&quot;</span><span class="w"> </span>--size<span class="w"> </span>1280x720
+bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player<span class="w"> </span>--<span class="w"> </span>--size<span class="w"> </span>1280x720
 </code></pre></div>
 
 <p>The windowed command opens the default window without loading a game. Close the window to exit. For game content, pass the database path and, if it contains multiple manifests, the manifest ID.</p>
@@ -52,6 +52,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player
 </code></pre></div>
 
 <p>Use <code>--user-config</code> to load a separate preferences database. Use <code>--capability</code> to add a capability to a loaded game's requested set, or replace the default set for a game-less run. Choose among registered providers with <code>--provider CAPABILITY=ID</code>. To see all supported flags, run the Player with <code>--help</code>.</p>
+<p>The game manifest supplies the window title and icon. The Player uses Blue Lava branding when it launches without a game. It uses the Blue Lava icon when the manifest omits its icon, or reports a resource error and falls back to it when the specified icon fails to load.</p>
 <h2 id="run-classic-chess">Run Classic Chess</h2>
 <p>With <code>bluelavacli</code> on your path, run <code>bluelavacli run examples/classic-chess/</code> to cook the example and open it in the development Player. Use <code>bluelavacli build examples/classic-chess/</code> to make a standalone bundle. See the <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/classic-chess">Classic Chess README</a> for controls and persistent preferences and saves.</p>
 <h2 id="embed-a-headless-domain">Embed a headless domain</h2>

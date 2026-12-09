@@ -1,0 +1,44 @@
+load("@rules_d//d:defs.bzl", "d_library")
+
+package(default_visibility = ["//visibility:public"])
+
+config_setting(
+    name = "with_webtransport",
+    define_values = {"bluelava_webtransport": "1"},
+)
+
+d_library(
+    name = "network_api",
+    srcs = ["source/bluelava/modules/network/api.d"],
+    imports = ["source"],
+)
+
+d_library(
+    name = "network_events",
+    srcs = ["source/bluelava/modules/network/events.d"],
+    imports = ["source"],
+    deps = [":network_api", "//integrations/sulfur:bluelava_sulfur"],
+)
+
+d_library(
+    name = "network_webtransport",
+    srcs = [
+        "source/bluelava/modules/network/script.d",
+        "source/bluelava/modules/network/webtransport.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":network_api",
+        ":network_events",
+        "//core:bluelava_core",
+        "//integrations/sulfur:bluelava_sulfur",
+        "@sulfur_sdk//:sulfur_embed",
+    ] + select({
+        ":with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = select({
+        ":with_webtransport": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)

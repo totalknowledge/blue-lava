@@ -13,6 +13,7 @@ CLI_RUNTIME_DATA = [
     "//player:bluelava-player-dev-headless",
     "//resources:builtin",
     "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
+    "@sulfur_sdk//:redistribution_notices",
     "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
     "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
     "@sulfur_sdk//:sulfur_embed_workers",
@@ -30,7 +31,11 @@ CLI_RUNTIME_DATA = [
     "@vulkan_sdk_tools//:bin/glslc",
     "@vulkan_sdk_tools//:bin/spirv-val",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
-]
+    "@wardrobe_sdk//:redistribution_notices",
+] + select({
+    "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
+    "//conditions:default": [],
+})
 
 CLI_LINKOPTS = [
     "-Wl,-rpath,$ORIGIN/lib",

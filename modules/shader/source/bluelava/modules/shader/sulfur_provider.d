@@ -992,6 +992,10 @@ ModuleDescriptor sulfurShaderModuleDescriptor(EngineContext context)
     descriptor.requiredDependencies = [sulfurGraphicsModuleIdentifier];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.headless,
         ModuleExecutionEnvironment.designer];
+    version (BlueLavaShaderOffscreen)
+    {
+        descriptor.executionEnvironments ~= ModuleExecutionEnvironment.server;
+    }
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurShaderModule(context, library, graphicsShaders);
     return descriptor;
 }

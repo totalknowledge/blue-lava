@@ -362,10 +362,9 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     BundleAssetEntry[] runtimeLibs;
     BundleAssetEntry[] workers;
     BundleAssetEntry[] licenseFiles;
-    BundleAssetEntry[] licenseDirs;
     string notices;
-    if (!locator.collectRuntimeBundleAssets(prodPlayerExe, projectRoot, gameId, gameLicense,
-        runtimeLibs, workers, licenseFiles, licenseDirs, notices, err))
+    if (!locator.collectRuntimeBundleAssets(prodPlayerExe, projectRoot, hasBuiltinRes ? builtinResDir : null,
+        gameId, gameLicense, runtimeLibs, workers, licenseFiles, notices, err))
     {
         stderr.writeln("bluelavacli: ", err);
         return 1;
@@ -389,7 +388,6 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     bundleOpts.runtimeLibraries = runtimeLibs;
     bundleOpts.workerExecutables = workers;
     bundleOpts.licenseFiles = licenseFiles;
-    bundleOpts.licenseDirectories = licenseDirs;
     bundleOpts.generatedNoticeText = notices;
 
     if (!ContentCooker.assembleBundle(cookRep, bundleOpts, err))
@@ -404,8 +402,7 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     writeln("  Packages:   ", cookRep.packages.length);
     writeln("  Libraries:  ", runtimeLibs.length, " shared library file(s), ",
         workers.length, " sandbox worker(s)");
-    writeln("  Licenses:   ", licenseFiles.length + 1, " notice file(s), ",
-        licenseDirs.length, " third-party license tree(s)");
+    writeln("  Licenses:   ", licenseFiles.length + 1, " notice file(s)");
     return 0;
 }
 

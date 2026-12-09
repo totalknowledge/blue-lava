@@ -1014,7 +1014,7 @@ final class ContentCooker
             try
             {
                 mkdirRecurse(buildPath(stageBundle, "licenses"));
-                write(buildPath(stageBundle, "licenses", "NOTICES.txt"), options.generatedNoticeText);
+                write(buildPath(stageBundle, "licenses", "THIRD-PARTY-NOTICES.txt"), options.generatedNoticeText);
             }
             catch (Exception ex)
             {

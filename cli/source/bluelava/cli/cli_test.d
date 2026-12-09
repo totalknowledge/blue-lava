@@ -5,7 +5,7 @@ module bluelava.cli.cli_test;
 
 import bluelava.cli.commands : isSafeCleanTarget;
 import bluelava.cli.options;
-import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries;
+import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
 import std.algorithm.searching : canFind;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
     rmdirRecurse, SpanMode, tempDir, write;
@@ -54,13 +54,16 @@ unittest
     assert(!parseCliOptions(["version", "extra"], opts, err));
 
     assert(parseCliOptions(["run", ".", "--headless", "--frames", "4", "--dev-trust",
-        "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--continue-game", "--", "--title", "Hi"], opts, err), err);
+        "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--continue-game", "--", "--size", "800x600"],
+        opts, err), err);
     assert(opts.command == CliCommand.run);
     assert(opts.projectPath == ".");
     assert(opts.headless);
     assert(opts.gameDatabaseName == "my_db");
     assert(opts.playerArgs == ["--frames", "4", "--dev-trust", "--live-reload-interval-ms", "0",
-        "--continue-game", "--title", "Hi"]);
+        "--continue-game", "--size", "800x600"]);
+    assert(!parseCliOptions(["run", ".", "--icon", "game://@asset:icon.png"], opts, err));
+    assert(!parseCliOptions(["run", ".", "--title", "Game"], opts, err));
 
     assert(parseCliOptions(["build", "path/to/proj", "-o", "dist/out", "--build-dir", "tmp/build",
         "--executable-name", "mygame", "--game-db-name", "resources",
@@ -241,7 +244,21 @@ unittest
     assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-ui.so.0")));
     assert(!exists(buildPath(headlessBundle, "resources")));
     assert(exists(buildPath(headlessBundle, "libexec", "sulfur-embed-javascript-worker")));
-    assert(exists(buildPath(headlessBundle, "licenses", "NOTICES.txt")));
+    string headlessNotices = readText(buildPath(headlessBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
+    assert(headlessNotices.indexOf("QuickJS") >= 0 && headlessNotices.indexOf("WAMR") >= 0);
+    assert(headlessNotices.indexOf("Wardrobe") >= 0 && headlessNotices.indexOf("libaom-PATENTS") >= 0);
+    assert(headlessNotices.indexOf("xdg_toplevel_icon") < 0 && headlessNotices.indexOf("xdg-toplevel-icon") < 0);
+    assert(headlessNotices.indexOf("CPython") < 0 && headlessNotices.indexOf("Temurin") < 0);
+    assert(headlessNotices.indexOf("curl-COPYING") < 0 &&
+        headlessNotices.indexOf("OpenSSL-WebTransport-LICENSE") < 0);
+    assert((headlessNotices.indexOf("Picoquic-LICENSE") >= 0) ==
+        exists(buildPath(headlessBundle, "lib", "libsulfur-network-webtransport.so.0")));
+    assert(headlessNotices.indexOf("Samuli Raivio") >= 0 && headlessNotices.indexOf("ALTERNATIVE B") < 0);
+    assert(headlessNotices.indexOf("Copyright 2019 The Fuchsia Authors.") >= 0);
+    foreach (entry; dirEntries(buildPath(headlessBundle, "licenses"), SpanMode.shallow))
+    {
+        assert(entry.isFile, entry.name);
+    }
     assert(exists(buildPath(headlessBundle, "licenses", "BLUE-LAVA-MIT.txt")));
     assert(!exists(buildPath(headlessBundle, "licenses", "GPL-3.0-or-later.txt")));
     assert(!exists(buildPath(headlessBundle, "project")));
@@ -256,8 +273,29 @@ unittest
     assert(exists(buildPath(windowedBundle, "resources", "branding", "icon.png")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
-    assert(exists(buildPath(windowedBundle, "licenses", "NOTICES.txt")));
+    string windowedNotices = readText(buildPath(windowedBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
+    assert(windowedNotices.indexOf("xdg-toplevel-icon") >= 0);
+    assert(windowedNotices.indexOf("CPython") < 0 && windowedNotices.indexOf("Temurin") < 0);
     assert(!exists(buildPath(windowedBundle, "project")));
+
+    string customResources = buildPath(work, "licensed-resources");
+    mkdirRecurse(customResources);
+    write(buildPath(customResources, "sample.txt"), "test asset");
+    write(buildPath(work, "asset-license.txt"), "Sample asset copyright and license terms.\n");
+    import std.digest : LetterCase, toHexString;
+    import std.digest.sha : sha256Of;
+    string assetDigest = sha256Of(cast(const(ubyte)[]) "test asset").toHexString!(LetterCase.lower).idup;
+    write(customResources ~ ".notices.json",
+        `{"format":1,"artifacts":{"licensed-resources/sample.txt":{"sha256":"` ~ assetDigest ~
+        `","notices":[{"component":"Sample asset","path":"asset-license.txt"}]}}}`);
+    string resourceBundle = buildPath(work, "dist-custom-resources");
+    auto buildWithResources = execute([cliExe, "build", projDir, "--headless",
+        "--resources", customResources, "--output", resourceBundle]);
+    assert(buildWithResources.status == 0, buildWithResources.output);
+    assert(readText(buildPath(resourceBundle, "resources", "sample.txt")) == "test asset");
+    assert(readText(buildPath(resourceBundle, "licenses", "THIRD-PARTY-NOTICES.txt"))
+        .indexOf("Sample asset copyright and license terms.") >= 0);
+    assert(headlessNotices.indexOf("Sample asset copyright and license terms.") < 0);
 
     // 4f. `bluelavacli clean <project>` removes generated build/ and bundle/ ONLY!
     auto cleanRes = execute([cliExe, "clean", projDir]);
@@ -297,4 +335,42 @@ unittest
     auto bundleRejectsDev = execute([bundledExe, "--project", work, "--frames", "1"], cleanEnv);
     assert(bundleRejectsDev.status != 0);
     assert(bundleRejectsDev.output.indexOf("development Player") >= 0, bundleRejectsDev.output);
+}
+
+unittest
+{
+    import bluelava.cooking.cooker : BundleAssetEntry;
+    import std.digest : LetterCase, toHexString;
+    import std.digest.sha : sha256Of;
+    import std.string : lastIndexOf;
+
+    string work = buildPath(tempDir(), "bluelava-notices-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+    string path = buildPath(work, "binary");
+    string manifest = buildPath(work, "redistribution-notices.json");
+    write(path, "test artifact");
+    write(buildPath(work, "license-a.txt"), "Shared license text\n");
+    write(buildPath(work, "license-b.txt"), "Shared license text\n");
+    write(buildPath(work, "unused.txt"), "Unused dependency\n");
+    write(buildPath(work, "source-terms.txt"), "Keep this notice as a separate file.\n");
+    string digest = sha256Of(cast(const(ubyte)[]) "test artifact").toHexString!(LetterCase.lower).idup;
+    write(manifest, `{"format":1,"artifacts":{"binary":{"sha256":"` ~ digest ~
+        `","notices":[{"component":"A","path":"license-a.txt"},{"component":"B","path":"license-b.txt"},` ~
+        `{"component":"Source terms","path":"source-terms.txt","separate":"SOURCE-TERMS.txt"}]},` ~
+        `"unused":{"sha256":"` ~ digest ~ `","notices":[{"component":"Unused","path":"unused.txt"}]}}}`);
+
+    RuntimeNotices notices;
+    string error;
+    assert(notices.addArtifact(manifest, "binary", path, error), error);
+    assert(!notices.addArtifact(manifest, "missing", path, error) && error.indexOf("No redistribution") >= 0);
+    BundleAssetEntry[] separate;
+    string report;
+    assert(notices.finish(separate, report, error), error);
+    assert(report.indexOf("--- A, B ---") >= 0 && report.indexOf("Unused") < 0);
+    assert(report.indexOf("Shared license text") == report.lastIndexOf("Shared license text"));
+    assert(separate.length == 1 && separate[0].relativeDestination == "SOURCE-TERMS.txt");
+    assert(report.indexOf("See SOURCE-TERMS.txt.") >= 0 && report.indexOf("Keep this notice") < 0);
+    write(path, "changed artifact");
+    assert(!notices.addArtifact(manifest, "binary", path, error) && error.indexOf("do not match") >= 0);
 }

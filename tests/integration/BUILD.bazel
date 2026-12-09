@@ -7,17 +7,45 @@ filegroup(
     srcs = glob(["fixtures/frontier/**"]),
 )
 
+CONTENT_TEST_DEPS = [
+    "//application:application",
+    "//cooking:bluelava_cooking",
+    "//core:bluelava_core",
+    "//integrations/wardrobe:bluelava_wardrobe",
+    "//modules/cutscene:cutscene_api",
+    "//modules/input:input_api",
+    "//modules/physics:physics_sulfur_scene",
+    "//modules/scene:scene_sulfur",
+    "//modules/ui:ui_api",
+]
+
+CONTENT_TEST_LINKOPTS = [
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+]
+
+NETWORK_RUNFILES = select({
+    "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
+    "//conditions:default": [],
+})
+
 d_test(
     name = "content_packages_example_test",
     srcs = ["content_packages_test.d"],
-    deps = [
-        "//cooking:bluelava_cooking",
-        "//core:bluelava_core",
-        "//integrations/wardrobe:bluelava_wardrobe",
-        "//modules/cutscene:cutscene_api",
-        "//modules/input:input_api",
-        "//modules/ui:ui_api",
-    ],
+    versions = select({
+        "//server:with_offscreen": ["BlueLavaServerOffscreen"],
+        "//conditions:default": [],
+    }) + select({
+        "//server:with_audio": ["BlueLavaServerAudio"],
+        "//conditions:default": [],
+    }) + select({
+        "//server:with_video": ["BlueLavaServerVideo"],
+        "//conditions:default": [],
+    }) + select({
+        "//modules/network:with_webtransport": ["BlueLavaWebTransport"],
+        "//conditions:default": [],
+    }),
+    deps = CONTENT_TEST_DEPS,
     data = [
         "//:native_module_test.so",
         "//tests/integration:frontier_package_fixture",
@@ -26,12 +54,29 @@ d_test(
         "//server:bluelava-server",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
+        "@sulfur_sdk//:sulfur_scene_physics_runfiles",
+        "@sulfur_sdk//:sulfur_format_scene_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
-    ],
-    linkopts = [
-        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
-        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-    ],
+    ] + NETWORK_RUNFILES,
+    linkopts = CONTENT_TEST_LINKOPTS,
+)
+
+d_test(
+    name = "webtransport_loopback_test",
+    srcs = ["content_packages_test.d"],
+    versions = ["BlueLavaWebTransportLoopback"],
+    tags = ["requires-network"],
+    target_compatible_with = select({
+        "//modules/network:with_webtransport": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = CONTENT_TEST_DEPS,
+    data = [
+        "//player:bluelava-player-headless",
+        "//server:bluelava-server",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ] + NETWORK_RUNFILES,
+    linkopts = CONTENT_TEST_LINKOPTS,
 )
 
 d_test(

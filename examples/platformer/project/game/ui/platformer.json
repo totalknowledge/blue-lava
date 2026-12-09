@@ -176,7 +176,7 @@
           {
             "kind": "label",
             "identifier": "logo",
-            "image": "content://@asset:icon.png",
+            "image": "content://@asset:menu-logo.png",
             "accessibilityName": "Starter Kit: 3D Platformer",
             "placement": {
               "width": 104,

@@ -135,6 +135,11 @@ lines = [
     '    name = "sulfur_embed_workers",',
     '    srcs = glob(["libexec/sulfur-embed-*-worker"]),',
     ")",
+    "",
+    "filegroup(",
+    '    name = "redistribution_notices",',
+    '    srcs = glob(["redistribution-notices.json", "share/sulfur/licenses/**"]),',
+    ")",
 ]
 requirements = {entry["subsystem"]: list(entry.get("requires", [])) for entry in libraries}
 def required_closure(subsystem):

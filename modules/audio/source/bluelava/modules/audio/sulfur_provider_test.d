@@ -92,6 +92,7 @@ unittest
 {
     auto engine = EngineContext.create(EngineConfig.init);
     scope (exit) engine.destroy();
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
     auto provider = new SampleProvider;
     assert(engine.resources().add("audio-test", provider));
     assert(engine.modules().registerDescriptor(sulfurAudioModuleDescriptor(engine)) ==

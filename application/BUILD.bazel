@@ -13,5 +13,6 @@ d_library(
         "//core:bluelava_core",
         "//core:bluelava_scripting_runtime",
         "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/network:network_api",
     ],
 )

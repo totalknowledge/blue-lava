@@ -86,6 +86,7 @@ d_library(
     name = "shader_sulfur_offscreen",
     srcs = ["source/bluelava/modules/shader/sulfur_provider.d"],
     imports = ["source"],
+    versions = ["BlueLavaShaderOffscreen"],
     deps = [
         ":shader_script",
         ":shader_entity_api",

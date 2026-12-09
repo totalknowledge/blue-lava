@@ -80,11 +80,10 @@ unittest
     assert(!options.headless && options.frames == 0);
     assert(requestedCapabilities(options) == defaultClientCapabilities);
 
-    assert(parsePlayerOptions(["--frames", "3", "--size", "800x600", "--title", "Test",
+    assert(parsePlayerOptions(["--frames", "3", "--size", "800x600",
         "--provider", "bluelava.ui=bluelava.ui.sulfur"], options, error));
     assert(options.frames == 3);
     assert(options.width == 800 && options.height == 600);
-    assert(options.title == "Test");
     assert(options.providers[uiCapability] == sulfurUiModuleIdentifier);
 
     assert(parsePlayerOptions(["--headless"], options, error));
@@ -101,6 +100,8 @@ unittest
     assert(!parsePlayerOptions(["--size", "0x600"], options, error));
     assert(!parsePlayerOptions(["--provider", "bluelava.ui"], options, error));
     assert(!parsePlayerOptions(["--fullscreen"], options, error));
+    assert(!parsePlayerOptions(["--title", "Game"], options, error));
+    assert(!parsePlayerOptions(["--icon", "game://@asset:icon.png"], options, error));
 }
 
 unittest
@@ -242,11 +243,8 @@ private ConfigurationLayer difficultyLayer(ConfigurationScope scopeLevel, string
 // P05: the manifest decides capabilities and settings; stored layers keep to their own scopes.
 unittest
 {
-    PlayerOptions titled;
-    assert(windowTitle(titled, null) == defaultWindowTitle);
-    assert(windowTitle(titled, "Game") == "Game");
-    titled.title = "Chosen";
-    assert(windowTitle(titled, "Game") == "Chosen");
+    assert(windowTitle(null) == defaultWindowTitle);
+    assert(windowTitle("Game") == "Game");
 
     string content = testDatabaseLocation("configured");
     string preferences = testDatabaseLocation("preferences");
@@ -615,25 +613,19 @@ unittest
     assert(runPlayer(game) == 0);
 }
 
-// Built-in resources: Blue Lava's icon is the default, games and options override it, and the
+// Built-in resources: Blue Lava's icon is the default, the manifest supplies a game's icon, and the
 // resources resolve from the Bazel runfiles whatever the working directory is.
 unittest
 {
     PlayerOptions options;
     string error;
-    assert(parsePlayerOptions(["--icon", "game://@image:icon.png", "--resources", "/opt/res"],
-        options, error), error);
-    assert(options.iconResource == "game://@image:icon.png");
+    assert(parsePlayerOptions(["--resources", "/opt/res"], options, error), error);
     assert(options.resourceRoot == "/opt/res");
-    assert(!parsePlayerOptions(["--icon", ""], options, error));
     assert(!parsePlayerOptions(["--resources"], options, error));
 
-    PlayerOptions iconed;
     assert(defaultWindowIcon == builtinBrandingIcon);
-    assert(windowIcon(iconed, null) == builtinBrandingIcon);
-    assert(windowIcon(iconed, "game://@image:icon.png") == "game://@image:icon.png");
-    iconed.iconResource = "builtin://branding/logo.png";
-    assert(windowIcon(iconed, "game://@image:icon.png") == "builtin://branding/logo.png");
+    assert(windowIcon(null) == builtinBrandingIcon);
+    assert(windowIcon("game://@asset:icon.png") == "game://@asset:icon.png");
 
     string original = getcwd();
     chdir(tempDir());
@@ -683,7 +675,6 @@ unittest
     headless.headless = true;
     headless.frames = 1;
     headless.resourceRoot = empty;
-    headless.iconResource = "builtin://branding/missing.png";
     assert(runPlayer(headless, &registerHeadlessProviders) == 0);
 }
 

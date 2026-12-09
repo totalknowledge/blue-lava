@@ -3,7 +3,8 @@
 
 module bluelava.player.options;
 
-import bluelava.application.options : ApplicationOptions, applicationValueOptions, parseApplicationValue;
+import bluelava.application.options : ApplicationOptions, applicationValueOptions, finalizeNetworkOptions,
+    networkUsage, parseApplicationValue;
 public import bluelava.application.options : PlayerSaveSelection;
 
 import bluelava.modules.graphics.api : graphicsCapability;
@@ -47,16 +48,13 @@ enum playerUsage = `Usage: bluelava-player [options]
   --no-scripts               Disable gameplay and document scripts.
   --headless                 Run without window, input and UI capabilities.
   --frames N                 Stop after N runtime ticks.
-  --title TEXT               Window title. Defaults to the game's title.
-  --icon RESOURCE            Window icon resource, such as builtin://branding/icon.png.
-                             Defaults to the game's icon, then to Blue Lava's icon.
   --resources PATH           Directory of Blue Lava's built-in resources (builtin://).
                              Overrides BLUELAVA_RESOURCES and the installed location.
   --size WIDTHxHEIGHT        Window size in logical pixels.
   --capability ID            Request a capability. Repeat for more. Replaces the default set,
                              or adds to the game's capabilities when a game is loaded.
   --provider CAPABILITY=ID   Use module ID to provide CAPABILITY.
-  --help                     Show this help.`;
+  --help                     Show this help.` ~ networkUsage;
 
 immutable string[] defaultClientCapabilities = [windowCapability, inputCapability, graphicsCapability,
     uiCapability, sceneCapability];
@@ -71,8 +69,6 @@ struct PlayerOptions
     alias application this;
     bool showHelp;
     bool headless;
-    string title;
-    string iconResource;
     string resourceRoot;
     uint width = 1280;
     uint height = 720;
@@ -92,7 +88,7 @@ const(string)[] requestedCapabilities(const PlayerOptions options)
     return options.headless ? defaultHeadlessCapabilities : defaultClientCapabilities;
 }
 
-private enum playerValueOptions = ["--title", "--icon", "--resources", "--size", "--project",
+private enum playerValueOptions = ["--resources", "--size", "--project",
     "--live-reload-interval-ms", "--build-dir", "--game-db-name"];
 
 bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out string error)
@@ -166,19 +162,6 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         {
             switch (argument)
             {
-            case "--title":
-                options.title = value;
-                break;
-            case "--icon":
-            {
-                if (value.length == 0)
-                {
-                    error = "--icon requires a resource identifier.";
-                    return false;
-                }
-                options.iconResource = value;
-                break;
-            }
             case "--resources":
             {
                 if (value.length == 0)
@@ -252,5 +235,5 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             return false;
         }
     }
-    return true;
+    return options.showHelp || finalizeNetworkOptions(options.application, error);
 }

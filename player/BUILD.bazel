@@ -96,6 +96,21 @@ PLAYER_LINKOPTS = [
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
 ]
 
+NETWORK_DEPS = select({
+    "//modules/network:with_webtransport": ["//modules/network:network_webtransport"],
+    "//conditions:default": [],
+})
+
+NETWORK_RUNFILES = select({
+    "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
+    "//conditions:default": [],
+})
+
+NETWORK_VERSIONS = select({
+    "//modules/network:with_webtransport": ["BlueLavaWebTransport"],
+    "//conditions:default": [],
+})
+
 d_library(
     name = "player",
     srcs = PLAYER_SRCS,
@@ -107,8 +122,9 @@ d_binary(
     name = "bluelava-player",
     srcs = ["source/bluelava/player/main.d"] + CLIENT_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = PLAYER_RUNFILES,
+    versions = NETWORK_VERSIONS,
+    deps = [":player"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
+    data = PLAYER_RUNFILES + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
@@ -116,8 +132,9 @@ d_binary(
     name = "bluelava-player-headless",
     srcs = ["source/bluelava/player/headless_main.d"] + HEADLESS_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = HEADLESS_RUNFILES,
+    versions = NETWORK_VERSIONS,
+    deps = [":player"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
+    data = HEADLESS_RUNFILES + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
@@ -144,8 +161,9 @@ d_binary(
     name = "bluelava-player-dev",
     srcs = ["source/bluelava/player/dev_main.d"] + CLIENT_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player", ":player_dev_cooking"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = PLAYER_RUNFILES + DEV_COOKING_TOOLS,
+    versions = NETWORK_VERSIONS,
+    deps = [":player", ":player_dev_cooking"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
+    data = PLAYER_RUNFILES + DEV_COOKING_TOOLS + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
@@ -153,8 +171,9 @@ d_binary(
     name = "bluelava-player-dev-headless",
     srcs = ["source/bluelava/player/dev_headless_main.d"] + HEADLESS_PROVIDER_SRCS,
     imports = ["source"],
-    deps = [":player", ":player_dev_cooking"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS,
-    data = HEADLESS_RUNFILES + DEV_COOKING_TOOLS,
+    versions = NETWORK_VERSIONS,
+    deps = [":player", ":player_dev_cooking"] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
+    data = HEADLESS_RUNFILES + DEV_COOKING_TOOLS + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
 
@@ -165,11 +184,12 @@ d_test(
     srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS +
            ["source/bluelava/player/player_test.d"],
     imports = ["source"],
-    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS,
+    versions = NETWORK_VERSIONS,
+    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + [
         "//:native_module_test.so",
         "//modules/compute:scale_offset_spirv",
         "//modules/shader:tint_spirv",
-    ],
+    ] + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )

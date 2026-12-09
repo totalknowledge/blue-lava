@@ -4,6 +4,7 @@
 module bluelava.modules.window.sulfur_provider;
 
 import bluelava.core.configuration;
+import bluelava.core.builtin_resource : builtinBrandingIcon;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
@@ -78,8 +79,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         config.resizable = request.resizable;
         if (sulfur_window_create(windowContext, &config, &window) != SULFUR_STATUS_SUCCESS)
             return false;
-        if (request.iconResource.length != 0)
-            applyTitleIcon();
+        if (request.iconResource.length != 0 && !applyTitleIcon(request.iconResource) &&
+            request.iconResource != builtinBrandingIcon)
+        {
+            cast(void) applyTitleIcon(builtinBrandingIcon);
+        }
 
         if (context.registerEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
@@ -464,22 +468,22 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     /// Loads the requested icon through the context's resource cache, decodes it with Sulfur and
     /// sets it as the application icon the compositor shows and as the icon of a title bar Sulfur
     /// draws. A compositor that supports neither leaves the window without one (UNSUPPORTED from
-    /// Sulfur). Any other failure is reported as a warning and the window opens without an icon.
-    private void applyTitleIcon()
+    /// Sulfur). Failed resource loads let the caller retry with the built-in icon.
+    private bool applyTitleIcon(string resource)
     {
         ResourceCache cache = context.resourceCache();
         ResourceHandle bytes;
         sulfur_status status = cache is null ? SULFUR_STATUS_INVALID_ARGUMENT
-            : cache.acquireBytes(request.iconResource, bytes);
+            : cache.acquireBytes(resource, bytes);
         scope (exit) bytes.release();
         if (status != SULFUR_STATUS_SUCCESS)
-            return warnIconFailure("unable to load", status);
+            return warnIconFailure(resource, "resolve", status);
 
         const(ubyte)[] encoded = bytes.bytes();
         sulfur_image* image;
         status = sulfur_image_decode_memory(encoded.ptr, encoded.length, 0, 0, &image);
         if (status != SULFUR_STATUS_SUCCESS)
-            return warnIconFailure("unable to decode", status);
+            return warnIconFailure(resource, "decode", status);
         scope (exit) sulfur_image_destroy(image);
 
         sulfur_status application = sulfur_window_set_application_icon(window, image);
@@ -487,17 +491,18 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         if (application == SULFUR_STATUS_UNSUPPORTED && status == SULFUR_STATUS_UNSUPPORTED &&
             request.developmentDiagnostics)
             stderr.writeln(sulfurWindowModuleIdentifier, ": info: the compositor shows no application icon ",
-                "and draws this window's title bar, so the icon '", request.iconResource, "' is not shown.");
+                "and draws this window's title bar, so the icon '", resource, "' is not shown.");
         foreach (result; [application, status])
             if (result != SULFUR_STATUS_SUCCESS && result != SULFUR_STATUS_UNSUPPORTED)
-                return warnIconFailure("unable to set", result);
+                return warnIconFailure(resource, "set", result);
+        return true;
     }
 
-    private void warnIconFailure(string action, sulfur_status status)
+    private bool warnIconFailure(string resource, string action, sulfur_status status)
     {
-        stderr.writeln(sulfurWindowModuleIdentifier, ": warning: ", action, " the window icon '",
-            request.iconResource, "': ", sulfur_status_string(status).to!string,
-            ". The window opens without an icon.");
+        stderr.writeln(sulfurWindowModuleIdentifier, ": unable to ", action, " window icon resource '",
+            resource, "': ", sulfur_status_string(status).to!string, ".");
+        return false;
     }
 
     private sulfur_status drawFrame()

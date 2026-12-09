@@ -75,8 +75,6 @@ Options:
   --live-reload-interval-ms MS  Poll interval in milliseconds (0 = every tick).
   --no-live-reload              Disable runtime live recooking and reload.
   --frames N                    Stop after N runtime ticks.
-  --title TEXT                  Override window title.
-  --icon RESOURCE               Override window icon resource.
   --resources PATH              Override built-in resources directory (builtin://).
   --size WIDTHxHEIGHT           Set window size in logical pixels.
   --capability ID               Request an additional capability. Repeatable.
@@ -181,13 +179,14 @@ private bool isPlayerBoolFlag(string arg)
 
 private bool isPlayerValueFlag(string arg)
 {
-    return arg == "--frames" || arg == "--title" || arg == "--icon" ||
-        arg == "--size" || arg == "--capability" || arg == "--provider" ||
+    return arg == "--frames" || arg == "--size" || arg == "--capability" || arg == "--provider" ||
         arg == "--manifest" || arg == "--user-config" || arg == "--save-store" ||
         arg == "--load-save" || arg == "--module" || arg == "--mod-dir" ||
         arg == "--expansion" || arg == "--disable-expansion" || arg == "--mod" ||
         arg == "--disable-mod" || arg == "--mod-order" || arg == "--publisher-key" ||
-        arg == "--allow-mod" || arg == "--deny-mod" || arg == "--live-reload-interval-ms";
+        arg == "--allow-mod" || arg == "--deny-mod" || arg == "--live-reload-interval-ms" ||
+        arg == "--network-listen" || arg == "--network-connect" || arg == "--network-path" ||
+        arg == "--network-certificate" || arg == "--network-private-key" || arg == "--network-ca";
 }
 
 private bool parseKeyValue(string raw, string flagName, out string key, out string val, out string error)
