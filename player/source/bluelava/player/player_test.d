@@ -777,7 +777,7 @@ private final class ScriptFixtureProvider : EngineModule, ScriptBindingProvider
 }
 
 private ModuleRegistrationStatus registerScriptingTestProviders(EngineContext context,
-    const PlayerOptions options, WindowRequest delegate() window)
+    const PlayerOptions options, WindowRequest window)
 {
     auto linked = registerHeadlessProviders(context, options, window);
     if (linked != ModuleRegistrationStatus.success)

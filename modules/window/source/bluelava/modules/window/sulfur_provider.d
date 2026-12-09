@@ -576,13 +576,6 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
 
 ModuleDescriptor sulfurWindowModuleDescriptor(EngineContext context, WindowRequest request)
 {
-    return sulfurWindowModuleDescriptor(context, () => request);
-}
-
-/// Reads the window request when the module is activated rather than when it is registered, so
-/// an application can fill in the title and icon from a game it discovers in between.
-ModuleDescriptor sulfurWindowModuleDescriptor(EngineContext context, WindowRequest delegate() request)
-{
     ModuleDescriptor descriptor;
     descriptor.identifier = sulfurWindowModuleIdentifier;
     descriptor.displayName = "Sulfur Window";
@@ -591,6 +584,6 @@ ModuleDescriptor sulfurWindowModuleDescriptor(EngineContext context, WindowReque
     descriptor.providedCapabilities = [windowCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client,
         ModuleExecutionEnvironment.designer];
-    descriptor.instanceFactory = () => cast(EngineModule) new SulfurWindowModule(context, request());
+    descriptor.instanceFactory = () => cast(EngineModule) new SulfurWindowModule(context, request);
     return descriptor;
 }

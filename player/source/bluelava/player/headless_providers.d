@@ -23,7 +23,7 @@ import bluelava.player.options : PlayerOptions;
 /// offscreen targets, scene presentation into those targets, shader programs and Sulfur compute.
 /// No window, input or UI provider is linked, so no display server is needed.
 ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const PlayerOptions options,
-    WindowRequest delegate() window)
+    WindowRequest window)
 {
     ModuleDescriptor[] linked = [
         sulfurGraphicsModuleDescriptor(context),
