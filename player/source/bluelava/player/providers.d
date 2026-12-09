@@ -23,7 +23,7 @@ import bluelava.modules.window.sulfur_provider : sulfurWindowModuleDescriptor;
 import bluelava.player.options : PlayerOptions;
 
 ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const PlayerOptions options,
-    WindowRequest window)
+    WindowRequest delegate() window)
 {
     ModuleDescriptor[] linked = [
         sulfurWindowModuleDescriptor(context, window),

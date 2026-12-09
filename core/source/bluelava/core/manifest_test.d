@@ -117,6 +117,24 @@ unittest
     assert(manager.applyLayer(officialLayer, ModuleExecutionEnvironment.server) ==
         ManifestStatus.success);
 
+    // JSON content writes whole numbers as signed integers; an unsigned setting accepts them.
+    ConfigurationLayer signedLayer;
+    signedLayer.scopeLevel = ConfigurationScope.officialContent;
+    signedLayer.sourceIdentifier = officialLayer.sourceIdentifier;
+    signedLayer.entries = [
+        ConfigurationEntry("simulation.tickRate",
+            PropertyValue(PropertyValueKind.signedInteger, false, 75, 0, 0, null)),
+    ];
+    assert(manager.applyLayer(signedLayer, ModuleExecutionEnvironment.server) ==
+        ManifestStatus.success);
+    assert(manager.resolve("simulation.tickRate", resolved, winner));
+    assert(resolved.kind == PropertyValueKind.unsignedInteger && resolved.unsignedValue == 75);
+    signedLayer.entries[0].value = PropertyValue(PropertyValueKind.signedInteger, false, -1, 0, 0, null);
+    assert(manager.applyLayer(signedLayer, ModuleExecutionEnvironment.server) ==
+        ManifestStatus.invalidSettingValue);
+    assert(manager.applyLayer(officialLayer, ModuleExecutionEnvironment.server) ==
+        ManifestStatus.success);
+
     ConfigurationLayer modLayer;
     modLayer.scopeLevel = ConfigurationScope.modification;
     modLayer.sourceIdentifier = "mod.fast";

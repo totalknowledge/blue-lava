@@ -64,9 +64,29 @@ alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
     out DevelopmentCookOutput cooked, out string error);
 
 /// Registers the providers an executable links statically, such as the Sulfur client modules.
-/// The headless Player passes the scene and offscreen graphics providers.
+/// The headless Player passes the scene and offscreen graphics providers. `window` gives the
+/// window request when the window module is activated.
 alias LinkedProviderRegistration = ModuleRegistrationStatus function(EngineContext context,
-    const PlayerOptions options, WindowRequest window);
+    const PlayerOptions options, WindowRequest delegate() window);
+
+/// The window request of one Player run. A packaged or cooked game is only discovered after the
+/// engine context exists, so `runPlayer` fills in its title and icon here before the window opens.
+final class PlayerWindowRequest
+{
+    WindowRequest request;
+
+    WindowRequest current()
+    {
+        return request;
+    }
+
+    /// Takes the title and icon from `manifest` unless the options chose them.
+    void adoptGame(const PlayerOptions options, const GameManifest manifest)
+    {
+        request.title = windowTitle(options, manifest.title);
+        request.iconResource = windowIcon(options, manifest.icon);
+    }
+}
 
 /// Window title used when neither the options nor a game supply one.
 enum defaultWindowTitle = "Blue Lava Player";
@@ -267,7 +287,8 @@ bool registerBuiltinResources(EngineContext context, BuiltinResourceRoot root, o
 
 EngineContext createPlayerContext(const PlayerOptions options, string gameTitle = null,
     LinkedProviderRegistration linkedProviders = null, string gameIcon = null,
-    BuiltinResourceMode resourceMode = BuiltinResourceMode.development)
+    BuiltinResourceMode resourceMode = BuiltinResourceMode.development,
+    PlayerWindowRequest windowRequest = null)
 {
     auto context = createApplicationContext(options.headless
         ? ModuleExecutionEnvironment.headless : ModuleExecutionEnvironment.client);
@@ -275,14 +296,17 @@ EngineContext createPlayerContext(const PlayerOptions options, string gameTitle 
     {
         return null;
     }
+    if (windowRequest is null)
+        windowRequest = new PlayerWindowRequest();
     WindowRequest window;
     window.title = windowTitle(options, gameTitle);
     window.iconResource = windowIcon(options, gameIcon);
     window.width = options.width;
     window.height = options.height;
     window.developmentDiagnostics = resourceMode == BuiltinResourceMode.development;
+    windowRequest.request = window;
     if (linkedProviders !is null &&
-        linkedProviders(context, options, window) != ModuleRegistrationStatus.success)
+        linkedProviders(context, options, &windowRequest.current) != ModuleRegistrationStatus.success)
     {
         context.destroy();
         return null;
@@ -720,8 +744,9 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
+    auto windowRequest = new PlayerWindowRequest();
     EngineContext context = createPlayerContext(options, game.manifest.title, linkedProviders,
-        game.manifest.icon, builtinResources.mode);
+        game.manifest.icon, builtinResources.mode, windowRequest);
     if (context is null)
     {
         if (hasGame)
@@ -747,6 +772,8 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
             return 1;
         }
         hasGame = true;
+        // The game was found only now; its window opens when applyGame activates the modules.
+        windowRequest.adoptGame(options, game.manifest);
     }
     else if (hasGame && !adoptGameDatabase(context, game, error))
     {
