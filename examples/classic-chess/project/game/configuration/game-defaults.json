@@ -10,6 +10,7 @@
     "scripting.api.event": true,
     "scripting.api.input": true,
     "scripting.api.persistence": true,
+    "scripting.api.resource": true,
     "scripting.api.scene": true,
     "scripting.api.session": true,
     "scripting.api.settings": true,

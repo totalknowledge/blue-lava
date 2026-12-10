@@ -12,7 +12,7 @@ import std.algorithm.searching : canFind, startsWith;
 import std.conv : to;
 import std.file : exists, isDir, isFile, readText, rmdirRecurse;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
-import std.process : environment, spawnProcess, wait;
+import std.process : Config, environment, spawnProcess, wait;
 import std.stdio : stderr, writeln;
 import std.string : indexOf, toLower;
 
@@ -142,6 +142,42 @@ private int runHelp(string topic)
     return 0;
 }
 
+private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
+    bool trusted, out string error)
+{
+    string sourceDir = buildPath(resolveProjectPath(projectRoot, config.sourceRoot), "game", "script", "src");
+    string scriptPath = buildPath(sourceDir, "build.sh");
+    try
+    {
+        if (!exists(scriptPath))
+        {
+            return true;
+        }
+        if (!trusted)
+        {
+            error = "script build '" ~ scriptPath ~ "' requires --dev-trust for a trusted source project.";
+            return false;
+        }
+        if (!isFile(scriptPath))
+        {
+            error = "script build '" ~ scriptPath ~ "' is not a file.";
+            return false;
+        }
+        int status = wait(spawnProcess(["bash", "--", "build.sh"], null, Config.none, sourceDir));
+        if (status != 0)
+        {
+            error = "script build '" ~ scriptPath ~ "' failed with exit status " ~ status.to!string ~ ".";
+            return false;
+        }
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = "unable to execute script build '" ~ scriptPath ~ "': " ~ ex.msg;
+        return false;
+    }
+}
+
 private int runValidate(const CliOptions options, const CliRuntimeLocator locator)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
@@ -167,6 +203,14 @@ private int runValidate(const CliOptions options, const CliRuntimeLocator locato
 private int runCook(const CliOptions options, const CliRuntimeLocator locator)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
+    ProjectConfig config;
+    string err;
+    if (!loadProjectConfig(projectRoot, config, err) ||
+        !buildProjectScripts(projectRoot, config, options.devTrust, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
     string explicitBuild = options.outputDir.length != 0 ? options.outputDir : options.buildDir;
     CookOptions cookOpts = buildCookOptions(options, locator, explicitBuild);
     auto cooker = new ContentCooker();
@@ -199,7 +243,8 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
     ProjectConfig config;
     string err;
-    if (!loadProjectConfig(projectRoot, config, err))
+    if (!loadProjectConfig(projectRoot, config, err) ||
+        !buildProjectScripts(projectRoot, config, options.devTrust, err))
     {
         stderr.writeln("bluelavacli: ", err);
         return 1;
@@ -312,6 +357,11 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         return 1;
     }
 
+    if (!buildProjectScripts(projectRoot, config, options.devTrust, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
     CookOptions cookOpts = buildCookOptions(options, locator);
     auto cooker = new ContentCooker();
     CookReport cookRep = cooker.cookProject(projectRoot, cookOpts);

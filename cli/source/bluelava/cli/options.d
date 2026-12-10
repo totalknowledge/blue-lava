@@ -33,6 +33,7 @@ struct CliOptions
     string[string] modDatabaseNames;
     bool headless;
     bool force;
+    bool devTrust;
     bool cleanBuildOnly;
     bool cleanBundleOnly;
     string resourcesDir;
@@ -71,7 +72,7 @@ Options:
   --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
   --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
   --player-binary PATH          Use an explicit development Player executable.
-  --dev-trust                   Enable development trust for cooked dev packages.
+  --dev-trust                   Authorize the project's script build and trust cooked dev packages.
   --live-reload-interval-ms MS  Poll interval in milliseconds (0 = every tick).
   --no-live-reload              Disable runtime live recooking and reload.
   --frames N                    Stop after N runtime ticks.
@@ -114,6 +115,7 @@ Options:
   --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
   --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
   --headless                    Bundle the headless production Player and headless libraries.
+  --dev-trust                   Authorize the trusted project's script build.
   --force                       Force a full recook before assembling the bundle.
   --resources PATH              Override built-in resources directory to bundle.
   --player-binary PATH          Use an explicit production Player executable.
@@ -131,6 +133,7 @@ Options:
   --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
   --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
   --force                       Force a full recook of all packages.
+  --dev-trust                   Authorize the trusted project's script build.
   --help, -h                    Show this help.`;
 
         case "validate":
@@ -173,7 +176,7 @@ Prints the bluelavacli and Blue Lava engine version.`;
 
 private bool isPlayerBoolFlag(string arg)
 {
-    return arg == "--dev-trust" || arg == "--no-live-reload" ||
+    return arg == "--no-live-reload" ||
         arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority" || arg == "--no-scripts";
 }
 
@@ -313,6 +316,21 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
                 return false;
             }
             options.force = true;
+            continue;
+        }
+        if (arg == "--dev-trust")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build &&
+                options.command != CliCommand.cook)
+            {
+                error = "--dev-trust is only valid for 'run', 'build', and 'cook'.";
+                return false;
+            }
+            options.devTrust = true;
+            if (options.command == CliCommand.run)
+            {
+                options.playerArgs ~= arg;
+            }
             continue;
         }
         if (arg == "--build-only")

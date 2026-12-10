@@ -1,0 +1,28 @@
+{
+  "identifier": "game",
+  "resource": "game://@script:game.js",
+  "language": "javascript",
+  "entryPoints": {
+    "initialize": "on_init",
+    "update": "on_update"
+  },
+  "requiredSurfaces": [
+    "audio",
+    "component",
+    "cutscene",
+    "domain",
+    "event",
+    "input",
+    "persistence",
+    "resource",
+    "scene",
+    "session",
+    "settings",
+    "ui"
+  ],
+  "resources": [
+    "game://@script:ai.js",
+    "game://@script:board.js",
+    "game://@script:rules.js"
+  ]
+}

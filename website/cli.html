@@ -94,6 +94,13 @@ bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"
 
 <h3 id="bluelavacli-version-and-bluelavacli-help-command"><code>bluelavacli version</code> and <code>bluelavacli help [command]</code></h3>
 <p>Prints version/licensing information or global and per-command help.</p>
+<h2 id="script-builds">Script builds</h2>
+<p>The default location is <code>project/game/script/src/build.sh</code>, relative to the project
+directory. If <code>project.json</code> sets <code>sourceRoot</code>, use that directory in place of
+<code>project/</code>.</p>
+<p>Use <code>--dev-trust</code> on <code>run</code>, <code>cook</code>, or <code>build</code> to
+authorize the hook for a trusted project. See
+<a href="scripting.html#building-game-scripts">Building game scripts</a> for the hook lifecycle and examples.</p>
 <h2 id="exit-codes">Exit Codes</h2>
 <ul>
 <li><code>0</code>: Command succeeded (or delegated Player exited cleanly).</li>
@@ -115,6 +122,7 @@ bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"
 <li><a href="#bluelavacli-version-and-bluelavacli-help-command">bluelavacli version and bluelavacli help [command]</a></li>
 </ul>
 </li>
+<li><a href="#script-builds">Script builds</a></li>
 <li><a href="#exit-codes">Exit Codes</a></li>
 </ul>
 </li>

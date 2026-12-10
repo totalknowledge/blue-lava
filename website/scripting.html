@@ -572,6 +572,176 @@ The Server loads gameplay scripts using the manifest's language and surface sett
 restoration it initializes game-wide scripts after the old session state has been restored.
 Call <code>finish</code> after stopping domains
 for cleanup diagnostics. <code>EngineContext.destroy()</code> also releases the module and its contexts.</p>
+<h2 id="building-game-scripts">Building game scripts</h2>
+<p>Place the optional build script at <code>project/game/script/src/build.sh</code>, relative to the
+directory that contains <code>project.json</code> in the default layout. If you set <code>sourceRoot</code>
+in <code>project.json</code>, the CLI looks for <code>game/script/src/build.sh</code> inside that source root.</p>
+<p>Keep runtime-ready programs and definitions in <code>game/script/</code>. Keep editable sources,
+compiler dependencies, and intermediate files beside <code>build.sh</code> in <code>game/script/src/</code>.
+The cooker skips that entire subtree during discovery and live reload. Bundles contain the cooked
+runtime programs and definitions.</p>
+<p>For a project you trust, pass <code>--dev-trust</code> to <code>bluelavacli run</code>,
+<code>bluelavacli cook</code>, or <code>bluelavacli build</code>. If the base game has a
+<code>game/script/src/build.sh</code>, the CLI starts Bash in that directory and waits before resource discovery.
+The script can use any toolchain and writes its outputs into the parent <code>script/</code> directory.
+The CLI forwards standard output and errors. A nonzero exit stops the command before cooking or launch.
+With no hook, the CLI proceeds directly to the authored runtime files.</p>
+<div class="codehilite"><pre><code>bluelavacli run my-game --dev-trust
+bluelavacli cook my-game --dev-trust
+bluelavacli build my-game --dev-trust
+</code></pre></div>
+<p>The flag gives the build script the CLI user's privileges. Projects with a hook require explicit CLI
+authorization even if their <code>project.json</code> enables development trust for cooked content.
+<code>validate</code>, the Player, Server, and Core never invoke <code>build.sh</code>.
+During a development session, rebuild your outputs separately and let live reload pick up the
+changed runtime files. Players run the packaged artifacts using the corresponding script runtime.</p>
+
+<h3 id="script-build-examples">Build script examples</h3>
+<p>Choose one example and save its two snippets as <code>build.sh</code> and the named source file in
+<code>game/script/src/</code>. Each example calls the <code>domain_count</code> binding from its
+<code>on_init</code> entry point. A WebAssembly entry point accepts three <code>i64</code> arguments
+for the domain ID, entity ID, and update delta in nanoseconds, in that order. The WebAssembly
+module imports <code>bluelava.domain_count</code> as <code>() → i64</code>.</p>
+<p>Save this definition as <code>game/script/game.json</code>, add <code>@script:game</code> to the
+game manifest's <code>scripts</code>, and enable <code>scripting.language.webassembly</code> and
+<code>scripting.api.domain</code> in the game's configuration layer.</p>
+<div class="codehilite"><pre><code>{
+  "identifier": "game",
+  "resource": "game://@script:game.wasm",
+  "language": "webassembly",
+  "compiled": true,
+  "entryPoints": { "initialize": "on_init" },
+  "requiredSurfaces": ["domain"]
+}
+</code></pre></div>
+<p>For TypeScript, use <code>game://@script:game.js</code>, <code>"language": "javascript"</code>,
+and <code>"compiled": false</code>. Enable <code>scripting.language.javascript</code> and
+<code>scripting.api.domain</code>.</p>
+
+<h4 id="build-d-wasm">D to WebAssembly</h4>
+<p>Use an LDC build with the WebAssembly target, plus <code>wasm-ld</code> on <code>PATH</code>.
+<a href="https://github.com/ldc-developers/ldc">LDC</a>,
+<a href="https://lld.llvm.org/WebAssembly.html">LLD WebAssembly guide</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+ldc2 -betterC -mtriple=wasm32-unknown-unknown -O2 -c -of=game.o game.d
+wasm-ld --no-entry --export=on_init game.o -o ../game.wasm
+</code></pre></div>
+<p><code>game.d</code></p>
+<div class="codehilite"><pre><code data-filename="game.d">import ldc.attributes : llvmAttr;
+
+@llvmAttr("wasm-import-module", "bluelava")
+@llvmAttr("wasm-import-name", "domain_count")
+extern(C) long domain_count();
+
+extern(C) long on_init(long domain, long entity, long deltaNanoseconds)
+{
+    return domain_count();
+}
+</code></pre></div>
+
+<h4 id="build-c-wasm">C to WebAssembly</h4>
+<p>Use Clang with the WebAssembly target and <code>wasm-ld</code> on <code>PATH</code>.
+<a href="https://lld.llvm.org/WebAssembly.html">LLD WebAssembly guide</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+clang --target=wasm32-unknown-unknown -std=c23 -O2 -ffreestanding -nostdlib \
+  -Wl,--no-entry,--export=on_init game.c -o ../game.wasm
+</code></pre></div>
+<p><code>game.c</code></p>
+<div class="codehilite"><pre><code data-filename="game.c">#include &lt;stdint.h&gt;
+
+__attribute__((import_module("bluelava"), import_name("domain_count")))
+extern int64_t domain_count(void);
+
+int64_t on_init(int64_t domain, int64_t entity, int64_t delta_ns)
+{
+    return domain_count();
+}
+</code></pre></div>
+
+<h4 id="build-cpp-wasm">C++ to WebAssembly</h4>
+<p>Use <code>clang++</code> with the WebAssembly target and <code>wasm-ld</code> on <code>PATH</code>.
+The example uses freestanding C++ and C linkage for the entry point.
+<a href="https://lld.llvm.org/WebAssembly.html">LLD WebAssembly guide</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+clang++ --target=wasm32-unknown-unknown -std=c++23 -O2 -ffreestanding -nostdlib \
+  -fno-exceptions -fno-rtti -Wl,--no-entry,--export=on_init game.cpp -o ../game.wasm
+</code></pre></div>
+<p><code>game.cpp</code></p>
+<div class="codehilite"><pre><code data-filename="game.cpp">#include &lt;stdint.h&gt;
+
+extern "C" __attribute__((import_module("bluelava"), import_name("domain_count")))
+int64_t domain_count();
+
+extern "C" int64_t on_init(int64_t domain, int64_t entity, int64_t delta_ns)
+{
+    return domain_count();
+}
+</code></pre></div>
+
+<h4 id="build-rust-wasm">Rust to WebAssembly</h4>
+<p>Use <code>rustc</code> with the <code>wasm32-unknown-unknown</code> target. With rustup, install the
+target with <code>rustup target add wasm32-unknown-unknown</code>.
+<a href="https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html">Rust target guide</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+rustc --edition=2021 --target=wasm32-unknown-unknown --crate-type=cdylib \
+  -C opt-level=2 -C panic=abort game.rs -o ../game.wasm
+</code></pre></div>
+<p><code>game.rs</code></p>
+<div class="codehilite"><pre><code data-filename="game.rs">#![no_std]
+
+#[link(wasm_import_module = "bluelava")]
+extern "C" {
+    fn domain_count() -&gt; i64;
+}
+
+#[no_mangle]
+pub extern "C" fn on_init(_domain: i64, _entity: i64, _delta_ns: i64) -&gt; i64 {
+    unsafe { domain_count() }
+}
+
+#[panic_handler]
+fn panic(_: &amp;core::panic::PanicInfo&lt;'_&gt;) -&gt; ! {
+    core::arch::wasm32::unreachable()
+}
+</code></pre></div>
+
+<h4 id="build-typescript-js">TypeScript to JavaScript</h4>
+<p>Use the TypeScript compiler (<code>tsc</code>) and Node.js on the build machine.
+Keep the entry point at script scope so the JavaScript adapter can call it by name.
+<a href="https://www.typescriptlang.org/docs/handbook/compiler-options.html">TypeScript CLI options</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+tsc --target ES2022 --module ES2022 --moduleDetection legacy --strict \
+  --noEmitOnError --outDir .. game.ts
+</code></pre></div>
+<p><code>game.ts</code></p>
+<div class="codehilite"><pre><code data-filename="game.ts">declare const bluelava: { domain_count(): number };
+
+function on_init(): number {
+    return bluelava.domain_count();
+}
+</code></pre></div>
+
+<h4 id="build-assemblyscript-wasm">AssemblyScript to WebAssembly</h4>
+<p>Use Node.js and the AssemblyScript compiler (<code>asc</code>) on <code>PATH</code>.
+<a href="https://www.assemblyscript.org/compiler.html">AssemblyScript compiler guide</a>.</p>
+<div class="codehilite"><pre><code data-filename="build.sh">#!/usr/bin/env bash
+set -eu
+asc game.ts --runtime stub --optimize --outFile ../game.wasm
+</code></pre></div>
+<p><code>game.ts</code></p>
+<div class="codehilite"><pre><code data-filename="game.ts">@external("bluelava", "domain_count")
+declare function domainCount(): i64;
+
+export function on_init(domain: i64, entity: i64, deltaNanoseconds: i64): i64 {
+    return domainCount();
+}
+</code></pre></div>
+
 <h2 id="document-authored-scripts">Document-authored scripts</h2>
 <p>Scene documents use Sulfur's sandbox worker. Blue Lava checks each document origin and external script
 origin against the context trust policy. Community mod content also requires script authorization.
@@ -584,6 +754,7 @@ Use the Player's <code>--no-scripts</code> flag to disable document and gameplay
 <li><a href="#networking">Networking scripts</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#authoring-gameplay-scripts">Authoring gameplay scripts</a></li>
+<li><a href="#building-game-scripts">Building game scripts</a></li>
 <li><a href="#document-authored-scripts">Document-authored scripts</a></li>
 </ul>
 </li>

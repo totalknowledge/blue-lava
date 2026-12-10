@@ -24,12 +24,21 @@ bluelavacli run examples/classic-chess/ \
 
 ## Controls
 
-- **Mouse**, **Tab**, or the **Up** and **Down** arrows with **Enter** operate the menus. **Exit Game** closes Classic Chess.
+- **Mouse**, **Tab**, or the **Up** and **Down** arrows with **Enter** operate the menus. Release an arrow key before pressing it again to move the highlight. **Exit Game** closes Classic Chess.
 - On your turn, click one of your pieces to lift it, then click a legal destination to place it. Click it again or click off the board to deselect it. Selection and placement play short wooden taps.
 - Moves include captures, castling and en passant. Pawns promote to queens. The board status shows “White’s Turn to Move” on your turn and “Black is Thinking” while the computer picks its move, along with check, checkmate and stalemate.
 - **Escape** opens the pause menu over the board. **Escape** or **Resume** returns to the same session.
 - **Save Game** writes the current position, turn, and camera side to the chessboard save slot. **Load Game** opens that slot when it exists.
-- **Options** adjusts fullscreen, windowed resolution, vertical synchronization, frame rate, and master volume. **Apply** uses the Player’s settings and preference store.
+- **Options → Display** adjusts fullscreen, windowed resolution, vertical synchronization, frame rate, and master volume.
+- **Options → Gameplay** sets the computer’s difficulty. The slider shows an estimated Elo from 800 to 2400 and defaults to 1100. **Apply** saves the options to the Player’s preference store when configured and uses the selected difficulty for subsequent searches.
+
+## Scripts
+
+- `menu.js` handles menus and settings. `game.js` coordinates gameplay on Blue Lava’s update callback.
+- `board.js` presents the position and translates selections into move requests. `rules.js` owns the position and validates moves for both the game and the computer. `ai.js` searches a copy of the position across runtime updates.
+- The game automatically draws on stalemate, insufficient material, fivefold repetition, or 75 moves per side without a pawn move or capture. Checkmate takes precedence.
+
+Blue Lava currently loads one entry script per definition. The example loads its helper scripts from the exact game resources granted to each entry script. Package-backed JavaScript imports are a separate engine capability.
 
 ## Asset credits
 

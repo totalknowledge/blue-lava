@@ -34,6 +34,8 @@
             component/
             system/
             script/
+                src/                   # Optional script sources
+                    build.sh           # Optional CLI build hook
             shader/
             audio/
             video/
@@ -67,6 +69,9 @@
 <ul>
 <li>Singular directory and category names are used throughout.</li>
 <li>Packages only need directories for the categories they contain.</li>
+<li><code>game/script/</code> holds runtime scripts and definitions. Cooking excludes
+<code>game/script/src/</code>. See <a href="scripting.html#building-game-scripts">Building game scripts</a>
+for the CLI hook and toolchain examples.</li>
 <li>Native assets (<code>asset/</code>, <code>scene/</code>, <code>audio/</code>, <code>video/</code>) and non-JSON media remain in their native source formats; Blue Lava authored definitions (<code>manifest.json</code>, <code>prefab/*.json</code>, <code>domain/*.json</code>, <code>configuration/*.json</code>, <code>script/*.json</code>, <code>shader/*.json</code>, <code>input/*.json</code>, <code>ui/*.json</code>, <code>cutscene/*.json</code>, <code>component/*.json</code>, <code>system/*.json</code>) use human-editable JSON.</li>
 <li>Standalone expansion and mod projects are supported via a top-level <code>project/manifest.json</code> referencing an external base game (<code>externalBaseGamePath</code> in <code>project.json</code>).</li>
 </ul>

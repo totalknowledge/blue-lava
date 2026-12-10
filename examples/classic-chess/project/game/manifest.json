@@ -60,9 +60,18 @@
     "content://@input:chess-menu"
   ],
   "scripts": [
-    "@script:chess-menu"
+    "@script:menu",
+    "@script:game"
   ],
   "settings": [
+    {
+      "identifier": "chess.aiDifficulty",
+      "valueKind": "integer",
+      "defaultValue": 2,
+      "minimum": 1,
+      "maximum": 8,
+      "overridableScopes": ["userPreferences"]
+    },
     {
       "identifier": "bluelava.audio.menu.output",
       "valueKind": "boolean",

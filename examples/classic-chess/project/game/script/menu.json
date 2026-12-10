@@ -1,22 +1,19 @@
 {
-  "identifier": "chess-menu",
-  "resource": "game://@script:chess-menu.js",
+  "identifier": "menu",
+  "resource": "game://@script:menu.js",
   "language": "javascript",
   "entryPoints": {
     "initialize": "on_init",
     "update": "on_update"
   },
   "requiredSurfaces": [
-    "audio",
-    "component",
     "cutscene",
-    "domain",
     "event",
     "input",
-    "persistence",
-    "scene",
+    "resource",
     "session",
     "settings",
     "ui"
-  ]
+  ],
+  "resources": ["game://@script:ai.js"]
 }

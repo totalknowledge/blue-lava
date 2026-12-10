@@ -198,6 +198,10 @@ unittest
     assert(cook1.status == 0, "cook 1 failed:\n" ~ cook1.output);
     assert(exists(buildPath(projDir, "build", "content", "game", "frontier_assets", ".catalog.drw")));
 
+    string scriptDir = buildPath(projDir, "project", "game", "script");
+    string scriptSource = buildPath(scriptDir, "src");
+    mkdirRecurse(buildPath(scriptSource, "dependencies"));
+    write(buildPath(scriptSource, "dependencies", "compiler.json"), "not a game definition");
     auto cook2 = execute([cliExe, "cook", projDir, "--game-db-name", "frontier_assets"]);
     assert(cook2.status == 0, "cook 2 failed:\n" ~ cook2.output);
     assert(cook2.output.indexOf("[reused]") >= 0, cook2.output);
@@ -215,16 +219,67 @@ unittest
     ]);
     assert(runPath.status == 0, "bluelavacli run <path> failed:\n" ~ runPath.output);
 
+    string program = buildPath(scriptDir, "bootstrap.js");
+    string buildScript = buildPath(scriptSource, "build.sh");
+    string buildLog = buildPath(scriptSource, "invocations.log");
+    copy(program, buildPath(scriptSource, "bootstrap.input"));
+    remove(program);
+    write(buildScript, `set -eu
+test -f dependencies/compiler.json
+printf '%s\n' 'script built'
+printf '%s\n' 'compiler diagnostic' >&2
+printf '.' >> invocations.log
+cp bootstrap.input ../bootstrap.js
+`);
+    auto untrustedRun = execute([cliExe, "run", projDir, "--headless", "--frames", "2"]);
+    assert(untrustedRun.status == 1 && untrustedRun.output.canFind("requires --dev-trust"), untrustedRun.output);
+    assert(!exists(program) && !exists(buildLog));
+
+    auto sourceBuildRun = execute([cliExe, "run", projDir, "--headless", "--dev-trust", "--force", "--frames", "2"]);
+    assert(sourceBuildRun.status == 0, sourceBuildRun.output);
+    assert(sourceBuildRun.output.canFind("script built") &&
+        sourceBuildRun.output.canFind("compiler diagnostic"), sourceBuildRun.output);
+    assert(readText(buildLog) == ".");
+    remove(program);
+    auto sourceBuildCook = execute([cliExe, "cook", projDir, "--dev-trust"]);
+    assert(sourceBuildCook.status == 0 && exists(program), sourceBuildCook.output);
+    assert(readText(buildLog) == "..");
+    remove(program);
+
     // 4d. `bluelavacli build <project> --headless` with configurable output, executable name, and DB name!
     string headlessBundle = buildPath(work, "dist-headless");
     auto buildHeadless = execute([
         cliExe, "build", projDir,
         "--headless",
+        "--dev-trust",
         "--output", headlessBundle,
         "--executable-name", "frontier-headless",
         "--game-db-name", "frontier_data",
     ]);
     assert(buildHeadless.status == 0, "build headless failed:\n" ~ buildHeadless.output);
+    assert(readText(buildLog) == "...");
+    auto cookedScriptState = parseJSON(readText(buildPath(projDir, "build", ".cook-state", "frontier.json")));
+    assert(("script/bootstrap.js" in cookedScriptState["filePointers"].object) !is null);
+    foreach (key; cookedScriptState["digests"].object.keys)
+    {
+        assert(!key.canFind("@script:src/"), key);
+    }
+
+    write(buildScript, "printf 'compiler failed\\n' >&2\nexit 37\n");
+    auto validateWithHook = execute([cliExe, "validate", projDir]);
+    assert(validateWithHook.status == 0, validateWithHook.output);
+    assert(!validateWithHook.output.canFind("compiler failed"), validateWithHook.output);
+    auto failedRun = execute([cliExe, "run", projDir, "--headless", "--dev-trust", "--frames", "2"]);
+    assert(failedRun.status == 1 && failedRun.output.canFind("exit status 37"), failedRun.output);
+    assert(failedRun.output.canFind("compiler failed") && !failedRun.output.canFind("development mode"), failedRun.output);
+    string failedBundle = buildPath(work, "failed-bundle");
+    auto failedBuild = execute([cliExe, "build", projDir, "--headless", "--dev-trust", "--output", failedBundle]);
+    assert(failedBuild.status == 1 && failedBuild.output.canFind("exit status 37"), failedBuild.output);
+    assert(!exists(failedBundle));
+    auto directPlayer = execute([absolutePath("player/bluelava-player-dev-headless"), "--project",
+        projDir, "--frames", "2"]);
+    assert(directPlayer.status == 0 && !directPlayer.output.canFind("compiler failed"), directPlayer.output);
+    remove(buildScript);
 
     string bundledExe = buildPath(headlessBundle, "frontier-headless");
     assert(exists(bundledExe) && isFile(bundledExe));
@@ -316,6 +371,7 @@ unittest
         "RUNFILES_MANIFEST_FILE": "",
         "LD_LIBRARY_PATH": "",
         "BLUELAVA_RESOURCES": "",
+        "PATH": work,
     ];
     // Production fail-closed verification: unsigned official expansion requiring signature is rejected!
     auto unsignedExpRejected = execute([bundledExe, "--frames", "2"], cleanEnv, Config.none, size_t.max, work);

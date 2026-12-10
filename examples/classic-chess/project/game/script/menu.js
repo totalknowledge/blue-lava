@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+const api = bluelava;
+const saveScope = "chess";
+const difficultySetting = "chess.aiDifficulty";
+const resolutions = [[1024,640], [1280,720], [1280,800], [1440,900], [1600,1000], [1920,1080]];
+const frameRates = [0, 30, 60, 90, 120, 144];
+const menuButtons = {
+    menu: ["new-game", "resume", "save-game", "load-game", "options", "exit-game"],
+    load: ["restore", "cancel-load"]
+};
+let menu = 0;
+let state = "";
+let page = "menu";
+let splash = 0;
+let savedBoard = "";
+let resolutionIndex = -1;
+let frameRateIndex = -1;
+const actions = [];
+const keyPresses = [];
+let difficulties;
+let focusedControl = "";
+const shownControls = {};
+const enabledControls = {};
+
+function control(id) {
+    return api.ui_interface_find(menu, id);
+}
+
+function visible(id, value) {
+    shownControls[id] = Boolean(value);
+    api.ui_set_visible(control(id), Number(value));
+}
+
+function enabled(id, value) {
+    enabledControls[id] = Boolean(value);
+    api.ui_set_enabled(control(id), Number(value));
+}
+
+function focus(id) {
+    focusedControl = id;
+    api.ui_focus(control(id));
+}
+
+function selectable(id) {
+    return shownControls[id + "-slot"] !== false && enabledControls[id] !== false;
+}
+
+// Moves the keyboard highlight to the next usable button above or below the current one.
+function moveFocus(step) {
+    const order = (menuButtons[page] || []).filter(selectable);
+    if (order.length === 0) return;
+    const current = order.indexOf(focusedControl);
+    const next = current < 0 ? (step > 0 ? 0 : order.length - 1)
+        : (current + step + order.length) % order.length;
+    focus(order[next]);
+}
+
+function notice(message) {
+    api.ui_set_text(control("status"), message);
+    visible("status", Boolean(message));
+}
+
+function refreshSaves() {
+    savedBoard = "";
+    let storageAvailable = false;
+    try {
+        const count = api.session_save_count(saveScope, "");
+        storageAvailable = true;
+        if (count > 0) {
+            savedBoard = api.session_save_at(saveScope, "", 0);
+        }
+    } catch (error) {
+        if (!String(error).includes("Storage destination 'saves' is not registered")) {
+            notice(String(error));
+        }
+    }
+    enabled("save-game", state === "paused" && storageAvailable);
+    enabled("load-game", Boolean(savedBoard));
+}
+
+function showPage(next) {
+    page = next;
+    for (const name of ["menu", "options", "load"]) {
+        visible(name + "-page", name === next);
+    }
+    const firstControl = next === "options" ? "resolution"
+        : next === "load" ? "restore"
+        : state === "paused" ? "resume" : "new-game";
+    focus(firstControl);
+}
+
+function updateSession(next) {
+    state = next;
+    const inMenu = next === "mainMenu";
+    const paused = next === "paused";
+
+    if (!inMenu && !paused) {
+        api.ui_focus(0);
+    }
+    api.ui_interface_set_visible(menu, Number(inMenu || paused));
+    if (inMenu || paused) {
+        visible("backdrop", inMenu);
+        visible("paused-label", paused);
+        visible("resume-slot", paused);
+        notice("");
+        refreshSaves();
+        showPage("menu");
+    }
+}
+
+function requested(name) {
+    const setting = api.settings_get(name);
+    return setting.requested ?? setting.default;
+}
+
+function showDifficulty(depth) {
+    const difficulty = difficulties[depth - 1];
+    api.ui_set_text(control("difficulty-label"), "Computer difficulty · Estimated Elo " + difficulty.elo);
+}
+
+function openOptions() {
+    const width = Number(requested("window.width"));
+    const height = Number(requested("window.height"));
+    resolutionIndex = resolutions.findIndex(([w, h]) => w === width && h === height);
+    frameRateIndex = frameRates.indexOf(Number(requested("runtime.frameRateLimit")));
+    api.ui_dropdown_select(control("resolution"), resolutionIndex + 1);
+    api.ui_dropdown_select(control("frame-rate"), frameRateIndex + 1);
+    api.ui_set_value(control("fullscreen"), Number(requested("window.fullscreen")));
+    api.ui_set_value(control("vsync"), Number(requested("graphics.vsync")));
+    api.ui_set_value(control("volume"), Math.round(100 * Number(requested("audio.masterVolume"))));
+    const depth = Number(requested(difficultySetting));
+    api.ui_set_value(control("difficulty"), depth);
+    showDifficulty(depth);
+    api.ui_tabs_select(control("options-tabs"), control("display-options"));
+    notice("");
+    showPage("options");
+}
+
+function applyOptions() {
+    const entries = [
+        ["window.fullscreen", Boolean(api.ui_value(control("fullscreen")))],
+        ["graphics.vsync", Boolean(api.ui_value(control("vsync")))],
+        ["audio.masterVolume", api.ui_value(control("volume")) / 100],
+        [difficultySetting, api.ui_value(control("difficulty"))]
+    ];
+    if (resolutionIndex >= 0) {
+        const [width, height] = resolutions[resolutionIndex];
+        entries.push(["window.width", width], ["window.height", height]);
+    }
+    if (frameRateIndex >= 0) {
+        entries.push(["runtime.frameRateLimit", frameRates[frameRateIndex]]);
+    }
+    try {
+        for (const [name, value] of entries) {
+            if (requested(name) !== value) {
+                api.settings_stage(name, value);
+            }
+        }
+        api.settings_apply();
+    } catch (error) {
+        api.settings_cancel();
+        throw error;
+    }
+    showPage("menu");
+    notice("Preferences applied.");
+}
+
+function handle(id) {
+    switch (id) {
+        case "new-game":
+            api.session_start_new_game();
+            break;
+        case "resume": api.session_resume(); break;
+        case "save-game":
+            api.session_save_game(saveScope, "chessboard", "Chessboard");
+            refreshSaves();
+            notice("Chessboard saved.");
+            break;
+        case "load-game":
+            if (savedBoard) {
+                notice("");
+                showPage("load");
+            }
+            break;
+        case "restore":
+            if (savedBoard) {
+                api.session_load_game(saveScope, savedBoard);
+            }
+            break;
+        case "options": openOptions(); break;
+        case "exit-game": api.session_exit(0); break;
+        case "apply": applyOptions(); break;
+        case "back":
+        case "cancel-load":
+            notice("");
+            showPage("menu");
+            break;
+        case "escape":
+            if (state === "active") api.session_pause();
+            else if (page !== "menu") handle("back");
+            else if (state === "paused") api.session_resume();
+            break;
+    }
+}
+
+function on_init() {
+    const aiBytes = new Uint8Array(api.resource_bytes("game://@script:ai.js"));
+    const aiSource = decodeURIComponent(aiBytes.reduce((encoded, byte) =>
+        encoded + "%" + byte.toString(16).padStart(2, "0"), ""));
+    difficulties = Function('"use strict";\n' + aiSource + '\nreturn difficulties;')();
+    menu = api.ui_find_interface("chess-menu");
+    splash = api.cutscene_start("content://@cutscene:startup", "menu");
+    // Keys are read from input events, which arrive once per press. Polling input_action_pressed
+    // every update reports a press again on each frame until the key is released, so a held
+    // Escape toggled the pause menu on and off.
+    api.event_on("input_action", event => {
+        if (Number(event.owner) !== 0) return;
+        if (event.action === "pause-menu" && event.pressed) keyPresses.push("escape");
+        if ((event.action === "menu-up" || event.action === "menu-down") && event.pressed && !event.repeated) {
+            keyPresses.push(event.action);
+        }
+    });
+    api.event_on("ui_event", event => {
+        if (splash || Number(event.interface) !== Number(menu)) return;
+        const id = event.control_id;
+        if (event.kind === "activated") actions.push(id);
+        if (event.kind === "focusGained") focusedControl = id;
+        if (event.kind === "focusLost" && focusedControl === id) focusedControl = "";
+        if (id === "difficulty" && event.kind === "sliderValueChanged") showDifficulty(event.value);
+        if (event.kind === "dropdownSelectionChanged") {
+            if (id === "resolution") resolutionIndex = Number(event.item_id) - 1;
+            if (id === "frame-rate") frameRateIndex = Number(event.item_id) - 1;
+        }
+    });
+}
+
+function on_update() {
+    if (splash) {
+        keyPresses.length = 0;
+        if (Number(api.cutscene_state(splash)) < 2) return;
+        api.cutscene_destroy(splash);
+        splash = 0;
+    }
+    const next = api.session_state();
+    if (next !== state) updateSession(next);
+    const keys = keyPresses.splice(0);
+    const pausePressed = keys.includes("escape");
+    if (pausePressed) actions.push("escape");
+    if (next === "mainMenu" || next === "paused") {
+        for (const key of keys) {
+            if (key === "menu-up") moveFocus(-1);
+            if (key === "menu-down") moveFocus(1);
+        }
+    }
+    for (const id of actions.splice(0)) {
+        try {
+            handle(id);
+        } catch (error) {
+            notice(String(error));
+        }
+    }
+}

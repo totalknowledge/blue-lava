@@ -1623,25 +1623,40 @@ final class ContentCooker
     {
         files = null;
         string manifestRel = relativePath(manifestPath, packageDir).replace("\\", "/");
-        try
+        void scanDirectory(string directory, string relativeDirectory)
         {
-            foreach (entry; dirEntries(packageDir, SpanMode.depth))
+            foreach (entry; dirEntries(directory, SpanMode.shallow))
             {
-                if (!entry.isFile) continue;
-                string rel = relativePath(entry.name, packageDir).replace("\\", "/");
-                if (rel == manifestRel || rel.startsWith(".")) continue;
+                string rel = relativeDirectory ~ baseName(entry.name);
+                if (rel == manifestRel || rel.startsWith("."))
+                {
+                    continue;
+                }
+                if (entry.isDir)
+                {
+                    if (rel != "script/src")
+                    {
+                        scanDirectory(entry.name, rel ~ "/");
+                    }
+                    continue;
+                }
                 ptrdiff_t slash = rel.indexOf('/');
-                if (slash <= 0) continue; // Ignore stray top-level files outside category dirs.
-                string category = rel[0 .. slash];
-                if (category.startsWith(".")) continue;
+                if (slash <= 0 || !entry.isFile)
+                {
+                    continue;
+                }
 
                 SourceFileEntry item;
                 item.relativePathStr = rel;
                 item.absolutePath = entry.name;
-                item.category = category;
+                item.category = rel[0 .. slash];
                 item.sha256Hex = sha256HexString(cast(const(ubyte)[]) read(entry.name));
                 files ~= item;
             }
+        }
+        try
+        {
+            scanDirectory(packageDir, "");
         }
         catch (Exception ex)
         {
