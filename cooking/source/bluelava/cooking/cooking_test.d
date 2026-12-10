@@ -147,6 +147,7 @@ unittest
         "license": "MIT",
         "version": "1.2.0",
         "packageKind": "game",
+        "persistUserPreferences": true,
         "supportedEnvironments": ["headless", "client"],
         "overridePolicy": {
             "allowOverrides": true,
@@ -494,6 +495,10 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
             buildPath(projRoot, "build", "content", "game", "resources"), WARDROBE_READ_ONLY, readErr);
         assert(reader !is null, readErr);
         scope (exit) reader.destroy();
+
+        GameManifest cookedManifest;
+        assert(reader.readManifest("frontier", cookedManifest, readErr), readErr);
+        assert(cookedManifest.persistUserPreferences);
 
         InputDefinitionDocument cookedInput;
         assert(reader.loadInputDefinition("controls", cookedInput, readErr), readErr);

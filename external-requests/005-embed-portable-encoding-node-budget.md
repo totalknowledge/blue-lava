@@ -2,7 +2,9 @@
 
 ## Status
 
-- **Requested.** Blue Lava works around the limit by splitting replication messages.
+- **Delivered.** Sulfur `07e65a5` ("Max values are configurable for embded") publishes the default limits (`SULFUR_EMBED_PORTABLE_MAX_NODES`, `_MAX_DEPTH`, `_MAX_BYTES` and `_MAX_DECODED_BYTES`) in `<sulfur/embed/value.h>`. It adds `sulfur_embed_value_limits` with a decoded-memory limit, `sulfur_embed_value_limits_default`, and `sulfur_embed_value_encode_with_limits` and `sulfur_embed_value_decode_with_limits`, and returns `SULFUR_STATUS_INVALID_RANGE` when a value exceeds a limit. Embedding contexts take limits through `sulfur_embed_config.value_limits`. The encoding is unchanged.
+- Blue Lava consumes it through `bluelava.core.serialization`. Per-workload budgets (`serialization.messages|replication|scripting|data.*`) are ordinary configuration settings. The deployment limits remote input with `serialization.remote.*`. The protocol encodes and decodes with the budget of each message type's workload, and script contexts take the scripting budget. Replication no longer hard-codes 3,900 nodes: it divides messages by the replication budget, the protocol frame limit, the transport's datagram size and `replication.maxMessageBytes`.
+- The workaround is removed, and the request is closed.
 
 ## Missing capability
 

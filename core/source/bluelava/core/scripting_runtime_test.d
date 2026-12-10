@@ -739,3 +739,40 @@ unittest
     assert(ctx.session().exitRequested());
     assert(ctx.session().lastExitResult().ok());
 }
+
+// Script contexts serialize values within the game's scripting budget; a caller may supply other
+// limits explicitly.
+unittest
+{
+    import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ManifestStatus;
+    import bluelava.core.persistence_model : propUint;
+
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    ConfigurationLayer layer;
+    layer.scopeLevel = ConfigurationScope.gameDeveloper;
+    layer.sourceIdentifier = "game";
+    layer.entries = [ConfigurationEntry("serialization.scripting.maxNodes", propUint(65_536)),
+        ConfigurationEntry("serialization.scripting.maxDepth", propUint(48))];
+    assert(context.configuration().applyLayer(layer) == ManifestStatus.success);
+
+    ScriptingConfig config;
+    config.surfaces[ScriptApiSurface.core] = true;
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_config.init, null,
+        runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    sulfur_embed_value_limits limits = runtime.serializationLimits();
+    runtime.destroy();
+    assert(limits.max_nodes == 65_536 && limits.max_depth == 48);
+    assert(limits.max_encoded_bytes == SULFUR_EMBED_PORTABLE_MAX_BYTES);
+
+    sulfur_embed_value_limits explicit = limits;
+    explicit.max_nodes = 100;
+    sulfur_embed_config embed;
+    embed.value_limits = &explicit;
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, embed, null,
+        runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    scope (exit) runtime.destroy();
+    assert(runtime.serializationLimits().max_nodes == 100);
+}

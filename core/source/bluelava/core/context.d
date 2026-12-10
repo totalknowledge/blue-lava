@@ -214,6 +214,8 @@ final class EngineContext
         configurationManager = new ConfigurationManager();
         import bluelava.core.scripting : registerScriptingSettings;
         registerScriptingSettings(configurationManager);
+        import bluelava.core.serialization : registerSerializationSettings;
+        cast(void) registerSerializationSettings(configurationManager);
         registerPersistenceSettings(configurationManager);
         registerRuntimeSettings(configurationManager);
         ContentPackageManager.registerPreferenceSettings(configurationManager);

@@ -28,6 +28,7 @@ public import bluelava.core.network_identity;
 public import bluelava.core.interest;
 public import bluelava.core.content_package;
 public import bluelava.core.scripting;
+public import bluelava.core.serialization;
 
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion

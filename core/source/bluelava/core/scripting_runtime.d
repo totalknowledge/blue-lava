@@ -68,6 +68,7 @@ final class ScriptRuntime
     private string adapterName;
     private sulfur_embed_config embedConfiguration;
     private ScriptExecutionPolicy executionPolicy;
+    private sulfur_embed_value_limits valueLimits;
     private ScriptContextLoader contextLoader;
     private sulfur_status delegate(sulfur_embed_context*, ref sulfur_embed_diagnostic) artifactLoader;
     private sulfur_status delegate(ScriptRuntime, ref sulfur_embed_diagnostic) workerLoader;
@@ -164,6 +165,19 @@ final class ScriptRuntime
         created.executionPolicy = policy;
         created.embedConfiguration = embedConfig;
         created.embedConfiguration.execution_policy = &created.executionPolicy.policy;
+        // Script contexts serialize values within the scripting budget of the game's
+        // configuration, unless the caller supplies limits. Scripts cannot change it.
+        if (embedConfig.value_limits !is null)
+        {
+            created.valueLimits = *embedConfig.value_limits;
+        }
+        else
+        {
+            import bluelava.core.serialization : resolveSerializationBudgets, SerializationWorkload;
+            created.valueLimits = resolveSerializationBudgets(engine.configuration())
+                .local(SerializationWorkload.scripting).limits();
+        }
+        created.embedConfiguration.value_limits = &created.valueLimits;
         ScriptFunction[] permitted = permittedScriptFunctions(created.executionPolicy, functions);
         if (worker.length != 0)
         {
@@ -384,6 +398,12 @@ final class ScriptRuntime
     ScriptLanguage language() const
     {
         return to!ScriptLanguage(adapterName);
+    }
+
+    /// Serialization limits of this runtime's script contexts.
+    sulfur_embed_value_limits serializationLimits() const
+    {
+        return valueLimits;
     }
 
     /// Engine functions installed in the script context.

@@ -15,6 +15,7 @@ import bluelava.core.network_identity;
 import bluelava.core.participant;
 import bluelava.core.persistence_model;
 import bluelava.core.protocol;
+import bluelava.core.serialization;
 import bluelava.core.types;
 import bluelava.sulfur.native;
 import std.conv : to;
@@ -39,12 +40,18 @@ enum replicationResyncMessage = "bluelava.replication.resync";
 void registerReplicationMessages(ProtocolMessageRegistry registry)
 {
     foreach (type; [
-        ProtocolMessageType(replicationSnapshotMessage, 1, ProtocolDelivery.reliable),
-        ProtocolMessageType(replicationUpdateMessage, 1, ProtocolDelivery.reliable),
-        ProtocolMessageType(replicationStateMessage, 1, ProtocolDelivery.unreliable),
-        ProtocolMessageType(replicationLeaveMessage, 1, ProtocolDelivery.reliable),
-        ProtocolMessageType(replicationAckMessage, 1, ProtocolDelivery.unreliable),
-        ProtocolMessageType(replicationResyncMessage, 1, ProtocolDelivery.reliable),
+        ProtocolMessageType(replicationSnapshotMessage, 1, ProtocolDelivery.reliable,
+            SerializationWorkload.replication),
+        ProtocolMessageType(replicationUpdateMessage, 1, ProtocolDelivery.reliable,
+            SerializationWorkload.replication),
+        ProtocolMessageType(replicationStateMessage, 1, ProtocolDelivery.unreliable,
+            SerializationWorkload.replication),
+        ProtocolMessageType(replicationLeaveMessage, 1, ProtocolDelivery.reliable,
+            SerializationWorkload.replication),
+        ProtocolMessageType(replicationAckMessage, 1, ProtocolDelivery.unreliable,
+            SerializationWorkload.replication),
+        ProtocolMessageType(replicationResyncMessage, 1, ProtocolDelivery.reliable,
+            SerializationWorkload.replication),
     ])
     {
         cast(void) registry.register(type);
@@ -264,28 +271,58 @@ private bool sameComponents(const(WorldComponent)[] a, const(WorldComponent)[] b
     return true;
 }
 
-/// Most value nodes one replication message holds. Sulfur Embed's portable encoding accepts at
-/// most 4096 nodes per value; the rest is left for the message's own fields.
-enum size_t replicationMessageNodeBudget = 3900;
-
-private size_t nodeCount(const ref PropertyValue value)
+/// Divides the items of one kind of replication message between as many ordered messages as
+/// needed. Each message stays within the replication serialization budget, within the frame that
+/// the protocol and the transport carry as one unit for the message's delivery, and within
+/// `replication.maxMessageBytes` when set. `envelope` is the message payload with empty item
+/// arrays; its own fields are fixed in size, so it is measured once. An item too large for an
+/// empty message is still sent alone, and its send reports the failure.
+private struct MessageSegments
 {
-    size_t total = 1;
-    if (value.kind == PropertyValueKind.array)
+    private size_t nodeLimit;
+    private size_t byteLimit;
+    private size_t nodes;
+    private size_t bytes;
+    private size_t items;
+
+    this(const SerializationBudget budget, size_t frameCapacity, size_t messageBytes, string type,
+        const PropertyValue envelope)
     {
-        foreach (ref item; value.arrayValue)
+        PortableValueSize fixed = portableValueSize(envelope);
+        size_t capacity = frameCapacity;
+        if (messageBytes != 0 && messageBytes < capacity)
         {
-            total += nodeCount(item);
+            capacity = messageBytes;
         }
+        size_t overhead = protocolFrameOverhead(type);
+        size_t payload = capacity > overhead ? capacity - overhead : 0;
+        if (budget.maxEncodedBytes < payload)
+        {
+            payload = budget.maxEncodedBytes;
+        }
+        nodeLimit = budget.maxNodes > fixed.nodes ? budget.maxNodes - fixed.nodes : 0;
+        byteLimit = payload > fixed.bytes ? payload - fixed.bytes : 0;
     }
-    else if (value.kind == PropertyValueKind.map)
+
+    /// Whether the current message has no room for an item of `size`, so a new message starts.
+    bool full(const PortableValueSize size) const
     {
-        foreach (ref entry; value.mapValue)
-        {
-            total += nodeCount(entry.value);
-        }
+        return items != 0 && (nodes + size.nodes > nodeLimit || bytes + size.bytes > byteLimit);
     }
-    return total;
+
+    void add(const PortableValueSize size)
+    {
+        nodes += size.nodes;
+        bytes += size.bytes;
+        ++items;
+    }
+
+    void clear()
+    {
+        nodes = 0;
+        bytes = 0;
+        items = 0;
+    }
 }
 
 private struct ViewKey
@@ -660,8 +697,25 @@ final class ReplicationServer
     {
         view.known = null;
         view.pending = null;
+        DomainConfig config = domain.config();
+        ulong commandSequence = commandSequences.get(view.participant.value, 0);
+        PropertyValue snapshotPayload(size_t part, bool last, PropertyValue[] entities)
+        {
+            return propMap([
+                PropertyMapEntry("domain", propString(view.domain)),
+                PropertyMapEntry("name", propString(config.name)),
+                PropertyMapEntry("description", propString(config.description)),
+                PropertyMapEntry("sequence", propUint(view.sequence + 1)),
+                PropertyMapEntry("part", propUint(part)),
+                PropertyMapEntry("final", propBool(last)),
+                PropertyMapEntry("serverTime", propUint(currentServerTime)),
+                PropertyMapEntry("commandSequence", propUint(commandSequence)),
+                PropertyMapEntry("entities", propArray(entities)),
+            ]);
+        }
+        MessageSegments segments = segmentsFor(view, replicationSnapshotMessage, ProtocolDelivery.reliable,
+            snapshotPayload(0, false, null));
         PropertyValue[][] parts = [null];
-        size_t nodes;
         foreach (index, ref entity; world)
         {
             if (!interested[index])
@@ -669,32 +723,20 @@ final class ReplicationServer
                 continue;
             }
             PropertyValue state = entityState(view, entity);
-            size_t stateNodes = nodeCount(state);
-            if (parts[$ - 1].length != 0 && nodes + stateNodes > replicationMessageNodeBudget)
+            PortableValueSize size = portableValueSize(state);
+            if (segments.full(size))
             {
                 parts ~= null;
-                nodes = 0;
+                segments.clear();
             }
             parts[$ - 1] ~= state;
-            nodes += stateNodes + 1;
+            segments.add(size);
         }
-        DomainConfig config = domain.config();
-        ulong commandSequence = commandSequences.get(view.participant.value, 0);
         foreach (part, entities; parts)
         {
             ProtocolMessage snapshot;
             snapshot.type = replicationSnapshotMessage;
-            snapshot.payload = propMap([
-                PropertyMapEntry("domain", propString(view.domain)),
-                PropertyMapEntry("name", propString(config.name)),
-                PropertyMapEntry("description", propString(config.description)),
-                PropertyMapEntry("sequence", propUint(view.sequence + 1)),
-                PropertyMapEntry("part", propUint(part)),
-                PropertyMapEntry("final", propBool(part + 1 == parts.length)),
-                PropertyMapEntry("serverTime", propUint(currentServerTime)),
-                PropertyMapEntry("commandSequence", propUint(commandSequence)),
-                PropertyMapEntry("entities", propArray(entities)),
-            ]);
+            snapshot.payload = snapshotPayload(part, part + 1 == parts.length, entities);
             if (send(view.participant, snapshot) != ProtocolStatus.success)
             {
                 view.known = null;
@@ -770,14 +812,11 @@ final class ReplicationServer
             return;
         }
         // Destroyed entities go first, then created ones, then changes, split across as many
-        // ordered updates as the encoding's node budget needs.
+        // ordered updates as the replication budget and the frame limits need.
         PropertyValue[][3] batch;
-        size_t nodes;
-        bool flush()
+        PropertyValue updatePayload()
         {
-            ProtocolMessage update;
-            update.type = replicationUpdateMessage;
-            update.payload = propMap([
+            return propMap([
                 PropertyMapEntry("domain", propString(view.domain)),
                 PropertyMapEntry("sequence", propUint(view.sequence + 1)),
                 PropertyMapEntry("serverTime", propUint(currentServerTime)),
@@ -786,8 +825,16 @@ final class ReplicationServer
                 PropertyMapEntry("created", propArray(batch[1])),
                 PropertyMapEntry("changed", propArray(batch[2])),
             ]);
+        }
+        MessageSegments segments = segmentsFor(view, replicationUpdateMessage, ProtocolDelivery.reliable,
+            updatePayload());
+        bool flush()
+        {
+            ProtocolMessage update;
+            update.type = replicationUpdateMessage;
+            update.payload = updatePayload();
             batch = [null, null, null];
-            nodes = 0;
+            segments.clear();
             if (send(view.participant, update) != ProtocolStatus.success)
             {
                 view.needsSnapshot = true;
@@ -801,13 +848,13 @@ final class ReplicationServer
         {
             foreach (ref item; items)
             {
-                size_t itemNodes = nodeCount(item);
-                if (nodes != 0 && nodes + itemNodes > replicationMessageNodeBudget && !flush())
+                PortableValueSize size = portableValueSize(item);
+                if (segments.full(size) && !flush())
                 {
                     return;
                 }
                 batch[kind] ~= item;
-                nodes += itemNodes + 1;
+                segments.add(size);
             }
         }
         if (!flush())
@@ -826,7 +873,19 @@ final class ReplicationServer
         }
         PropertyValue[] values;
         PropertyKey[] keys;
-        size_t nodes;
+        PropertyValue statePayload(ulong sequence)
+        {
+            return propMap([
+                PropertyMapEntry("domain", propString(view.domain)),
+                PropertyMapEntry("sequence", propUint(sequence)),
+                PropertyMapEntry("serverTime", propUint(currentServerTime)),
+                PropertyMapEntry("values", propArray(values)),
+            ]);
+        }
+        // State goes unreliably, so each message is kept within one datagram where the transport
+        // says how large one may be.
+        MessageSegments segments = segmentsFor(view, replicationStateMessage, ProtocolDelivery.unreliable,
+            statePayload(0));
         void flush()
         {
             ulong sequence = ++view.stateSequence;
@@ -836,19 +895,14 @@ final class ReplicationServer
             }
             ProtocolMessage state;
             state.type = replicationStateMessage;
-            state.payload = propMap([
-                PropertyMapEntry("domain", propString(view.domain)),
-                PropertyMapEntry("sequence", propUint(sequence)),
-                PropertyMapEntry("serverTime", propUint(currentServerTime)),
-                PropertyMapEntry("values", propArray(values)),
-            ]);
+            state.payload = statePayload(sequence);
             if (send(view.participant, state) == ProtocolStatus.success)
             {
                 ++lastPass.stateMessages;
             }
             values = null;
             keys = null;
-            nodes = 0;
+            segments.clear();
         }
         foreach (key, ref pending; view.pending)
         {
@@ -863,14 +917,14 @@ final class ReplicationServer
                 PropertyMapEntry("property", propString(type.properties[key.property].identifier)),
                 PropertyMapEntry("value", pending.value),
             ]);
-            size_t itemNodes = nodeCount(item);
-            if (nodes != 0 && nodes + itemNodes > replicationMessageNodeBudget)
+            PortableValueSize size = portableValueSize(item);
+            if (segments.full(size))
             {
                 flush();
             }
             values ~= item;
             keys ~= key;
-            nodes += itemNodes + 1;
+            segments.add(size);
         }
         if (values.length != 0)
         {
@@ -1017,6 +1071,27 @@ final class ReplicationServer
         fields ~= PropertyMapEntry("properties", propArray(properties));
         change = propMap(fields);
         return true;
+    }
+
+    /// Plans the messages of one type for `view` from the replication budget, the frame the
+    /// participant's connection carries with `delivery`, and `replication.maxMessageBytes`.
+    private MessageSegments segmentsFor(const ref View view, string type, ProtocolDelivery delivery,
+        const PropertyValue envelope)
+    {
+        size_t capacity = host.frameCapacity(view.participant, delivery);
+        if (capacity == 0)
+        {
+            capacity = 4 + host.frameLimit();
+        }
+        size_t messageBytes;
+        PropertyValue configured;
+        if (engine.configuration().get(replicationMaxMessageBytesSetting, configured) &&
+            configured.kind == PropertyValueKind.unsignedInteger)
+        {
+            messageBytes = cast(size_t) configured.unsignedValue;
+        }
+        return MessageSegments(host.serializationBudgets().local(SerializationWorkload.replication), capacity,
+            messageBytes, type, envelope);
     }
 
     private ProtocolStatus send(ParticipantId participant, const ProtocolMessage message)
@@ -1215,12 +1290,14 @@ struct ReplicationClientStatistics
 /// authority's time, interpolated with Sulfur Math, except on entities this participant controls.
 /// `submit` sends a command and predicts it at once through the context's `CommandProcessor`;
 /// when the authority reports which commands it has processed, the controlled entities are reset to
-/// the authoritative state and the remaining predictions are replayed. Call `close()` before
-/// destroying the context. Owner-thread only.
+/// the authoritative state and the remaining predictions are replayed. The client keeps the
+/// `ProtocolClient`'s serialization budgets set to those its context's configuration resolves to.
+/// Call `close()` before destroying the context. Owner-thread only.
 final class ReplicationClient : CommandRoute
 {
     private EngineContext engine;
     private ProtocolClient client;
+    private ulong budgetListener;
     private ReplicatedTypeCache typeCache;
     private ReplicaDomain[string] domains;
     private PredictedCommand[] predictions;
@@ -1240,6 +1317,10 @@ final class ReplicationClient : CommandRoute
         client = protocolClient;
         typeCache = new ReplicatedTypeCache(context);
         registerReplicationMessages(client.messages());
+        client.setSerializationBudgets(resolveSerializationBudgets(context.configuration()));
+        budgetListener = context.configuration().addChangeListener((const string[] changed) {
+            client.setSerializationBudgets(resolveSerializationBudgets(engine.configuration()));
+        });
         cast(void) client.registerHandler(replicationSnapshotMessage, &handleSnapshot);
         cast(void) client.registerHandler(replicationUpdateMessage, &handleUpdate);
         cast(void) client.registerHandler(replicationStateMessage, &handleState);
@@ -1431,6 +1512,7 @@ final class ReplicationClient : CommandRoute
         closed = true;
         if (!engine.isDestroyed())
         {
+            engine.configuration().removeChangeListener(budgetListener);
             if (interpolationHook != 0)
             {
                 cast(void) engine.removeRuntimeHook(interpolationHook);

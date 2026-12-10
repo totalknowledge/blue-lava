@@ -762,6 +762,25 @@ final class ScriptApi
     private string[] writableComponents;
     private typeof(&sulfur_embed_value_retain) retainValue;
     private typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize;
+    private size_t scriptValueDepth;
+    private ulong scriptValueRevision = ulong.max;
+
+    /// Deepest nesting of a value passed to or from scripts: the scripting serialization budget.
+    private size_t valueDepth()
+    {
+        import bluelava.core.serialization : resolveSerializationBudgets, SerializationWorkload;
+        if (engine is null || engine.isDestroyed())
+        {
+            return SULFUR_EMBED_PORTABLE_MAX_DEPTH;
+        }
+        if (engine.configuration().revision() != scriptValueRevision)
+        {
+            scriptValueRevision = engine.configuration().revision();
+            scriptValueDepth = resolveSerializationBudgets(engine.configuration())
+                .local(SerializationWorkload.scripting).maxDepth;
+        }
+        return scriptValueDepth;
+    }
 
     package void enableStructuredValues(typeof(retainValue) retain, typeof(contiguousBufferSize) bufferSize)
     {
@@ -1080,7 +1099,7 @@ final class ScriptApi
         if (call.result is null)
             return SULFUR_STATUS_SUCCESS;
         sulfur_embed_value encoded;
-        if (!propertyToEmbed(value, encoded))
+        if (!propertyToEmbed(value, encoded, valueDepth()))
             return call.failRuntime("unsupported settings value");
         return retainValue(&encoded, call.result);
     }
@@ -1512,7 +1531,7 @@ final class ScriptApi
             if (call.result is null)
                 return SULFUR_STATUS_SUCCESS;
             sulfur_embed_value structured;
-            if (!propertyToEmbed(value, structured))
+            if (!propertyToEmbed(value, structured, valueDepth()))
                 return call.failRuntime("unsupported nested component property value");
             return retainValue is null ? SULFUR_STATUS_UNSUPPORTED : retainValue(&structured, call.result);
         case PropertyValueKind.unsupported:
@@ -1663,7 +1682,7 @@ final class ScriptApi
         case PropertyValueKind.map:
         case PropertyValueKind.bytes:
             PropertyValue decoded;
-            if (!propertyFromEmbed(call.arguments[index], decoded, contiguousBufferSize) || value.kind != decoded.kind)
+            if (!propertyFromEmbed(call.arguments[index], decoded, contiguousBufferSize, valueDepth()) || value.kind != decoded.kind)
             {
                 call.fail(SULFUR_EMBED_ERROR_CONVERSION, "value does not match the structured property kind");
                 return false;
@@ -1678,9 +1697,10 @@ final class ScriptApi
 }
 
 /// Converts a property value to a Sulfur Embed value that borrows `source`'s storage.
-package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_value target, uint depth = 0)
+package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_value target,
+    size_t maxDepth = SULFUR_EMBED_PORTABLE_MAX_DEPTH, size_t depth = 0)
 {
-    if (depth >= 32)
+    if (depth >= maxDepth)
         return false;
     final switch (source.kind)
     {
@@ -1714,7 +1734,7 @@ package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_va
     case PropertyValueKind.array:
         auto items = new sulfur_embed_value[source.arrayValue.length];
         foreach (index, ref item; source.arrayValue)
-            if (!propertyToEmbed(item, items[index], depth + 1))
+            if (!propertyToEmbed(item, items[index], maxDepth, depth + 1))
                 return false;
         target.kind = SULFUR_EMBED_ARRAY;
         target.as.array.items = items.ptr;
@@ -1727,7 +1747,7 @@ package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_va
             auto pair = &pairs[index];
             pair.key = item.key.ptr;
             pair.key_size = item.key.length;
-            if (!propertyToEmbed(item.value, pair.value, depth + 1))
+            if (!propertyToEmbed(item.value, pair.value, maxDepth, depth + 1))
                 return false;
         }
         target.kind = SULFUR_EMBED_MAP;
@@ -1741,9 +1761,10 @@ package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_va
 
 /// Converts a Sulfur Embed value to an owned property value.
 package bool propertyFromEmbed(ref const sulfur_embed_value source, out PropertyValue target,
-    typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize, uint depth = 0)
+    typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize,
+    size_t maxDepth = SULFUR_EMBED_PORTABLE_MAX_DEPTH, size_t depth = 0)
 {
-    if (depth >= 32)
+    if (depth >= maxDepth)
         return false;
     switch (source.kind)
     {
@@ -1784,7 +1805,7 @@ package bool propertyFromEmbed(ref const sulfur_embed_value source, out Property
     case SULFUR_EMBED_ARRAY:
         auto items = new PropertyValue[source.as.array.count];
         foreach (index, ref item; source.as.array.items[0 .. source.as.array.count])
-            if (!propertyFromEmbed(item, items[index], contiguousBufferSize, depth + 1))
+            if (!propertyFromEmbed(item, items[index], contiguousBufferSize, maxDepth, depth + 1))
                 return false;
         target.kind = PropertyValueKind.array;
         target.arrayValue = cast(immutable) items;
@@ -1795,7 +1816,7 @@ package bool propertyFromEmbed(ref const sulfur_embed_value source, out Property
         foreach (index, ref pair; source.as.map.items[0 .. source.as.map.count])
         {
             auto key = pair.key[0 .. pair.key_size].idup;
-            if (key in keys || !propertyFromEmbed(pair.value, entries[index].value, contiguousBufferSize, depth + 1))
+            if (key in keys || !propertyFromEmbed(pair.value, entries[index].value, contiguousBufferSize, maxDepth, depth + 1))
                 return false;
             keys[key] = true;
             entries[index].key = key;

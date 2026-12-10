@@ -74,6 +74,7 @@
 for the CLI hook and toolchain examples.</li>
 <li>Native assets (<code>asset/</code>, <code>scene/</code>, <code>audio/</code>, <code>video/</code>) and non-JSON media remain in their native source formats; Blue Lava authored definitions (<code>manifest.json</code>, <code>prefab/*.json</code>, <code>domain/*.json</code>, <code>configuration/*.json</code>, <code>script/*.json</code>, <code>shader/*.json</code>, <code>input/*.json</code>, <code>ui/*.json</code>, <code>cutscene/*.json</code>, <code>component/*.json</code>, <code>system/*.json</code>) use human-editable JSON.</li>
 <li>Standalone expansion and mod projects are supported via a top-level <code>project/manifest.json</code> referencing an external base game (<code>externalBaseGamePath</code> in <code>project.json</code>).</li>
+<li>Set <code>persistUserPreferences</code> to <code>true</code> in the base game manifest to save applied settings between Player launches. On Linux the default database is <code>${XDG_CONFIG_HOME:-$HOME/.config}/bluelava/&lt;game-identifier&gt;/preferences</code>. Pass <code>--user-config PATH</code> to choose another database.</li>
 </ul>
 <h2 id="configurable-wardrobe-database-naming">Configurable Wardrobe Database Naming</h2>
 <p>Wardrobe is the storage engine, never the hard-coded database name:</p>

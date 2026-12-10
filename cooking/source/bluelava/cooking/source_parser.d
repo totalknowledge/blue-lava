@@ -315,6 +315,10 @@ public bool parseManifestJson(string jsonText, out GameManifest manifest, out st
         manifest.author = jStr(root, "author");
         manifest.publisher = jStr(root, "publisher");
         manifest.license = jStr(root, "license", "MIT");
+        if (!readOptBool(root, "persistUserPreferences", manifest.persistUserPreferences, error))
+        {
+            return false;
+        }
 
         if (auto v = "version" in root) manifest.gameVersion = parseVersionJson(*v);
         else if (auto v2 = "gameVersion" in root) manifest.gameVersion = parseVersionJson(*v2);

@@ -8,6 +8,8 @@ const resolutions = [[1024,640], [1280,720], [1280,800], [1440,900], [1600,1000]
 const frameRates = [0, 30, 60, 90, 120, 144];
 const menuButtons = {
     menu: ["new-game", "resume", "save-game", "load-game", "options", "exit-game"],
+    options: ["game-tab", "display-tab", "difficulty", "resolution", "frame-rate",
+        "fullscreen", "vsync", "volume", "apply", "back"],
     load: ["restore", "cancel-load"]
 };
 let menu = 0;
@@ -17,9 +19,10 @@ let splash = 0;
 let savedBoard = "";
 let resolutionIndex = -1;
 let frameRateIndex = -1;
+let difficultyDepth = 2;
+let escapeHeld = false;
 const actions = [];
 const keyPresses = [];
-let difficulties;
 let focusedControl = "";
 const shownControls = {};
 const enabledControls = {};
@@ -44,7 +47,8 @@ function focus(id) {
 }
 
 function selectable(id) {
-    return shownControls[id + "-slot"] !== false && enabledControls[id] !== false;
+    return shownControls[id] !== false && shownControls[id + "-slot"] !== false &&
+        enabledControls[id] !== false;
 }
 
 // Moves the keyboard highlight to the next usable button above or below the current one.
@@ -82,10 +86,18 @@ function refreshSaves() {
 
 function showPage(next) {
     page = next;
+    const options = next === "options";
+    const paused = state === "paused" && !options;
+    visible("panel-art", !options && !paused);
+    visible("pause-art", paused);
+    visible("options-art", options);
+    visible("wordmark", !options);
+    visible("paused-label", paused);
+    visible("pause-spacing", paused);
     for (const name of ["menu", "options", "load"]) {
         visible(name + "-page", name === next);
     }
-    const firstControl = next === "options" ? "resolution"
+    const firstControl = options ? "game-tab"
         : next === "load" ? "restore"
         : state === "paused" ? "resume" : "new-game";
     focus(firstControl);
@@ -102,7 +114,6 @@ function updateSession(next) {
     api.ui_interface_set_visible(menu, Number(inMenu || paused));
     if (inMenu || paused) {
         visible("backdrop", inMenu);
-        visible("paused-label", paused);
         visible("resume-slot", paused);
         notice("");
         refreshSaves();
@@ -115,9 +126,15 @@ function requested(name) {
     return setting.requested ?? setting.default;
 }
 
-function showDifficulty(depth) {
-    const difficulty = difficulties[depth - 1];
-    api.ui_set_text(control("difficulty-label"), "Computer difficulty · Estimated Elo " + difficulty.elo);
+function showOptionsTab(gameOptions) {
+    api.ui_set_selected(control("game-tab"), Number(gameOptions));
+    api.ui_set_selected(control("display-tab"), Number(!gameOptions));
+    visible("gameplay-options", gameOptions);
+    visible("display-options", !gameOptions);
+    visible("difficulty", gameOptions);
+    for (const id of ["resolution", "frame-rate", "fullscreen", "vsync", "volume"]) {
+        visible(id, !gameOptions);
+    }
 }
 
 function openOptions() {
@@ -130,10 +147,9 @@ function openOptions() {
     api.ui_set_value(control("fullscreen"), Number(requested("window.fullscreen")));
     api.ui_set_value(control("vsync"), Number(requested("graphics.vsync")));
     api.ui_set_value(control("volume"), Math.round(100 * Number(requested("audio.masterVolume"))));
-    const depth = Number(requested(difficultySetting));
-    api.ui_set_value(control("difficulty"), depth);
-    showDifficulty(depth);
-    api.ui_tabs_select(control("options-tabs"), control("display-options"));
+    difficultyDepth = Number(requested(difficultySetting));
+    api.ui_dropdown_select(control("difficulty"), difficultyDepth);
+    showOptionsTab(true);
     notice("");
     showPage("options");
 }
@@ -143,7 +159,7 @@ function applyOptions() {
         ["window.fullscreen", Boolean(api.ui_value(control("fullscreen")))],
         ["graphics.vsync", Boolean(api.ui_value(control("vsync")))],
         ["audio.masterVolume", api.ui_value(control("volume")) / 100],
-        [difficultySetting, api.ui_value(control("difficulty"))]
+        [difficultySetting, difficultyDepth]
     ];
     if (resolutionIndex >= 0) {
         const [width, height] = resolutions[resolutionIndex];
@@ -172,7 +188,9 @@ function handle(id) {
         case "new-game":
             api.session_start_new_game();
             break;
-        case "resume": api.session_resume(); break;
+        case "resume":
+            if (state === "paused" && page === "menu") api.session_resume();
+            break;
         case "save-game":
             api.session_save_game(saveScope, "chessboard", "Chessboard");
             refreshSaves();
@@ -190,6 +208,8 @@ function handle(id) {
             }
             break;
         case "options": openOptions(); break;
+        case "game-tab": showOptionsTab(true); break;
+        case "display-tab": showOptionsTab(false); break;
         case "exit-game": api.session_exit(0); break;
         case "apply": applyOptions(); break;
         case "back":
@@ -209,29 +229,37 @@ function on_init() {
     const aiBytes = new Uint8Array(api.resource_bytes("game://@script:ai.js"));
     const aiSource = decodeURIComponent(aiBytes.reduce((encoded, byte) =>
         encoded + "%" + byte.toString(16).padStart(2, "0"), ""));
-    difficulties = Function('"use strict";\n' + aiSource + '\nreturn difficulties;')();
+    const difficulties = Function('"use strict";\n' + aiSource + '\nreturn difficulties;')();
     menu = api.ui_find_interface("chess-menu");
+    api.ui_dropdown_set_items(control("difficulty"), difficulties.map(difficulty => ({
+        id: difficulty.depth,
+        label: difficulty.name + " · Estimated Elo " + difficulty.elo
+    })));
     splash = api.cutscene_start("content://@cutscene:startup", "menu");
-    // Keys are read from input events, which arrive once per press. Polling input_action_pressed
-    // every update reports a press again on each frame until the key is released, so a held
-    // Escape toggled the pause menu on and off.
     api.event_on("input_action", event => {
         if (Number(event.owner) !== 0) return;
-        if (event.action === "pause-menu" && event.pressed) keyPresses.push("escape");
+        if (event.action === "pause-menu") {
+            if (event.released || event.cancelled) escapeHeld = false;
+            if (event.pressed && !event.repeated && !escapeHeld) {
+                escapeHeld = true;
+                if (!splash) keyPresses.push("escape");
+            }
+        }
         if ((event.action === "menu-up" || event.action === "menu-down") && event.pressed && !event.repeated) {
             keyPresses.push(event.action);
         }
     });
     api.event_on("ui_event", event => {
-        if (splash || Number(event.interface) !== Number(menu)) return;
+        if (splash || (state !== "mainMenu" && state !== "paused") ||
+            Number(event.interface) !== Number(menu)) return;
         const id = event.control_id;
         if (event.kind === "activated") actions.push(id);
         if (event.kind === "focusGained") focusedControl = id;
         if (event.kind === "focusLost" && focusedControl === id) focusedControl = "";
-        if (id === "difficulty" && event.kind === "sliderValueChanged") showDifficulty(event.value);
         if (event.kind === "dropdownSelectionChanged") {
             if (id === "resolution") resolutionIndex = Number(event.item_id) - 1;
             if (id === "frame-rate") frameRateIndex = Number(event.item_id) - 1;
+            if (id === "difficulty") difficultyDepth = Number(event.item_id);
         }
     });
 }

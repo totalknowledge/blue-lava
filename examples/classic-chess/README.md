@@ -12,14 +12,14 @@ bluelavacli build examples/classic-chess/
 ./examples/classic-chess/bundle/classic-chess
 ```
 
-Pass a writable preferences directory and a separate save directory to keep options and saved games across launches. The development Player and packaged Player accept the same flags.
+**Apply** saves Options for the next launch. On Linux, Classic Chess stores them under `${XDG_CONFIG_HOME:-$HOME/.config}/bluelava/classic-chess/preferences`. The development and packaged Players use the same preferences. Pass `--user-config PATH` to use a different Wardrobe database directory.
+
+To keep saved chessboards across launches, pass a separate save directory.
 
 ```sh
 chess_state="${XDG_DATA_HOME:-$HOME/.local/share}/classic-chess"
-mkdir -p "$chess_state/preferences" "$chess_state/saves"
-bluelavacli run examples/classic-chess/ \
-  --user-config "$chess_state/preferences" \
-  --save-store "saves=$chess_state/saves"
+mkdir -p "$chess_state/saves"
+bluelavacli run examples/classic-chess/ --save-store "saves=$chess_state/saves"
 ```
 
 ## Controls
@@ -29,8 +29,8 @@ bluelavacli run examples/classic-chess/ \
 - Moves include captures, castling and en passant. Pawns promote to queens. The board status shows “White’s Turn to Move” on your turn and “Black is Thinking” while the computer picks its move, along with check, checkmate and stalemate.
 - **Escape** opens the pause menu over the board. **Escape** or **Resume** returns to the same session.
 - **Save Game** writes the current position, turn, and camera side to the chessboard save slot. **Load Game** opens that slot when it exists.
+- **Options → Game Options** lets you choose a computer opponent by name and estimated Elo, from Tim (800) to Alice (2400). Bob (1100) is the default. **Apply** uses the selected difficulty for subsequent searches.
 - **Options → Display** adjusts fullscreen, windowed resolution, vertical synchronization, frame rate, and master volume.
-- **Options → Gameplay** sets the computer’s difficulty. The slider shows an estimated Elo from 800 to 2400 and defaults to 1100. **Apply** saves the options to the Player’s preference store when configured and uses the selected difficulty for subsequent searches.
 
 ## Scripts
 

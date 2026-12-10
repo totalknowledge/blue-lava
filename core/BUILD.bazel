@@ -49,6 +49,7 @@ d_library(
         "source/bluelava/core/trust.d",
         "source/bluelava/core/content_verification.d",
         "source/bluelava/core/scripting.d",
+        "source/bluelava/core/serialization.d",
         "include/bluelava_bindings.c",
     ],
     imports = ["source", "include"],
@@ -131,6 +132,8 @@ d_test(
         "source/bluelava/core/content_verification.d",
         "source/bluelava/core/content_verification_test.d",
         "source/bluelava/core/scripting.d",
+        "source/bluelava/core/serialization.d",
+        "source/bluelava/core/serialization_test.d",
         "source/bluelava/core/scripting_test.d",
         "include/bluelava_bindings.c",
     ],
@@ -166,6 +169,7 @@ d_test(
     srcs = [
         "source/bluelava/core/protocol.d",
         "source/bluelava/core/protocol_test.d",
+        "source/bluelava/core/protocol_budget_test.d",
     ],
     imports = ["source"],
     deps = [
@@ -252,6 +256,7 @@ d_test(
         "source/bluelava/core/protocol.d",
         "source/bluelava/core/replication.d",
         "source/bluelava/core/replication_test.d",
+        "source/bluelava/core/replication_budget_test.d",
     ],
     imports = ["source"],
     deps = [

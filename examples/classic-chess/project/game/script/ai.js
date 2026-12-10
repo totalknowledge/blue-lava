@@ -5,14 +5,14 @@ const pieceValues = [0, 100, 320, 330, 500, 900, 0];
 const mateScore = 100000;
 const nodesPerSlice = 128;
 const difficulties = [
-    { elo: 800, depth: 1, nodeBudget: 2000 },
-    { elo: 1100, depth: 2, nodeBudget: 6000 },
-    { elo: 1400, depth: 3, nodeBudget: 18000 },
-    { elo: 1600, depth: 4, nodeBudget: 42000 },
-    { elo: 1800, depth: 5, nodeBudget: 75000 },
-    { elo: 2000, depth: 6, nodeBudget: 110000 },
-    { elo: 2200, depth: 7, nodeBudget: 160000 },
-    { elo: 2400, depth: 8, nodeBudget: 225000 }
+    { name: "Tim", elo: 800, depth: 1, nodeBudget: 2000 },
+    { name: "Bob", elo: 1100, depth: 2, nodeBudget: 6000 },
+    { name: "John", elo: 1400, depth: 3, nodeBudget: 18000 },
+    { name: "Lucy", elo: 1600, depth: 4, nodeBudget: 42000 },
+    { name: "Francis", elo: 1800, depth: 5, nodeBudget: 75000 },
+    { name: "Clara", elo: 2000, depth: 6, nodeBudget: 110000 },
+    { name: "Victor", elo: 2200, depth: 7, nodeBudget: 160000 },
+    { name: "Alice", elo: 2400, depth: 8, nodeBudget: 225000 }
 ];
 
 function positionBonus(type, side, square) {

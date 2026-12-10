@@ -82,8 +82,9 @@ private immutable(ubyte)[] bodyOf(const(ubyte)[] frame)
     return frameBody;
 }
 
-/// In-process stand-in for a network: frames queue in both directions until `pump`.
-package final class Loopback : ProtocolTransport
+/// In-process stand-in for a network: frames queue in both directions until `pump`. With
+/// `datagramCapacity` set it reports that unreliable frames travel as datagrams of that size.
+package final class Loopback : ProtocolTransport, ProtocolTransportLimits
 {
     static struct Link
     {
@@ -100,6 +101,16 @@ package final class Loopback : ProtocolTransport
     size_t[ulong] dropReliable;
     size_t reliableBytes;
     size_t unreliableBytes;
+    size_t datagramCapacity;
+    size_t reliableFrames;
+    size_t unreliableFrames;
+    size_t largestReliable;
+    size_t largestUnreliable;
+
+    override size_t frameCapacity(ulong connectionHandle, ProtocolDelivery delivery)
+    {
+        return delivery == ProtocolDelivery.unreliable ? datagramCapacity : 0;
+    }
 
     override string transportIdentifier() const
     {
@@ -116,6 +127,8 @@ package final class Loopback : ProtocolTransport
         if (delivery == ProtocolDelivery.unreliable)
         {
             unreliableBytes += frame.length;
+            ++unreliableFrames;
+            largestUnreliable = frame.length > largestUnreliable ? frame.length : largestUnreliable;
             if (dropUnreliable)
             {
                 return ProtocolStatus.success;
@@ -124,6 +137,8 @@ package final class Loopback : ProtocolTransport
         else
         {
             reliableBytes += frame.length;
+            ++reliableFrames;
+            largestReliable = frame.length > largestReliable ? frame.length : largestReliable;
             if (dropReliable.get(connectionHandle, 0) != 0)
             {
                 --dropReliable[connectionHandle];

@@ -142,12 +142,24 @@ private final class FakeNetwork : NetworkCapability
             return NetworkStatus.wouldBlock;
         }
         count = (*queue)[0].length;
+        if (count > bytes.length)
+        {
+            return NetworkStatus.invalidRange;
+        }
         bytes[0 .. count] = (*queue)[0][];
         *queue = (*queue)[1 .. $];
         return NetworkStatus.success;
     }
 
-    NetworkStatus discardDatagram(NetworkSession) { return NetworkStatus.success; }
+    NetworkStatus discardDatagram(NetworkSession session)
+    {
+        ubyte[][]* queue = session.value in incomingDatagrams;
+        if (queue !is null && (*queue).length != 0)
+        {
+            *queue = (*queue)[1 .. $];
+        }
+        return NetworkStatus.success;
+    }
 }
 
 private final class AcceptingAuthenticator : ParticipantAuthenticator
@@ -272,6 +284,34 @@ unittest
     network.incomingDatagrams[10] = [datagram.dup];
     emit(ctx, NetworkEventKind.datagramAvailable, 10);
     assert(positions == [2.5]);
+
+    // The bridge reports the datagram size so replication keeps unreliable messages within it;
+    // reliable frames go on the stream, which sets no limit of its own.
+    assert(bridge.frameCapacity(10, ProtocolDelivery.unreliable) == 1200);
+    assert(bridge.frameCapacity(10, ProtocolDelivery.reliable) == 0);
+    assert(host.frameCapacity(first, ProtocolDelivery.unreliable) == 1200);
+    assert(host.frameCapacity(first, ProtocolDelivery.reliable) == 4 + host.frameLimit());
+
+    // Datagrams are received into a buffer sized from the datagram payload, which grows only for a
+    // larger datagram that arrives; a datagram over the frame limit is discarded. Receiving does not
+    // allocate a buffer of the frame limit's size.
+    import core.memory : GC;
+    position.payload = propMap([PropertyMapEntry("x", propFloat(3.5)),
+        PropertyMapEntry("padding", propBytes(new immutable(ubyte)[](3000)))]);
+    immutable(ubyte)[] large;
+    assert(encodeProtocolFrame(position, large) == ProtocolStatus.success);
+    ubyte[] oversized = new ubyte[host.frameLimit() + 64];
+    network.incomingDatagrams[10] = [oversized, large.dup, datagram.dup];
+    emit(ctx, NetworkEventKind.datagramAvailable, 10);
+    assert(positions == [2.5, 3.5, 2.5]);
+    ulong before = GC.allocatedInCurrentThread();
+    foreach (round; 0 .. 50)
+    {
+        network.incomingDatagrams[10] = [datagram.dup];
+        emit(ctx, NetworkEventKind.datagramAvailable, 10);
+    }
+    assert(positions.length == 53);
+    assert(GC.allocatedInCurrentThread() - before < host.frameLimit());
 
     // Reliable frames that cannot be written yet are sent when the stream is writable.
     network.writeLimit = 0;

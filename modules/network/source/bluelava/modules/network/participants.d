@@ -22,7 +22,47 @@ private final class BridgedSession
     NetworkStream control;
     ProtocolFrameReader reader;
     ubyte[] unsent;
+    /// Receive buffer for datagrams, sized from the largest datagram the session carries.
+    ubyte[] datagram;
     bool closing;
+}
+
+/// Receives the session's pending datagrams into `buffer`, which starts at the session's largest
+/// datagram payload and grows only to fit a datagram that arrives, up to `frameLimit`. Larger
+/// datagrams are discarded.
+package bool receiveDatagram(NetworkCapability network, NetworkSession session, size_t frameLimit,
+    ref ubyte[] buffer, out const(ubyte)[] datagram)
+{
+    if (buffer.length == 0)
+    {
+        size_t largest;
+        if (network.maxDatagramPayload(session, largest) != NetworkStatus.success || largest == 0)
+        {
+            largest = 1500;
+        }
+        buffer = new ubyte[largest < frameLimit ? largest : frameLimit];
+    }
+    while (true)
+    {
+        size_t count;
+        NetworkStatus status = network.receiveDatagram(session, buffer, count);
+        if (status == NetworkStatus.invalidRange)
+        {
+            if (count > buffer.length && count <= frameLimit)
+            {
+                buffer.length = count;
+                continue;
+            }
+            cast(void) network.discardDatagram(session);
+            continue;
+        }
+        if (status != NetworkStatus.success)
+        {
+            return false;
+        }
+        datagram = buffer[0 .. count];
+        return true;
+    }
 }
 
 /// Serves a `ProtocolHost` on one route of a `NetworkCapability` listening endpoint. The bridge
@@ -32,7 +72,7 @@ private final class BridgedSession
 /// datagrams carry unreliable frames. Closed sessions disconnect their participant with reason
 /// `transportClosed`, transport errors with `transportFailed`. Owner-thread only; call `close()`
 /// before the network capability shuts down.
-final class NetworkParticipantBridge : ProtocolTransport
+final class NetworkParticipantBridge : ProtocolTransport, ProtocolTransportLimits
 {
     private EngineContext engine;
     private NetworkCapability network;
@@ -156,6 +196,20 @@ final class NetworkParticipantBridge : ProtocolTransport
         return flush(*bridged) ? ProtocolStatus.success : ProtocolStatus.transportFailed;
     }
 
+    /// Unreliable frames go as one datagram when they fit the session's largest datagram payload;
+    /// reliable frames go on the session's stream, which sets no limit of its own.
+    override size_t frameCapacity(ulong connectionHandle, ProtocolDelivery delivery)
+    {
+        BridgedSession* bridged = connectionHandle in sessions;
+        size_t largest;
+        if (delivery != ProtocolDelivery.unreliable || bridged is null ||
+            network.maxDatagramPayload((*bridged).session, largest) != NetworkStatus.success)
+        {
+            return 0;
+        }
+        return largest;
+    }
+
     override void close(ulong connectionHandle, ParticipantDisconnectReason reason, string diagnostic)
     {
         BridgedSession* bridged = connectionHandle in sessions;
@@ -276,22 +330,15 @@ final class NetworkParticipantBridge : ProtocolTransport
 
     private void receiveDatagrams(BridgedSession bridged)
     {
-        ubyte[] buffer = new ubyte[host.frameLimit() + 4];
         while ((bridged.session.value in sessions) !is null)
         {
-            size_t count;
-            NetworkStatus status = network.receiveDatagram(bridged.session, buffer, count);
-            if (status == NetworkStatus.invalidRange)
-            {
-                cast(void) network.discardDatagram(bridged.session);
-                continue;
-            }
-            if (status != NetworkStatus.success)
+            const(ubyte)[] datagram;
+            if (!receiveDatagram(network, bridged.session, host.frameLimit() + 4, bridged.datagram, datagram))
             {
                 return;
             }
             ProtocolFrameReader single = ProtocolFrameReader(host.frameLimit());
-            single.append(buffer[0 .. count]);
+            single.append(datagram);
             immutable(ubyte)[] frameBody;
             if (single.next(frameBody) == ProtocolStatus.success && frameBody.length != 0)
             {

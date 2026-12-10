@@ -43,6 +43,49 @@
             "image": "content://@asset:menu-panel.png",
             "placement": {
               "absolute": true,
+              "x": 180,
+              "y": 0,
+              "width": 400,
+              "height": {
+                "mode": "percent",
+                "value": 100
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "identifier": "pause-art",
+            "enabled": false,
+            "visible": false,
+            "placement": {
+              "absolute": true,
+              "x": 180,
+              "y": 0,
+              "width": 400,
+              "height": 554
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:walnut-button.svg",
+                "elementId": "options-panel",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 24,
+                  "right": 24,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
+          },
+          {
+            "kind": "button",
+            "identifier": "options-art",
+            "enabled": false,
+            "visible": false,
+            "placement": {
+              "absolute": true,
               "x": 0,
               "y": 0,
               "width": {
@@ -53,7 +96,21 @@
                 "mode": "percent",
                 "value": 100
               }
-            }
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:walnut-button.svg",
+                "elementId": "options-panel",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 24,
+                  "right": 24,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
           },
           {
             "kind": "column",
@@ -591,588 +648,1146 @@
                 "identifier": "options-page",
                 "children": [
                   {
-                    "kind": "tabs",
-                    "identifier": "options-tabs",
-                    "placement": {
-                      "width": 300,
-                      "height": 274
-                    },
-                    "tabs": {
-                      "items": [
+                    "kind": "label",
+                    "identifier": "options-title",
+                    "text": "Options",
+                    "style": {
+                      "variant": "flat",
+                      "states": [
                         {
-                          "label": "Display"
-                        },
-                        {
-                          "label": "Gameplay"
+                          "state": "normal",
+                          "fontSize": 34,
+                          "text": "#fff4d6"
                         }
                       ]
-                    },
+                    }
+                  },
+                  {
+                    "kind": "row",
+                    "identifier": "options-tabs",
+                    "gap": 12,
                     "children": [
                       {
-                        "kind": "column",
-                        "identifier": "display-options",
-                        "gap": 5,
-                        "children": [
+                        "kind": "button",
+                        "identifier": "game-tab",
+                        "text": "Game Options",
+                        "toggle": true,
+                        "selected": true,
+                        "placement": {
+                          "width": {
+                            "mode": "fill",
+                            "value": 1
+                          },
+                          "height": 52
+                        },
+                        "style": {
+                          "states": [
+                            {
+                              "state": "normal",
+                              "fontSize": 20,
+                              "text": "#fff4d6"
+                            }
+                          ]
+                        },
+                        "skins": [
                           {
-                            "kind": "column",
-                            "identifier": "resolution-group",
-                            "children": [
-                              {
-                                "kind": "label",
-                                "identifier": "resolution-label",
-                                "text": "Window resolution",
-                                "placement": {
-                                  "width": 300
-                                }
-                              },
-                              {
-                                "kind": "dropdown",
-                                "identifier": "resolution",
-                                "accessibilityName": "Window resolution",
-                                "placement": {
-                                  "width": 300,
-                                  "height": 39
-                                },
-                                "dropdown": {
-                                  "allowEmptySelection": true,
-                                  "items": [
-                                    {
-                                      "id": 1,
-                                      "label": "1024 × 640"
-                                    },
-                                    {
-                                      "id": 2,
-                                      "label": "1280 × 720"
-                                    },
-                                    {
-                                      "id": 3,
-                                      "label": "1280 × 800"
-                                    },
-                                    {
-                                      "id": 4,
-                                      "label": "1440 × 900"
-                                    },
-                                    {
-                                      "id": 5,
-                                      "label": "1600 × 1000"
-                                    },
-                                    {
-                                      "id": 6,
-                                      "label": "1920 × 1080"
-                                    }
-                                  ]
-                                },
-                                "skins": [
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "normal",
-                                    "appearance": "normal",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "hovered",
-                                    "appearance": "hovered",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "pressed",
-                                    "appearance": "pressed",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "disabled",
-                                    "appearance": "disabled",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "focus",
-                                    "layer": "focus",
-                                    "sizing": "stretch"
-                                  }
-                                ]
-                              }
-                            ],
-                            "gap": 4,
-                            "placement": {
-                              "width": 300
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "normal",
+                            "appearance": "normal",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
                             }
                           },
                           {
-                            "kind": "row",
-                            "identifier": "display-toggles",
-                            "gap": 10,
-                            "placement": {
-                              "width": 300
-                            },
-                            "children": [
-                              {
-                                "kind": "checkbox",
-                                "identifier": "fullscreen",
-                                "placement": {
-                                  "height": 35,
-                                  "width": 145
-                                },
-                                "text": "Fullscreen",
-                                "skins": [
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "normal",
-                                    "appearance": "normal",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "hovered",
-                                    "appearance": "hovered",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "pressed",
-                                    "appearance": "pressed",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "disabled",
-                                    "appearance": "disabled",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "focus",
-                                    "layer": "focus",
-                                    "sizing": "stretch"
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "selected",
-                                    "selected": true
-                                  },
-                                  {
-                                    "layer": "indicator",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "blank-box",
-                                    "selected": false
-                                  },
-                                  {
-                                    "layer": "indicator",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "checked-box",
-                                    "selected": true
-                                  },
-                                  {
-                                    "layer": "selectionMark",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "check-mark",
-                                    "selected": true
-                                  }
-                                ]
-                              },
-                              {
-                                "kind": "checkbox",
-                                "identifier": "vsync",
-                                "placement": {
-                                  "height": 35,
-                                  "width": 145
-                                },
-                                "text": "Vertical sync",
-                                "skins": [
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "normal",
-                                    "appearance": "normal",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "hovered",
-                                    "appearance": "hovered",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "pressed",
-                                    "appearance": "pressed",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "disabled",
-                                    "appearance": "disabled",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "focus",
-                                    "layer": "focus",
-                                    "sizing": "stretch"
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "selected",
-                                    "selected": true
-                                  },
-                                  {
-                                    "layer": "indicator",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "blank-box",
-                                    "selected": false
-                                  },
-                                  {
-                                    "layer": "indicator",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "checked-box",
-                                    "selected": true
-                                  },
-                                  {
-                                    "layer": "selectionMark",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "check-mark",
-                                    "selected": true
-                                  }
-                                ]
-                              }
-                            ]
-                          },
-                          {
-                            "kind": "column",
-                            "identifier": "frame-rate-group",
-                            "children": [
-                              {
-                                "kind": "label",
-                                "identifier": "frame-rate-label",
-                                "text": "Frame-rate limit",
-                                "placement": {
-                                  "width": 300
-                                }
-                              },
-                              {
-                                "kind": "dropdown",
-                                "identifier": "frame-rate",
-                                "accessibilityName": "Frame-rate limit",
-                                "placement": {
-                                  "width": 300,
-                                  "height": 39
-                                },
-                                "dropdown": {
-                                  "allowEmptySelection": true,
-                                  "items": [
-                                    {
-                                      "id": 1,
-                                      "label": "Unlimited"
-                                    },
-                                    {
-                                      "id": 2,
-                                      "label": "30 FPS"
-                                    },
-                                    {
-                                      "id": 3,
-                                      "label": "60 FPS"
-                                    },
-                                    {
-                                      "id": 4,
-                                      "label": "90 FPS"
-                                    },
-                                    {
-                                      "id": 5,
-                                      "label": "120 FPS"
-                                    },
-                                    {
-                                      "id": 6,
-                                      "label": "144 FPS"
-                                    }
-                                  ]
-                                },
-                                "skins": [
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "normal",
-                                    "appearance": "normal",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "hovered",
-                                    "appearance": "hovered",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "pressed",
-                                    "appearance": "pressed",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "disabled",
-                                    "appearance": "disabled",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "focus",
-                                    "layer": "focus",
-                                    "sizing": "stretch"
-                                  }
-                                ]
-                              }
-                            ],
-                            "gap": 4,
-                            "placement": {
-                              "width": 300
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "hovered",
+                            "appearance": "hovered",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
                             }
                           },
                           {
-                            "kind": "row",
-                            "identifier": "volume-row",
-                            "gap": 10,
-                            "placement": {
-                              "width": 300
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "pressed",
+                            "appearance": "pressed",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "disabled",
+                            "appearance": "disabled",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "focus",
+                            "layer": "focus",
+                            "sizing": "stretch"
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "normal",
+                            "appearance": "normal",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
                             },
-                            "children": [
-                              {
-                                "kind": "label",
-                                "identifier": "volume-label",
-                                "text": "Master volume",
-                                "placement": {
-                                  "width": 145
-                                }
-                              },
-                              {
-                                "kind": "slider",
-                                "identifier": "volume",
-                                "minimum": 0,
-                                "maximum": 100,
-                                "step": 1,
-                                "value": 100,
-                                "accessibilityName": "Master audio volume",
-                                "slider": {
-                                  "showValueDisplay": true
-                                },
-                                "placement": {
-                                  "height": 32,
-                                  "width": 145
-                                },
-                                "skins": [
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "normal",
-                                    "appearance": "normal",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "hovered",
-                                    "appearance": "hovered",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "pressed",
-                                    "appearance": "pressed",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "disabled",
-                                    "appearance": "disabled",
-                                    "sizing": "nineSlice",
-                                    "nineSlice": {
-                                      "left": 12,
-                                      "right": 12,
-                                      "top": 9,
-                                      "bottom": 9
-                                    }
-                                  },
-                                  {
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "focus",
-                                    "layer": "focus",
-                                    "sizing": "stretch"
-                                  },
-                                  {
-                                    "layer": "track",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "volume-track"
-                                  },
-                                  {
-                                    "layer": "trackContent",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "volume-level"
-                                  },
-                                  {
-                                    "layer": "thumb",
-                                    "resource": "content://@asset:walnut-button.svg",
-                                    "elementId": "volume-knob"
-                                  }
-                                ]
-                              }
-                            ]
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "hovered",
+                            "appearance": "hovered",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "pressed",
+                            "appearance": "pressed",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "disabled",
+                            "appearance": "disabled",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
                           }
                         ]
                       },
                       {
+                        "kind": "button",
+                        "identifier": "display-tab",
+                        "text": "Display",
+                        "toggle": true,
+                        "selected": false,
+                        "placement": {
+                          "width": {
+                            "mode": "fill",
+                            "value": 1
+                          },
+                          "height": 52
+                        },
+                        "style": {
+                          "states": [
+                            {
+                              "state": "normal",
+                              "fontSize": 20,
+                              "text": "#fff4d6"
+                            }
+                          ]
+                        },
+                        "skins": [
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "normal",
+                            "appearance": "normal",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "hovered",
+                            "appearance": "hovered",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "pressed",
+                            "appearance": "pressed",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "disabled",
+                            "appearance": "disabled",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            }
+                          },
+                          {
+                            "resource": "content://@asset:walnut-button.svg",
+                            "elementId": "focus",
+                            "layer": "focus",
+                            "sizing": "stretch"
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "normal",
+                            "appearance": "normal",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "hovered",
+                            "appearance": "hovered",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "pressed",
+                            "appearance": "pressed",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          },
+                          {
+                            "resource": "content://@asset:gold-button.svg",
+                            "elementId": "disabled",
+                            "appearance": "disabled",
+                            "sizing": "nineSlice",
+                            "nineSlice": {
+                              "left": 12,
+                              "right": 12,
+                              "top": 9,
+                              "bottom": 9
+                            },
+                            "selected": true
+                          }
+                        ]
+                      }
+                    ],
+                    "placement": {
+                      "width": 672
+                    }
+                  },
+                  {
+                    "kind": "column",
+                    "identifier": "options-content",
+                    "placement": {
+                      "height": 236,
+                      "width": 672
+                    },
+                    "children": [
+                      {
                         "kind": "column",
                         "identifier": "gameplay-options",
-                        "gap": 9,
+                        "gap": 8,
                         "children": [
                           {
                             "kind": "label",
                             "identifier": "difficulty-label",
-                            "placement": {
-                              "width": 300
+                            "text": "Computer opponent",
+                            "style": {
+                              "variant": "flat",
+                              "states": [
+                                {
+                                  "state": "normal",
+                                  "fontSize": 20,
+                                  "text": "#eed7b6"
+                                }
+                              ]
                             }
                           },
                           {
-                            "kind": "slider",
+                            "kind": "dropdown",
                             "identifier": "difficulty",
-                            "minimum": 1,
-                            "maximum": 8,
-                            "step": 1,
-                            "value": 2,
-                            "accessibilityName": "Computer difficulty",
+                            "accessibilityName": "Computer opponent",
                             "placement": {
-                              "width": 300,
-                              "height": 32
-                            }
+                              "width": 400,
+                              "height": 52
+                            },
+                            "dropdown": {
+                              "kind": "select"
+                            },
+                            "style": {
+                              "states": [
+                                {
+                                  "state": "normal",
+                                  "fontSize": 20,
+                                  "text": "#fff4d6"
+                                }
+                              ]
+                            },
+                            "skins": [
+                              {
+                                "resource": "content://@asset:walnut-button.svg",
+                                "elementId": "normal",
+                                "appearance": "normal",
+                                "sizing": "nineSlice",
+                                "nineSlice": {
+                                  "left": 12,
+                                  "right": 12,
+                                  "top": 9,
+                                  "bottom": 9
+                                }
+                              },
+                              {
+                                "resource": "content://@asset:walnut-button.svg",
+                                "elementId": "hovered",
+                                "appearance": "hovered",
+                                "sizing": "nineSlice",
+                                "nineSlice": {
+                                  "left": 12,
+                                  "right": 12,
+                                  "top": 9,
+                                  "bottom": 9
+                                }
+                              },
+                              {
+                                "resource": "content://@asset:walnut-button.svg",
+                                "elementId": "pressed",
+                                "appearance": "pressed",
+                                "sizing": "nineSlice",
+                                "nineSlice": {
+                                  "left": 12,
+                                  "right": 12,
+                                  "top": 9,
+                                  "bottom": 9
+                                }
+                              },
+                              {
+                                "resource": "content://@asset:walnut-button.svg",
+                                "elementId": "disabled",
+                                "appearance": "disabled",
+                                "sizing": "nineSlice",
+                                "nineSlice": {
+                                  "left": 12,
+                                  "right": 12,
+                                  "top": 9,
+                                  "bottom": 9
+                                }
+                              },
+                              {
+                                "resource": "content://@asset:walnut-button.svg",
+                                "elementId": "focus",
+                                "layer": "focus",
+                                "sizing": "stretch"
+                              }
+                            ]
                           }
-                        ]
+                        ],
+                        "placement": {
+                          "width": 672
+                        }
+                      },
+                      {
+                        "kind": "row",
+                        "identifier": "display-options",
+                        "gap": 24,
+                        "children": [
+                          {
+                            "kind": "column",
+                            "identifier": "display-mode-options",
+                            "gap": 18,
+                            "placement": {
+                              "width": {
+                                "mode": "fill",
+                                "value": 1
+                              }
+                            },
+                            "children": [
+                              {
+                                "kind": "column",
+                                "identifier": "resolution-group",
+                                "children": [
+                                  {
+                                    "kind": "label",
+                                    "identifier": "resolution-label",
+                                    "text": "Window resolution",
+                                    "style": {
+                                      "variant": "flat",
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#eed7b6"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "kind": "dropdown",
+                                    "identifier": "resolution",
+                                    "accessibilityName": "Window resolution",
+                                    "placement": {
+                                      "width": {
+                                        "mode": "fill",
+                                        "value": 1
+                                      },
+                                      "height": 48
+                                    },
+                                    "dropdown": {
+                                      "allowEmptySelection": true,
+                                      "items": [
+                                        {
+                                          "id": 1,
+                                          "label": "1024 × 640"
+                                        },
+                                        {
+                                          "id": 2,
+                                          "label": "1280 × 720"
+                                        },
+                                        {
+                                          "id": 3,
+                                          "label": "1280 × 800"
+                                        },
+                                        {
+                                          "id": 4,
+                                          "label": "1440 × 900"
+                                        },
+                                        {
+                                          "id": 5,
+                                          "label": "1600 × 1000"
+                                        },
+                                        {
+                                          "id": 6,
+                                          "label": "1920 × 1080"
+                                        }
+                                      ]
+                                    },
+                                    "skins": [
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "normal",
+                                        "appearance": "normal",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "hovered",
+                                        "appearance": "hovered",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "pressed",
+                                        "appearance": "pressed",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "disabled",
+                                        "appearance": "disabled",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "focus",
+                                        "layer": "focus",
+                                        "sizing": "stretch"
+                                      }
+                                    ],
+                                    "style": {
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#fff4d6"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ],
+                                "gap": 6,
+                                "placement": {
+                                  "width": 324
+                                }
+                              },
+                              {
+                                "kind": "column",
+                                "identifier": "frame-rate-group",
+                                "children": [
+                                  {
+                                    "kind": "label",
+                                    "identifier": "frame-rate-label",
+                                    "text": "Frame-rate limit",
+                                    "style": {
+                                      "variant": "flat",
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#eed7b6"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "kind": "dropdown",
+                                    "identifier": "frame-rate",
+                                    "accessibilityName": "Frame-rate limit",
+                                    "placement": {
+                                      "width": {
+                                        "mode": "fill",
+                                        "value": 1
+                                      },
+                                      "height": 48
+                                    },
+                                    "dropdown": {
+                                      "allowEmptySelection": true,
+                                      "items": [
+                                        {
+                                          "id": 1,
+                                          "label": "Unlimited"
+                                        },
+                                        {
+                                          "id": 2,
+                                          "label": "30 FPS"
+                                        },
+                                        {
+                                          "id": 3,
+                                          "label": "60 FPS"
+                                        },
+                                        {
+                                          "id": 4,
+                                          "label": "90 FPS"
+                                        },
+                                        {
+                                          "id": 5,
+                                          "label": "120 FPS"
+                                        },
+                                        {
+                                          "id": 6,
+                                          "label": "144 FPS"
+                                        }
+                                      ]
+                                    },
+                                    "skins": [
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "normal",
+                                        "appearance": "normal",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "hovered",
+                                        "appearance": "hovered",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "pressed",
+                                        "appearance": "pressed",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "disabled",
+                                        "appearance": "disabled",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "focus",
+                                        "layer": "focus",
+                                        "sizing": "stretch"
+                                      }
+                                    ],
+                                    "style": {
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#fff4d6"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ],
+                                "gap": 6,
+                                "placement": {
+                                  "width": 324
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "column",
+                            "identifier": "display-preferences",
+                            "gap": 18,
+                            "placement": {
+                              "width": {
+                                "mode": "fill",
+                                "value": 1
+                              }
+                            },
+                            "children": [
+                              {
+                                "kind": "column",
+                                "identifier": "display-toggles-group",
+                                "gap": 6,
+                                "children": [
+                                  {
+                                    "kind": "label",
+                                    "identifier": "display-toggles-label",
+                                    "text": "Screen mode",
+                                    "style": {
+                                      "variant": "flat",
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#eed7b6"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "kind": "row",
+                                    "identifier": "display-toggles",
+                                    "gap": 8,
+                                    "children": [
+                                      {
+                                        "kind": "checkbox",
+                                        "identifier": "fullscreen",
+                                        "placement": {
+                                          "height": 48,
+                                          "width": {
+                                            "mode": "fill",
+                                            "value": 1
+                                          }
+                                        },
+                                        "text": "Fullscreen",
+                                        "skins": [
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "normal",
+                                            "appearance": "normal",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "hovered",
+                                            "appearance": "hovered",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "pressed",
+                                            "appearance": "pressed",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "disabled",
+                                            "appearance": "disabled",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "focus",
+                                            "layer": "focus",
+                                            "sizing": "stretch"
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "layer": "indicator",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "blank-box",
+                                            "selected": false
+                                          },
+                                          {
+                                            "layer": "indicator",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "checked-box",
+                                            "selected": true
+                                          },
+                                          {
+                                            "layer": "selectionMark",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "check-mark",
+                                            "selected": true
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            },
+                                            "appearance": "hovered"
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            },
+                                            "appearance": "pressed"
+                                          }
+                                        ],
+                                        "style": {
+                                          "states": [
+                                            {
+                                              "state": "normal",
+                                              "fontSize": 17,
+                                              "text": "#fff4d6"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      {
+                                        "kind": "checkbox",
+                                        "identifier": "vsync",
+                                        "placement": {
+                                          "height": 48,
+                                          "width": {
+                                            "mode": "fill",
+                                            "value": 1
+                                          }
+                                        },
+                                        "text": "Vertical sync",
+                                        "skins": [
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "normal",
+                                            "appearance": "normal",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "hovered",
+                                            "appearance": "hovered",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "pressed",
+                                            "appearance": "pressed",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "disabled",
+                                            "appearance": "disabled",
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "focus",
+                                            "layer": "focus",
+                                            "sizing": "stretch"
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            }
+                                          },
+                                          {
+                                            "layer": "indicator",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "blank-box",
+                                            "selected": false
+                                          },
+                                          {
+                                            "layer": "indicator",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "checked-box",
+                                            "selected": true
+                                          },
+                                          {
+                                            "layer": "selectionMark",
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "check-mark",
+                                            "selected": true
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            },
+                                            "appearance": "hovered"
+                                          },
+                                          {
+                                            "resource": "content://@asset:walnut-button.svg",
+                                            "elementId": "selected",
+                                            "selected": true,
+                                            "sizing": "nineSlice",
+                                            "nineSlice": {
+                                              "left": 12,
+                                              "right": 12,
+                                              "top": 9,
+                                              "bottom": 9
+                                            },
+                                            "appearance": "pressed"
+                                          }
+                                        ],
+                                        "style": {
+                                          "states": [
+                                            {
+                                              "state": "normal",
+                                              "fontSize": 17,
+                                              "text": "#fff4d6"
+                                            }
+                                          ]
+                                        }
+                                      }
+                                    ],
+                                    "placement": {
+                                      "width": 324
+                                    }
+                                  }
+                                ],
+                                "placement": {
+                                  "width": 324
+                                }
+                              },
+                              {
+                                "kind": "column",
+                                "identifier": "volume-row",
+                                "gap": 6,
+                                "children": [
+                                  {
+                                    "kind": "label",
+                                    "identifier": "volume-label",
+                                    "text": "Master volume",
+                                    "style": {
+                                      "variant": "flat",
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#eed7b6"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "kind": "slider",
+                                    "identifier": "volume",
+                                    "minimum": 0,
+                                    "maximum": 100,
+                                    "step": 1,
+                                    "value": 100,
+                                    "accessibilityName": "Master audio volume",
+                                    "slider": {
+                                      "showValueDisplay": true
+                                    },
+                                    "placement": {
+                                      "width": {
+                                        "mode": "fill",
+                                        "value": 1
+                                      },
+                                      "height": 48
+                                    },
+                                    "skins": [
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "normal",
+                                        "appearance": "normal",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "hovered",
+                                        "appearance": "hovered",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "pressed",
+                                        "appearance": "pressed",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "disabled",
+                                        "appearance": "disabled",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 12,
+                                          "right": 12,
+                                          "top": 9,
+                                          "bottom": 9
+                                        }
+                                      },
+                                      {
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "focus",
+                                        "layer": "focus",
+                                        "sizing": "stretch"
+                                      },
+                                      {
+                                        "layer": "track",
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "volume-track"
+                                      },
+                                      {
+                                        "layer": "trackContent",
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "volume-level"
+                                      },
+                                      {
+                                        "layer": "thumb",
+                                        "resource": "content://@asset:walnut-button.svg",
+                                        "elementId": "volume-knob"
+                                      }
+                                    ],
+                                    "style": {
+                                      "states": [
+                                        {
+                                          "state": "normal",
+                                          "fontSize": 18,
+                                          "text": "#fff4d6"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ],
+                                "placement": {
+                                  "width": 324
+                                }
+                              }
+                            ]
+                          }
+                        ],
+                        "visible": false,
+                        "placement": {
+                          "width": 672
+                        }
                       }
                     ]
                   },
                   {
                     "kind": "row",
                     "identifier": "option-actions",
-                    "gap": 10,
+                    "gap": 12,
                     "placement": {
-                      "width": 300
+                      "width": 320,
+                      "horizontal": "end"
                     },
                     "children": [
                       {
                         "kind": "button",
                         "identifier": "apply",
                         "placement": {
-                          "width": 145,
-                          "height": 44
+                          "width": {
+                            "mode": "fill",
+                            "value": 1
+                          },
+                          "height": 48
                         },
                         "text": "Apply",
                         "skins": [
@@ -1230,14 +1845,26 @@
                             "layer": "focus",
                             "sizing": "stretch"
                           }
-                        ]
+                        ],
+                        "style": {
+                          "states": [
+                            {
+                              "state": "normal",
+                              "fontSize": 18,
+                              "text": "#fff4d6"
+                            }
+                          ]
+                        }
                       },
                       {
                         "kind": "button",
                         "identifier": "back",
                         "placement": {
-                          "width": 145,
-                          "height": 44
+                          "width": {
+                            "mode": "fill",
+                            "value": 1
+                          },
+                          "height": 48
                         },
                         "text": "Back",
                         "skins": [
@@ -1295,15 +1922,24 @@
                             "layer": "focus",
                             "sizing": "stretch"
                           }
-                        ]
+                        ],
+                        "style": {
+                          "states": [
+                            {
+                              "state": "normal",
+                              "fontSize": 18,
+                              "text": "#fff4d6"
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
                 ],
-                "gap": 7,
+                "gap": 20,
                 "visible": false,
                 "placement": {
-                  "width": 300,
+                  "width": 672,
                   "horizontal": "center"
                 }
               },
@@ -1461,7 +2097,20 @@
                 "kind": "label",
                 "identifier": "status",
                 "visible": false,
-                "text": ""
+                "text": "",
+                "placement": {
+                  "width": 300,
+                  "horizontal": "center"
+                }
+              },
+              {
+                "kind": "pane",
+                "identifier": "pause-spacing",
+                "visible": false,
+                "placement": {
+                  "width": 1,
+                  "height": 22
+                }
               },
               {
                 "kind": "pane",
@@ -1487,7 +2136,7 @@
         ],
         "padding": 0,
         "placement": {
-          "width": 400,
+          "width": 760,
           "height": 584,
           "vertical": "center"
         }

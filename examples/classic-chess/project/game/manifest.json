@@ -63,6 +63,7 @@
     "@script:menu",
     "@script:game"
   ],
+  "persistUserPreferences": true,
   "settings": [
     {
       "identifier": "chess.aiDifficulty",

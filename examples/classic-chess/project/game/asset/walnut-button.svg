@@ -4,7 +4,9 @@
     <linearGradient id="hovered-fill" x2="0%" y2="100%"><stop stop-color="#815f40"/><stop offset="1" stop-color="#513626"/></linearGradient>
     <linearGradient id="pressed-fill" x2="0%" y2="100%"><stop stop-color="#35231c"/><stop offset="1" stop-color="#533723"/></linearGradient>
     <linearGradient id="disabled-fill" x2="0%" y2="100%"><stop stop-color="#423a34"/><stop offset="1" stop-color="#332c28"/></linearGradient>
-    <linearGradient id="selected-fill" x2="0%" y2="100%"><stop stop-color="#86653d"/><stop offset="1" stop-color="#533721"/></linearGradient>
+    <linearGradient id="selected-fill" x2="0%" y2="100%"><stop stop-color="#986634"/><stop offset="1" stop-color="#5e3d22"/></linearGradient>
+    <linearGradient id="checked-fill" x2="0%" y2="100%"><stop stop-color="#fff2ba"/><stop offset="1" stop-color="#e4a83f"/></linearGradient>
+    <linearGradient id="panel-fill" x2="0%" y2="100%"><stop stop-color="#3c2c21"/><stop offset="1" stop-color="#271b14"/></linearGradient>
   </defs>
   <g id="normal">
     <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
@@ -28,14 +30,27 @@
   </g>
   <g id="selected">
     <rect x="2" y="4" width="344" height="40" rx="7" fill="#130c09" opacity=".65"/>
-    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#selected-fill)" stroke="#d6a764"/>
-    <path d="M12 5h324" fill="none" stroke="#ebcaa2" opacity=".32"/>
+    <rect x="2" y="1" width="344" height="40" rx="7" fill="url(#selected-fill)" stroke="#efbc68" stroke-width="2"/>
+    <path d="M12 5h324" fill="none" stroke="#ffdfa0" opacity=".58"/>
   </g>
   <rect id="focus" x="1" y="1" width="346" height="41" rx="8" fill="none" stroke="#f5d69c" stroke-width="2"/>
-  <rect id="blank-box" x="0.5" y="0.5" width="17" height="17" rx="4" fill="#29211c" stroke="#aa8052"/>
-  <rect id="checked-box" x="0.5" y="0.5" width="17" height="17" rx="4" fill="#79562d" stroke="#d4a565"/>
-  <path id="check-mark" d="M4 9l3 3 6-7" fill="none" stroke="#f6e4be" stroke-width="2"/>
-  <rect id="volume-track" x="0" y="0" width="320" height="6" rx="3" fill="#291d16"/>
-  <rect id="volume-level" x="0" y="0" width="320" height="6" rx="3" fill="#c49154"/>
-  <circle id="volume-knob" cx="9" cy="9" r="8" fill="#ebc487" stroke="#8c6137"/>
+  <g id="options-panel">
+    <rect x="1" y="1" width="346" height="42" rx="10" fill="url(#panel-fill)" stroke="#b58447"/>
+    <rect x="5" y="5" width="338" height="34" rx="7" fill="none" stroke="#694a31"/>
+    <path d="M12 16v-4h6m312 0h6v4M12 28v4h6m312 0h6v-4" fill="none" stroke="#b58447"/>
+  </g>
+  <g id="blank-box" transform="scale(19.333333 2.444444)">
+    <rect x="1" y="1" width="16" height="16" rx="4" fill="#29211c" stroke="#d8ad78" stroke-width="2"/>
+  </g>
+  <g id="checked-box" transform="scale(19.333333 2.444444)">
+    <rect x="1" y="1" width="16" height="16" rx="4" fill="url(#checked-fill)" stroke="#fff0ae" stroke-width="2"/>
+  </g>
+  <g id="check-mark" transform="scale(19.333333 2.444444)">
+    <path d="M4 9l3 3 6-7" fill="none" stroke="#3b220c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <rect id="volume-track" width="348" height="44" rx="4" fill="#291d16"/>
+  <rect id="volume-level" width="348" height="44" rx="4" fill="#c49154"/>
+  <g id="volume-knob" transform="scale(19.333333 2.444444)">
+    <circle cx="9" cy="9" r="8" fill="#ebc487" stroke="#8c6137"/>
+  </g>
 </svg>

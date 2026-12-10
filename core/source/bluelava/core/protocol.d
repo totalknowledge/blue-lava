@@ -14,6 +14,7 @@ import bluelava.core.participant;
 import bluelava.core.persistence_model : propArray, propBytes, propMap, propMapGet, propMapString,
     propMapUint, propString, propUint;
 import bluelava.core.scripting : propertyFromEmbed, propertyToEmbed;
+import bluelava.core.serialization;
 import bluelava.core.types;
 import bluelava.sulfur.native;
 import std.algorithm.sorting : sort;
@@ -56,6 +57,8 @@ enum ProtocolStatus : uint
     duplicateMessageType,
     notConnected,
     transportFailed,
+    /// A payload exceeds the serialization budget of its workload.
+    serializationBudgetExceeded,
 }
 
 /// A registered message type. `schemaVersion` is the version of its payload layout; a frame with
@@ -65,6 +68,8 @@ struct ProtocolMessageType
     string identifier;
     uint schemaVersion = 1;
     ProtocolDelivery delivery = ProtocolDelivery.reliable;
+    /// Whose serialization budget bounds the payload.
+    SerializationWorkload workload = SerializationWorkload.messages;
 }
 
 /// One decoded message. The payload is a property value, normally a map, using the same value
@@ -169,39 +174,70 @@ private bool parseVersion(string text, out ModuleVersion value)
     return true;
 }
 
-/// Encodes a property value with Sulfur Embed's portable encoding.
-ProtocolStatus encodeProtocolValue(const PropertyValue value, out immutable(ubyte)[] bytes)
+/// Encodes a property value with Sulfur Embed's portable encoding, within `budget`. A value over
+/// the budget returns `serializationBudgetExceeded`. The buffer is sized from the value's actual
+/// encoding, never from the budget. The encoding is the same for every budget.
+ProtocolStatus encodeProtocolValue(const PropertyValue value, out immutable(ubyte)[] bytes,
+    const SerializationBudget budget = SerializationBudget.init)
 {
+    if (!budget.valid())
+    {
+        return ProtocolStatus.invalidArgument;
+    }
     sulfur_embed_value embedded;
-    if (!propertyToEmbed(value, embedded))
+    if (!propertyToEmbed(value, embedded, budget.maxDepth))
     {
-        return ProtocolStatus.invalidArgument;
+        return portableValueSize(value).depth > budget.maxDepth
+            ? ProtocolStatus.serializationBudgetExceeded : ProtocolStatus.invalidArgument;
     }
+    sulfur_embed_value_limits limits = budget.limits();
     size_t size;
-    if (sulfur_embed_value_encode(&embedded, null, 0, &size) != SULFUR_STATUS_SUCCESS)
+    sulfur_status status = sulfur_embed_value_encode_with_limits(&embedded, &limits, null, 0, &size);
+    if (status == SULFUR_STATUS_SUCCESS)
     {
-        return ProtocolStatus.invalidArgument;
+        auto buffer = new ubyte[size];
+        status = sulfur_embed_value_encode_with_limits(&embedded, &limits, buffer.ptr, buffer.length, &size);
+        bytes = cast(immutable(ubyte)[]) buffer[0 .. size];
     }
-    auto buffer = new ubyte[size];
-    if (sulfur_embed_value_encode(&embedded, buffer.ptr, buffer.length, &size) != SULFUR_STATUS_SUCCESS)
+    if (status == SULFUR_STATUS_INVALID_RANGE)
     {
-        return ProtocolStatus.invalidArgument;
+        return ProtocolStatus.serializationBudgetExceeded;
     }
-    bytes = cast(immutable(ubyte)[]) buffer[0 .. size];
-    return ProtocolStatus.success;
+    return status == SULFUR_STATUS_SUCCESS ? ProtocolStatus.success : ProtocolStatus.invalidArgument;
 }
 
-/// Decodes a value written by `encodeProtocolValue`. Untrusted input is rejected, not repaired.
-ProtocolStatus decodeProtocolValue(const(ubyte)[] bytes, out PropertyValue value)
+/// Decodes a value written by `encodeProtocolValue`, within `budget`. Untrusted input is rejected,
+/// not repaired: input over the encoded-size or decoded-memory budget returns
+/// `serializationBudgetExceeded`, and malformed input, or input over the node or depth budget,
+/// returns `malformedFrame`. Decoding allocates for the value received, never for the budget.
+ProtocolStatus decodeProtocolValue(const(ubyte)[] bytes, out PropertyValue value,
+    const SerializationBudget budget = SerializationBudget.init)
 {
-    sulfur_embed_value embedded;
-    if (sulfur_embed_value_decode(bytes.ptr, bytes.length, &embedded) != SULFUR_STATUS_SUCCESS)
+    if (!budget.valid())
     {
-        return ProtocolStatus.malformedFrame;
+        return ProtocolStatus.invalidArgument;
+    }
+    if (bytes.length > budget.maxEncodedBytes)
+    {
+        return ProtocolStatus.serializationBudgetExceeded;
+    }
+    sulfur_embed_value_limits limits = budget.limits();
+    sulfur_embed_value embedded;
+    sulfur_status status = sulfur_embed_value_decode_with_limits(bytes.ptr, bytes.length, &limits, &embedded);
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        return status == SULFUR_STATUS_INVALID_RANGE
+            ? ProtocolStatus.serializationBudgetExceeded : ProtocolStatus.malformedFrame;
     }
     scope (exit) sulfur_embed_value_release(&embedded);
-    return propertyFromEmbed(embedded, value, &sulfur_embed_buffer_contiguous)
+    return propertyFromEmbed(embedded, value, &sulfur_embed_buffer_contiguous, budget.maxDepth)
         ? ProtocolStatus.success : ProtocolStatus.malformedFrame;
+}
+
+/// Bytes a frame adds around a payload of message type `type`, including the length prefix.
+size_t protocolFrameOverhead(const(char)[] type)
+{
+    return 4 + frameHeaderBytes + type.length;
 }
 
 /// Encodes a message as one length-prefixed frame:
@@ -209,14 +245,15 @@ ProtocolStatus decodeProtocolValue(const(ubyte)[] bytes, out PropertyValue value
 /// `u32 schema version`, `u16 type length`, the type identifier and the encoded payload.
 /// Integers are little-endian.
 ProtocolStatus encodeProtocolFrame(const ProtocolMessage message, out immutable(ubyte)[] frame,
-    size_t maximumFrameBytes = defaultMaximumFrameBytes)
+    size_t maximumFrameBytes = defaultMaximumFrameBytes,
+    const SerializationBudget budget = SerializationBudget.init)
 {
     if (!validIdentifier(message.type) || message.type.length > ushort.max)
     {
         return ProtocolStatus.invalidArgument;
     }
     immutable(ubyte)[] payload;
-    ProtocolStatus status = encodeProtocolValue(message.payload, payload);
+    ProtocolStatus status = encodeProtocolValue(message.payload, payload, budget);
     if (status != ProtocolStatus.success)
     {
         return status;
@@ -242,8 +279,17 @@ ProtocolStatus encodeProtocolFrame(const ProtocolMessage message, out immutable(
     return ProtocolStatus.success;
 }
 
-/// Decodes a frame body, the bytes after the length prefix.
-ProtocolStatus decodeProtocolFrame(const(ubyte)[] frameBody, out ProtocolMessage message)
+/// Decodes a frame body, the bytes after the length prefix, with the payload within `budget`.
+ProtocolStatus decodeProtocolFrame(const(ubyte)[] frameBody, out ProtocolMessage message,
+    const SerializationBudget budget = SerializationBudget.init)
+{
+    SerializationBudget copy = budget;
+    return decodeProtocolFrame(frameBody, message, (const(char)[] type) => copy);
+}
+
+/// Decodes a frame body with the payload within the budget `budgetFor` gives for its message type.
+ProtocolStatus decodeProtocolFrame(const(ubyte)[] frameBody, out ProtocolMessage message,
+    scope SerializationBudget delegate(const(char)[] type) budgetFor)
 {
     if (frameBody.length < frameHeaderBytes || frameBody[0 .. 4] != frameMagic[])
     {
@@ -268,7 +314,7 @@ ProtocolStatus decodeProtocolFrame(const(ubyte)[] frameBody, out ProtocolMessage
     {
         return ProtocolStatus.malformedFrame;
     }
-    return decodeProtocolValue(frameBody[offset .. $], message.payload);
+    return decodeProtocolValue(frameBody[offset .. $], message.payload, budgetFor(message.type));
 }
 
 private void putLittleEndian(ubyte[] buffer, ref size_t offset, ulong value, size_t width)
@@ -393,6 +439,12 @@ final class ProtocolMessageRegistry
     }
 }
 
+private SerializationWorkload workloadOf(const ProtocolMessageRegistry registry, const(char)[] identifier)
+{
+    ProtocolMessageType type;
+    return registry.lookup(cast(string) identifier, type) ? type.workload : SerializationWorkload.messages;
+}
+
 /// Builds the `hello` message a connecting participant sends first.
 ProtocolMessage protocolHello(const ProtocolIdentity identity, const ParticipantCredential credential,
     string displayName)
@@ -481,6 +533,16 @@ interface ProtocolTransport
     void close(ulong connectionHandle, ParticipantDisconnectReason reason, string diagnostic);
 }
 
+/// Implemented by a transport whose connections carry frames of limited size with some delivery,
+/// such as datagrams. Senders that divide content between messages, such as replication, keep
+/// each frame within it.
+interface ProtocolTransportLimits
+{
+    /// Largest complete frame, including its length prefix, that the connection carries as one
+    /// unit with `delivery`, or 0 when the transport sets no limit of its own.
+    size_t frameCapacity(ulong connectionHandle, ProtocolDelivery delivery);
+}
+
 /// Handles one registered message type received from a joined participant.
 alias ProtocolMessageHandler = void delegate(ParticipantId participant, const ref ProtocolMessage message);
 
@@ -490,12 +552,19 @@ alias ProtocolMessageHandler = void delegate(ParticipantId participant, const re
 /// registered messages from joined participants. When Core disconnects a remote participant, for
 /// example on a failed authentication or a removal, the host sends `goodbye` and closes its
 /// connection. Owner-thread only. Call `close()` before destroying the context.
+///
+/// Payloads are encoded and decoded within the serialization budgets of the context's
+/// configuration (see `bluelava.core.serialization`), for the workload of each message type.
+/// Messages received from participants are decoded within the remote budgets, which the
+/// deployment may tighten; a message over its budget is refused as a protocol violation.
 final class ProtocolHost
 {
     private EngineContext engine;
     private ProtocolMessageRegistry messageRegistry;
     private ProtocolIdentity hostIdentity;
     private size_t maximumFrameBytes;
+    private SerializationBudgets budgets;
+    private ulong budgetRevision = ulong.max;
     private ProtocolTransport[string] transports;
     private bool[ParticipantConnection] openConnections;
     private ProtocolMessageHandler[string] handlers;
@@ -531,6 +600,44 @@ final class ProtocolHost
     size_t frameLimit() const
     {
         return maximumFrameBytes;
+    }
+
+    /// The serialization budgets in effect, resolved from the context's configuration.
+    SerializationBudgets serializationBudgets()
+    {
+        if (!engine.isDestroyed() && engine.configuration().revision() != budgetRevision)
+        {
+            budgetRevision = engine.configuration().revision();
+            budgets = resolveSerializationBudgets(engine.configuration());
+        }
+        return budgets;
+    }
+
+    /// Largest frame, including its length prefix, that a message with `delivery` to `participant`
+    /// should use: the protocol frame limit, lowered to what the transport carries as one unit.
+    /// Returns 0 when the participant is not connected.
+    size_t frameCapacity(ParticipantId participant, ProtocolDelivery delivery)
+    {
+        ParticipantInfo info;
+        if (!engine.participants().find(participant, info) || info.kind != ParticipantKind.remote ||
+            (info.connection in openConnections) is null)
+        {
+            return 0;
+        }
+        size_t capacity = 4 + maximumFrameBytes;
+        ProtocolTransport* transport = info.connection.transport in transports;
+        if (transport !is null)
+        {
+            if (auto limited = cast(ProtocolTransportLimits) *transport)
+            {
+                size_t carried = limited.frameCapacity(info.connection.handle, delivery);
+                if (carried != 0 && carried < capacity)
+                {
+                    capacity = carried;
+                }
+            }
+        }
+        return capacity;
     }
 
     /// Stops listening for participant changes. Transports should be detached first.
@@ -619,8 +726,16 @@ final class ProtocolHost
 
         ProtocolMessage message;
         ProtocolMessageType type;
-        if (decodeProtocolFrame(frameBody, message) != ProtocolStatus.success ||
-            messageRegistry.check(message, type) != ProtocolStatus.success)
+        SerializationBudgets limits = serializationBudgets();
+        ProtocolStatus decoded = decodeProtocolFrame(frameBody, message,
+            (const(char)[] identifier) => limits.remote(workloadOf(messageRegistry, identifier)));
+        if (decoded == ProtocolStatus.serializationBudgetExceeded)
+        {
+            refuse(participant, info, ParticipantDisconnectReason.protocolViolation,
+                "message exceeds the serialization budget");
+            return;
+        }
+        if (decoded != ProtocolStatus.success || messageRegistry.check(message, type) != ProtocolStatus.success)
         {
             refuse(participant, info, ParticipantDisconnectReason.protocolViolation,
                 "malformed or unknown message");
@@ -667,7 +782,8 @@ final class ProtocolHost
             return ProtocolStatus.notConnected;
         }
         immutable(ubyte)[] frame;
-        status = encodeProtocolFrame(message, frame, maximumFrameBytes);
+        status = encodeProtocolFrame(message, frame, maximumFrameBytes,
+            serializationBudgets().local(type.workload));
         if (status != ProtocolStatus.success)
         {
             return status;
@@ -954,6 +1070,7 @@ final class ProtocolClient
     private string endDiagnostic;
     private ParticipantCredential storedCredential;
     private string storedDisplayName;
+    private SerializationBudgets budgets;
 
     this(ProtocolIdentity identity, ProtocolMessageRegistry registry = null,
         size_t maximumBytes = defaultMaximumFrameBytes)
@@ -961,6 +1078,18 @@ final class ProtocolClient
         clientIdentity = identity;
         messageRegistry = registry is null ? new ProtocolMessageRegistry() : registry;
         maximumFrameBytes = maximumBytes;
+    }
+
+    /// Sets the serialization budgets for this client's messages, normally those its context's
+    /// configuration resolves to. Until set, Sulfur's default budgets apply.
+    void setSerializationBudgets(const SerializationBudgets value)
+    {
+        budgets = value;
+    }
+
+    SerializationBudgets serializationBudgets() const
+    {
+        return budgets;
     }
 
     ProtocolMessageRegistry messages()
@@ -1063,8 +1192,14 @@ final class ProtocolClient
         }
         ProtocolMessage message;
         ProtocolMessageType type;
-        if (decodeProtocolFrame(frameBody, message) != ProtocolStatus.success ||
-            messageRegistry.check(message, type) != ProtocolStatus.success)
+        ProtocolStatus decoded = decodeProtocolFrame(frameBody, message,
+            (const(char)[] identifier) => budgets.local(workloadOf(messageRegistry, identifier)));
+        if (decoded == ProtocolStatus.serializationBudgetExceeded)
+        {
+            violation("message exceeds the serialization budget");
+            return;
+        }
+        if (decoded != ProtocolStatus.success || messageRegistry.check(message, type) != ProtocolStatus.success)
         {
             violation("malformed or unknown message");
             return;
@@ -1154,7 +1289,7 @@ final class ProtocolClient
             return ProtocolStatus.notConnected;
         }
         immutable(ubyte)[] frame;
-        status = encodeProtocolFrame(message, frame, maximumFrameBytes);
+        status = encodeProtocolFrame(message, frame, maximumFrameBytes, budgets.local(type.workload));
         if (status != ProtocolStatus.success)
         {
             return status;

@@ -33,8 +33,9 @@ import core.memory : GC;
 import std.algorithm.searching : canFind;
 import std.array : join;
 import std.conv : to;
-import std.file : exists, isDir, thisExePath;
-import std.path : buildPath, dirName;
+import std.file : exists, isDir, mkdirRecurse, thisExePath;
+import std.path : buildPath, dirName, expandTilde, isAbsolute, isValidFilename;
+import std.process : environment;
 import std.stdio : stderr;
 
 /// Library-neutral result of one development live update poll.
@@ -299,6 +300,28 @@ private ModuleRegistrationStatus registerPlayerProviders(EngineContext context, 
     return linkedProviders(context, options, window);
 }
 
+private string defaultUserConfigPath(string gameIdentifier)
+{
+    if (!isValidFilename(gameIdentifier) || gameIdentifier == "." || gameIdentifier == "..")
+    {
+        return null;
+    }
+
+    version (Windows)
+    {
+        string configRoot = environment.get("APPDATA", "");
+    }
+    else
+    {
+        string configRoot = environment.get("XDG_CONFIG_HOME", "");
+        if (!isAbsolute(configRoot))
+        {
+            configRoot = expandTilde("~/.config");
+        }
+    }
+    return isAbsolute(configRoot) ? buildPath(configRoot, "bluelava", gameIdentifier, "preferences") : null;
+}
+
 /// Binds the game's manifest, activates its modules and capabilities, and applies configuration
 /// from the game database and then from the user's preferences database.
 bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
@@ -310,13 +333,33 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
     }
     auto environment = context.modules().actualExecutionEnvironment();
 
+    string userConfigPath = options.userConfigPath;
+    if (userConfigPath.length == 0 && game.manifest.persistUserPreferences)
+    {
+        userConfigPath = defaultUserConfigPath(game.manifest.identifier);
+        if (userConfigPath.length == 0)
+        {
+            error = "unable to resolve a user configuration directory for '" ~ game.manifest.identifier ~ "'";
+            return false;
+        }
+        try
+        {
+            mkdirRecurse(userConfigPath);
+        }
+        catch (Exception ex)
+        {
+            error = "unable to create the user configuration directory '" ~ userConfigPath ~ "': " ~ ex.msg;
+            return false;
+        }
+    }
+
     WardrobeResourceProvider preferences;
-    if (options.userConfigPath.length != 0)
+    if (userConfigPath.length != 0)
     {
         bool writable;
-        if (!openUserConfigDatabase(options.userConfigPath, preferences, writable, error))
+        if (!openUserConfigDatabase(userConfigPath, preferences, writable, error))
         {
-            error = "unable to open the user configuration '" ~ options.userConfigPath ~ "': " ~ error;
+            error = "unable to open the user configuration '" ~ userConfigPath ~ "': " ~ error;
             return false;
         }
         if (!context.resources().add("user-config", preferences))
@@ -371,7 +414,7 @@ bool applyGameInputDefinitions(EngineContext context, const PlayerOptions option
         InputUserPreferences userPrefs;
         if (!preferences.loadInputUserPreferences(game.manifest.identifier, userPrefs, error))
         {
-            error = "unable to read user input preferences from '" ~ options.userConfigPath ~ "': " ~ error;
+            error = "unable to read user input preferences for '" ~ game.manifest.identifier ~ "': " ~ error;
             return false;
         }
         if (userPrefs.overrides.length != 0)

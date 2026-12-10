@@ -8,6 +8,7 @@ import bluelava.core.participant : ParticipantDisconnectReason;
 import bluelava.core.protocol;
 import bluelava.modules.network.api;
 import bluelava.modules.network.events : networkEventType;
+import bluelava.modules.network.participants : receiveDatagram;
 import bluelava.sulfur.native;
 import std.algorithm.searching : canFind;
 import std.stdio : stderr;
@@ -33,6 +34,7 @@ final class NetworkAuthorityLink : ProtocolClientTransport, ProtocolClientLink
     private NetworkStream control;
     private ProtocolFrameReader reader;
     private ubyte[] unsent;
+    private ubyte[] datagramBuffer;
     private bool closing;
     private bool notified;
     private string lastDiagnostic;
@@ -218,22 +220,15 @@ final class NetworkAuthorityLink : ProtocolClientTransport, ProtocolClientLink
 
     private void receiveDatagrams()
     {
-        ubyte[] buffer = new ubyte[defaultMaximumFrameBytes + 4];
         while (session.value != 0)
         {
-            size_t count;
-            NetworkStatus status = network.receiveDatagram(session, buffer, count);
-            if (status == NetworkStatus.invalidRange)
-            {
-                cast(void) network.discardDatagram(session);
-                continue;
-            }
-            if (status != NetworkStatus.success)
+            const(ubyte)[] datagram;
+            if (!receiveDatagram(network, session, defaultMaximumFrameBytes + 4, datagramBuffer, datagram))
             {
                 return;
             }
             ProtocolFrameReader single = ProtocolFrameReader(defaultMaximumFrameBytes);
-            single.append(buffer[0 .. count]);
+            single.append(datagram);
             immutable(ubyte)[] frameBody;
             if (single.next(frameBody) == ProtocolStatus.success && frameBody.length != 0)
             {
@@ -260,6 +255,7 @@ final class NetworkAuthorityLink : ProtocolClientTransport, ProtocolClientLink
         }
         cast(void) network.releaseSession(session);
         session = NetworkSession.init;
+        datagramBuffer = null;
         control = NetworkStream.init;
         unsent = null;
         notified = false;

@@ -34,7 +34,7 @@ enum playerUsage = `Usage: bluelava-player [options]
                              Poll development project sources every MS milliseconds (0 = every tick; dev only).
   --no-live-reload           Disable runtime live recooking and reload (development Player only).
   --manifest ID              Use manifest ID from the game database. Required when it holds several.
-  --user-config PATH         Apply user preferences from the Wardrobe database at PATH (read-only).
+  --user-config PATH         Use the Wardrobe database at PATH for user preferences.
   --save-store ID=PATH       Mount a writable Wardrobe persistence store for destination ID. Repeat for more.
   --load-save SCOPE=SAVE     Restore SAVE for persistence scope SCOPE at startup. Repeat for more.
   --continue-game            Continue the most recent applicable saved game at startup.

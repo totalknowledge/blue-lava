@@ -337,6 +337,8 @@ struct GameManifest
     StartupPrefabInstance[] startupInstances;
     ConfigurationSettingPolicy[] settings;
     SettingsPresetDefinition[] settingPresets;
+    /// Opens a per-user settings store when the Player launches without a user-config override.
+    bool persistUserPreferences;
     string[] scripts;
     string[] inputDefinitions;
     CommandInputBinding[] commandBindings;

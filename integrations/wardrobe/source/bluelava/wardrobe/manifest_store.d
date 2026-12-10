@@ -381,6 +381,10 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         BsonEntry("settings", BsonValue.fromArray(settingsArray)),
         BsonEntry("settingPresets", BsonValue.fromArray(presets)),
     ]);
+    if (manifest.persistUserPreferences)
+    {
+        doc.set("persistUserPreferences", BsonValue.fromBool(true));
+    }
     if (manifest.startupCutscene.resource.length != 0)
     {
         doc.set("startupCutscene", BsonValue.makeDocument([
@@ -758,6 +762,7 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
     manifest.description = bsonStr(record, "description");
     manifest.author = bsonStr(record, "author");
     manifest.license = bsonStr(record, "license");
+    manifest.persistUserPreferences = bsonBool(record, "persistUserPreferences");
 
     BsonValue field;
     if (record.tryGet("gameVersion", field))

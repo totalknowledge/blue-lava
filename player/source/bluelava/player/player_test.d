@@ -371,6 +371,81 @@ private Prefab beaconPrefab()
     return prefab;
 }
 
+unittest
+{
+    import bluelava.core.configuration : settingWindowFullscreen;
+    import std.file : exists;
+    import std.process : environment;
+
+    version (Windows)
+    {
+        enum configVariable = "APPDATA";
+    }
+    else
+    {
+        enum configVariable = "XDG_CONFIG_HOME";
+    }
+    string configDirectory = testDatabaseLocation("automatic-user-config");
+    string previousConfigDirectory = environment.get(configVariable, null);
+    environment[configVariable] = configDirectory;
+    scope (exit)
+    {
+        if (previousConfigDirectory is null)
+        {
+            environment.remove(configVariable);
+        }
+        else
+        {
+            environment[configVariable] = previousConfigDirectory;
+        }
+        if (exists(configDirectory))
+        {
+            rmdirRecurse(configDirectory);
+        }
+    }
+
+    string content = testDatabaseLocation("automatic-user-config-game");
+    scope (exit) rmdirRecurse(content);
+    writeGameDatabase(content, (WardrobeResourceProvider builder) {
+        string error;
+        GameManifest manifest = testGameManifest();
+        manifest.persistUserPreferences = true;
+        manifest.settings = [difficultyPolicy()];
+        assert(builder.upsertManifest(manifest, error), error);
+    });
+
+    PlayerOptions options;
+    options.headless = true;
+    foreach (restart; [false, true])
+    {
+        string error;
+        GameDatabase game;
+        assert(openGameDatabase(content, null, game, error), error);
+        EngineContext context = createPlayerContext(options, game.manifest.title);
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, error), error);
+        assert(applyGame(context, options, game, error), error);
+        auto configuration = context.configuration();
+        assert(exists(buildPath(configDirectory, "bluelava", game.manifest.identifier, "preferences")));
+
+        if (!restart)
+        {
+            auto difficulty = PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 5);
+            auto fullscreen = PropertyValue(PropertyValueKind.boolean, true);
+            assert(configuration.stageUserPreference("game.difficulty", difficulty) == ManifestStatus.success);
+            assert(configuration.stageUserPreference(settingWindowFullscreen, fullscreen) == ManifestStatus.success);
+            auto applied = configuration.applyPendingChanges();
+            assert(applied.ok() && applied.persisted, applied.persistenceError);
+        }
+        else
+        {
+            PropertyValue difficulty, fullscreen;
+            assert(configuration.get("game.difficulty", difficulty) && difficulty.unsignedValue == 5);
+            assert(configuration.get(settingWindowFullscreen, fullscreen) && fullscreen.booleanValue);
+        }
+    }
+}
+
 private GameManifest startupGameManifest()
 {
     GameManifest manifest = testGameManifest();
