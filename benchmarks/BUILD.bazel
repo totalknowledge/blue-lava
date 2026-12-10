@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Bryan Patrick Coleman
+
+load("@rules_d//d:defs.bzl", "d_binary")
+
+# Measures replication passes on the authority and update application on replicas, over an
+# in-process loopback. Run with `bazel run --config=release //benchmarks:replication_benchmark`.
+d_binary(
+    name = "replication_benchmark",
+    srcs = ["replication_benchmark.d"],
+    deps = ["//core:bluelava_replication"],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)

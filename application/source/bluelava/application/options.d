@@ -3,7 +3,7 @@
 
 module bluelava.application.options;
 
-import bluelava.modules.network.api : NetworkHostOptions, networkCapability;
+import bluelava.modules.network.api : NetworkHostOptions, NetworkPeer, networkCapability;
 import std.algorithm.searching : canFind, findSplit;
 import std.conv : ConvException, to;
 import std.string : lastIndexOf;
@@ -12,6 +12,22 @@ struct PlayerSaveSelection
 {
     string scopeIdentifier;
     string saveIdentifier;
+}
+
+/// How a Player reaches a remote authority (`--connect`). The credential comes from the command
+/// line and the user's own credential file, never from game content.
+struct RemoteAuthorityOptions
+{
+    NetworkPeer peer;
+    string credentialScheme = "token";
+    string principal;
+    string credentialFile;
+    string displayName;
+
+    bool requested() const
+    {
+        return peer.host.length != 0;
+    }
 }
 
 struct ApplicationOptions
@@ -40,6 +56,7 @@ struct ApplicationOptions
     string[] deniedMods;
     bool noScripts;
     NetworkHostOptions network;
+    RemoteAuthorityOptions remote;
 }
 
 enum networkValueOptions = ["--network-listen", "--network-connect", "--network-path",
@@ -52,6 +69,19 @@ enum networkUsage = `
   --network-certificate PATH   TLS certificate for a listening endpoint.
   --network-private-key PATH   TLS private key for a listening endpoint.
   --network-ca PATH            Trusted CA file for outgoing connections.
+`;
+
+/// Options for playing against a remote authority. Only the Player accepts them.
+enum remoteAuthorityValueOptions = ["--connect", "--principal", "--credential-file", "--credential-scheme",
+    "--display-name"];
+
+enum remoteAuthorityUsage = `
+  --connect HOST:PORT[/PATH]   Play against the remote authority at HOST:PORT (WebTransport route
+                               PATH, default /game) instead of running the game locally.
+  --principal ID               Identity presented to the remote authority. Required with --connect.
+  --credential-file PATH       File holding the secret for --principal, such as a token.
+  --credential-scheme ID       Credential scheme the authority checks (default token).
+  --display-name NAME          Name shown to other participants (default the principal).
 `;
 
 enum applicationValueOptions = ["--frames", "--capability", "--provider", "--game", "--content-root",
@@ -166,6 +196,46 @@ bool parseApplicationValue(string argument, string value, ref ApplicationOptions
         case "--network-path":
             options.network.peer.path = value;
             break;
+        case "--connect":
+        {
+            import std.string : indexOf;
+            string endpoint = value;
+            auto slash = value.indexOf('/');
+            if (slash > 0)
+            {
+                endpoint = value[0 .. slash];
+                options.remote.peer.path = value[slash .. $];
+            }
+            return parseHostPort(endpoint, false, options.remote.peer.host, options.remote.peer.port, error);
+        }
+        case "--principal":
+        {
+            import bluelava.core.types : validIdentifier;
+            if (!validIdentifier(value))
+            {
+                error = "--principal requires an identifier.";
+                return false;
+            }
+            options.remote.principal = value;
+            break;
+        }
+        case "--credential-file":
+            options.remote.credentialFile = value;
+            break;
+        case "--credential-scheme":
+        {
+            import bluelava.core.types : validIdentifier;
+            if (!validIdentifier(value))
+            {
+                error = "--credential-scheme requires an identifier.";
+                return false;
+            }
+            options.remote.credentialScheme = value;
+            break;
+        }
+        case "--display-name":
+            options.remote.displayName = value;
+            break;
         case "--network-certificate":
             options.network.listener.certificateFile = value;
             break;
@@ -261,6 +331,7 @@ bool finalizeNetworkOptions(ref ApplicationOptions options, out string error)
     auto listener = &options.network.listener;
     bool listening = listener.bindAddress.length != 0;
     bool connecting = options.network.peer.host.length != 0;
+    bool remote = options.remote.requested();
     if (listening && (listener.certificateFile.length == 0 || listener.privateKeyFile.length == 0))
     {
         error = "--network-listen requires --network-certificate and --network-private-key.";
@@ -271,10 +342,41 @@ bool finalizeNetworkOptions(ref ApplicationOptions options, out string error)
         error = "--network-certificate and --network-private-key require --network-listen.";
         return false;
     }
-    if (!connecting && options.network.clientCaFile.length != 0)
+    if (!connecting && !remote && options.network.clientCaFile.length != 0)
     {
-        error = "--network-ca requires --network-connect.";
+        error = "--network-ca requires --network-connect or --connect.";
         return false;
+    }
+    if (!remote && (options.remote.principal.length != 0 || options.remote.credentialFile.length != 0 ||
+        options.remote.displayName.length != 0))
+    {
+        error = "--principal, --credential-file and --display-name require --connect.";
+        return false;
+    }
+    if (remote)
+    {
+        auto route = options.remote.peer.path;
+        if (route.length == 0 || route.length > 512 || route[0] != '/' ||
+            route.canFind!(c => " \r\n\t#".canFind(c)))
+        {
+            error = "--connect must look like HOST:PORT or HOST:PORT/route.";
+            return false;
+        }
+        if (options.remote.principal.length == 0)
+        {
+            error = "--connect requires --principal.";
+            return false;
+        }
+        if (options.continueGame || options.newGame || options.loadSaves.length != 0)
+        {
+            error = "--continue-game, --new-game and --load-save choose local game state; the remote " ~
+                "authority decides it with --connect.";
+            return false;
+        }
+        if (!options.capabilities.canFind(networkCapability))
+        {
+            options.capabilities ~= networkCapability;
+        }
     }
     if (listening || connecting)
     {

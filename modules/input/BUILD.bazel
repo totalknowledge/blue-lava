@@ -70,6 +70,38 @@ d_library(
     ],
 )
 
+# Submits the manifest's command bindings through a CommandRoute when input actions change.
+d_library(
+    name = "input_commands",
+    srcs = ["source/bluelava/modules/input/commands.d"],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_events",
+        "//core:bluelava_core",
+    ],
+)
+
+d_test(
+    name = "input_commands_test",
+    srcs = [
+        "source/bluelava/modules/input/commands.d",
+        "source/bluelava/modules/input/commands_test.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":input_api",
+        ":input_events",
+        "//core:bluelava_core",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_core_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
 d_test(
     name = "input_test",
     srcs = ["source/bluelava/modules/input/input_test.d"],

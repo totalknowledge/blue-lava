@@ -63,7 +63,7 @@
 </tr>
 <tr>
 <td>Optional modules</td>
-<td>Scene, presentation, input, UI, Graphics shaders, specialized Compute, and other capabilities. A provider implements a capability for the applications that request it.</td>
+<td>Scene, presentation, input, UI, Graphics shaders, Math, and other capabilities. A provider implements a capability for the applications that request it.</td>
 <td>Varies by capability</td>
 </tr>
 </tbody>
@@ -76,7 +76,7 @@
 <p>Sulfur owns general-purpose execution, Math and physics, Graphics, scene evaluation, and language infrastructure. Blue Lava consumes its public C API through D ImportC. Wardrobe owns durable object and binary storage. Blue Lava’s optional Wardrobe integration uses structured BSON, while active simulation state stays in memory.</p>
 <p>The <code>builtin://</code> provider resolves bundled resources such as the default window icon. Installed games use the read-only <code>game://</code> provider. Other providers can use the same cache and resolution interfaces. <a href="sulfur-integration.html">Resource and SDK integration guide</a></p>
 <h3 id="math-scheduler-compute-and-graphics">Math, Scheduler, Compute, and Graphics</h3>
-<p>Math is the interface for numerical processing, scientific workloads, and simulation algorithms. Its operations are device-agnostic. For eligible Math workloads, Sulfur Scheduler automatically selects and distributes work across available CPU and accelerator resources. Compute independently exposes low-level program execution for specialized workloads. Graphics owns rendering and the execution of graphics-related shaders, including shader dispatches used in a rendering pipeline.</p>
+<p><a href="api/math.html">Blue Lava Math</a> uses Sulfur Math for device-agnostic numerical workloads. Sulfur Scheduler distributes eligible work across available CPU and accelerator resources. The same module provides the low-level <code>bluelava.compute</code> capability for specialized programs. Graphics owns rendering and the execution of graphics-related shaders, including shader dispatches used in a rendering pipeline.</p>
 <h2 id="design-records">Design records</h2>
 <p>See the <a href="https://github.com/totalknowledge/blue-lava/blob/main/ARCHITECTURE.md">repository architecture decisions</a> for ownership, execution order, and decisions awaiting review. See <a href="foundations.html">Foundations</a> for the native and storage APIs.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
 <ul>

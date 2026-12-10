@@ -19,6 +19,13 @@ public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.persistence;
 public import bluelava.core.session;
+public import bluelava.core.authentication;
+public import bluelava.core.participant;
+public import bluelava.core.membership;
+public import bluelava.core.entity_control;
+public import bluelava.core.command;
+public import bluelava.core.network_identity;
+public import bluelava.core.interest;
 public import bluelava.core.content_package;
 public import bluelava.core.scripting;
 

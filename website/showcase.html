@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="description" content="Play Classic Chess and Kenney’s Starter Kit: 3D Platformer port in Blue Lava, and explore engine demonstrations.">
 <meta name="color-scheme" content="dark">
 <title>Projects and showcase | Blue Lava</title>
 <link rel="icon" href="assets/icon.png">
@@ -19,12 +19,22 @@
   </div>
 </header>
 <main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Community</p><h1 id="projects-and-showcase">Projects and showcase</h1>
-<p>Run Classic Chess or the Starter Kit: 3D Platformer with the Blue Lava CLI, or explore demonstrations from the engine’s integration tests.</p>
+<p>Play Classic Chess and Kenney’s Starter Kit: 3D Platformer port with the Blue Lava CLI. The engine demonstrations below show how individual features work.</p>
 <h2 id="classic-chess">Classic Chess</h2>
-<p>The Phase 1 example uses a prerecorded Blue Lava startup splash, native menus, and a fixed 3D view of the standard chess starting position. See the <a href="getting-started.html#run-classic-chess">launch and build instructions</a>.</p>
+<p>Play White or Black against a computer opponent with adjustable difficulty. Click a piece to lift it, then click a legal square on the 3D board. The game supports castling and en passant, promotes pawns to queens, and displays check, checkmate, and stalemate.</p>
+<figure class="showcase-capture">
+  <a href="assets/classic-chess.png" aria-label="View the Classic Chess menu screenshot at full size"><img src="assets/classic-chess.png" width="1440" height="900" alt="Classic Chess main menu with New Game highlighted." loading="lazy"></a>
+  <figcaption>Classic Chess’s native menu in Blue Lava.</figcaption>
+</figure>
+<p>JavaScript implements the rules and opponent. Blue Lava handles the 3D presentation, input, native menus, and session saves. Set up a save store to resume your position later. <a href="getting-started.html#run-classic-chess">Run and package Classic Chess</a> · <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/classic-chess">Controls and asset credits</a></p>
 <h2 id="starter-kit-3d-platformer">Starter Kit: 3D Platformer</h2>
-<p>This example ports Kenney’s <a href="https://github.com/KenneyNL/Starter-Kit-3D-Platformer">Starter Kit: 3D Platformer</a> to Blue Lava as an ordinary content project with no build files or native code. It uses the original models, sprites and sounds. The level is a prefab of glTF scenes, and the gameplay is in JavaScript: the camera-relative controller with double jump, the orbiting and zooming camera, coins, breakable bricks, falling platforms and drifting clouds. Particle emitters draw the dust trail, coin stars and brick debris. The original panorama is the scene background. Movement speed controls the walk animation and footstep pitch. Kenney-styled SVG controls in the Lilita One font cover the coin HUD, the main and pause menus, options, key and controller rebinding, and save and load. The packaged game has the rendered character icon and can restore a checkpoint directly at startup.</p>
-<p>Run it with <code>bluelavacli run examples/platformer/</code> and package it with <code>bluelavacli build examples/platformer/</code>. The <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/platformer">example’s README</a> describes the controls and what the port does not yet reproduce.</p>
+<p>We ported Kenney’s Godot starter kit to Blue Lava using the original models, sprites, and sounds. Double-jump between floating platforms, collect coins, break bricks from below, and use the orbiting camera to line up the next jump. <a href="https://github.com/KenneyNL/Starter-Kit-3D-Platformer">Kenney’s original Starter Kit: 3D Platformer</a></p>
+<figure class="showcase-capture">
+  <a href="assets/platformer-gameplay.png" aria-label="View the 3D platformer gameplay screenshot at full size"><img src="assets/platformer-gameplay.png" width="960" height="540" alt="The purple robot stands on a floating platform beside coins and breakable bricks." loading="lazy"></a>
+  <figcaption>Kenney’s level running in the Blue Lava port.</figcaption>
+</figure>
+<p>The port runs as a standard Blue Lava content project. A prefab assembles the glTF scenes into the level, and JavaScript runs the gameplay. Blue Lava provides the particle effects, menus, keyboard and controller rebinding, and checkpoint saves.</p>
+<p>Run it with <code>bluelavacli run examples/platformer/</code> or package it with <code>bluelavacli build examples/platformer/</code>. <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/platformer">Controls, save setup, and porting notes</a></p>
 <h2 id="scene-study">Scene study</h2>
 <p>This scene uses a camera, directional lights, materials, and primitive geometry. The image was captured from Blue Lava’s offscreen Scene Presentation provider using the same render and pixel readback path as the integration test.</p>
 <figure class="showcase-capture"><img src="assets/scene-study.webp" width="960" height="640" alt="Three lit solids on pedestals, rendered in Blue Lava against a dark blue background."></figure>
@@ -39,10 +49,10 @@
 </code></pre></div>
 
 <a id="gpu-compute"></a>
-<h2 id="headless-math-and-specialized-compute">Headless Math and specialized Compute</h2>
-<p>The test target checks a headless Math array operation submitted through Sulfur Scheduler. A separate case loads a synthetic SPIR-V program through the low-level Compute provider, runs a dependent asynchronous batch, and checks the shared buffer after completion.</p>
-<p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/compute/source/bluelava/modules/compute/sulfur_provider_test.d">Math and Compute integration test</a></p>
-<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//modules/compute:compute_sulfur_test
+<h2 id="headless-math-and-specialized-compute">Headless Blue Lava Math</h2>
+<p>The test target checks a headless Math array operation submitted through Sulfur Scheduler. A separate case loads a synthetic SPIR-V program through the Math module's low-level Compute capability, runs a dependent asynchronous batch, and checks the shared buffer after completion.</p>
+<p><a href="api/math.html">Math API reference</a> · <a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/math/source/bluelava/modules/math/sulfur_provider_test.d">Math module integration test</a></p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//modules/math:math_sulfur_test
 </code></pre></div>
 
 <h2 id="graphics-shaders">Graphics shaders</h2>
@@ -63,7 +73,7 @@ Graphics-owned compute shader into the same storage buffer. Pixel readback verif
 <li><a href="#starter-kit-3d-platformer">Starter Kit: 3D Platformer</a></li>
 <li><a href="#scene-study">Scene study</a></li>
 <li><a href="#offscreen-scene-presentation">Offscreen scene presentation</a></li>
-<li><a href="#headless-math-and-specialized-compute">Headless Math and specialized Compute</a></li>
+<li><a href="#headless-math-and-specialized-compute">Headless Blue Lava Math</a></li>
 <li><a href="#graphics-shaders">Graphics shaders</a></li>
 <li><a href="#game-content-and-prefabs">Game content and prefabs</a></li>
 <li><a href="#add-a-project">Add a project</a></li>

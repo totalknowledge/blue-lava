@@ -4,6 +4,7 @@
 module bluelava.wardrobe.resource;
 
 public import bluelava.wardrobe.module_discovery : WardrobeModuleDiscovery;
+import bluelava.core.authentication : DeploymentTokenGrant;
 import bluelava.core.configuration : UserPreferenceStore, runtimeUserPreferenceSource;
 import bluelava.core.content_package : PackageActivationPreferences;
 import bluelava.core.content_verification : SignedContentManifest;
@@ -754,6 +755,72 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
                     return false;
                 }
                 authorizations ~= decoded;
+            }
+        }
+        return true;
+    }
+
+    /// Stores a principal's token grant (`DeploymentTokenAuthenticator`) in the
+    /// `authentication_grant` drawer. Only the SHA-256 digest of the token is stored. Grants belong
+    /// in deployment or user configuration databases, never in distributed game content.
+    bool upsertAuthenticationGrant(const DeploymentTokenGrant grant, out string error)
+    {
+        if (!validIdentifier(grant.principal))
+        {
+            error = "An authentication grant needs a valid principal identifier";
+            return false;
+        }
+        string pointer = "@authentication_grant:" ~ grant.principal;
+        return upsertPointerRecord(pointer, BsonValue.makeDocument([
+            BsonEntry("_id", BsonValue.fromString(pointer)),
+            BsonEntry("principal", BsonValue.fromString(grant.principal)),
+            BsonEntry("tokenDigest", BsonValue.fromBinary(grant.tokenDigest[])),
+            BsonEntry("permissions", encodeStringList(grant.permissions)),
+        ]), error);
+    }
+
+    /// Reads every token grant stored in this database. A record without a principal or a
+    /// 32-byte digest is an error rather than being skipped.
+    bool readAllAuthenticationGrants(out DeploymentTokenGrant[] grants, out string error)
+    {
+        grants = null;
+        if (destroyed || client is null)
+        {
+            error = "Wardrobe resource provider is closed";
+            return false;
+        }
+        BsonValue command = makeFilterCommand("read", "Drawer", "authentication_grant",
+            BsonValue.makeDocument());
+        BsonValue response;
+        if (!client.executeBsonDocument(command, response, error))
+        {
+            return false;
+        }
+        BsonValue readEnv;
+        BsonValue records;
+        if (response.tryGet("read", readEnv) && readEnv.tryGet("Records", records) &&
+            records.kind == BsonKind.array)
+        {
+            foreach (record; records.arrayValues)
+            {
+                BsonValue principal;
+                BsonValue digest;
+                if (!record.tryGet("principal", principal) || principal.kind != BsonKind.stringValue ||
+                    !record.tryGet("tokenDigest", digest) || digest.kind != BsonKind.binary ||
+                    digest.binaryValue.length != 32)
+                {
+                    error = "Invalid authentication grant record";
+                    return false;
+                }
+                DeploymentTokenGrant grant;
+                grant.principal = principal.textValue;
+                grant.tokenDigest[] = digest.binaryValue[];
+                BsonValue permissions;
+                if (record.tryGet("permissions", permissions))
+                {
+                    grant.permissions = decodeStringList(permissions);
+                }
+                grants ~= grant;
             }
         }
         return true;

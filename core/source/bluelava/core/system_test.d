@@ -6,6 +6,7 @@ module bluelava.core.system_test;
 import bluelava.core.component;
 import bluelava.core.context;
 import bluelava.core.domain;
+import bluelava.core.domain_types : DomainAuthority;
 import bluelava.core.entity;
 import bluelava.core.modules;
 import bluelava.core.system;
@@ -380,4 +381,44 @@ unittest
     assert(dom.entities().count() == 129);
 
     context.destroy();
+}
+
+// A replica domain (DomainAuthority.replica) skips authority-only systems and still runs the rest;
+// its authority is fixed once it starts.
+unittest
+{
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    Domain replica = makeSystemTestDomain(context, "bluelava.test.sys.replica");
+    Domain authoritative = makeSystemTestDomain(context, "bluelava.test.sys.authoritative");
+    assert(replica.authority() == DomainAuthority.authoritative);
+    assert(replica.setAuthority(DomainAuthority.replica) == DomainStatus.success);
+
+    string[] ran;
+    foreach (domain; [replica, authoritative])
+    {
+        SystemDescriptor simulate;
+        simulate.identifier = "sys.simulate";
+        simulate.displayName = "Simulate";
+        simulate.authorityOnly = true;
+        SystemDescriptor present;
+        present.identifier = "sys.present";
+        present.displayName = "Present";
+        string name = domain.identifier();
+        assert(domain.systems().register(simulate, (ref SystemExecutionContext c) {
+            ran ~= name ~ ":simulate";
+            return true;
+        }) == SystemStatus.success);
+        assert(domain.systems().register(present, (ref SystemExecutionContext c) {
+            ran ~= name ~ ":present";
+            return true;
+        }) == SystemStatus.success);
+        assert(domain.systems().executePhase(SystemPhase.update, 10) == SystemStatus.success);
+    }
+    assert(ran == ["bluelava.test.sys.replica:present", "bluelava.test.sys.authoritative:simulate",
+        "bluelava.test.sys.authoritative:present"]);
+
+    assert(replica.start() == DomainStatus.success);
+    assert(replica.setAuthority(DomainAuthority.authoritative) == DomainStatus.invalidLifecycleTransition);
+    assert(replica.authority() == DomainAuthority.replica);
 }

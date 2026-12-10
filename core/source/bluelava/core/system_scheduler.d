@@ -58,6 +58,8 @@ struct SystemDescriptor
     SystemExecutionMode executionMode = SystemExecutionMode.serial;
     double workEstimate = 1.0;
     bool enabled = true;
+    /// Changes authoritative state, so it does not run in replica domains (`DomainAuthority.replica`).
+    bool authorityOnly;
 }
 
 /// One topological wave of systems (either one serial system or N conflict-free parallel systems).

@@ -8,6 +8,19 @@ enum networkCapability = "bluelava.network";
 struct NetworkEndpoint { ulong value; }
 struct NetworkSession { ulong value; }
 struct NetworkStream { ulong value; }
+/// A service registered on a listening endpoint: the one owner of the sessions requested on its
+/// route (AD-21).
+struct NetworkService { ulong value; }
+
+/// Whether `path` can name a service route: it begins with '/', is at most 512 bytes, and has no
+/// whitespace, query, fragment or NUL.
+bool validServicePath(const(char)[] path)
+{
+    import std.algorithm.searching : canFind;
+
+    return path.length != 0 && path.length <= 512 && path[0] == '/' &&
+        !path.canFind!(c => " \r\n\t#?\0".canFind(c));
+}
 
 enum NetworkStatus
 {
@@ -88,24 +101,43 @@ struct NetworkEvent
 {
     NetworkEventKind kind;
     NetworkEndpoint endpoint;
+    /// For `sessionAvailable` on a listening endpoint: the service the session was routed to.
+    /// Only that service's owner accepts it.
+    NetworkService service;
     NetworkSession session;
     NetworkStream stream;
     NetworkStatus status;
 }
 
-/// Owner-thread API. Endpoint release invalidates its sessions and streams, and session release
-/// invalidates its streams. Stream I/O may make partial progress. A successful empty read is EOF.
+/// Owner-thread API. Endpoint release invalidates its sessions, streams and services, and session
+/// release invalidates its streams.
+///
+/// Incoming sessions are never accepted from an endpoint directly. Each route of a listening
+/// endpoint has one owner, which registers a service for it and accepts only the sessions routed to
+/// that service. A request for a route no service owns is refused. A provider that cannot route by
+/// request path refuses services for any route but the endpoint's configured one; another service
+/// then needs its own endpoint. Stream I/O may make partial progress. A successful empty read is EOF.
 /// Datagram receive preserves the whole message on invalidRange and returns its required capacity.
 interface NetworkCapability
 {
     NetworkStatus createEndpoint(const NetworkEndpointConfig config, out NetworkEndpoint endpoint,
         out string diagnostic);
     NetworkStatus endpointPort(NetworkEndpoint endpoint, out ushort port);
+    /// The listening endpoint the host configured (`NetworkHostOptions.listener`), if any.
+    NetworkStatus listeningEndpoint(out NetworkEndpoint endpoint);
     NetworkStatus releaseEndpoint(NetworkEndpoint endpoint);
 
     NetworkStatus connect(NetworkEndpoint endpoint, const NetworkPeer peer, out NetworkSession session,
         out string diagnostic);
-    NetworkStatus accept(NetworkEndpoint endpoint, out NetworkSession session);
+    /// Claims `path` on the listening `endpoint`. Fails with `invalidArgument` when the route is
+    /// invalid or already owned, and with `unsupported` when the provider cannot route it on this
+    /// endpoint.
+    NetworkStatus registerService(NetworkEndpoint endpoint, string path, out NetworkService service,
+        out string diagnostic);
+    /// Gives up the route. Sessions already accepted stay open; pending ones are refused.
+    NetworkStatus releaseService(NetworkService service);
+    /// Accepts the next session routed to `service`; `wouldBlock` when there is none.
+    NetworkStatus accept(NetworkService service, out NetworkSession session);
     NetworkStatus sessionInfo(NetworkSession session, out NetworkSessionInfo info);
     NetworkStatus closeSession(NetworkSession session, uint code = 0, string reason = null);
     NetworkStatus releaseSession(NetworkSession session);

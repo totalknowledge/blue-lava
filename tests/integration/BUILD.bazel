@@ -80,6 +80,26 @@ d_test(
 )
 
 d_test(
+    name = "remote_play_test",
+    srcs = ["remote_play_test.d"],
+    deps = [
+        "//application",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//core:bluelava_replication",
+        "//modules/network:network_api",
+        "//modules/network:network_participants",
+        "//modules/network:network_testing",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = CONTENT_TEST_LINKOPTS,
+)
+
+d_test(
     name = "persistence_examples_test",
     srcs = [
         "fixtures/persistence/authoritative_world_client_prefs.d",

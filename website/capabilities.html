@@ -36,17 +36,17 @@
 <td>Graphics and scene presentation</td>
 <td>Vulkan-backed panes and offscreen targets. Sulfur loads and evaluates scene documents; Blue Lava associates scene instances, nodes, mounts, and transforms with entities.</td>
 </tr>
+<tr id="math">
+<td><a href="api/math.html">Blue Lava Math</a></td>
+<td>Device-agnostic, double-precision array operations through Sulfur Math and Scheduler. The module also exposes low-level Compute for specialized SPIR-V programs and asynchronous dispatch batches.</td>
+</tr>
 <tr>
-<td>Math and physics</td>
-<td>Sulfur Math supplies device-agnostic mathematical operations, coordinate transforms, and bulk numerical workloads. Its Scheduler distributes eligible Math work across available resources. The Physics provider in the current development sources adds domain-owned rigid-body worlds, colliders, constraints, queries, entity events, and optional scene synchronization.</td>
+<td>Physics</td>
+<td>The Physics provider adds domain-owned rigid-body worlds, colliders, constraints, queries, entity events, and optional scene synchronization. It uses Sulfur Math for coordinate transforms.</td>
 </tr>
 <tr>
 <td>Graphics shaders</td>
 <td>Entity materials, post-processing, and Graphics-owned compute shaders.</td>
-</tr>
-<tr>
-<td>Compute</td>
-<td>An optional low-level provider for specialized SPIR-V programs and asynchronous dispatch batches.</td>
 </tr>
 <tr>
 <td>Windowing, input, and UI</td>
@@ -80,6 +80,7 @@
 </table>
 <h2 id="select-providers">Select providers</h2>
 <p>A game's manifest declares required and optional capabilities. Core resolves the active implementation for each capability. If several providers are registered, select one explicitly with the Player’s <code>--provider CAPABILITY=ID</code> option. <a href="getting-started.html#launch-the-player">Configuration and launch examples</a></p>
+<p>Request <code>bluelava.math</code> for numerical workloads or <code>bluelava.compute</code> for specialized programs. The built-in provider for both is <code>bluelava.math.sulfur</code>. To select it explicitly for Math, use <code>--provider bluelava.math=bluelava.math.sulfur</code>.</p>
 <h2 id="physics-and-audio-configuration">Physics and Audio configuration</h2>
 <p>For these providers, use a Sulfur SDK that includes Physics, Scene Physics, Format Audio, and Scene Audio. Physics can run without a scene. Audio can mix offline without opening a device.</p>
 <table>

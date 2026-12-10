@@ -4,6 +4,7 @@
 module bluelava.application.host;
 
 import bluelava.application.options : ApplicationOptions;
+import bluelava.core.manifest : effectiveReplicatedDomains;
 import bluelava.core.context;
 import bluelava.core.native_modules : NativeLibrary;
 import bluelava.core.scripting_runtime : GameplayScripting;
@@ -181,8 +182,10 @@ bool registerNativeModules(EngineContext context, const ApplicationOptions optio
 /// Opens and registers host-configured Wardrobe persistence stores and sets execution authority.
 bool activatePersistenceStores(EngineContext context, const ApplicationOptions options, out string error)
 {
-    context.persistence().setLocalAuthority(options.localAuthority);
-    PersistenceAuthority maxAuth = options.localAuthority
+    // A Player connected to a remote authority never writes authoritative state.
+    bool authority = options.localAuthority && !options.remote.requested();
+    context.persistence().setLocalAuthority(authority);
+    PersistenceAuthority maxAuth = authority
         ? PersistenceAuthority.authoritativeServer
         : PersistenceAuthority.localClient;
     foreach (destId, path; options.saveStores)
@@ -233,8 +236,9 @@ bool applyApplicationManifest(EngineContext context, const ApplicationOptions op
     ManifestFailure failure;
     auto environment = context.modules().actualExecutionEnvironment();
     bool server = environment == ModuleExecutionEnvironment.server;
+    // With a remote authority, restoreStartupSaves instantiates prefabs into client-local domains only.
     ManifestStatus status = context.applyManifest(game.manifest, failure, true, createStartupDomains,
-        !restoreRequested, {
+        !restoreRequested && !options.remote.requested(), {
             if (server && !applyStoredConfiguration(context.configuration(), game.content,
                 [ConfigurationScope.gameDeveloper, ConfigurationScope.officialContent], environment,
                 error))
@@ -280,7 +284,7 @@ void reportUnavailableOptionalModules(EngineContext context, const GameManifest 
 bool restoreStartupSaves(EngineContext context, const ApplicationOptions options,
     const GameManifest manifest, out string error)
 {
-    if (options.newGame || options.loadSaves.length == 0)
+    if (!options.remote.requested() && (options.newGame || options.loadSaves.length == 0))
     {
         return true;
     }
@@ -297,9 +301,12 @@ bool restoreStartupSaves(EngineContext context, const ApplicationOptions options
     }
     auto server = context.modules().actualExecutionEnvironment() == ModuleExecutionEnvironment.server;
     auto gameplayDomains = server ? context.session().effectiveGameplayDomains() : null;
+    // The remote authority populates replicated domains; only client-local domains get startup prefabs.
+    auto replicated = options.remote.requested() ? effectiveReplicatedDomains(manifest) : null;
     foreach (instance; manifest.startupInstances)
     {
         if ((server && !gameplayDomains.canFind(instance.domainIdentifier)) ||
+            replicated.canFind(instance.domainIdentifier) ||
             context.persistence().isDomainRestored(instance.domainIdentifier))
         {
             continue;

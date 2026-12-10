@@ -1,4 +1,4 @@
-load("@rules_d//d:defs.bzl", "d_library")
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -41,4 +41,60 @@ d_library(
         ":with_webtransport": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+)
+
+# Turns NetworkCapability sessions into remote participants of the shared protocol, and connects
+# protocol clients to a remote authority.
+d_library(
+    name = "network_participants",
+    srcs = [
+        "source/bluelava/modules/network/authority_link.d",
+        "source/bluelava/modules/network/participants.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":network_api",
+        ":network_events",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
+)
+
+# In-memory NetworkCapability pairs that tests use in place of sockets.
+d_library(
+    name = "network_testing",
+    testonly = True,
+    srcs = ["source/bluelava/modules/network/testing.d"],
+    imports = ["source"],
+    deps = [
+        ":network_api",
+        ":network_events",
+        "//core:bluelava_core",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
+)
+
+d_test(
+    name = "network_participants_test",
+    srcs = [
+        "source/bluelava/modules/network/authority_link.d",
+        "source/bluelava/modules/network/participants.d",
+        "source/bluelava/modules/network/participants_test.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":network_api",
+        ":network_events",
+        ":network_testing",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

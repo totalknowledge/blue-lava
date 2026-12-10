@@ -49,7 +49,7 @@ d_binary(
         "//core:bluelava_core",
         "//core:bluelava_scripting_runtime",
         "//integrations/wardrobe:bluelava_wardrobe",
-        "//modules/compute:compute_sulfur",
+        "//modules/math:math_sulfur",
         "//modules/physics:physics_sulfur_scene",
         "//modules/scene:scene_sulfur",
         "@sulfur_sdk//:sulfur_embed_javascript",

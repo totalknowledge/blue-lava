@@ -33,6 +33,10 @@ private final class Endpoint
 {
     sulfur_webtransport_endpoint* native;
     NetworkEndpoint handle;
+    /// The route Sulfur serves on this endpoint; empty for client endpoints.
+    string path;
+    /// The service that owns `path`, if one is registered.
+    NetworkService service;
     Session[ulong] sessionsByNativeId;
 }
 
@@ -61,6 +65,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
     private Endpoint[ulong] endpoints;
     private Session[ulong] sessions;
     private Stream[ulong] streams;
+    private Endpoint[ulong] services;
     private NetworkEndpoint listener, client;
     private ulong nextHandle = 1;
 
@@ -118,6 +123,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         endpoints = null;
         sessions = null;
         streams = null;
+        services = null;
         listener = NetworkEndpoint.init;
         client = NetworkEndpoint.init;
     }
@@ -128,7 +134,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         {
             return ScriptBindings.init;
         }
-        auto script = new NetworkScript(this, () => listener, &connectConfiguredPeer);
+        auto script = new NetworkScript(this, () => listener, hostOptions.listener.serverPath, &connectConfiguredPeer);
         return script.bindings();
     }
 
@@ -151,6 +157,12 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
             }
         }
         return connect(client, hostOptions.peer, session, diagnostic);
+    }
+
+    NetworkStatus listeningEndpoint(out NetworkEndpoint endpoint)
+    {
+        endpoint = listener;
+        return listener.value == 0 ? NetworkStatus.notFound : NetworkStatus.success;
     }
 
     NetworkStatus createEndpoint(const NetworkEndpointConfig config, out NetworkEndpoint handle,
@@ -201,6 +213,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
             return mapStatus(status);
         }
         endpoint.handle = NetworkEndpoint(sulfur_webtransport_endpoint_id(endpoint.native));
+        endpoint.path = config.serverPath.idup;
         endpoints[endpoint.handle.value] = endpoint;
         handle = endpoint.handle;
         return NetworkStatus.success;
@@ -231,6 +244,10 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
                 streams.remove(stream.handle.value);
             }
             sessions.remove(session.handle.value);
+        }
+        if (endpoint.service.value != 0)
+        {
+            services.remove(endpoint.service.value);
         }
         sulfur_webtransport_endpoint_destroy(endpoint.native);
         endpoints.remove(handle.value);
@@ -270,9 +287,58 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         return NetworkStatus.success;
     }
 
-    NetworkStatus accept(NetworkEndpoint handle, out NetworkSession session)
+    // Sulfur serves one route per endpoint and does not report a session's request path, so a
+    // service can only own the endpoint's configured route (external request 006).
+    NetworkStatus registerService(NetworkEndpoint handle, string path, out NetworkService service,
+        out string diagnostic)
     {
         auto endpoint = findEndpoint(handle);
+        if (endpoint is null)
+        {
+            return NetworkStatus.notFound;
+        }
+        if (endpoint.path.length == 0)
+        {
+            diagnostic = "the endpoint does not listen";
+            return NetworkStatus.invalidArgument;
+        }
+        if (!validServicePath(path))
+        {
+            diagnostic = "a service route must begin with '/' and contain no whitespace, query or fragment";
+            return NetworkStatus.invalidArgument;
+        }
+        if (path != endpoint.path)
+        {
+            diagnostic = "this WebTransport endpoint serves only " ~ endpoint.path ~
+                "; serve " ~ path ~ " on its own endpoint";
+            return NetworkStatus.unsupported;
+        }
+        if (endpoint.service.value != 0)
+        {
+            diagnostic = "the route " ~ path ~ " is already owned by another service";
+            return NetworkStatus.invalidArgument;
+        }
+        endpoint.service = NetworkService(nextHandle++);
+        services[endpoint.service.value] = endpoint;
+        service = endpoint.service;
+        return NetworkStatus.success;
+    }
+
+    NetworkStatus releaseService(NetworkService service)
+    {
+        auto endpoint = available() ? services.get(service.value, null) : null;
+        if (endpoint is null)
+        {
+            return NetworkStatus.notFound;
+        }
+        services.remove(service.value);
+        endpoint.service = NetworkService.init;
+        return NetworkStatus.success;
+    }
+
+    NetworkStatus accept(NetworkService service, out NetworkSession session)
+    {
+        auto endpoint = available() ? services.get(service.value, null) : null;
         if (endpoint is null)
         {
             return NetworkStatus.notFound;
@@ -521,6 +587,21 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         return NetworkStatus.success;
     }
 
+    /// Closes the sessions Sulfur accepted on a route that no service owns.
+    private void refuseUnroutedSessions(Endpoint endpoint)
+    {
+        while (true)
+        {
+            sulfur_webtransport_session* native;
+            if (sulfur_webtransport_accept(endpoint.native, &native) != SULFUR_STATUS_SUCCESS || native is null)
+            {
+                return;
+            }
+            cast(void) sulfur_webtransport_session_shutdown(native, 0, "no service owns this route");
+            sulfur_webtransport_session_destroy(native);
+        }
+    }
+
     private extern(C) static sulfur_event_flow onTransportEvent(const(void)* payload, void* user) nothrow
     {
         try
@@ -549,7 +630,15 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         final switch (native.kind)
         {
         case SULFUR_WEBTRANSPORT_EVENT_SESSION_OPEN: event.kind = NetworkEventKind.sessionOpened; break;
-        case SULFUR_WEBTRANSPORT_EVENT_SESSION_AVAILABLE: event.kind = NetworkEventKind.sessionAvailable; break;
+        case SULFUR_WEBTRANSPORT_EVENT_SESSION_AVAILABLE:
+            event.kind = NetworkEventKind.sessionAvailable;
+            if (endpoint.service.value == 0)
+            {
+                refuseUnroutedSessions(endpoint);
+                return;
+            }
+            event.service = endpoint.service;
+            break;
         case SULFUR_WEBTRANSPORT_EVENT_SESSION_REJECTED: event.kind = NetworkEventKind.sessionRejected; break;
         case SULFUR_WEBTRANSPORT_EVENT_STREAM_AVAILABLE: event.kind = NetworkEventKind.streamAvailable; break;
         case SULFUR_WEBTRANSPORT_EVENT_STREAM_READABLE: event.kind = NetworkEventKind.streamReadable; break;

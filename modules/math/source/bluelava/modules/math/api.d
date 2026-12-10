@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.modules.compute.api;
+module bluelava.modules.math.api;
 
 enum computeCapability = "bluelava.compute";
 enum mathCapability = "bluelava.math";

@@ -5,7 +5,7 @@ module bluelava.core.scripting_runtime;
 
 import bluelava.core.component_pool : ComponentLifecycleEvent, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
-import bluelava.core.domain_types : DomainLifecycleState, DomainStepMode;
+import bluelava.core.domain_types : DomainAuthority, DomainLifecycleState, DomainStepMode;
 import bluelava.core.entity_model : Entity, EntityLifecycleEventKind, EntityLifecycleState,
     EntityReference;
 import bluelava.core.manifest : GameManifest, ManifestStatus;
@@ -1559,6 +1559,9 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
     bool startDomain(void* owner)
     {
         auto domain = cast(Domain) owner;
+        // A replica's state comes from its remote authority; its domain and entity scripts run there.
+        if (domain.authority() == DomainAuthority.replica)
+            return true;
         auto state = new DomainScripts(domain);
         domains[domain.id()] = state;
         return load(domain.config().scripts, domain.id(), 0, state.scripts) &&

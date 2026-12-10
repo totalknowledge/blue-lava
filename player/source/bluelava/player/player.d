@@ -15,6 +15,12 @@ import bluelava.modules.ui.api : UiCapability, UiFailure, UiInterfaceHandle, UiS
 import bluelava.modules.ui.manager : UiInstantiateOptions, UiInterfaceManager, UiManagerAccess;
 import bluelava.modules.window.api : WindowRequest;
 import bluelava.player.options;
+import bluelava.application.multiplayer;
+import bluelava.core.command : LocalCommandRoute;
+import bluelava.core.protocol : ProtocolIdentity;
+import bluelava.modules.input.commands : InputCommandBridge;
+import bluelava.modules.network.authority_link : NetworkAuthorityLink;
+import bluelava.modules.network.participants : NetworkParticipantBridge;
 import bluelava.application.host : applyApplicationManifest, configureApplication,
     createApplicationContext, openUserConfigDatabase,
     reportUnavailableOptionalModules, restoreStartupSaves, runApplicationRuntime, startStartupDomains;
@@ -486,12 +492,87 @@ private final class PlayerSessionPresentationHandler : SessionLifecycleHandlerBa
     }
 }
 
-/// Runs the game as its only authority in this process: starts the startup or session domains,
+/// Principal of the participant that plays a game this Player runs itself.
+enum localPlayerPrincipal = "local";
+
+/// Starts the manifest's command bindings (`GameManifest.commandBindings`) on `route`. Returns null
+/// when the game has none.
+private InputCommandBridge startCommandBindings(EngineContext context, const GameManifest manifest,
+    CommandRoute route)
+{
+    if (manifest.commandBindings.length == 0)
+    {
+        return null;
+    }
+    auto bridge = new InputCommandBridge(context, manifest.commandBindings, route);
+    if (bridge.open() != SULFUR_STATUS_SUCCESS)
+    {
+        stderr.writeln("bluelava-player: unable to listen for input actions; command bindings are off.");
+        return null;
+    }
+    return bridge;
+}
+
+/// Runs the game as its authority in this process: starts the startup or session domains,
 /// lets the Sulfur Runtime advance them each tick, then completes persistence, stops domains,
 /// performs checked persistence close, and shuts the runtime down. Returns the process exit status.
+/// The local player is a participant like any remote one: it is admitted to the replicated
+/// domains, and input command bindings submit its commands through the `CommandProcessor`. In
+/// `AuthorityMode.listen` the game is also served to remote participants on the configured
+/// listening endpoint, authenticated with the token grants in the user configuration database.
 int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
-    GameplayScripting scripting = null, DevelopmentLiveSession liveSession = null)
+    GameplayScripting scripting = null, DevelopmentLiveSession liveSession = null,
+    AuthorityMode mode = AuthorityMode.local)
 {
+    auto authority = new AuthorityService(context, manifest);
+    scope (exit) authority.close();
+    ParticipantId localPlayer;
+    string multiplayerError;
+    if (!addLocalPlayer(context, localPlayerPrincipal, "Local player", localPlayer, multiplayerError))
+    {
+        stderr.writeln("bluelava-player: ", multiplayerError);
+        return 1;
+    }
+    InputCommandBridge commandBindings = startCommandBindings(context, manifest,
+        new LocalCommandRoute(context, localPlayer));
+    scope (exit)
+    {
+        if (commandBindings !is null)
+        {
+            commandBindings.close();
+        }
+    }
+    NetworkParticipantBridge listenBridge;
+    scope (exit)
+    {
+        if (listenBridge !is null)
+        {
+            listenBridge.close();
+        }
+    }
+    if (mode == AuthorityMode.listen)
+    {
+        auto userConfig = cast(WardrobeResourceProvider) context.resources().get("user-config");
+        size_t grants;
+        if (userConfig !is null &&
+            !registerAuthenticationGrants(context, userConfig, grants, multiplayerError))
+        {
+            stderr.writeln("bluelava-player: ", multiplayerError);
+            return 1;
+        }
+        if (grants == 0)
+        {
+            stderr.writeln("bluelava-player: warning: no authentication grants in the user configuration; ",
+                "remote participants cannot join.");
+        }
+        if (!serveOnNetwork(context, authority, options.application.network.listener.serverPath, listenBridge,
+            multiplayerError))
+        {
+            stderr.writeln("bluelava-player: ", multiplayerError);
+            return 1;
+        }
+    }
+
     auto sessionPresentation = new PlayerSessionPresentationHandler();
     bool presentationRegistered = context.session().registerHandler(sessionPresentation) == SessionStatus.success;
     scope (exit)
@@ -577,6 +658,7 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         }
     }
 
+    authority.admitParticipants();
     if (scripting !is null && !scripting.startGameScripts())
     {
         stderr.writeln("bluelava-player: ", scripting.error(), ".");
@@ -811,5 +893,191 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         if (scripting !is null)
             cast(void) context.modules().deactivateModule(gameplayScriptingModuleIdentifier);
     }
-    return runLocalAuthority(context, options, game.manifest, scripting, liveSession);
+    AuthorityMode mode;
+    if (!selectAuthorityMode(options.application, game.manifest, hasGame, mode, error))
+    {
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
+    }
+    if (mode == AuthorityMode.remote)
+        return runRemoteAuthority(context, options, game.manifest, scripting);
+    return runLocalAuthority(context, options, game.manifest, scripting, liveSession, mode);
+}
+
+private final class RemoteSessionWatch
+{
+    RemoteAuthorityClient client;
+    EngineContext context;
+    bool hasMenu;
+    bool ended;
+    bool handled;
+    bool failed;
+}
+
+private extern(C) sulfur_event_flow onRemoteSession(const(void)* payload, void* user)
+{
+    auto event = cast(const(RemoteSessionEvent)*) payload;
+    auto watch = cast(RemoteSessionWatch) user;
+    if (event.currentState == RemoteSessionState.ended)
+    {
+        watch.ended = true;
+    }
+    else if (event.currentState == RemoteSessionState.reconnecting)
+    {
+        try
+        {
+            stderr.writeln("bluelava-player: connection to the authority lost; reconnecting.");
+        }
+        catch (Exception)
+        {
+        }
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+/// After the remote session ends: report why, remove the replicas, and return to the main menu
+/// with that reason, or stop the Player when the game has no menu.
+private extern(C) sulfur_status finishRemoteSession(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* frame, void* user)
+{
+    auto watch = cast(RemoteSessionWatch) user;
+    if (!watch.ended || watch.handled)
+    {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    watch.handled = true;
+    try
+    {
+        RemoteSessionFailure failure = watch.client.failure();
+        watch.client.close();
+        if (failure.reason == ParticipantDisconnectReason.requested)
+        {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        stderr.writeln("bluelava-player: ", failure.describe(), ".");
+        if (watch.hasMenu)
+        {
+            SessionResult menu = watch.context.session().returnToMainMenu();
+            if (menu.ok())
+            {
+                return SULFUR_STATUS_SUCCESS;
+            }
+            stderr.writeln("bluelava-player: unable to return to the main menu: ", menu.error, ".");
+        }
+        watch.failed = true;
+        return sulfur_runtime_request_stop(runtime);
+    }
+    catch (Exception error)
+    {
+        watch.failed = true;
+        return sulfur_runtime_request_stop(runtime);
+    }
+}
+
+/// Plays a game whose authority is remote (`--connect`). Client-local domains, such as menus, run
+/// here as usual. The replicated domains are replicas (`DomainAuthority.replica`): replication
+/// fills them, and their domain scripts and authority-only systems do not run. Input command
+/// bindings submit through the replication client, which sends and predicts them. When the
+/// session ends for any reason but the player's own leaving, the Player returns to the main menu
+/// with the reason, or exits with status 1 when the game has no menu.
+int runRemoteAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
+    GameplayScripting scripting = null)
+{
+    auto sessionPresentation = new PlayerSessionPresentationHandler();
+    bool presentationRegistered = context.session().registerHandler(sessionPresentation) == SessionStatus.success;
+    scope (exit)
+    {
+        if (presentationRegistered && !context.isDestroyed() && context.session() !is null)
+        {
+            context.session().unregisterHandler(sessionPresentation.handlerIdentifier());
+        }
+    }
+    scope (exit) cast(void) context.shutdown();
+
+    auto client = new RemoteAuthorityClient(context, ProtocolIdentity.fromContext(context),
+        manifest.multiplayer.reconnectionGraceNanoseconds);
+    auto watch = new RemoteSessionWatch();
+    watch.client = client;
+    watch.context = context;
+    watch.hasMenu = manifest.session.menuDomains.length != 0;
+    GC.addRoot(cast(void*) watch);
+    scope (exit) GC.removeRoot(cast(void*) watch);
+    scope (exit) client.close();
+
+    sulfur_event_subscription subscription;
+    sulfur_runtime_hook finishHook;
+    if (context.registerEvent(&remoteSessionEventType, 0, &onRemoteSession, cast(void*) watch,
+        &subscription) != SULFUR_STATUS_SUCCESS ||
+        context.registerRuntimeHook(SULFUR_RUNTIME_BEGIN_TICK, 40, &finishRemoteSession, cast(void*) watch,
+        &finishHook) != SULFUR_STATUS_SUCCESS)
+    {
+        stderr.writeln("bluelava-player: unable to follow the remote session.");
+        return 1;
+    }
+    scope (exit)
+    {
+        if (!context.isDestroyed())
+        {
+            cast(void) context.removeRuntimeHook(finishHook);
+            cast(void) context.unregisterEvent(subscription);
+        }
+    }
+
+    string[] replicated = effectiveReplicatedDomains(manifest);
+    foreach (identifier; replicated)
+    {
+        Domain domain;
+        if (context.domains().lookup(identifier, domain))
+        {
+            cast(void) domain.setAuthority(DomainAuthority.replica);
+        }
+    }
+    if (manifest.session.gameplayDomains.length != 0)
+    {
+        if (watch.hasMenu)
+        {
+            SessionResult menu = context.session().enterMainMenu();
+            if (!menu.ok())
+            {
+                stderr.writeln("bluelava-player: unable to start menu domains: ", menu.error, ".");
+                return 1;
+            }
+        }
+        SessionStartOptions start;
+        start.remoteAuthority = true;
+        SessionResult joined = context.session().startNewGame(start);
+        if (!joined.ok())
+        {
+            stderr.writeln("bluelava-player: unable to prepare the replicated domains: ", joined.error, ".");
+            return 1;
+        }
+    }
+    else if (!startStartupDomains(context, options, manifest, "bluelava-player", scripting))
+    {
+        return 1;
+    }
+    if (scripting !is null && !scripting.startGameScripts())
+    {
+        stderr.writeln("bluelava-player: ", scripting.error(), ".");
+        return 1;
+    }
+
+    NetworkAuthorityLink link;
+    string error;
+    if (!connectOverNetwork(context, client, options.application, link, error))
+    {
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
+    }
+    InputCommandBridge commandBindings = startCommandBindings(context, manifest, client.commands());
+    scope (exit)
+    {
+        if (commandBindings !is null)
+        {
+            commandBindings.close();
+        }
+    }
+    return runApplicationRuntime(context, options.frames, "bluelava-player", scripting, {
+        return !watch.failed;
+    });
 }

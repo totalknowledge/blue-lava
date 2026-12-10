@@ -6,7 +6,7 @@ module bluelava.modules.shader.script;
 import bluelava.core.context : EngineContext;
 import bluelava.core.entity_model : Entity, EntityReference;
 import bluelava.core.scripting;
-import bluelava.modules.compute.api;
+import bluelava.modules.math.api;
 import bluelava.modules.shader.api;
 import bluelava.modules.shader.entity_api;
 import bluelava.sulfur.native;

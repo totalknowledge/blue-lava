@@ -3,19 +3,19 @@ load("@rules_d//d:defs.bzl", "d_library", "d_test")
 package(default_visibility = ["//visibility:public"])
 
 d_library(
-    name = "compute_api",
-    srcs = ["source/bluelava/modules/compute/api.d"],
+    name = "math_api",
+    srcs = ["source/bluelava/modules/math/api.d"],
     imports = ["source"],
 )
 
-# The bluelava.compute provider over Sulfur Compute. Links Sulfur Compute, not Sulfur Graphics.
+# The Math module provides scheduled Math and standalone Compute through Sulfur.
 d_library(
-    name = "compute_sulfur",
-    srcs = ["source/bluelava/modules/compute/sulfur_provider.d"],
+    name = "math_sulfur",
+    srcs = ["source/bluelava/modules/math/sulfur_provider.d"],
     imports = ["source"],
     deps = [
         "//modules/shader:shader_script",
-        ":compute_api",
+        ":math_api",
         "//core:bluelava_core",
         "//modules/shader:shader_resource",
         "@sulfur_sdk//:sulfur_compute",
@@ -38,11 +38,11 @@ genrule(
 
 # Runs workloads wherever Sulfur Compute places them, without a display.
 d_test(
-    name = "compute_sulfur_test",
-    srcs = ["source/bluelava/modules/compute/sulfur_provider_test.d"],
+    name = "math_sulfur_test",
+    srcs = ["source/bluelava/modules/math/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [
-        ":compute_sulfur",
+        ":math_sulfur",
         "//modules/shader:shader_script",
     ],
     data = [

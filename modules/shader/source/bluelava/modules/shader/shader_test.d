@@ -638,7 +638,7 @@ unittest
         ShaderParameter("scale", ShaderParameterType.float32, 4, 1, [2]),
         ShaderParameter("offset", ShaderParameterType.float32, 8, 1, [1])];
     memory.define(compute);
-    memory.add("shaders/scale_offset.spv", cast(const(ubyte)[]) read("modules/compute/tests/scale_offset.spv"));
+    memory.add("shaders/scale_offset.spv", cast(const(ubyte)[]) read("modules/math/tests/scale_offset.spv"));
     memory.add("scenes/box.x3d", bytesOf(boxX3d));
     assert(context.resources().add("memory", memory));
     context.contentTrust().recordProviderOrigin("memory",

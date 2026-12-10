@@ -41,6 +41,14 @@ struct DomainDestroyedEvent
 static immutable sulfur_event_type domainDestroyedEventType = sulfur_event_type(
     DomainDestroyedEvent.sizeof, null, null, null, null);
 
+/// Who decides a domain's state. A `replica` domain mirrors a remote authority: replication writes
+/// its entities and components, and authority-only systems and domain scripts do not run in it.
+enum DomainAuthority : uint
+{
+    authoritative = 0,
+    replica = 1,
+}
+
 /// Domain configuration. Spatial and environmental properties are intentionally absent.
 @Configuration("bluelava.core.domain-config")
 struct DomainConfig

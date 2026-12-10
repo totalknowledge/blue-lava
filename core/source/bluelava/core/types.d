@@ -63,6 +63,33 @@ enum PropertyPersistence : uint
     reconstructedFromResource = 3,
 }
 
+/// Which participants receive a property's value from the authority. Declared beside
+/// `PropertyPersistence` so one metadata definition drives persistence, replication and tooling.
+enum PropertyReplication : uint
+{
+    /// Use the component's default (`TypeDescriptor.replication`). On a component, no default.
+    inherit = 0,
+    /// Never sent.
+    none = 1,
+    /// Sent to every participant whose interest includes the entity.
+    everyone = 2,
+    /// Sent only to the entity's owner (`EntityControl.owner`).
+    ownerOnly = 3,
+    /// Sent only to the participant that controls the entity (`EntityControl.canControl`).
+    controllerOnly = 4,
+    /// Sent to everyone when the entity or component first becomes visible, never updated.
+    initialOnly = 5,
+}
+
+/// The channel replicated changes of a property travel on.
+enum ReplicationDelivery : uint
+{
+    /// Ordered and reliable; every change arrives.
+    reliable = 0,
+    /// Unordered and unreliable; the latest value is resent until the participant acknowledges it.
+    unreliable = 1,
+}
+
 /// Stable reference semantics carried by a registered property.
 enum PropertyReferenceKind : uint
 {
@@ -94,6 +121,13 @@ struct PropertyDescriptor
     bool editable;
     PropertyPersistence persistence = PropertyPersistence.persistent;
     PropertyReferenceKind referenceKind = PropertyReferenceKind.none;
+    /// Replication policy; `inherit` uses the component default. See `effectiveReplication`.
+    PropertyReplication replication = PropertyReplication.inherit;
+    /// Channel used when `replication` is set on the property itself.
+    ReplicationDelivery replicationDelivery = ReplicationDelivery.reliable;
+    /// Replicas may interpolate between received values. Floating-point values and arrays of
+    /// them only.
+    bool interpolated;
     bool hasDefault;
     PropertyValue defaultValue;
     bool hasMinimum;
@@ -119,6 +153,11 @@ struct TypeDescriptor
     size_t size;
     size_t alignment;
     PropertyDescriptor[] properties;
+    /// Default replication of the type's properties. `inherit` and `none` replicate nothing
+    /// unless a property opts in.
+    PropertyReplication replication = PropertyReplication.inherit;
+    /// Default channel for properties that inherit the type's replication.
+    ReplicationDelivery replicationDelivery = ReplicationDelivery.reliable;
     TypeConstruct construct;
     TypeDestroy destroy;
     TypeInitPlacement initPlacement;
@@ -130,6 +169,8 @@ struct TypeDescriptor
 /// D user-defined attributes.
 struct Component { string identifier; }
 struct Configuration { string identifier; }
+/// Marks a struct as the payload of a gameplay command (`TypeCategory.event`).
+struct CommandPayload { string identifier; }
 struct Property { string identifier; }
 struct Editable { }
 struct Minimum { double value; }
@@ -140,6 +181,17 @@ struct Transient { }
 struct RuntimeOnly { }
 struct ReconstructedFromResource { }
 struct EntityRef { }
+/// Replicates a component's properties by default, or one property, with a policy and channel.
+/// Placed on a `@Transient` or `@RuntimeOnly` property it explicitly allows replication.
+struct Replicated
+{
+    PropertyReplication policy = PropertyReplication.everyone;
+    ReplicationDelivery delivery = ReplicationDelivery.reliable;
+}
+/// Excludes a property from its component's default replication.
+struct NotReplicated { }
+/// Allows replicas to interpolate a replicated floating-point property.
+struct Interpolated { }
 struct ResourceRef { }
 struct SchemaVersion { uint value; }
 struct CustomSerializer
@@ -220,8 +272,46 @@ public bool validateTypeDescriptor(const TypeDescriptor descriptor)
         {
             return false;
         }
+        if (property.replication > PropertyReplication.max ||
+            property.replicationDelivery > ReplicationDelivery.max ||
+            (property.interpolated && property.valueKind != PropertyValueKind.floatingPoint &&
+                property.valueKind != PropertyValueKind.array))
+        {
+            return false;
+        }
     }
-    return true;
+    return descriptor.replication <= PropertyReplication.max &&
+        descriptor.replicationDelivery <= ReplicationDelivery.max;
+}
+
+/// The replication that applies to `property` of `type`. Properties whose value cannot be
+/// represented never replicate. A policy set on the property wins, so it may explicitly allow a
+/// `transient` or `runtimeOnly` property. Otherwise `transient` and `runtimeOnly` properties never
+/// replicate, and the rest follow the type's default; `inherit` there means `none`.
+PropertyReplication effectiveReplication(const ref TypeDescriptor type, const ref PropertyDescriptor property)
+{
+    if (property.valueKind == PropertyValueKind.unsupported || !property.readable)
+    {
+        return PropertyReplication.none;
+    }
+    if (property.replication != PropertyReplication.inherit)
+    {
+        return property.replication;
+    }
+    if (property.persistence == PropertyPersistence.transient ||
+        property.persistence == PropertyPersistence.runtimeOnly)
+    {
+        return PropertyReplication.none;
+    }
+    return type.replication == PropertyReplication.inherit ? PropertyReplication.none : type.replication;
+}
+
+/// The channel for `property` of `type`: the property's own when it sets a policy, otherwise the
+/// type's default.
+ReplicationDelivery effectiveDelivery(const ref TypeDescriptor type, const ref PropertyDescriptor property)
+{
+    return property.replication != PropertyReplication.inherit ? property.replicationDelivery :
+        type.replicationDelivery;
 }
 
 private PropertyValueKind kindOf(T)()
@@ -538,6 +628,23 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
         {
             referenceKind = PropertyReferenceKind.entity;
         }
+        static if (is(typeof(attribute) == Replicated))
+        {
+            descriptor.replication = attribute.policy;
+            descriptor.replicationDelivery = attribute.delivery;
+        }
+        else static if (is(attribute == Replicated))
+        {
+            descriptor.replication = PropertyReplication.everyone;
+        }
+        static if (is(typeof(attribute) == NotReplicated) || is(attribute == NotReplicated))
+        {
+            descriptor.replication = PropertyReplication.none;
+        }
+        static if (is(typeof(attribute) == Interpolated) || is(attribute == Interpolated))
+        {
+            descriptor.interpolated = true;
+        }
         static if (is(typeof(attribute) == ResourceRef) || is(attribute == ResourceRef))
         {
             referenceKind = PropertyReferenceKind.resource;
@@ -632,6 +739,20 @@ TypeDescriptor generateTypeDescriptor(T)(string owningModule)
         {
             descriptor.identifier = attribute.identifier;
             descriptor.category = TypeCategory.configuration;
+        }
+        static if (is(typeof(attribute) == Replicated))
+        {
+            descriptor.replication = attribute.policy;
+            descriptor.replicationDelivery = attribute.delivery;
+        }
+        else static if (is(attribute == Replicated))
+        {
+            descriptor.replication = PropertyReplication.everyone;
+        }
+        static if (is(typeof(attribute) == CommandPayload))
+        {
+            descriptor.identifier = attribute.identifier;
+            descriptor.category = TypeCategory.event;
         }
         static if (is(typeof(attribute) == SchemaVersion))
         {

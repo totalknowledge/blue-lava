@@ -1468,6 +1468,9 @@ unittest
         man.session.autoSaveOnSessionEnd = true;
         man.session.autoSaveOnPause = true;
         man.session.allowScriptSessionControl = false;
+        man.multiplayer.reconnectionGraceNanoseconds = 30_000_000_000;
+        man.multiplayer.duplicateLogin = DuplicateLoginPolicy.rejectNew;
+        man.multiplayer.entityDeparture = EntityDeparturePolicy.retainForPrincipal;
 
         assert(validateGameManifest(man) == ManifestStatus.success);
         assert(writer.upsertManifest(man, err), err);
@@ -1487,5 +1490,57 @@ unittest
         assert(loaded.session.autoSaveOnSessionEnd);
         assert(loaded.session.autoSaveOnPause);
         assert(!loaded.session.allowScriptSessionControl);
+        assert(loaded.multiplayer.reconnectionGraceNanoseconds == 30_000_000_000);
+        assert(loaded.multiplayer.duplicateLogin == DuplicateLoginPolicy.rejectNew);
+        assert(loaded.multiplayer.entityDeparture == EntityDeparturePolicy.retainForPrincipal);
     }
+}
+
+// Remote play settings, command bindings and deployment token grants round-trip through Wardrobe.
+// Grants keep only the token digest.
+unittest
+{
+    import bluelava.core.authentication : DeploymentTokenGrant;
+    import std.process : thisProcessID;
+
+    string location = buildPath("/tmp", format("bluelava-wardrobe-multiplayer-%s", thisProcessID()));
+    mkdirRecurse(location);
+    scope (exit) rmdirRecurse(location);
+
+    GameManifest manifest = minimalHeadlessManifest("bluelava.test.game.remote");
+    manifest.multiplayer.allowRemoteAuthority = true;
+    manifest.multiplayer.allowListenServer = true;
+    manifest.multiplayer.replicatedDomains = ["arena"];
+    manifest.commandBindings = [
+        CommandInputBinding("drive", "arena", "game.drive", CommandBindingTrigger.changed,
+            CommandBindingTarget.controlledEntity, "amount"),
+        CommandInputBinding("horn", "arena", "game.horn", CommandBindingTrigger.released),
+    ];
+    DeploymentTokenGrant alice;
+    alice.principal = "alice";
+    alice.tokenDigest[] = 7;
+    alice.permissions = ["bluelava.domain.join.*", "game.drive"];
+
+    string err;
+    WardrobeResourceProvider writer = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+    assert(writer !is null, err);
+    assert(writer.upsertManifest(manifest, err), err);
+    assert(writer.upsertAuthenticationGrant(alice, err), err);
+    DeploymentTokenGrant invalid;
+    invalid.principal = "not a principal";
+    assert(!writer.upsertAuthenticationGrant(invalid, err));
+    writer.destroy();
+
+    WardrobeResourceProvider reader = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+    assert(reader !is null, err);
+    scope (exit) reader.destroy();
+    GameManifest loaded;
+    assert(reader.readManifest(manifest.identifier, loaded, err), err);
+    assert(loaded.multiplayer.allowRemoteAuthority && loaded.multiplayer.allowListenServer);
+    assert(loaded.multiplayer.replicatedDomains == ["arena"]);
+    assert(loaded.commandBindings == manifest.commandBindings);
+    DeploymentTokenGrant[] grants;
+    assert(reader.readAllAuthenticationGrants(grants, err), err);
+    assert(grants.length == 1 && grants[0].principal == "alice");
+    assert(grants[0].tokenDigest == alice.tokenDigest && grants[0].permissions == alice.permissions);
 }

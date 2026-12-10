@@ -9,12 +9,15 @@ import bluelava.core.domain : DomainConfig, DomainStepMode;
 import bluelava.core.scripting : ScriptDefinition, ScriptApiSurface, ScriptEntryPoints,
     ScriptSystemDefinition, validateScriptDefinition;
 import bluelava.core.system : SystemExecutionMode, SystemPhase;
-import bluelava.core.manifest : ConfigurationCircumstance, ConfigurationEntry,
+import bluelava.core.manifest : CommandBindingTarget, CommandBindingTrigger, CommandInputBinding,
+    ConfigurationCircumstance, ConfigurationEntry,
     ConfigurationLayer, ConfigurationScope, ConfigurationSettingPolicy,
     ContentOverridePolicy, ContentPackageKind, GameManifest, PackageConflict,
     PackageDependency, PackageSignatureMetadata, SessionManifestConfig,
     SettingsPresetDefinition, StartupPrefabInstance, StartupUiInterface;
 import bluelava.core.entity_model : EntityReference;
+import bluelava.core.entity_control : EntityDeparturePolicy;
+import bluelava.core.participant : DuplicateLoginPolicy;
 import bluelava.core.prefab_model : Prefab, PrefabActivation, PrefabComponentTemplate,
     PrefabEntityTemplate, PrefabPropertyValue, PrefabRelationshipTemplate;
 import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderDrawBuffer, ShaderParameter, ShaderStageProgram,
@@ -434,6 +437,41 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         if (!manifest.session.allowScriptSessionControl)
             sDoc.set("allowScriptSessionControl", BsonValue.fromBool(false));
         doc.set("session", sDoc);
+    }
+    if (!manifest.multiplayer.isEmpty())
+    {
+        BsonValue mDoc = BsonValue.makeDocument(null);
+        if (manifest.multiplayer.reconnectionGraceNanoseconds != 0)
+            mDoc.set("reconnectionGraceNanoseconds",
+                BsonValue.fromInt64(cast(long) manifest.multiplayer.reconnectionGraceNanoseconds));
+        if (manifest.multiplayer.duplicateLogin != DuplicateLoginPolicy.replaceExisting)
+            mDoc.set("duplicateLogin", BsonValue.fromInt64(manifest.multiplayer.duplicateLogin));
+        if (manifest.multiplayer.entityDeparture != EntityDeparturePolicy.release)
+            mDoc.set("entityDeparture", BsonValue.fromInt64(manifest.multiplayer.entityDeparture));
+        if (manifest.multiplayer.allowRemoteAuthority)
+            mDoc.set("allowRemoteAuthority", BsonValue.fromBool(true));
+        if (manifest.multiplayer.allowListenServer)
+            mDoc.set("allowListenServer", BsonValue.fromBool(true));
+        if (manifest.multiplayer.replicatedDomains.length != 0)
+            mDoc.set("replicatedDomains", encodeStringList(manifest.multiplayer.replicatedDomains));
+        doc.set("multiplayer", mDoc);
+    }
+    if (manifest.commandBindings.length != 0)
+    {
+        BsonValue[] bindings;
+        foreach (ref binding; manifest.commandBindings)
+        {
+            BsonValue bDoc = BsonValue.makeDocument(null);
+            bDoc.set("action", BsonValue.fromString(binding.action));
+            bDoc.set("domain", BsonValue.fromString(binding.domain));
+            bDoc.set("command", BsonValue.fromString(binding.command));
+            bDoc.set("trigger", BsonValue.fromInt64(binding.trigger));
+            bDoc.set("target", BsonValue.fromInt64(binding.target));
+            if (binding.valueProperty.length != 0)
+                bDoc.set("valueProperty", BsonValue.fromString(binding.valueProperty));
+            bindings ~= bDoc;
+        }
+        doc.set("commandBindings", BsonValue.fromArray(bindings));
     }
     if (manifest.packageKind != ContentPackageKind.game)
     {
@@ -925,6 +963,34 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
         manifest.session.autoSaveOnSessionEnd = bsonBool(field, "autoSaveOnSessionEnd", false);
         manifest.session.autoSaveOnPause = bsonBool(field, "autoSaveOnPause", false);
         manifest.session.allowScriptSessionControl = bsonBool(field, "allowScriptSessionControl", true);
+    }
+    if (record.tryGet("multiplayer", field) && field.kind == BsonKind.document)
+    {
+        manifest.multiplayer.reconnectionGraceNanoseconds = cast(ulong) bsonInt(field,
+            "reconnectionGraceNanoseconds");
+        manifest.multiplayer.duplicateLogin = cast(DuplicateLoginPolicy) bsonInt(field, "duplicateLogin");
+        manifest.multiplayer.entityDeparture = cast(EntityDeparturePolicy) bsonInt(field, "entityDeparture");
+        manifest.multiplayer.allowRemoteAuthority = bsonBool(field, "allowRemoteAuthority", false);
+        manifest.multiplayer.allowListenServer = bsonBool(field, "allowListenServer", false);
+        BsonValue sub;
+        if (field.tryGet("replicatedDomains", sub))
+            manifest.multiplayer.replicatedDomains = decodeStringList(sub);
+    }
+    if (record.tryGet("commandBindings", field) && field.kind == BsonKind.array)
+    {
+        foreach (ref item; field.arrayValues)
+        {
+            if (item.kind != BsonKind.document)
+                continue;
+            CommandInputBinding binding;
+            binding.action = bsonStr(item, "action");
+            binding.domain = bsonStr(item, "domain");
+            binding.command = bsonStr(item, "command");
+            binding.trigger = cast(CommandBindingTrigger) bsonInt(item, "trigger");
+            binding.target = cast(CommandBindingTarget) bsonInt(item, "target");
+            binding.valueProperty = bsonStr(item, "valueProperty");
+            manifest.commandBindings ~= binding;
+        }
     }
     if (record.tryGet("packageKind", field))
     {

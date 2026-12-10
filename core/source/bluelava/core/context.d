@@ -15,6 +15,12 @@ public import bluelava.core.configuration;
 public import bluelava.core.prefab;
 public import bluelava.core.persistence;
 public import bluelava.core.session;
+public import bluelava.core.authentication;
+public import bluelava.core.participant;
+public import bluelava.core.membership;
+public import bluelava.core.entity_control;
+public import bluelava.core.command;
+public import bluelava.core.network_identity;
 public import bluelava.core.content_package;
 public import bluelava.core.resource_cache;
 public import bluelava.core.shader_model;
@@ -127,6 +133,11 @@ final class EngineContext
     private PrefabRegistry prefabRegistry;
     private PersistenceManager persistenceManager;
     private GameSessionManager sessionManager;
+    private ParticipantRegistry participantRegistry;
+    private DomainMembership domainMembership;
+    private EntityControl entityControlInstance;
+    private CommandProcessor commandProcessor;
+    private NetworkEntityRegistry networkEntityRegistry;
     private ContentPackageManager packageManager;
     private ContentTrust executionTrust;
     private ResourceCache resourceCacheInstance;
@@ -177,7 +188,12 @@ final class EngineContext
                 cast(void*) context, &eventDispatchHook) != SULFUR_STATUS_SUCCESS ||
             context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &collectResourceCache,
                 cast(void*) context.resourceCacheInstance, &context.resourceCacheHook) !=
-                SULFUR_STATUS_SUCCESS)
+                SULFUR_STATUS_SUCCESS ||
+            context.participantRegistry.attach() != SULFUR_STATUS_SUCCESS ||
+            context.domainMembership.attach() != SULFUR_STATUS_SUCCESS ||
+            context.entityControlInstance.attach() != SULFUR_STATUS_SUCCESS ||
+            context.commandProcessor.attach() != SULFUR_STATUS_SUCCESS ||
+            context.networkEntityRegistry.attach() != SULFUR_STATUS_SUCCESS)
         {
             context.destroy();
             return null;
@@ -222,6 +238,12 @@ final class EngineContext
         prefabRegistry = new PrefabRegistry(typeRegistry);
         persistenceManager = new PersistenceManager(this);
         sessionManager = new GameSessionManager(this);
+        participantRegistry = new ParticipantRegistry(this);
+        domainMembership = new DomainMembership(this);
+        entityControlInstance = new EntityControl(this);
+        cast(void) persistenceManager.registerParticipant(entityControlInstance.persistenceParticipant());
+        commandProcessor = new CommandProcessor(this);
+        networkEntityRegistry = new NetworkEntityRegistry(this);
         packageManager = new ContentPackageManager(this);
         executionTrust = new ContentTrust();
     }
@@ -276,6 +298,36 @@ final class EngineContext
     GameSessionManager session()
     {
         return sessionManager;
+    }
+
+    /// Context-owned registry of local and remote participants and their connection lifecycle.
+    ParticipantRegistry participants()
+    {
+        return participantRegistry;
+    }
+
+    /// Context-owned record of which participants are admitted to which domains.
+    DomainMembership membership()
+    {
+        return domainMembership;
+    }
+
+    /// Context-owned ownership and control of entities by participants.
+    EntityControl entityControl()
+    {
+        return entityControlInstance;
+    }
+
+    /// Context-owned authoritative command processing for local and remote participants.
+    CommandProcessor commands()
+    {
+        return commandProcessor;
+    }
+
+    /// Context-owned map between entities and the network entity identifiers shared with replicas.
+    NetworkEntityRegistry networkEntities()
+    {
+        return networkEntityRegistry;
     }
 
     /// Context-owned content package coordinator for base games, expansions, and mods.
@@ -358,6 +410,15 @@ final class EngineContext
         if (sessionManager !is null)
         {
             sessionManager.bindManifest(gameManifest);
+        }
+
+        if (!gameManifest.multiplayer.isEmpty())
+        {
+            ParticipantReconnectionPolicy reconnectionPolicy;
+            reconnectionPolicy.gracePeriodNanoseconds = gameManifest.multiplayer.reconnectionGraceNanoseconds;
+            reconnectionPolicy.duplicateLogin = gameManifest.multiplayer.duplicateLogin;
+            participantRegistry.setReconnectionPolicy(reconnectionPolicy);
+            entityControlInstance.setDeparturePolicy(gameManifest.multiplayer.entityDeparture);
         }
 
         if (configureBeforeActivation !is null)
@@ -728,6 +789,26 @@ final class EngineContext
         destroying = true;
         scope (exit) destroyed = true;
 
+        if (commandProcessor !is null)
+        {
+            commandProcessor.destroy();
+        }
+        if (networkEntityRegistry !is null)
+        {
+            networkEntityRegistry.destroy();
+        }
+        if (participantRegistry !is null)
+        {
+            participantRegistry.destroy();
+        }
+        if (domainMembership !is null)
+        {
+            domainMembership.destroy();
+        }
+        if (entityControlInstance !is null)
+        {
+            entityControlInstance.destroy();
+        }
         if (sessionManager !is null)
         {
             sessionManager.destroy();

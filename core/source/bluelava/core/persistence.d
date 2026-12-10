@@ -779,6 +779,65 @@ final class PersistenceManager
         return gameDataParticipant.keys(scopeIdentifier);
     }
 
+    /// Stores data for one participant, keyed by the principal it acts as so the data outlives
+    /// connections and follows the player across reconnections and restores. Only server-owned
+    /// scopes (`PersistenceAuthority.authoritativeServer`) hold participant data, and writing needs
+    /// local authority like any other authoritative write, so a client cannot change it.
+    PersistenceStatus setParticipantData(string scopeIdentifier, string principal, string key,
+        PropertyValue value)
+    {
+        PersistenceStatus checked = checkParticipantData(scopeIdentifier, principal, key);
+        if (checked != PersistenceStatus.success)
+        {
+            return checked;
+        }
+        return setGameData(scopeIdentifier, participantDataKey(principal, key), value);
+    }
+
+    bool getParticipantData(string scopeIdentifier, string principal, string key,
+        out PropertyValue value) const
+    {
+        if (!validIdentifier(principal) || !validIdentifier(key))
+        {
+            return false;
+        }
+        return getGameData(scopeIdentifier, participantDataKey(principal, key), value);
+    }
+
+    PersistenceStatus deleteParticipantData(string scopeIdentifier, string principal, string key)
+    {
+        PersistenceStatus checked = checkParticipantData(scopeIdentifier, principal, key);
+        if (checked != PersistenceStatus.success)
+        {
+            return checked;
+        }
+        return deleteGameData(scopeIdentifier, participantDataKey(principal, key));
+    }
+
+    private PersistenceStatus checkParticipantData(string scopeIdentifier, string principal, string key) const
+    {
+        if (destroyed)
+        {
+            return PersistenceStatus.contextDestroyed;
+        }
+        const(PersistenceScopeDefinition)* definition = scopeIdentifier in scopes;
+        if (definition is null)
+        {
+            return PersistenceStatus.scopeNotFound;
+        }
+        if (definition.authority != PersistenceAuthority.authoritativeServer ||
+            !validIdentifier(principal) || !validIdentifier(key))
+        {
+            return PersistenceStatus.invalidConfiguration;
+        }
+        return PersistenceStatus.success;
+    }
+
+    private static string participantDataKey(string principal, string key)
+    {
+        return "participant." ~ principal ~ "." ~ key;
+    }
+
     PersistenceStatus setScriptData(string scopeIdentifier, string scriptIdentifier,
         string key, PropertyValue value)
     {

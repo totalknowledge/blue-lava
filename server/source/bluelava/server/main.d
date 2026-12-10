@@ -7,11 +7,13 @@ import bluelava.application.host : adoptGameDatabase, applyApplicationManifest, 
     createApplicationContext, discoverAndActivateContentPackages, gameResourceProvider,
     reportUnavailableOptionalModules, restoreStartupSaves,
     runApplicationRuntime, startStartupDomains;
+import bluelava.application.multiplayer : AuthorityService, registerAuthenticationGrants, serveOnNetwork;
+import bluelava.modules.network.participants : NetworkParticipantBridge;
 import bluelava.application.options : ApplicationOptions, applicationValueOptions, finalizeNetworkOptions,
     networkUsage, parseApplicationValue;
 import bluelava.core.context;
 import bluelava.core.scripting_runtime : GameplayScripting;
-import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
+import bluelava.modules.math.sulfur_provider : sulfurMathModuleDescriptor;
 import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
 import bluelava.wardrobe.game_database : GameDatabase, applyStoredConfiguration, openGameDatabase;
@@ -72,7 +74,10 @@ private enum serverUsage = `Usage: bluelava-server (--game PATH | --content-root
   --mod-order ID1,ID2,...     Set preferred package activation order.
   --allow-mod ID             Authorize executable content from a mod.
   --deny-mod ID              Refuse executable content from a mod.
-  --help                     Show this help.` ~ networkUsage;
+  --help                     Show this help.
+
+  A game that allows a remote authority is served to remote participants on --network-listen.
+  They authenticate with the token grants stored in the deployment configuration database.` ~ networkUsage;
 
 private struct ServerOptions
 {
@@ -206,7 +211,7 @@ private int runServer(const ServerOptions options, out string error)
     }
 
     auto descriptors = [sulfurSceneModuleDescriptor(context), sulfurPhysicsModuleDescriptor(context),
-        sulfurComputeModuleDescriptor(context)];
+        sulfurMathModuleDescriptor(context)];
     version (BlueLavaWebTransport)
         descriptors ~= sulfurWebTransportModuleDescriptor(context, app.network);
     version (BlueLavaServerOffscreen)
@@ -302,6 +307,53 @@ private int runServer(const ServerOptions options, out string error)
     if (!restoreStartupSaves(context, app, game.manifest, error))
     {
         return 1;
+    }
+
+    AuthorityService authority;
+    NetworkParticipantBridge bridge;
+    scope (exit)
+    {
+        if (bridge !is null)
+        {
+            bridge.close();
+        }
+        if (authority !is null)
+        {
+            authority.close();
+        }
+    }
+    // The authority claims its route before game scripts start, so scripts cannot take it (AD-21).
+    if (game.manifest.multiplayer.allowRemoteAuthority)
+    {
+        authority = new AuthorityService(context, game.manifest);
+        authority.admitParticipants();
+        size_t grants;
+        if (options.deploymentConfigPath.length != 0)
+        {
+            auto deployment = WardrobeResourceProvider.open(options.deploymentConfigPath, WARDROBE_READ_ONLY, error);
+            if (deployment is null)
+            {
+                error = "unable to open deployment configuration: " ~ error;
+                return 1;
+            }
+            scope (exit) deployment.destroy();
+            if (!registerAuthenticationGrants(context, deployment, grants, error))
+            {
+                return 1;
+            }
+        }
+        if (app.network.listener.bindAddress.length != 0)
+        {
+            if (grants == 0)
+            {
+                stderr.writeln(applicationName, ": warning: no authentication grants are configured; ",
+                    "remote participants cannot join.");
+            }
+            if (!serveOnNetwork(context, authority, app.network.listener.serverPath, bridge, error))
+            {
+                return 1;
+            }
+        }
     }
 
     GameplayScripting scripting;

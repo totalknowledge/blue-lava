@@ -47,7 +47,7 @@ between scene and gameplay authority without applying the convention twice. Game
 axes and units on a <code>SceneInstanceComponent</code> and update an instance's convention in place. Mixed-convention
 audio within a shared renderer has a further requirement under 019.</p>
 <h3 id="016-math-graphics-and-shader-resources">016 Math, Graphics, and shader resources</h3>
-<p>Blue Lava uses Sulfur's high-level Math API for device-agnostic numerical workloads, including double-precision array operations through <code>bluelava.math</code>. Sulfur Scheduler distributes eligible Math workloads across available resources. The specialized Compute API executes custom programs, including ordered asynchronous batches.
+<p><a href="api/math.html">Blue Lava Math</a> uses Sulfur's high-level Math API for device-agnostic numerical workloads, including double-precision array operations through <code>bluelava.math</code>. Sulfur Scheduler distributes eligible Math workloads across available resources. The same module exposes <code>bluelava.compute</code> for custom programs, including ordered asynchronous batches.
 Graphics creates shared storage, uniform, vertex, index, and indirect buffers and writable textures.
 Scene presentations can replace a mesh's geometry buffers in place. The shader provider resolves
 compiled shader resources and default images through the cache, supports entity texture overrides and

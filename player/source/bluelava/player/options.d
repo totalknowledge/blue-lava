@@ -4,7 +4,7 @@
 module bluelava.player.options;
 
 import bluelava.application.options : ApplicationOptions, applicationValueOptions, finalizeNetworkOptions,
-    networkUsage, parseApplicationValue;
+    networkUsage, parseApplicationValue, remoteAuthorityUsage, remoteAuthorityValueOptions;
 public import bluelava.application.options : PlayerSaveSelection;
 
 import bluelava.modules.graphics.api : graphicsCapability;
@@ -54,7 +54,7 @@ enum playerUsage = `Usage: bluelava-player [options]
   --capability ID            Request a capability. Repeat for more. Replaces the default set,
                              or adds to the game's capabilities when a game is loaded.
   --provider CAPABILITY=ID   Use module ID to provide CAPABILITY.
-  --help                     Show this help.` ~ networkUsage;
+  --help                     Show this help.` ~ remoteAuthorityUsage ~ networkUsage;
 
 immutable string[] defaultClientCapabilities = [windowCapability, inputCapability, graphicsCapability,
     uiCapability, sceneCapability];
@@ -137,7 +137,8 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             continue;
         }
 
-        if (!applicationValueOptions.canFind(argument) && !playerValueOptions.canFind(argument))
+        if (!applicationValueOptions.canFind(argument) && !remoteAuthorityValueOptions.canFind(argument) &&
+            !playerValueOptions.canFind(argument))
         {
             error = "Unknown option '" ~ argument ~ "'.";
             return false;
@@ -149,7 +150,7 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         }
         string value = arguments[++index];
 
-        if (applicationValueOptions.canFind(argument))
+        if (applicationValueOptions.canFind(argument) || remoteAuthorityValueOptions.canFind(argument))
         {
             if (!parseApplicationValue(argument, value, options.application, error))
             {

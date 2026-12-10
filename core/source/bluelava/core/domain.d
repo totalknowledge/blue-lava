@@ -40,6 +40,7 @@ final class Domain
     private bool inLifecycleTransition;
     private DomainStatus lastOperationStatus = DomainStatus.success;
     private string failedModuleName;
+    private DomainAuthority domainAuthority = DomainAuthority.authoritative;
 
     this(ModuleRegistry modules, DomainConfig config,
         ulong stableId, ulong owningContextId, sulfur_runtime* runtime,
@@ -95,6 +96,20 @@ final class Domain
     ulong maxElapsedNanoseconds() const { return configuration.maxElapsedNanoseconds; }
     uint maxFixedSteps() const { return configuration.maxFixedSteps; }
     DomainStatus lastStatus() const { return lastOperationStatus; }
+    DomainAuthority authority() const { return domainAuthority; }
+
+    /// Marks the domain as authoritative or as a replica of a remote authority. Only a domain that
+    /// has not started yet may change, so its modules, systems and scripts see one authority for
+    /// their whole lifetime.
+    DomainStatus setAuthority(DomainAuthority value)
+    {
+        if (lifecycleState != DomainLifecycleState.created)
+        {
+            return DomainStatus.invalidLifecycleTransition;
+        }
+        domainAuthority = value;
+        return DomainStatus.success;
+    }
     string lastFailedModule() const { return failedModuleName; }
 
     DomainStatus setTimeScale(double value)

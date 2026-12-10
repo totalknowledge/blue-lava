@@ -5,6 +5,7 @@ module bluelava.core.session_test;
 
 import bluelava.core.context;
 import bluelava.core.domain;
+import bluelava.core.domain_types : DomainAuthority;
 import bluelava.core.entity;
 import bluelava.core.manifest;
 import bluelava.core.module_descriptors;
@@ -553,4 +554,56 @@ unittest
     assert(exitFail.status == SessionStatus.closeError);
     assert(exitFail.error.canFind("Close failed on prefs store"));
     assert(ctx.session().lastExitResult().status == SessionStatus.closeError);
+}
+
+unittest
+{
+    // Remote-authority session: without local persistence authority the gameplay domains are
+    // created as empty replicas, the client-local menu keeps running, pause and resume work while
+    // connected, nothing authoritative is saved, and returning to the menu removes the replicas.
+    auto ctx = EngineContext.create();
+    scope (exit) ctx.destroy();
+    ctx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.client);
+    ctx.persistence().setLocalAuthority(false);
+    registerSessionTestPrefabs(ctx);
+    auto saveStore = new MemoryPersistenceStorageProvider("saves");
+    auto prefStore = new MemoryPersistenceStorageProvider("prefs");
+    assert(ctx.persistence().registerStorageProvider("saves", saveStore,
+        PersistenceAuthority.authoritativeServer, true) == PersistenceStatus.success);
+    assert(ctx.persistence().registerStorageProvider("prefs", prefStore,
+        PersistenceAuthority.userLocal, true) == PersistenceStatus.success);
+    GameManifest manifest = buildSessionTestManifest(true);
+    ManifestFailure mf;
+    assert(ctx.applyManifest(manifest, mf) == ManifestStatus.success);
+    assert(ctx.session().enterMainMenu().ok());
+
+    // A local game needs local authority; a remote one does not.
+    assert(!ctx.session().startNewGame().ok());
+    SessionStartOptions remote;
+    remote.remoteAuthority = true;
+    SessionResult joined = ctx.session().startNewGame(remote);
+    assert(joined.ok(), joined.error);
+    assert(ctx.session().remoteAuthoritySession());
+    Domain world;
+    Domain menu;
+    assert(ctx.domains().lookup("world", world) && ctx.domains().lookup("menu", menu));
+    assert(world.authority() == DomainAuthority.replica);
+    assert(menu.authority() == DomainAuthority.authoritative);
+    assert(world.entities().count() == 0);
+
+    assert(ctx.session().pauseGameplay().ok());
+    assert(ctx.session().state() == SessionState.paused);
+    assert(world.state() == DomainLifecycleState.running);
+    assert(ctx.session().resumeGameplay().ok());
+    assert(!ctx.session().saveGame("manual").ok());
+
+    assert(ctx.session().returnToMainMenu().ok());
+    assert(ctx.session().state() == SessionState.mainMenu);
+    assert(!ctx.session().remoteAuthoritySession());
+    assert(!ctx.domains().lookup("world", world));
+    assert(menu.state() == DomainLifecycleState.running);
+    PersistenceRecordMetadata[] saves;
+    string listError;
+    cast(void) saveStore.listSaves("world", "", "", saves, listError);
+    assert(saves.length == 0);
 }

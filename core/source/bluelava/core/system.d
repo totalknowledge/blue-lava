@@ -9,6 +9,7 @@ public import bluelava.core.system_scheduler : SystemDescriptor,
 import bluelava.core.component : ComponentManager, ComponentParallelVisitor,
     ComponentQueryVisitor;
 import bluelava.core.domain : Domain;
+import bluelava.core.domain_types : DomainAuthority;
 import bluelava.core.entity : Entity, EntityManager;
 import bluelava.core.module_registry : ModuleRegistry;
 import bluelava.core.system_scheduler : buildPhaseExecutionPlan,
@@ -392,7 +393,18 @@ final class SystemManager
                 return SystemStatus.success;
             }
         }
-        SystemStatus st = buildPhaseExecutionPlan(phase, enumerate(), plan);
+        SystemDescriptor[] descriptors = enumerate();
+        if (owningDomain !is null && owningDomain.authority() == DomainAuthority.replica)
+        {
+            foreach (ref descriptor; descriptors)
+            {
+                if (descriptor.authorityOnly)
+                {
+                    descriptor.enabled = false;
+                }
+            }
+        }
+        SystemStatus st = buildPhaseExecutionPlan(phase, descriptors, plan);
         if (st == SystemStatus.success)
         {
             cachedPlans[key] = plan;

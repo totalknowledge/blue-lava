@@ -132,3 +132,66 @@ unittest
     first.releaseInstance("bluelava.test.health");
     assert(first.unregisterModule("module-a") == TypeRegistrationStatus.success);
 }
+
+private @Component("test.replicated.body") @Replicated
+struct ReplicatedBody
+{
+    @Editable @Interpolated double x = 0;
+    @Editable @Replicated(PropertyReplication.ownerOnly, ReplicationDelivery.unreliable) int stamina = 10;
+    @Editable @NotReplicated int secret = 0;
+    @Editable @Transient int cachedPath = 0;
+    @Editable @Transient @Replicated(PropertyReplication.initialOnly) int spawnSeed = 0;
+    @Editable @RuntimeOnly ulong handle = 0;
+}
+
+private @Component("test.replicated.plain")
+struct UnreplicatedState
+{
+    @Editable int value = 0;
+    @Editable @Replicated(PropertyReplication.controllerOnly) int aim = 0;
+}
+
+// Replication policy is part of the type metadata: component defaults, property overrides,
+// opt-outs, and transient or runtime-only properties that replicate only when explicitly allowed.
+unittest
+{
+    TypeDescriptor body = generateTypeDescriptor!ReplicatedBody("test.mod");
+    assert(body.replication == PropertyReplication.everyone);
+    assert(validateTypeDescriptor(body));
+    PropertyReplication[string] policies;
+    ReplicationDelivery[string] deliveries;
+    bool[string] interpolated;
+    foreach (ref property; body.properties)
+    {
+        policies[property.identifier] = effectiveReplication(body, property);
+        deliveries[property.identifier] = effectiveDelivery(body, property);
+        interpolated[property.identifier] = property.interpolated;
+    }
+    assert(policies["x"] == PropertyReplication.everyone && interpolated["x"]);
+    assert(policies["stamina"] == PropertyReplication.ownerOnly);
+    assert(deliveries["stamina"] == ReplicationDelivery.unreliable);
+    assert(deliveries["x"] == ReplicationDelivery.reliable);
+    assert(policies["secret"] == PropertyReplication.none);
+    assert(policies["cachedPath"] == PropertyReplication.none);
+    assert(policies["spawnSeed"] == PropertyReplication.initialOnly);
+    assert(policies["handle"] == PropertyReplication.none);
+
+    TypeDescriptor plain = generateTypeDescriptor!UnreplicatedState("test.mod");
+    assert(plain.replication == PropertyReplication.inherit);
+    foreach (ref property; plain.properties)
+    {
+        assert(effectiveReplication(plain, property) == (property.identifier == "aim"
+            ? PropertyReplication.controllerOnly : PropertyReplication.none));
+    }
+
+    TypeDescriptor invalid = body;
+    invalid.properties = body.properties.dup;
+    foreach (ref property; invalid.properties)
+    {
+        if (property.identifier == "stamina")
+        {
+            property.interpolated = true;
+        }
+    }
+    assert(!validateTypeDescriptor(invalid));
+}

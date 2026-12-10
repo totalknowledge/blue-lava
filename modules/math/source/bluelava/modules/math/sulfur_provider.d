@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.modules.compute.sulfur_provider;
+module bluelava.modules.math.sulfur_provider;
 
 import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.shader.script : ScriptShaderApi;
@@ -12,7 +12,7 @@ import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
-import bluelava.modules.compute.api;
+import bluelava.modules.math.api;
 import bluelava.modules.shader.api;
 import bluelava.modules.shader.resource : loadShaderSource, ShaderSource, ShaderSourceAccess;
 import bluelava.sulfur.native;
@@ -21,7 +21,7 @@ import std.conv : to;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
-enum sulfurComputeModuleIdentifier = "bluelava.compute.sulfur";
+enum sulfurMathModuleIdentifier = "bluelava.math.sulfur";
 
 /// Resource cache class holding compute programs created by Sulfur Compute from shader definitions.
 enum computeProgramResourceClass = "bluelava.compute.program";
@@ -181,13 +181,13 @@ private bool enableFeature(ref sulfur_compute_capabilities features, string name
     return false;
 }
 
-/// The `bluelava.compute` provider over Sulfur Compute. It needs no graphics, window or UI module and
+/// The `bluelava.math` and `bluelava.compute` provider over Sulfur. It needs no graphics, window or UI module and
 /// selects no device: buffers are `sulfur_buffer`s from `sulfur_buffer_create`, and programs run
 /// through their logical pipelines from `sulfur_compute_prepare`. Sulfur decides where each runs,
 /// keeps buffers where they are processed and moves them when that changes. Due workloads run from
 /// one runtime hook, one synchronous `sulfur_compute_execute` each, in creation order. Blue Lava adds
 /// no queue, pipeline management or device logic; placement, transfers and synchronization are Sulfur's.
-final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability, MathCapability, PersistenceParticipant
+final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, ComputeCapability, MathCapability, PersistenceParticipant
 {
     private static final class Buffer
     {
@@ -317,7 +317,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
         {
             auto status = finishExecution(id);
             if (status != SULFUR_STATUS_SUCCESS)
-                stderr.writeln(sulfurComputeModuleIdentifier, ": completing submitted batch: ", statusText(status));
+                stderr.writeln(sulfurMathModuleIdentifier, ": completing submitted batch: ", statusText(status));
         }
         foreach_reverse (workload; workloads)
             release(workload);
@@ -707,7 +707,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
                 {
                     auto status = finishExecution(id);
                     if (status != SULFUR_STATUS_SUCCESS)
-                        stderr.writeln(sulfurComputeModuleIdentifier, ": completing submitted batch: ", statusText(status));
+                        stderr.writeln(sulfurMathModuleIdentifier, ": completing submitted batch: ", statusText(status));
                     break;
                 }
             }
@@ -755,7 +755,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
             sulfur_status status = sulfur_compute_execute(workload.compiled().pipeline, &dispatch, null);
             if (status != SULFUR_STATUS_SUCCESS)
             {
-                stderr.writeln(sulfurComputeModuleIdentifier, ": running '", workload.programResource, "': ",
+                stderr.writeln(sulfurMathModuleIdentifier, ": running '", workload.programResource, "': ",
                     statusText(status), ".");
                 return status;
             }
@@ -799,7 +799,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
     {
         try
         {
-            SulfurComputeModule self = cast(SulfurComputeModule) user;
+            SulfurMathModule self = cast(SulfurMathModule) user;
             auto destroyed = cast(const(DomainDestroyedEvent)*) payload;
             if (destroyed.contextIdentifier == self.context.id())
                 self.releaseDomain(destroyed.domainIdentifier);
@@ -815,7 +815,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
     {
         try
         {
-            return (cast(SulfurComputeModule) user).dispatchDue();
+            return (cast(SulfurMathModule) user).dispatchDue();
         }
         catch (Exception)
         {
@@ -825,7 +825,7 @@ final class SulfurComputeModule : EngineModule, ScriptBindingProvider, ModuleLif
 
     // --- PersistenceParticipant ---
 
-    override string participantIdentifier() const { return sulfurComputeModuleIdentifier; }
+    override string participantIdentifier() const { return "bluelava.compute.sulfur"; }
     override uint persistenceSchemaVersion() const { return 1; }
     override PersistenceRestoreStage restoreStage() const { return PersistenceRestoreStage.systemsAndCapabilities; }
     override string[] applicableScopes() const { return null; }
@@ -1080,21 +1080,21 @@ private string statusText(sulfur_status status)
     return fromStringz(sulfur_status_string(status)).idup;
 }
 
-/// The Sulfur compute provider. It runs in the `client`, `server`, `headless` and `designer`
+/// The Sulfur Math provider. It runs in the `client`, `server`, `headless` and `designer`
 /// environments, depends on no graphics, window or UI module, and leaves device placement to Sulfur.
 /// Compute programs run only from resource providers whose content `context.contentTrust()` permits.
-ModuleDescriptor sulfurComputeModuleDescriptor(EngineContext context)
+ModuleDescriptor sulfurMathModuleDescriptor(EngineContext context)
 {
     ComputeProgramLoader loader = new ComputeProgramLoader(ShaderSourceAccess(context.resources(),
         context.contentTrust()));
     ModuleDescriptor descriptor;
-    descriptor.identifier = sulfurComputeModuleIdentifier;
-    descriptor.displayName = "Sulfur Compute";
-    descriptor.description = "Compute programs and buffers placed and run by Sulfur Compute from the engine's runtime.";
+    descriptor.identifier = sulfurMathModuleIdentifier;
+    descriptor.displayName = "Sulfur Math";
+    descriptor.description = "Scheduled Math operations and specialized Compute programs run by Sulfur.";
     descriptor.semanticVersion = ModuleVersion(0, 3, 0);
-    descriptor.providedCapabilities = [computeCapability, mathCapability];
+    descriptor.providedCapabilities = [mathCapability, computeCapability];
     descriptor.executionEnvironments = [ModuleExecutionEnvironment.client, ModuleExecutionEnvironment.server,
         ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.designer];
-    descriptor.instanceFactory = () => cast(EngineModule) new SulfurComputeModule(context, loader);
+    descriptor.instanceFactory = () => cast(EngineModule) new SulfurMathModule(context, loader);
     return descriptor;
 }

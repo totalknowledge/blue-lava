@@ -27,6 +27,13 @@ d_library(
         "source/bluelava/core/persistence_core_participants.d",
         "source/bluelava/core/persistence.d",
         "source/bluelava/core/session.d",
+        "source/bluelava/core/authentication.d",
+        "source/bluelava/core/participant.d",
+        "source/bluelava/core/membership.d",
+        "source/bluelava/core/entity_control.d",
+        "source/bluelava/core/command.d",
+        "source/bluelava/core/network_identity.d",
+        "source/bluelava/core/interest.d",
         "source/bluelava/core/content_package.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/domain_manager.d",
@@ -81,7 +88,19 @@ d_test(
         "source/bluelava/core/persistence.d",
         "source/bluelava/core/persistence_test.d",
         "source/bluelava/core/session.d",
+        "source/bluelava/core/authentication.d",
+        "source/bluelava/core/participant.d",
+        "source/bluelava/core/membership.d",
+        "source/bluelava/core/entity_control.d",
+        "source/bluelava/core/command.d",
+        "source/bluelava/core/network_identity.d",
+        "source/bluelava/core/interest.d",
         "source/bluelava/core/session_test.d",
+        "source/bluelava/core/participant_test.d",
+        "source/bluelava/core/membership_test.d",
+        "source/bluelava/core/entity_control_test.d",
+        "source/bluelava/core/command_test.d",
+        "source/bluelava/core/network_identity_test.d",
         "source/bluelava/core/content_package.d",
         "source/bluelava/core/shader_model.d",
         "source/bluelava/core/prefab_test.d",
@@ -126,6 +145,37 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
         "//:native_module_test.so",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
+# Shared application communication protocol. Payloads use Sulfur Embed's portable value encoding,
+# so the protocol links Sulfur Embed without the language runtimes.
+d_library(
+    name = "bluelava_protocol",
+    srcs = ["source/bluelava/core/protocol.d"],
+    imports = ["source"],
+    deps = [
+        ":bluelava_core",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+)
+
+d_test(
+    name = "bluelava_protocol_test",
+    srcs = [
+        "source/bluelava/core/protocol.d",
+        "source/bluelava/core/protocol_test.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":bluelava_core",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
     ],
     linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )
@@ -183,4 +233,35 @@ d_library(
         ":bluelava_core",
         "@sulfur_sdk//:sulfur_embed",
     ],
+)
+
+# Replication of entity state from the authority to replicas over the shared protocol.
+d_library(
+    name = "bluelava_replication",
+    srcs = ["source/bluelava/core/replication.d"],
+    imports = ["source"],
+    deps = [
+        ":bluelava_core",
+        ":bluelava_protocol",
+    ],
+)
+
+d_test(
+    name = "bluelava_replication_test",
+    srcs = [
+        "source/bluelava/core/protocol.d",
+        "source/bluelava/core/replication.d",
+        "source/bluelava/core/replication_test.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":bluelava_core",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
 )

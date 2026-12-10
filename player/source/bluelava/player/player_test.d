@@ -104,6 +104,31 @@ unittest
     assert(!parsePlayerOptions(["--icon", "game://@asset:icon.png"], options, error));
 }
 
+// Remote play options: --connect selects the authority and needs a principal; it refuses local
+// save selection and adds the network capability.
+unittest
+{
+    import bluelava.modules.network.api : networkCapability;
+    import std.algorithm.searching : canFind;
+
+    PlayerOptions options;
+    string error;
+    assert(parsePlayerOptions(["--connect", "race.example:4433/lobby", "--principal", "alice",
+        "--credential-file", "alice.token", "--display-name", "Alice"], options, error), error);
+    assert(options.application.remote.requested());
+    assert(options.application.remote.peer.host == "race.example" && options.application.remote.peer.port == 4433);
+    assert(options.application.remote.peer.path == "/lobby");
+    assert(options.application.remote.principal == "alice" && options.application.remote.credentialScheme == "token");
+    assert(options.application.capabilities.canFind(networkCapability));
+    options = PlayerOptions.init;
+    assert(!parsePlayerOptions(["--connect", "race.example:4433"], options, error));
+    options = PlayerOptions.init;
+    assert(!parsePlayerOptions(["--principal", "alice"], options, error));
+    options = PlayerOptions.init;
+    assert(!parsePlayerOptions(["--connect", "race.example:4433", "--principal", "alice", "--new-game"],
+        options, error));
+}
+
 unittest
 {
     PlayerOptions options;
@@ -1233,7 +1258,7 @@ unittest
     import bluelava.core.scripting_runtime : GameplayScripting;
     import bluelava.modules.audio.api : AudioCapability, AudioStatus, PlaybackState, SoundHandle,
         SoundSourceComponent, SoundState, audioCapability;
-    import bluelava.modules.compute.api;
+    import bluelava.modules.math.api;
     import bluelava.modules.physics.api : ColliderComponent, PhysicsCapability, PhysicsState,
         PhysicsStatus, RigidBodyComponent, physicsCapability;
     import bluelava.modules.scene.entity_api : SceneInstanceComponent;
@@ -1310,7 +1335,7 @@ unittest
             ShaderParameter("offset", ShaderParameterType.float32, 8, 1, [0])];
         assert(builder.upsertShaderDefinition(compute, error), error);
         assert(builder.upsertResource(ResourceId("scale.spv"),
-            cast(const(ubyte)[]) read("modules/compute/tests/scale_offset.spv"), ResourceMetadata.init, error), error);
+            cast(const(ubyte)[]) read("modules/math/tests/scale_offset.spv"), ResourceMetadata.init, error), error);
 
         ScriptDefinition script;
         script.identifier = "capabilities";

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.modules.compute.sulfur_provider_test;
+module bluelava.modules.math.sulfur_provider_test;
 
 import bluelava.core.context;
 import bluelava.core.domain;
@@ -9,8 +9,8 @@ import bluelava.core.module_descriptors;
 import bluelava.core.module_registry;
 import bluelava.core.resource;
 import bluelava.core.scripting : ScriptApiSurface, ScriptFunction;
-import bluelava.modules.compute.api;
-import bluelava.modules.compute.sulfur_provider;
+import bluelava.modules.math.api;
+import bluelava.modules.math.sulfur_provider;
 import bluelava.modules.shader.script;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
@@ -103,10 +103,11 @@ unittest
 {
     auto context = EngineContext.create();
     scope (exit) context.destroy();
-    assert(context.modules().registerDescriptor(sulfurComputeModuleDescriptor(context)) ==
+    assert(context.modules().registerDescriptor(sulfurMathModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
     assert(context.modules().activateCapabilities([mathCapability]) == ModuleActivationStatus.success);
     auto math = cast(MathCapability) context.modules().capabilityProvider(mathCapability);
+    assert((cast(SulfurMathModule) math).participantIdentifier() == "bluelava.compute.sulfur");
     MathWorkloadHandle workload;
     ComputeFailure failure;
     assert(math.submitArrayOperation(MathArrayOperation.add, [1.0, 2.0], [10.0, 20.0], workload, failure) ==
@@ -125,7 +126,7 @@ private EngineContext computeContext(bool trusted = true)
     assert(context !is null);
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
     MemoryResourceProvider memory = new MemoryResourceProvider;
-    memory.add("shaders/scale_offset.spv", cast(const(ubyte)[]) read("modules/compute/tests/scale_offset.spv"));
+    memory.add("shaders/scale_offset.spv", cast(const(ubyte)[]) read("modules/math/tests/scale_offset.spv"));
     memory.define(scaleOffsetDefinition());
     ShaderDefinition graphics;
     graphics.identifier = "graphics";
@@ -144,7 +145,7 @@ private EngineContext computeContext(bool trusted = true)
     if (trusted)
         context.contentTrust().recordProviderOrigin("memory",
             ContentOrigin(NativeModuleSource.installedGame, "bluelava.test.game", false));
-    assert(context.modules().registerDescriptor(sulfurComputeModuleDescriptor(context)) ==
+    assert(context.modules().registerDescriptor(sulfurMathModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
     assert(context.initialize() == SULFUR_STATUS_SUCCESS);
     assert(context.modules().activateCapabilities([computeCapability]) == ModuleActivationStatus.success);
@@ -395,12 +396,15 @@ unittest
     assert(compute.destroyWorkload(workload));
 }
 
-// The compute provider runs on the dedicated server, which activates no graphics, window or UI module.
+// The Math provider runs on the dedicated server, which activates no graphics, window or UI module.
 unittest
 {
     EngineContext context = EngineContext.create(EngineConfig.init);
     scope (exit) context.destroy();
-    ModuleDescriptor descriptor = sulfurComputeModuleDescriptor(context);
+    ModuleDescriptor descriptor = sulfurMathModuleDescriptor(context);
+    assert(descriptor.identifier == "bluelava.math.sulfur");
+    assert(descriptor.displayName == "Sulfur Math");
+    assert(descriptor.providedCapabilities == [mathCapability, computeCapability]);
     bool server;
     foreach (environment; descriptor.executionEnvironments)
         server = server || environment == ModuleExecutionEnvironment.server;

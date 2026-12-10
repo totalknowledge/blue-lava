@@ -1677,7 +1677,8 @@ final class ScriptApi
     }
 }
 
-private bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_value target, uint depth = 0)
+/// Converts a property value to a Sulfur Embed value that borrows `source`'s storage.
+package bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_value target, uint depth = 0)
 {
     if (depth >= 32)
         return false;
@@ -1738,7 +1739,8 @@ private bool propertyToEmbed(ref const PropertyValue source, out sulfur_embed_va
     }
 }
 
-private bool propertyFromEmbed(ref const sulfur_embed_value source, out PropertyValue target,
+/// Converts a Sulfur Embed value to an owned property value.
+package bool propertyFromEmbed(ref const sulfur_embed_value source, out PropertyValue target,
     typeof(&sulfur_embed_buffer_contiguous) contiguousBufferSize, uint depth = 0)
 {
     if (depth >= 32)

@@ -16,6 +16,7 @@ PLAYER_DEPS = [
     "//integrations/wardrobe:bluelava_wardrobe",
     "//modules/graphics:graphics_api",
     "//modules/input:input_api",
+    "//modules/input:input_commands",
     "//modules/cutscene:cutscene_api",
     "//modules/scene:scene_api",
     "//modules/ui:ui_api",
@@ -28,7 +29,7 @@ PLAYER_DEPS = [
 CLIENT_PROVIDER_SRCS = ["source/bluelava/player/providers.d"]
 
 CLIENT_PROVIDER_DEPS = [
-    "//modules/compute:compute_sulfur",
+    "//modules/math:math_sulfur",
     "//modules/physics:physics_sulfur_scene",
     "//modules/audio:audio_sulfur_scene",
     "//modules/video:video_sulfur",
@@ -49,7 +50,7 @@ CLIENT_PROVIDER_DEPS = [
 HEADLESS_PROVIDER_SRCS = ["source/bluelava/player/headless_providers.d"]
 
 HEADLESS_PROVIDER_DEPS = [
-    "//modules/compute:compute_sulfur",
+    "//modules/math:math_sulfur",
     "//modules/physics:physics_sulfur_scene",
     "//modules/audio:audio_sulfur_scene",
     "//modules/video:video_sulfur",
@@ -188,7 +189,7 @@ d_test(
     deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + [
         "//:native_module_test.so",
-        "//modules/compute:scale_offset_spirv",
+        "//modules/math:scale_offset_spirv",
         "//modules/shader:tint_spirv",
     ] + NETWORK_RUNFILES,
     linkopts = PLAYER_LINKOPTS,

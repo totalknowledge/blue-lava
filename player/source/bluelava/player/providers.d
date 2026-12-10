@@ -9,7 +9,7 @@ import bluelava.modules.video.sulfur_provider : sulfurVideoModuleDescriptor;
 import bluelava.modules.video.presentation_sulfur : sulfurVideoPresentationModuleDescriptor;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors : ModuleDescriptor, ModuleRegistrationStatus;
-import bluelava.modules.compute.sulfur_provider : sulfurComputeModuleDescriptor;
+import bluelava.modules.math.sulfur_provider : sulfurMathModuleDescriptor;
 import bluelava.modules.audio.sulfur_provider : sulfurAudioModuleDescriptor;
 import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
@@ -36,7 +36,7 @@ ModuleRegistrationStatus registerLinkedProviders(EngineContext context, const Pl
         sulfurInputModuleDescriptor(context),
         sulfurUiModuleDescriptor(context),
         sulfurShaderModuleDescriptor(context),
-        sulfurComputeModuleDescriptor(context),
+        sulfurMathModuleDescriptor(context),
         sulfurPhysicsModuleDescriptor(context),
         sulfurAudioModuleDescriptor(context),
         sulfurVideoModuleDescriptor(context),

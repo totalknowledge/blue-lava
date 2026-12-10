@@ -6,13 +6,17 @@ d_library(
     name = "application",
     srcs = [
         "source/bluelava/application/host.d",
+        "source/bluelava/application/multiplayer.d",
         "source/bluelava/application/options.d",
     ],
     imports = ["source"],
     deps = [
         "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//core:bluelava_replication",
         "//core:bluelava_scripting_runtime",
         "//integrations/wardrobe:bluelava_wardrobe",
         "//modules/network:network_api",
+        "//modules/network:network_participants",
     ],
 )

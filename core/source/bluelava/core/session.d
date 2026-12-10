@@ -5,6 +5,7 @@ module bluelava.core.session;
 
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain, DomainConfig, DomainLifecycleState, DomainStatus,
+    DomainAuthority,
     validateDomainConfig;
 import bluelava.core.manifest : GameManifest, SessionManifestConfig, StartupPrefabInstance,
     StartupUiInterface;
@@ -104,6 +105,11 @@ struct SessionStartOptions
     string transitionTag;
     /// Allows a non-authoritative client to enter client-side presentation domains only.
     bool clientPresentationOnly = false;
+    /// Joins a game whose state a remote authority decides. Allowed without local authority. The
+    /// gameplay domains are created as replicas (`DomainAuthority.replica`) without startup
+    /// prefabs, for replication to fill. Pausing such a session pauses presentation only, the
+    /// replicas keep receiving state, and ending it saves nothing authoritative.
+    bool remoteAuthority = false;
 }
 
 /// Options for saving the active gameplay session.
@@ -363,6 +369,7 @@ final class GameSessionManager
     private SessionState currentState = SessionState.inactive;
     private ulong generation = 0;
     private string activeScopeId;
+    private bool remoteSession;
     private string activeSaveId;
     private bool inTransition = false;
     private bool exitRequestedFlag = false;
@@ -484,6 +491,9 @@ final class GameSessionManager
     SessionState state() const { return currentState; }
     ulong sessionGeneration() const { return generation; }
     string activeScope() const { return activeScopeId; }
+
+    /// Whether the active gameplay session was started with `SessionStartOptions.remoteAuthority`.
+    bool remoteAuthoritySession() const { return remoteSession; }
     string activeSaveIdentifier() const { return activeSaveId; }
     bool exitRequested() const { return exitRequestedFlag; }
     SessionResult lastExitResult() const { return lastExitOutcome; }
@@ -689,7 +699,7 @@ final class GameSessionManager
         if (!checkReady(res))
             return res;
 
-        if (!hasAuthority() && !opts.clientPresentationOnly)
+        if (!hasAuthority() && !opts.clientPresentationOnly && !opts.remoteAuthority)
         {
             res.status = SessionStatus.authorityViolation;
             res.state = currentState;
@@ -754,7 +764,8 @@ final class GameSessionManager
 
         string[] createdIds;
         string createErr;
-        SessionStatus createSt = createAndPopulateGameplayDomains(gameplayIds, createdIds, createErr);
+        SessionStatus createSt = createAndPopulateGameplayDomains(gameplayIds, createdIds, createErr,
+            opts.remoteAuthority);
         if (createSt != SessionStatus.success)
         {
             rollbackDomains(createdIds);
@@ -794,6 +805,7 @@ final class GameSessionManager
         ++generation;
         activeScopeId = scopeId;
         activeSaveId = null;
+        remoteSession = opts.remoteAuthority;
         currentState = SessionState.active;
         ctx.sessionGeneration = generation;
         ctx.targetState = currentState;
@@ -1266,7 +1278,7 @@ final class GameSessionManager
         if (!checkReady(res))
             return res;
 
-        if (!hasAuthority())
+        if (!hasAuthority() && !remoteSession)
         {
             res.status = SessionStatus.authorityViolation;
             res.state = currentState;
@@ -1294,7 +1306,8 @@ final class GameSessionManager
         foreach (domId; effectiveGameplayDomains())
         {
             Domain dom;
-            if (engine.domains().lookup(domId, dom) && dom.state() == DomainLifecycleState.running)
+            if (engine.domains().lookup(domId, dom) && dom.state() == DomainLifecycleState.running &&
+                dom.authority() != DomainAuthority.replica)
             {
                 DomainStatus st = dom.pause();
                 if (st != DomainStatus.success)
@@ -1310,7 +1323,7 @@ final class GameSessionManager
             }
         }
 
-        if (config.policy.autoSaveOnPause)
+        if (config.policy.autoSaveOnPause && !remoteSession)
         {
             PersistenceResult pauseSave = engine.persistence().executeTrigger(
                 PersistenceTriggerKind.lifecyclePause);
@@ -1352,7 +1365,7 @@ final class GameSessionManager
         if (!checkReady(res))
             return res;
 
-        if (!hasAuthority())
+        if (!hasAuthority() && !remoteSession)
         {
             res.status = SessionStatus.authorityViolation;
             res.state = currentState;
@@ -1457,7 +1470,8 @@ final class GameSessionManager
         scope (exit) inTransition = false;
 
         SessionState prev = currentState;
-        bool shouldSave = hasGameplay && (opts.saveBeforeEnd || config.policy.autoSaveOnSessionEnd);
+        bool shouldSave = hasGameplay && !remoteSession &&
+            (opts.saveBeforeEnd || config.policy.autoSaveOnSessionEnd);
         if (shouldSave)
         {
             SessionSaveOptions saveOpts;
@@ -1564,7 +1578,7 @@ final class GameSessionManager
 
         SessionState prev = currentState;
         bool hasGameplay = (currentState == SessionState.active || currentState == SessionState.paused);
-        if (hasGameplay && opts.saveBeforeExit)
+        if (hasGameplay && opts.saveBeforeExit && !remoteSession)
         {
             SessionSaveOptions saveOpts;
             saveOpts.scopeIdentifier = opts.scopeIdentifier.length != 0
@@ -1843,6 +1857,7 @@ final class GameSessionManager
         //    domainDestroyedEventType across Scene, Physics, Audio, Video, Input, UI, Cutscene,
         //    Compute, and GameplayScripting). Menu domains remain completely untouched!
         cleanupAnyGameplayDomains();
+        remoteSession = false;
 
         // 4. Reset session-scoped in-memory game data without touching non-session scopes
         //    (e.g. user preferences or application settings).
@@ -1893,7 +1908,7 @@ final class GameSessionManager
     }
 
     private SessionStatus createAndPopulateGameplayDomains(const string[] domainIds,
-        out string[] createdIds, out string error)
+        out string[] createdIds, out string error, bool replicas = false)
     {
         error = null;
         foreach (domId; domainIds)
@@ -1912,6 +1927,14 @@ final class GameSessionManager
                 return SessionStatus.domainError;
             }
             createdIds ~= domId;
+            if (replicas)
+            {
+                cast(void) created.setAuthority(DomainAuthority.replica);
+            }
+        }
+        if (replicas)
+        {
+            return SessionStatus.success;
         }
 
         foreach (inst; config.startupInstances)

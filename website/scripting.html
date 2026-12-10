@@ -320,7 +320,7 @@ errors (a trap in WebAssembly).</p>
 <tr>
 <td>compute</td>
 <td><code>math_array</code></td>
-<td>Operation (<code>add</code>, <code>subtract</code>, <code>multiply</code>, or <code>divide</code>), left array, right array → result array.</td>
+<td><a href="api/math.html">Blue Lava Math</a> takes an operation (<code>add</code>, <code>subtract</code>, <code>multiply</code>, or <code>divide</code>) and two arrays, then returns the result array.</td>
 <td>Typed structured binding.</td>
 </tr>
 <tr>
@@ -400,13 +400,14 @@ provider surface.</p>
 <h2 id="networking">Networking scripts</h2>
 <p>Enable <code>scripting.api.network</code> and request the <code>network</code> surface in the script definition. The host chooses the TLS identity, listener, and permitted peer. See <a href="engine-internals.html#webtransport">WebTransport setup</a>.</p>
 <ul>
-<li><code>network_listener()</code> gets the configured listener handle, or zero when the host has no listener. <code>network_connect()</code> starts a connection to the configured peer. <code>network_accept(listener)</code> accepts a pending session.</li>
+<li>Each route of a listening endpoint has one owner, and a request for a route nobody owns is refused. <code>network_listener()</code> claims the host listener's configured route (<code>--network-path</code>) for the script and returns its service handle, or zero when the host has no listener. It fails when another service, such as the game's authority, owns that route. <code>network_service(path)</code> claims another route of the listener; providers that cannot route by path on one endpoint refuse it. <code>network_accept(service)</code> accepts a session routed to one of the script's services. <code>network_connect()</code> starts a connection to the configured peer.</li>
+<li>A script can use only its own services, the sessions they accept or that it connects, and those sessions' streams. Other handles, such as the authority's protocol sessions, are refused.</li>
 <li><code>network_session_state(session)</code> returns one of connecting (0), open (1), closing (2), closed (3), or failed (4). <code>network_session_close(session, code, reason)</code> begins graceful shutdown. Inspect the reported code with <code>network_session_close_code(session)</code> and release the finished session with <code>network_session_release(session)</code>.</li>
 <li><code>network_stream_open(session, direction)</code> opens a stream. Direction 0 is bidirectional and direction 1 is unidirectional. Use <code>network_stream_accept(session)</code> for incoming streams. Connect, accept, and open return zero when they would block.</li>
 <li><code>network_stream_write(stream, bytes)</code> returns the number of bytes accepted, which can be zero or less than the input size. Retry the unwritten tail when the stream becomes writable. <code>network_stream_read(stream, capacity)</code> returns bytes, null when waiting for data, or an empty buffer at EOF. Finish sending with <code>network_stream_finish(stream)</code>, or use <code>network_stream_reset(stream, code)</code> or <code>network_stream_cancel(stream, code)</code> to abort sending or receiving. Call <code>network_stream_release(stream)</code> after use.</li>
 <li><code>network_datagram_max_payload(session)</code> reports the negotiated size limit. <code>network_datagram_send(session, bytes, lifetimeMs)</code> returns 1 when queued and 0 when blocked. A lifetime of zero uses no application deadline. <code>network_datagram_receive(session)</code> returns one whole datagram or null. <code>network_datagram_discard(session)</code> drops one queued datagram.</li>
 </ul>
-<p>Byte transfers use dynamic bindings. JavaScript passes an <code>ArrayBuffer</code>. To subscribe to <code>network_event</code>, enable the <code>event</code> surface too. Its fields are <code>kind</code>, <code>endpoint</code>, <code>session</code>, <code>stream</code>, and <code>status</code>. Kinds in order from 0 are session opened, session available, session rejected, stream available, stream readable, stream writable, stream completed, stream reset, datagram available, session closed, and transport error. Use accept to obtain handles for newly available sessions and streams.</p>
+<p>Byte transfers use dynamic bindings. JavaScript passes an <code>ArrayBuffer</code>. To subscribe to <code>network_event</code>, enable the <code>event</code> surface too. Its fields are <code>kind</code>, <code>endpoint</code>, <code>service</code> (set for session available), <code>session</code>, <code>stream</code>, and <code>status</code>. Kinds in order from 0 are session opened, session available, session rejected, stream available, stream readable, stream writable, stream completed, stream reset, datagram available, session closed, and transport error. Use accept to obtain handles for newly available sessions and streams.</p>
 <h2 id="configuration">Configuration</h2>
 <p><code>registerScriptingSettings(ConfigurationManager)</code> registers the settings as engine defaults;
 <code>resolveScriptingConfig</code> reads them with the normal precedence. Only the engine defaults and

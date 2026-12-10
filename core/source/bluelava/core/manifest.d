@@ -4,6 +4,8 @@
 module bluelava.core.manifest;
 
 import bluelava.core.domain : DomainConfig, DomainStepMode, validateDomainConfig;
+import bluelava.core.entity_control : EntityDeparturePolicy;
+import bluelava.core.participant : DuplicateLoginPolicy;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion,
     ModuleDependency, ModuleEngineCompatibility, ModuleExecutionEnvironment,
     ModuleVersion;
@@ -105,6 +107,8 @@ enum ManifestStatus
     invalidPackageDependency,
     invalidPackageConflict,
     invalidSessionConfig,
+    invalidMultiplayerConfig,
+    invalidCommandBinding,
 }
 
 /// Authoritative schema and override policy for one configuration setting.
@@ -224,6 +228,93 @@ struct SessionManifestConfig
     }
 }
 
+/// Multiplayer participant policies declared by the game.
+struct MultiplayerManifestConfig
+{
+    /// How long a remote participant whose connection was lost keeps its record, memberships and
+    /// entity control while it may reconnect as the same principal. Zero disables reconnection.
+    ulong reconnectionGraceNanoseconds = 0;
+    /// What happens when a principal that is already joined logs in again.
+    DuplicateLoginPolicy duplicateLogin = DuplicateLoginPolicy.replaceExisting;
+    /// What happens to a participant's entities when it leaves a domain for good, including when
+    /// its reconnection grace period ends.
+    EntityDeparturePolicy entityDeparture = EntityDeparturePolicy.release;
+    /// The Player may connect to a remote authority (a dedicated Server or another Player) instead
+    /// of running the game itself.
+    bool allowRemoteAuthority;
+    /// A Player running the game itself may also serve it to remote participants.
+    bool allowListenServer;
+    /// Domains whose state the authority decides and replicates to remote participants, who are
+    /// admitted to them when they join. Empty means the session's gameplay domains, or, without
+    /// those, the startup domains that are not menu domains. Menu domains are never replicated.
+    string[] replicatedDomains;
+
+    bool isEmpty() const
+    {
+        return reconnectionGraceNanoseconds == 0 &&
+            duplicateLogin == DuplicateLoginPolicy.replaceExisting &&
+            entityDeparture == EntityDeparturePolicy.release &&
+            !allowRemoteAuthority && !allowListenServer && replicatedDomains.length == 0;
+    }
+}
+
+/// When an input action submits its bound command.
+enum CommandBindingTrigger : uint
+{
+    /// The action becomes active.
+    pressed = 0,
+    /// The action stops being active.
+    released = 1,
+    /// The action's value changes, for scalar and two-axis actions.
+    changed = 2,
+}
+
+/// Which entity a bound command targets.
+enum CommandBindingTarget : uint
+{
+    /// The command names no entity.
+    none = 0,
+    /// The first entity of the domain that the local participant controls.
+    controlledEntity = 1,
+}
+
+/// Turns an input action into a registered gameplay command (`CommandProcessor`). The same binding
+/// submits through the local authority or a remote one, so gameplay is defined once.
+struct CommandInputBinding
+{
+    string action;
+    string domain;
+    string command;
+    CommandBindingTrigger trigger = CommandBindingTrigger.pressed;
+    CommandBindingTarget target = CommandBindingTarget.none;
+    /// Payload property that receives the action's value: a boolean for digital actions, a number
+    /// for scalar actions and a two-element array for two-axis actions. Empty sends no payload.
+    string valueProperty;
+}
+
+/// Domains replicated to remote participants (`MultiplayerManifestConfig.replicatedDomains`).
+string[] effectiveReplicatedDomains(const GameManifest manifest)
+{
+    import std.algorithm.searching : canFind;
+    if (manifest.multiplayer.replicatedDomains.length != 0)
+    {
+        return manifest.multiplayer.replicatedDomains.dup;
+    }
+    if (manifest.session.gameplayDomains.length != 0)
+    {
+        return manifest.session.gameplayDomains.dup;
+    }
+    string[] result;
+    foreach (ref config; manifest.startupDomains)
+    {
+        if (!manifest.session.menuDomains.canFind(config.identifier))
+        {
+            result ~= config.identifier;
+        }
+    }
+    return result;
+}
+
 /// Declarative game or simulation manifest independent of storage transport.
 struct GameManifest
 {
@@ -248,10 +339,12 @@ struct GameManifest
     SettingsPresetDefinition[] settingPresets;
     string[] scripts;
     string[] inputDefinitions;
+    CommandInputBinding[] commandBindings;
     StartupUiInterface[] startupInterfaces;
     StartupCutscene startupCutscene;
     PersistenceManifestConfig persistence;
     SessionManifestConfig session;
+    MultiplayerManifestConfig multiplayer;
 
     // Unified content package metadata (base game, official expansion, or community mod).
     ContentPackageKind packageKind = ContentPackageKind.game;
@@ -535,6 +628,34 @@ public ManifestStatus validateGameManifest(const GameManifest manifest,
         if (!validatePersistenceManifestConfig(manifest.persistence, persistenceErr))
         {
             return ManifestStatus.invalidPersistenceConfig;
+        }
+    }
+
+    if (manifest.multiplayer.duplicateLogin > DuplicateLoginPolicy.max ||
+        manifest.multiplayer.entityDeparture > EntityDeparturePolicy.max ||
+        (manifest.multiplayer.allowListenServer && !manifest.multiplayer.allowRemoteAuthority))
+    {
+        return ManifestStatus.invalidMultiplayerConfig;
+    }
+    bool[string] seenReplicated;
+    foreach (domainIdentifier; manifest.multiplayer.replicatedDomains)
+    {
+        import std.algorithm.searching : canFind;
+        if (!validIdentifier(domainIdentifier) || (domainIdentifier in seenReplicated) !is null ||
+            manifest.session.menuDomains.canFind(domainIdentifier))
+        {
+            return ManifestStatus.invalidMultiplayerConfig;
+        }
+        seenReplicated[domainIdentifier] = true;
+    }
+    foreach (ref binding; manifest.commandBindings)
+    {
+        if (!validIdentifier(binding.action) || !validIdentifier(binding.domain) ||
+            !validIdentifier(binding.command) || binding.trigger > CommandBindingTrigger.max ||
+            binding.target > CommandBindingTarget.max ||
+            (binding.valueProperty.length != 0 && !validIdentifier(binding.valueProperty)))
+        {
+            return ManifestStatus.invalidCommandBinding;
         }
     }
 

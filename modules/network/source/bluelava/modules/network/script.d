@@ -9,16 +9,26 @@ import bluelava.modules.network.events : networkEventType;
 import bluelava.sulfur.native;
 import std.conv : to;
 
+/// Script access to the network capability. Scripts reach only what is delegated to them (AD-21):
+/// the services they register, the sessions those services accept or that the script connects,
+/// and the streams of those sessions. Handles of other owners, such as the authority's protocol
+/// sessions, are refused.
 package final class NetworkScript
 {
     private NetworkCapability network;
     private NetworkEndpoint delegate() listener;
+    private string listenerPath;
     private NetworkStatus delegate(out NetworkSession, out string) connectPeer;
+    private NetworkService[string] servicesByPath;
+    private bool[ulong] ownedServices;
+    private bool[ulong] ownedSessions;
+    private bool[ulong] ownedStreams;
 
-    this(NetworkCapability network, typeof(listener) listener, typeof(connectPeer) connectPeer)
+    this(NetworkCapability network, typeof(listener) listener, string listenerPath, typeof(connectPeer) connectPeer)
     {
         this.network = network;
         this.listener = listener;
+        this.listenerPath = listenerPath;
         this.connectPeer = connectPeer;
     }
 
@@ -32,6 +42,8 @@ package final class NetworkScript
         ScriptFunction[] functions = [
             ScriptFunction(surface, "network_listener", noArgs,
                 &scriptCallTrampoline!(NetworkScript, "listenerHandle", "network_listener"), self),
+            ScriptFunction(surface, "network_service", new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(NetworkScript, "registerService", "network_service"), self),
             ScriptFunction(surface, "network_connect", noArgs,
                 &scriptCallTrampoline!(NetworkScript, "connect", "network_connect"), self),
             ScriptFunction(surface, "network_accept", oneHandle,
@@ -71,9 +83,53 @@ package final class NetworkScript
             () { auto keep = this; cast(void) keep; });
     }
 
+    /// The script's service for the host listener's configured route, registered on first use;
+    /// zero when the host has no listener. Fails when another service, such as the authority,
+    /// owns that route.
     sulfur_status listenerHandle(ref ScriptCall call)
     {
-        return call.returnInteger(cast(long) listener().value);
+        if (listener().value == 0)
+        {
+            return call.returnInteger(0);
+        }
+        NetworkService service;
+        string diagnostic;
+        auto status = claim(listenerPath, service, diagnostic);
+        return result(call, status, cast(long) service.value, 0, diagnostic);
+    }
+
+    /// Registers the script's service for another route of the host listener.
+    sulfur_status registerService(ref ScriptCall call)
+    {
+        string path;
+        if (!call.text(0, path))
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (listener().value == 0)
+        {
+            return call.failRuntime("the host has no network listener");
+        }
+        NetworkService service;
+        string diagnostic;
+        auto status = claim(path, service, diagnostic);
+        return result(call, status, cast(long) service.value, 0, diagnostic);
+    }
+
+    private NetworkStatus claim(string path, out NetworkService service, out string diagnostic)
+    {
+        if (NetworkService* existing = path in servicesByPath)
+        {
+            service = *existing;
+            return NetworkStatus.success;
+        }
+        auto status = network.registerService(listener(), path, service, diagnostic);
+        if (status == NetworkStatus.success)
+        {
+            servicesByPath[path.idup] = service;
+            ownedServices[service.value] = true;
+        }
+        return status;
     }
 
     sulfur_status connect(ref ScriptCall call)
@@ -81,6 +137,10 @@ package final class NetworkScript
         NetworkSession session;
         string diagnostic;
         auto status = connectPeer(session, diagnostic);
+        if (status == NetworkStatus.success)
+        {
+            ownedSessions[session.value] = true;
+        }
         return result(call, status, cast(long) session.value, 0, diagnostic);
     }
 
@@ -93,13 +153,29 @@ package final class NetworkScript
         }
         static if (stream)
         {
+            if ((handle in ownedSessions) is null)
+            {
+                return result(call, NetworkStatus.notFound);
+            }
             NetworkStream accepted;
             auto status = network.acceptStream(NetworkSession(handle), accepted);
+            if (status == NetworkStatus.success)
+            {
+                ownedStreams[accepted.value] = true;
+            }
         }
         else
         {
+            if ((handle in ownedServices) is null)
+            {
+                return result(call, NetworkStatus.notFound);
+            }
             NetworkSession accepted;
-            auto status = network.accept(NetworkEndpoint(handle), accepted);
+            auto status = network.accept(NetworkService(handle), accepted);
+            if (status == NetworkStatus.success)
+            {
+                ownedSessions[accepted.value] = true;
+            }
         }
         return result(call, status, cast(long) accepted.value, 0);
     }
@@ -110,6 +186,10 @@ package final class NetworkScript
         if (!call.identifier(0, session.value))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if ((session.value in ownedSessions) is null)
+        {
+            return result(call, NetworkStatus.notFound);
         }
         NetworkSessionInfo info;
         auto status = network.sessionInfo(session, info);
@@ -125,6 +205,10 @@ package final class NetworkScript
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        if ((session.value in ownedSessions) is null)
+        {
+            return result(call, NetworkStatus.notFound);
+        }
         return result(call, network.closeSession(session, code, reason));
     }
 
@@ -137,8 +221,16 @@ package final class NetworkScript
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        if ((session.value in ownedSessions) is null)
+        {
+            return result(call, NetworkStatus.notFound);
+        }
         NetworkStream stream;
         auto status = network.openStream(session, cast(NetworkDirection) direction, stream);
+        if (status == NetworkStatus.success)
+        {
+            ownedStreams[stream.value] = true;
+        }
         return result(call, status, cast(long) stream.value, 0);
     }
 
@@ -156,6 +248,10 @@ package final class NetworkScript
             {
                 return call.failRuntime("capacity must be between 1 and 65536 bytes");
             }
+        }
+        if (!owns(handle, datagram))
+        {
+            return result(call, NetworkStatus.notFound);
         }
         ubyte[65_536] bytes = void;
         size_t count;
@@ -183,6 +279,10 @@ package final class NetworkScript
         if (!call.expectArguments(datagram ? 3 : 2) || !call.identifier(0, handle))
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (!owns(handle, datagram))
+        {
+            return result(call, NetworkStatus.notFound);
         }
         auto argument = &call.arguments[1];
         if (argument.kind != SULFUR_EMBED_BYTES ||
@@ -215,6 +315,12 @@ package final class NetworkScript
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        enum sessionCommand = name == "datagram_max_payload" || name == "session_release" ||
+            name == "datagram_discard";
+        if (!owns(handle, sessionCommand))
+        {
+            return result(call, NetworkStatus.notFound);
+        }
         static if (name == "datagram_max_payload")
         {
             size_t size;
@@ -223,6 +329,7 @@ package final class NetworkScript
         }
         else static if (name == "session_release")
         {
+            ownedSessions.remove(handle);
             return result(call, network.releaseSession(NetworkSession(handle)));
         }
         else static if (name == "datagram_discard")
@@ -231,6 +338,7 @@ package final class NetworkScript
         }
         else static if (name == "stream_release")
         {
+            ownedStreams.remove(handle);
             return result(call, network.releaseStream(NetworkStream(handle)));
         }
         else
@@ -247,6 +355,10 @@ package final class NetworkScript
         {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
+        if (!owns(stream.value, false))
+        {
+            return result(call, NetworkStatus.notFound);
+        }
         static if (name == "stream_reset")
         {
             return result(call, network.resetStream(stream, code));
@@ -255,6 +367,11 @@ package final class NetworkScript
         {
             return result(call, network.cancelStream(stream, code));
         }
+    }
+
+    private bool owns(ulong handle, bool session) const
+    {
+        return session ? (handle in ownedSessions) !is null : (handle in ownedStreams) !is null;
     }
 
     private static bool unsignedCode(ref ScriptCall call, size_t index, out uint value)
@@ -282,10 +399,10 @@ package final class NetworkScript
 private extern(C) sulfur_status convertEvent(const(void)* payload, void*, sulfur_embed_value* output)
 {
     auto event = cast(const(NetworkEvent)*) payload;
-    enum keys = ["kind", "endpoint", "session", "stream", "status"];
-    long[5] values = [cast(long) event.kind, cast(long) event.endpoint.value, cast(long) event.session.value,
-        cast(long) event.stream.value, cast(long) event.status];
-    sulfur_embed_pair[5] entries;
+    enum keys = ["kind", "endpoint", "service", "session", "stream", "status"];
+    long[6] values = [cast(long) event.kind, cast(long) event.endpoint.value, cast(long) event.service.value,
+        cast(long) event.session.value, cast(long) event.stream.value, cast(long) event.status];
+    sulfur_embed_pair[6] entries;
     foreach (index, key; keys)
     {
         entries[index].key = key.ptr;

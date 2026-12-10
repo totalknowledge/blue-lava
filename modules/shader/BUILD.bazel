@@ -46,7 +46,7 @@ d_library(
     deps = [
         ":shader_entity_api",
         "//core:bluelava_core",
-        "//modules/compute:compute_api",
+        "//modules/math:math_api",
         "@sulfur_sdk//:sulfur_embed",
     ],
 )
@@ -143,7 +143,7 @@ d_test(
         ":swap_buffer_spirv",
         ":tint_spirv",
         ":tint_buffer_spirv",
-        "//modules/compute:scale_offset_spirv",
+        "//modules/math:scale_offset_spirv",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
