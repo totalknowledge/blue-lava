@@ -1,7 +1,7 @@
 {
   "identifier": "platformer",
   "contexts": [
-    { "identifier": "gameplay", "displayName": "Gameplay", "activeByDefault": true },
+    { "identifier": "gameplay", "displayName": "Gameplay", "activeByDefault": true, "globalContext": true },
     { "identifier": "menus", "displayName": "Menus", "activeByDefault": true }
   ],
   "actions": [
@@ -16,7 +16,7 @@
     { "identifier": "camera_down", "displayName": "Camera down", "valueKind": "scalar", "contextIdentifier": "gameplay" },
     { "identifier": "zoom_in", "displayName": "Zoom in", "valueKind": "scalar", "contextIdentifier": "gameplay" },
     { "identifier": "zoom_out", "displayName": "Zoom out", "valueKind": "scalar", "contextIdentifier": "gameplay" },
-    { "identifier": "pause", "displayName": "Pause or resume", "valueKind": "digital", "contextIdentifier": "menus" }
+    { "identifier": "pause", "displayName": "Pause or resume", "valueKind": "digital", "contextIdentifier": "menus", "globalAction": true }
   ],
   "bindings": [
     { "identifier": "move_right-key", "action": "move_right", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.d" } },

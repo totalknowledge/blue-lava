@@ -59,6 +59,19 @@ function createBoard(api, rules, domain) {
         selectedSquare = -1;
     }
 
+    function choose(position, square) {
+        const piece = square >= 0 && square < 64 ? position.cells[square] : 0;
+        if (piece && rules.pieceSide(piece) === position.turn) {
+            const wasSelected = selectedSquare === square;
+            clearSelection(position);
+            if (wasSelected) return null;
+            selectedSquare = square;
+            place(rules.pieceHome(piece), square, pieceHeight + liftHeight);
+            return { selected: true };
+        }
+        return selectedSquare >= 0 && square >= 0 ? { from: selectedSquare, to: square } : null;
+    }
+
     function interaction(position, view, x, y) {
         const hit = api.cutscene_pick_scene(view, "scene", x, y);
         if (!hit.found) {
@@ -68,16 +81,7 @@ function createBoard(api, rules, domain) {
         const home = rules.pieceHomes[Number(hit.entity) - 2];
         const square = home === undefined ? squareAt(hit.x, hit.z)
             : position.cells.findIndex(piece => piece && rules.pieceHome(piece) === home);
-        const piece = position.cells[square];
-        if (square >= 0 && piece && rules.pieceSide(piece) === position.turn) {
-            const wasSelected = selectedSquare === square;
-            clearSelection(position);
-            if (wasSelected) return null;
-            selectedSquare = square;
-            place(rules.pieceHome(piece), square, pieceHeight + liftHeight);
-            return { selected: true };
-        }
-        return selectedSquare >= 0 && square >= 0 ? { from: selectedSquare, to: square } : null;
+        return square < 0 ? null : choose(position, square);
     }
 
     function presentMove(position, change) {
@@ -90,5 +94,5 @@ function createBoard(api, rules, domain) {
         selectedSquare = -1;
     }
 
-    return { restoredPlacements, synchronize, clearSelection, interaction, presentMove };
+    return { restoredPlacements, synchronize, clearSelection, interaction, choose, presentMove };
 }

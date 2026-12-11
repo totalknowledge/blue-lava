@@ -14,7 +14,7 @@ import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemPh
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api;
-import bluelava.modules.input.engine : inputAllowRebindingSetting;
+import bluelava.modules.input.engine : InputActionEngine, inputAllowRebindingSetting;
 import bluelava.modules.input.events;
 import bluelava.modules.input.script;
 import bluelava.modules.input.sulfur_provider;
@@ -665,4 +665,128 @@ unittest
         }
     }
     assert(checkedRebindPolicy);
+}
+
+// A key level recovers a press or release when the edge event never arrived, and does not repeat it.
+unittest
+{
+    EngineConfig cfg;
+    cfg.mode = EngineExecutionMode.manual;
+    auto context = EngineContext.create(cfg);
+    assert(context !is null);
+    scope (exit) context.destroy();
+    auto engine = new InputActionEngine(context);
+    auto listener = new RecordingListener();
+    engine.addListener(listener);
+
+    InputDefinitionDocument doc;
+    doc.identifier = "held-keys";
+    doc.contexts = [
+        InputContextDefinition("play", "Play", "", 0, false, false, true, true)
+    ];
+    doc.actions = [
+        InputActionDefinition("file-a", "File a", "", InputActionValueKind.digital, "play", false, true),
+        InputActionDefinition("file-b", "File b", "", InputActionValueKind.digital, "play", false, false)
+    ];
+    InputBindingDefinition fileA;
+    fileA.identifier = "file-a.key";
+    fileA.action = "file-a";
+    fileA.context = "play";
+    fileA.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    InputBindingDefinition fileB;
+    fileB.identifier = "file-b.key";
+    fileB.action = "file-b";
+    fileB.context = "play";
+    fileB.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.b");
+    doc.bindings = [fileA, fileB];
+    InputFailure failure;
+    assert(engine.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceInfo keyboard;
+    keyboard.handle = InputDeviceHandle(7);
+    keyboard.classification = InputDeviceClassification.keyboard;
+    keyboard.focused = true;
+    double levelA = 1.0;
+    double levelB = 1.0;
+    bool readKey(string logicalName, uint code, out InputControlInfo control, out double value)
+    {
+        control = InputControlInfo.init;
+        control.kind = InputControlKind.key;
+        control.nativeCode = code;
+        control.logicalName = logicalName;
+        if (logicalName == "key.a")
+        {
+            value = levelA;
+            return true;
+        }
+        if (logicalName == "key.b")
+        {
+            value = levelB;
+            return true;
+        }
+        return false;
+    }
+
+    engine.recoverKeyboardLevels(keyboard, 1_000, true, &readKey);
+    assert(listener.actions.length == 1);
+    assert(listener.actions[0].action == "file-a" && listener.actions[0].pressed);
+    InputActionState state;
+    assert(engine.actionState("file-a", state) && state.active);
+    assert(engine.actionState("file-b", state) && !state.active);
+
+    engine.recoverKeyboardLevels(keyboard, 2_000, true, &readKey);
+    assert(listener.actions.length == 1);
+
+    levelA = 0.0;
+    engine.recoverKeyboardLevels(keyboard, 3_000, true, &readKey);
+    assert(listener.actions.length == 2);
+    assert(listener.actions[1].action == "file-a" && listener.actions[1].released);
+    assert(engine.actionState("file-a", state) && !state.active);
+}
+
+// A key repeat that arrives after release must not press the action again.
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "repeat-after-release";
+    doc.contexts = [
+        InputContextDefinition("play", "Play", "", 0, false, false, true, true)
+    ];
+    doc.actions = [
+        InputActionDefinition("file-a", "File a", "", InputActionValueKind.digital, "play")
+    ];
+    InputBindingDefinition fileA;
+    fileA.identifier = "file-a.key";
+    fileA.action = "file-a";
+    fileA.context = "play";
+    fileA.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    doc.bindings = [fileA];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceHandle keyboard;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard,
+            InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 30, 30, "key.a", 0, 1)],
+        keyboard) == InputStatus.success);
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 100)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    InputActionState state;
+    assert(input.actionState("file-a", state) && state.active && state.pressed);
+
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyReleased, 0.0, 0, 0, 0, 0, 200)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("file-a", state) && !state.active && state.released);
+
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyRepeated, 1.0, 0, 0, 0, 0, 300)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("file-a", state) && !state.active && !state.pressed);
 }

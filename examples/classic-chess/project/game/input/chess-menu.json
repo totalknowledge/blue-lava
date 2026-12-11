@@ -4,7 +4,9 @@
     {
       "identifier": "chess-navigation",
       "displayName": "Chess menus",
-      "activeByDefault": true
+      "activeByDefault": true,
+      "globalContext": true,
+      "consumesMatchedInputs": false
     }
   ],
   "actions": [
@@ -31,6 +33,159 @@
       "displayName": "Highlight the next menu button",
       "valueKind": "digital",
       "contextIdentifier": "chess-navigation"
+    },
+    {
+      "identifier": "board-clockwise",
+      "displayName": "Rotate the board clockwise",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "board-counterclockwise",
+      "displayName": "Rotate the board counterclockwise",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "board-tilt-up",
+      "displayName": "Tilt the board up",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "board-tilt-down",
+      "displayName": "Tilt the board down",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "board-zoom",
+      "displayName": "Zoom the board",
+      "valueKind": "relative2",
+      "contextIdentifier": "chess-navigation"
+    },
+    {
+      "identifier": "board-coordinates",
+      "displayName": "Show or hide the board coordinates",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-a",
+      "displayName": "File a",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-b",
+      "displayName": "File b",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-c",
+      "displayName": "File c",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-d",
+      "displayName": "File d",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-e",
+      "displayName": "File e",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-f",
+      "displayName": "File f",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-g",
+      "displayName": "File g",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-h",
+      "displayName": "File h",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-1",
+      "displayName": "Rank 1",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-2",
+      "displayName": "Rank 2",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-3",
+      "displayName": "Rank 3",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-4",
+      "displayName": "Rank 4",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-5",
+      "displayName": "Rank 5",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-6",
+      "displayName": "Rank 6",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-7",
+      "displayName": "Rank 7",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
+    },
+    {
+      "identifier": "square-8",
+      "displayName": "Rank 8",
+      "valueKind": "digital",
+      "contextIdentifier": "chess-navigation",
+      "allowDuringTextInput": true
     }
   ],
   "bindings": [
@@ -62,6 +217,160 @@
       "context": "chess-navigation",
       "kind": "control",
       "primary": "key.down"
+    },
+    {
+      "identifier": "right-arrow",
+      "action": "board-counterclockwise",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.right"
+    },
+    {
+      "identifier": "left-arrow",
+      "action": "board-clockwise",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.left"
+    },
+    {
+      "identifier": "tilt-up",
+      "action": "board-tilt-up",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.up"
+    },
+    {
+      "identifier": "tilt-down",
+      "action": "board-tilt-down",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.down"
+    },
+    {
+      "identifier": "zoom-wheel",
+      "action": "board-zoom",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "scroll.vertical"
+    },
+    {
+      "identifier": "coordinates",
+      "action": "board-coordinates",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.tab"
+    },
+    {
+      "identifier": "file-a",
+      "action": "square-a",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.a"
+    },
+    {
+      "identifier": "file-b",
+      "action": "square-b",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.b"
+    },
+    {
+      "identifier": "file-c",
+      "action": "square-c",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.c"
+    },
+    {
+      "identifier": "file-d",
+      "action": "square-d",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.d"
+    },
+    {
+      "identifier": "file-e",
+      "action": "square-e",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.e"
+    },
+    {
+      "identifier": "file-f",
+      "action": "square-f",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.f"
+    },
+    {
+      "identifier": "file-g",
+      "action": "square-g",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.g"
+    },
+    {
+      "identifier": "file-h",
+      "action": "square-h",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.h"
+    },
+    {
+      "identifier": "rank-1",
+      "action": "square-1",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.1"
+    },
+    {
+      "identifier": "rank-2",
+      "action": "square-2",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.2"
+    },
+    {
+      "identifier": "rank-3",
+      "action": "square-3",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.3"
+    },
+    {
+      "identifier": "rank-4",
+      "action": "square-4",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.4"
+    },
+    {
+      "identifier": "rank-5",
+      "action": "square-5",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.5"
+    },
+    {
+      "identifier": "rank-6",
+      "action": "square-6",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.6"
+    },
+    {
+      "identifier": "rank-7",
+      "action": "square-7",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.7"
+    },
+    {
+      "identifier": "rank-8",
+      "action": "square-8",
+      "context": "chess-navigation",
+      "kind": "control",
+      "primary": "key.8"
     }
   ]
 }

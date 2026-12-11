@@ -23,6 +23,8 @@ let coins = -1;
 let resolutionIndex = -1;
 let frameRateIndex = -1;
 let capturing = "";
+let pauseHeld = false;
+let pauseQueued = false;
 const actions = [];
 
 function control(id) {
@@ -252,6 +254,10 @@ function handle(id) {
 function on_init() {
     menu = api.ui_find_interface("platformer");
     if (api.session_state() !== "active") splash = api.cutscene_start("content://@cutscene:splash", "menu");
+    api.event_on("input_action", event => {
+        if (Number(event.owner) !== 0 || event.action !== "pause") return;
+        if (event.pressed && !event.repeated) pauseQueued = true;
+    });
     api.event_on("ui_event", event => {
         if (splash || Number(event.interface) !== Number(menu)) return;
         const id = event.control_id;
@@ -263,16 +269,27 @@ function on_init() {
     });
 }
 
+function takePause() {
+    const down = Number(api.input_action_active("pause")) !== 0;
+    const pressed = pauseQueued || (down && !pauseHeld);
+    pauseQueued = false;
+    pauseHeld = down;
+    return pressed;
+}
+
 function on_update() {
     if (splash) {
-        if (Number(api.cutscene_state(splash)) < 2) return;
+        if (Number(api.cutscene_state(splash)) < 2) {
+            takePause();
+            return;
+        }
         api.cutscene_destroy(splash);
         splash = 0;
         if (api.session_state() === "mainMenu") backdropView = api.cutscene_start("content://@cutscene:menu-view", "menu");
     }
     const next = api.session_state();
     if (next !== state) updateSession(next);
-    if (api.input_action_pressed("pause")) actions.push("escape");
+    if (takePause()) actions.push("escape");
     if (capturing) finishCapture();
 
     if (next === "active" || next === "paused") {
@@ -300,4 +317,5 @@ function on_update() {
             notice(String(error));
         }
     }
+    if (api.session_state() === "active") api.ui_focus(0);
 }

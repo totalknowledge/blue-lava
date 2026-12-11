@@ -11,6 +11,7 @@
     "component",
     "cutscene",
     "domain",
+    "entity",
     "event",
     "input",
     "persistence",

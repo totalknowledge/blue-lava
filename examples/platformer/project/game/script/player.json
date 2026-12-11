@@ -3,5 +3,5 @@
   "resource": "game://@script:player.js",
   "language": "javascript",
   "entryPoints": { "initialize": "on_init", "update": "on_update" },
-  "requiredSurfaces": ["audio", "component", "domain", "entity", "input", "persistence", "physics", "scene", "session"]
+  "requiredSurfaces": ["audio", "component", "domain", "entity", "event", "input", "persistence", "physics", "scene", "session"]
 }
