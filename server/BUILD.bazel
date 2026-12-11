@@ -1,4 +1,4 @@
-load("@rules_d//d:defs.bzl", "d_binary")
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -39,12 +39,57 @@ SERVER_FEATURES = select({
     "//conditions:default": [],
 })
 
+d_library(
+    name = "administration",
+    srcs = [
+        "source/bluelava/server/administration.d",
+        "source/bluelava/server/administration_network.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//admin:admin_protocol",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/network:network_api",
+        "//modules/network:network_events",
+        "//modules/network:network_participants",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+)
+
+d_test(
+    name = "administration_test",
+    srcs = ["source/bluelava/server/administration_test.d"],
+    imports = ["source"],
+    deps = [
+        ":administration",
+        "//admin:admin_client",
+        "//application:application",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/network:network_api",
+        "//modules/network:network_events",
+        "//modules/network:network_participants",
+        "//modules/network:network_testing",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)
+
 d_binary(
     name = "bluelava-server",
     srcs = ["source/bluelava/server/main.d"],
     imports = ["source"],
     versions = SERVER_FEATURES,
     deps = [
+        ":administration",
         "//application:application",
         "//core:bluelava_core",
         "//core:bluelava_scripting_runtime",
