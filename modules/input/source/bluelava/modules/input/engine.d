@@ -1123,6 +1123,79 @@ final class InputActionEngine
         }
     }
 
+    /// Applies keyboard levels that never produced a press or release event.
+    /// A dropped edge leaves the binding idle while the key is down, or stuck after it is up.
+    void recoverKeyboardLevels(const InputDeviceInfo device, ulong timestampNs, bool textSessionActive,
+        scope bool delegate(string logicalName, uint code, out InputControlInfo control, out double value) readKey)
+    {
+        string[64] names;
+        uint[64] codes;
+        size_t count;
+        foreach (ref binding; effectiveBindings)
+        {
+            if (binding.kind != InputBindingKind.control)
+                continue;
+            const deviceClass = binding.primary.deviceClass;
+            if (deviceClass != InputDeviceClassification.unknown &&
+                deviceClass != InputDeviceClassification.keyboard)
+                continue;
+            const uint code = canonicalControlCode(binding.primary.control);
+            if (code == 0 || binding.primary.control.length == 0)
+                continue;
+            bool seen;
+            foreach (i; 0 .. count)
+            {
+                if (codes[i] == code)
+                    seen = true;
+            }
+            if (seen || count >= names.length)
+                continue;
+            names[count] = binding.primary.control;
+            codes[count] = code;
+            ++count;
+        }
+
+        const InputOwnerId owner = deviceOwner(device.handle);
+        foreach (sample; 0 .. count)
+        {
+            InputControlInfo control;
+            double value;
+            if (!readKey(names[sample], codes[sample], control, value))
+                continue;
+            InputControlMatch primary;
+            bool named;
+            foreach (ref binding; effectiveBindings)
+            {
+                if (binding.kind == InputBindingKind.control && binding.primary.control == names[sample])
+                {
+                    primary = binding.primary;
+                    named = true;
+                    break;
+                }
+            }
+            if (!named || !matchControl(primary, device, control))
+                continue;
+            const bool down = value >= 0.5;
+            bool held;
+            foreach (ref binding; effectiveBindings)
+            {
+                if (binding.kind != InputBindingKind.control || binding.primary.control != names[sample])
+                    continue;
+                const bKey = BindingOwnerKey(owner.value, binding.identifier);
+                if (auto live = bKey in bindingStates)
+                    held = held || (live.active && live.device == device.handle);
+            }
+            if (down == held)
+                continue;
+            const kind = down ? InputControlEventKind.keyPressed : InputControlEventKind.keyReleased;
+            const double level = down ? 1.0 : 0.0;
+            processControlEvent(device, control, kind, level, 0, 0, 0, 0, timestampNs,
+                true, textSessionActive);
+            processControlEvent(device, control, kind, level, 0, 0, 0, 0, timestampNs,
+                false, textSessionActive);
+        }
+    }
+
     /// Advances configured software repeat timers for held bindings.
     void advanceRepeats(ulong nowNs)
     {
@@ -1514,6 +1587,9 @@ final class InputActionEngine
             if (kind == InputControlEventKind.keyPressed || kind == InputControlEventKind.keyRepeated ||
                 kind == InputControlEventKind.buttonPressed)
             {
+                // A repeat is not a new press. After release it must not turn the binding back on.
+                if (kind == InputControlEventKind.keyRepeated && !livePtr.active)
+                    return false;
                 const double shaped = normScalar(rawValue != 0.0 ? rawValue : 1.0);
                 livePtr.active = true;
                 livePtr.scalar = shaped;
@@ -1945,10 +2021,17 @@ final class InputActionEngine
         {
             if (control.logicalName.length != 0 && matcher.control == control.logicalName)
                 return true;
-            const uint expectedCode = canonicalControlCode(matcher.control);
-            const uint actualCode = control.meaning != 0 ? control.meaning : control.nativeCode;
-            if (expectedCode != 0 && actualCode == expectedCode)
-                return true;
+            // Named controls share evdev codes (key.7 and scroll.vertical are both 8). A control that
+            // already has its own logical name must match that name, not the shared code.
+            if (control.logicalName.length == 0)
+            {
+                const uint expectedCode = canonicalControlCode(matcher.control);
+                const uint actualCode = control.meaning != 0 ? control.meaning : control.nativeCode;
+                if (expectedCode != 0 && actualCode == expectedCode)
+                {
+                    return true;
+                }
+            }
             if (matcher.control == "pointer.move" && device.classification == InputDeviceClassification.pointer)
                 return true;
             if (matcher.control == "touch.contact" && control.kind == InputControlKind.contact)

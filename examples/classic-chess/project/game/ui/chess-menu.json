@@ -342,7 +342,6 @@
                           "height": 44,
                           "vertical": "center"
                         },
-                        "enabled": false,
                         "text": "Save Game",
                         "skins": [
                           {
@@ -1948,11 +1947,15 @@
                 "identifier": "load-page",
                 "children": [
                   {
-                    "kind": "label",
-                    "identifier": "save-slot",
-                    "text": "Chessboard",
+                    "kind": "dropdown",
+                    "identifier": "save-list",
+                    "accessibilityName": "Saved game",
                     "placement": {
-                      "width": 300
+                      "width": 300,
+                      "height": 44
+                    },
+                    "dropdown": {
+                      "kind": "select"
                     }
                   },
                   {
@@ -2140,6 +2143,50 @@
           "height": 584,
           "vertical": "center"
         }
+      },
+      {
+        "kind": "modal",
+        "identifier": "save-dialog",
+        "placement": {
+          "absolute": true,
+          "x": 0,
+          "y": 0,
+          "width": 420,
+          "height": 220
+        },
+        "modal": {
+          "variant": "dialog",
+          "title": "Save Game",
+          "blocking": true,
+          "dimBackground": true,
+          "actions": [
+            { "id": 1, "label": "Save", "default": true, "closes": false },
+            { "id": 2, "label": "Cancel", "cancel": true, "closes": true }
+          ]
+        },
+        "modalBody": [
+          {
+            "kind": "label",
+            "identifier": "save-name-label",
+            "text": "Name",
+            "placement": {
+              "width": 360,
+              "height": 24
+            }
+          },
+          {
+            "kind": "textField",
+            "identifier": "save-name",
+            "placement": {
+              "width": 360,
+              "height": 40
+            },
+            "textField": {
+              "placeholder": "Save name",
+              "maxCharacters": 64
+            }
+          }
+        ]
       },
       {
         "kind": "pane",

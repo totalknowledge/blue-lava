@@ -944,6 +944,73 @@
           "targetLocalId": "board"
         }
       ]
+    },
+    {
+      "localId": "white-view",
+      "name": "White view",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "White view"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "black-view",
+      "name": "Black view",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "Black view"
+          }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": {
+            "authority": "scene"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
+    },
+    {
+      "localId": "coordinates",
+      "name": "Coordinates",
+      "activation": "inactive",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.node",
+          "properties": {
+            "node": "coordinates"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "name": "bluelava.scene.host",
+          "targetLocalId": "board"
+        }
+      ]
     }
   ]
 }
