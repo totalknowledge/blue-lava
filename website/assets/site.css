@@ -34,7 +34,7 @@ code, pre { font-family: var(--mono); }
 .brand, .source, .primary a, footer nav a { text-decoration: none; }
 .brand { display: inline-flex; align-items: center; gap: .65rem; color: var(--ink); font-weight: 760; letter-spacing: -.025em; white-space: nowrap; }
 .brand img { border-radius: 50%; }
-.primary { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(.7rem, 2.8vw, 2rem); }
+.primary { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: clamp(.5rem, 1.5vw, 1.25rem); }
 .primary a, .source { color: var(--muted); font-size: .9rem; font-weight: 610; }
 .primary a:hover, .primary [aria-current="page"], .source:hover { color: var(--blue); }
 .source { white-space: nowrap; }
@@ -57,6 +57,8 @@ code, pre { font-family: var(--mono); }
 .hero-inner { min-height: 35rem; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 1rem; padding-block: 4.6rem; }
 .project-status { display: inline-flex; gap: .55rem; align-items: center; padding: .25rem .65rem; border: 1px solid #264975; border-radius: 2rem; color: #adcdf5; background: #0b1425; font: .75rem/1.7 var(--mono); margin-bottom: 1.5rem; }
 .project-status span { width: .42rem; height: .42rem; border-radius: 50%; background: #50a9ff; box-shadow: 0 0 .7rem #267dff; }
+.project-status a { color: inherit; font: inherit; text-decoration: none; }
+.project-status a:hover { color: #d0e8ff; text-decoration: underline; }
 .hero h1 { font-size: clamp(3.5rem, 7.2vw, 6.5rem); line-height: .98; letter-spacing: -.075em; }
 .hero em { color: #82c4ff; font-style: normal; text-shadow: 0 0 1.8rem #267dff48; }
 .hero-copy > p:not(.project-status) { max-width: 31rem; margin-block: 1.5rem 1.7rem; font-size: 1.125rem; }
