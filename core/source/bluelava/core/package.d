@@ -34,13 +34,13 @@ public import bluelava.core.serialization;
 struct BlueLavaCoreVersion
 {
     enum major = 0;
-    enum minor = 1;
-    enum patch = 0;
+    enum minor = 26;
+    enum patch = 1211;
 
     /// Returns the public core package version.
     static string toString()
     {
-        return "0.1.0";
+        return "0.26.1211";
     }
 }
 
@@ -52,5 +52,5 @@ string coreVersion()
 
 unittest
 {
-    assert(coreVersion() == "0.1.0");
+    assert(coreVersion() == "0.26.1211");
 }

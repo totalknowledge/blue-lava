@@ -6,8 +6,8 @@ module bluelava.core.module_descriptors;
 struct BlueLavaEngineVersion
 {
     enum major = 0;
-    enum minor = 1;
-    enum patch = 0;
+    enum minor = 26;
+    enum patch = 1211;
 }
 
 enum ModuleExecutionEnvironment

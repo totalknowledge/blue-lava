@@ -2,13 +2,16 @@
 
 # Blue Lava
 
+[![Release](https://img.shields.io/github/v/release/totalknowledge/blue-lava)](https://github.com/totalknowledge/blue-lava/releases)
 [![License: MIT and GPL-3.0-or-later](https://img.shields.io/badge/license-MIT%20%7C%20GPL--3.0--or--later-267dff)](LICENSE.md)
 [![Documentation](https://img.shields.io/badge/docs-Blue%20Lava-267dff)](https://totalknowledge.github.io/blue-lava/)
 [![Development status: pre-release](https://img.shields.io/badge/status-pre--release-586577)](https://totalknowledge.github.io/blue-lava/roadmap.html)
 
+[**Download 0.26.1211**](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
+
 Blue Lava is a modular engine for games, scientific simulations, visualization, and interactive applications. Build a 2D interface, a 3D game, or a headless simulation around the same D engine core. Each application selects the capabilities it needs, and each simulation domain can run on its own clock.
 
-[Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/)
+[Website](https://totalknowledge.github.io/blue-lava/) · [Downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
 
 ## What you can build with today
 
@@ -26,9 +29,13 @@ Development is pre-release. The repository has a reusable Core, windowed and hea
 
 [Sulfur](https://github.com/totalknowledge/sulfur) supplies the native runtime, Math, Graphics, and language infrastructure. [Wardrobe](https://github.com/totalknowledge/wardrobe) supplies structured storage and binary resources. Read the [architecture guide](https://totalknowledge.github.io/blue-lava/architecture.html) and [design decisions](ARCHITECTURE.md).
 
+## Download
+
+The current source release is **0.26.1211** for Linux x86-64. Download [`bluelava-source.tar.gz`](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz) and its [SHA-256 checksum](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz.sha256), then check the archive with `sha256sum -c`. [Release downloads](https://totalknowledge.github.io/blue-lava/downloads.html)
+
 ## Build from source
 
-Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The setup commands use sibling checkout locations by default.
+Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The setup commands use sibling checkout locations by default. You can start from the release archive or from a git clone.
 
 ```bash
 git clone https://github.com/totalknowledge/blue-lava.git

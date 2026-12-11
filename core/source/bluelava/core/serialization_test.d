@@ -80,7 +80,7 @@ unittest
     manifest.identifier = "bluelava.test.budgets";
     manifest.title = "Budgets";
     manifest.gameVersion = ModuleVersion(1, 0, 0);
-    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion(0, 2, 0));
+    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion(1, 0, 0));
     manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
     ConfigurationSettingPolicy policy;
     assert(configuration.lookupPolicy("serialization.scripting.maxNodes", policy));

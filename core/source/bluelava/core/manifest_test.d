@@ -24,7 +24,7 @@ unittest
     manifest.license = "MIT";
     manifest.gameVersion = ModuleVersion(1, 0, 0);
     manifest.engineCompatibility = ModuleEngineCompatibility(
-        ModuleVersion(0, 1, 0), ModuleVersion(0, 2, 0));
+        ModuleVersion(0, 1, 0), ModuleVersion(1, 0, 0));
     manifest.supportedEnvironments = [
         ModuleExecutionEnvironment.headless,
         ModuleExecutionEnvironment.server,

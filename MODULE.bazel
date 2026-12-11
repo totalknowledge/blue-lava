@@ -1,6 +1,6 @@
 module(
     name = "bluelava",
-    version = "0.1.0",
+    version = "0.26.1211",
 )
 
 bazel_dep(name = "rules_d", version = "0.13.1")
