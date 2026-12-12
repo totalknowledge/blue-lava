@@ -53,6 +53,15 @@ enum string settingCaptionsEnabled = "accessibility.captions";
 enum string settingSubtitleLanguage = "accessibility.subtitleLanguage";
 enum string settingSubtitleScale = "accessibility.subtitleScale";
 
+/// Administration is off until a deployment configuration sets this.
+enum string settingAdminEnabled = "bluelava.server.admin.enabled";
+/// WebTransport route of the administration service. Game scripts cannot claim it once the
+/// server has registered it.
+enum string settingAdminRoute = "bluelava.server.admin.route";
+/// Optional `HOST:PORT` for an administration endpoint separate from gameplay. Required when the
+/// gameplay endpoint cannot serve a second route.
+enum string settingAdminListen = "bluelava.server.admin.listen";
+
 /// Sulfur event emitted when one or more configuration settings change.
 struct ConfigurationChangedEvent
 {
@@ -234,6 +243,13 @@ public void registerRuntimeSettings(ConfigurationManager configuration)
     add(settingCaptionsEnabled, "Accessibility Captions", "accessibility", makeBool(false));
     add(settingSubtitleLanguage, "Subtitle Language", "accessibility", makeString(""));
     add(settingSubtitleScale, "Subtitle Scale", "accessibility", makeFloat(1.0), true, 0.5, true, 3.0);
+
+    add(settingAdminEnabled, "Administration", "administration", makeBool(false), false, 0, false, 0,
+        null, true);
+    add(settingAdminRoute, "Administration Route", "administration", makeString("/admin"), false, 0,
+        false, 0, null, true);
+    add(settingAdminListen, "Administration Listen", "administration", makeString(""), false, 0, false,
+        0, null, true);
 }
 
 /// Per-context configuration coordinator enforcing ownership, policy, precedence,
