@@ -420,6 +420,73 @@ private UiSize decodeSize(const BsonValue doc)
     return s;
 }
 
+private BsonValue encodeUiStyle(const UiStyle style)
+{
+    BsonValue[] states;
+    foreach (ref state; style.states)
+    {
+        BsonValue stateDoc = BsonValue.makeDocument([
+            BsonEntry("state", BsonValue.fromString(to!string(state.state))),
+            BsonEntry("fields", BsonValue.fromInt64(state.fields)),
+            BsonEntry("text", encodeColor(state.text)),
+            BsonEntry("fontSize", BsonValue.fromDouble(state.fontSize)),
+            BsonEntry("font", BsonValue.fromString(state.font)),
+        ]);
+        if (state.fields & UiStyleField.background)
+            stateDoc.set("background", encodeColor(state.background));
+        if (state.fields & UiStyleField.padding)
+        {
+            stateDoc.set("paddingX", BsonValue.fromDouble(state.paddingX));
+            stateDoc.set("paddingY", BsonValue.fromDouble(state.paddingY));
+        }
+        if (state.fields & UiStyleField.textShadow)
+            stateDoc.set("textShadow", BsonValue.makeDocument([
+                BsonEntry("color", encodeColor(state.textShadowColor)),
+                BsonEntry("offsetX", BsonValue.fromDouble(state.textShadowOffsetX)),
+                BsonEntry("offsetY", BsonValue.fromDouble(state.textShadowOffsetY)),
+                BsonEntry("blur", BsonValue.fromDouble(state.textShadowBlur)),
+            ]));
+        states ~= stateDoc;
+    }
+    return BsonValue.makeDocument([
+        BsonEntry("variant", BsonValue.fromString(to!string(style.variant))),
+        BsonEntry("states", BsonValue.fromArray(states)),
+    ]);
+}
+
+private UiStyle decodeUiStyle(const BsonValue f)
+{
+    UiStyle style;
+    style.variant = parseEnum!UiStyleVariant(bsonStr(f, "variant"), UiStyleVariant.standard);
+    BsonValue states;
+    if (f.tryGet("states", states) && states.kind == BsonKind.array)
+    {
+        foreach (ref item; states.arrayValues)
+        {
+            UiStyleStateOverride state;
+            state.state = parseEnum!UiVisualState(bsonStr(item, "state"), UiVisualState.normal);
+            state.fields = cast(uint) bsonInt(item, "fields");
+            BsonValue color;
+            if (item.tryGet("text", color)) state.text = decodeColor(color);
+            state.fontSize = bsonFloat(item, "fontSize", state.fontSize);
+            state.font = bsonStr(item, "font");
+            if (item.tryGet("background", color)) state.background = decodeColor(color);
+            state.paddingX = bsonFloat(item, "paddingX", state.paddingX);
+            state.paddingY = bsonFloat(item, "paddingY", state.paddingY);
+            BsonValue shadow;
+            if (item.tryGet("textShadow", shadow) && shadow.kind == BsonKind.document)
+            {
+                if (shadow.tryGet("color", color)) state.textShadowColor = decodeColor(color);
+                state.textShadowOffsetX = bsonFloat(shadow, "offsetX", 0);
+                state.textShadowOffsetY = bsonFloat(shadow, "offsetY", 0);
+                state.textShadowBlur = bsonFloat(shadow, "blur", 0);
+            }
+            style.states ~= state;
+        }
+    }
+    return style;
+}
+
 private BsonValue encodeUiControl(const UiControlDescription c)
 {
     BsonValue doc = BsonValue.makeDocument([
@@ -428,6 +495,8 @@ private BsonValue encodeUiControl(const UiControlDescription c)
     if (c.identifier.length != 0) doc.set("id", BsonValue.fromString(c.identifier));
     if (c.text.length != 0) doc.set("text", BsonValue.fromString(c.text));
     if (c.icon.length != 0) doc.set("icon", BsonValue.fromString(c.icon));
+    if (c.iconWidth != 0) doc.set("iconWidth", BsonValue.fromDouble(c.iconWidth));
+    if (c.iconHeight != 0) doc.set("iconHeight", BsonValue.fromDouble(c.iconHeight));
     if (c.image.length != 0) doc.set("image", BsonValue.fromString(c.image));
     if (c.skin.length != 0) doc.set("skin", BsonValue.fromString(c.skin));
     if (c.skins.length != 0)
@@ -448,23 +517,7 @@ private BsonValue encodeUiControl(const UiControlDescription c)
         doc.set("skins", BsonValue.fromArray(skins));
     }
     if (c.hasStyle)
-    {
-        BsonValue[] states;
-        foreach (ref state; c.style.states)
-        {
-            states ~= BsonValue.makeDocument([
-                BsonEntry("state", BsonValue.fromString(to!string(state.state))),
-                BsonEntry("fields", BsonValue.fromInt64(state.fields)),
-                BsonEntry("text", encodeColor(state.text)),
-                BsonEntry("fontSize", BsonValue.fromDouble(state.fontSize)),
-                BsonEntry("font", BsonValue.fromString(state.font)),
-            ]);
-        }
-        doc.set("style", BsonValue.makeDocument([
-            BsonEntry("variant", BsonValue.fromString(to!string(c.style.variant))),
-            BsonEntry("states", BsonValue.fromArray(states)),
-        ]));
-    }
+        doc.set("style", encodeUiStyle(c.style));
     if (!c.enabled) doc.set("enabled", BsonValue.fromBool(false));
     if (!c.visible) doc.set("visible", BsonValue.fromBool(false));
     if (c.selected) doc.set("selected", BsonValue.fromBool(true));
@@ -519,8 +572,25 @@ private BsonValue encodeUiControl(const UiControlDescription c)
         if (c.tickCount != 0) sl.set("ticks", BsonValue.fromInt64(c.tickCount));
         if (c.tickLabels) sl.set("tickLabels", BsonValue.fromBool(true));
         if (c.showValueDisplay) sl.set("showValue", BsonValue.fromBool(true));
+        if (c.hasSliderGeometry)
+        {
+            sl.set("trackThickness", BsonValue.fromDouble(c.sliderGeometry.trackThickness));
+            sl.set("handleWidth", BsonValue.fromDouble(c.sliderGeometry.handleWidth));
+            sl.set("handleHeight", BsonValue.fromDouble(c.sliderGeometry.handleHeight));
+        }
         if (sl.entries.length != 0)
             doc.set("slider", sl);
+    }
+    if (c.hasIndicatorGeometry)
+    {
+        doc.set("indicator", BsonValue.makeDocument([
+            BsonEntry("width", BsonValue.fromDouble(c.indicatorGeometry.width)),
+            BsonEntry("height", BsonValue.fromDouble(c.indicatorGeometry.height)),
+            BsonEntry("radius", BsonValue.fromDouble(c.indicatorGeometry.radius)),
+            BsonEntry("borderWidth", BsonValue.fromDouble(c.indicatorGeometry.borderWidth)),
+            BsonEntry("gap", BsonValue.fromDouble(c.indicatorGeometry.gap)),
+            BsonEntry("markWidth", BsonValue.fromDouble(c.indicatorGeometry.markWidth)),
+        ]));
     }
     if (c.kind == UiControlKind.textField)
     {
@@ -544,6 +614,7 @@ private BsonValue encodeUiControl(const UiControlDescription c)
         if (c.allowCustomValue) dd.set("allowCustom", BsonValue.fromBool(true));
         if (c.asyncItems) dd.set("async", BsonValue.fromBool(true));
         if (c.selectedItemId != 0) dd.set("selected", BsonValue.fromInt64(cast(long) c.selectedItemId));
+        if (c.hasDropdownItemStyle) dd.set("itemStyle", encodeUiStyle(c.dropdownItemStyle));
         if (c.dropdownItems.length != 0)
         {
             BsonValue[] items;
@@ -704,6 +775,8 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     c.identifier = bsonStr(doc, "id");
     c.text = bsonStr(doc, "text");
     c.icon = bsonStr(doc, "icon");
+    c.iconWidth = bsonFloat(doc, "iconWidth", 0);
+    c.iconHeight = bsonFloat(doc, "iconHeight", 0);
     c.image = bsonStr(doc, "image");
     c.skin = bsonStr(doc, "skin");
     c.enabled = bsonBool(doc, "enabled", true);
@@ -745,22 +818,7 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     if (doc.tryGet("style", f) && f.kind == BsonKind.document)
     {
         c.hasStyle = true;
-        c.style.variant = parseEnum!UiStyleVariant(bsonStr(f, "variant"), UiStyleVariant.standard);
-        BsonValue states;
-        if (f.tryGet("states", states) && states.kind == BsonKind.array)
-        {
-            foreach (ref item; states.arrayValues)
-            {
-                UiStyleStateOverride state;
-                state.state = parseEnum!UiVisualState(bsonStr(item, "state"), UiVisualState.normal);
-                state.fields = cast(uint) bsonInt(item, "fields");
-                BsonValue color;
-                if (item.tryGet("text", color)) state.text = decodeColor(color);
-                state.fontSize = bsonFloat(item, "fontSize", state.fontSize);
-                state.font = bsonStr(item, "font");
-                c.style.states ~= state;
-            }
-        }
+        c.style = decodeUiStyle(f);
     }
     if (doc.tryGet("placement", f) && f.kind == BsonKind.document)
     {
@@ -786,6 +844,24 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
         c.tickCount = cast(uint) bsonInt(f, "ticks");
         c.tickLabels = bsonBool(f, "tickLabels", false);
         c.showValueDisplay = bsonBool(f, "showValue", false);
+        BsonValue geometryField;
+        if (f.tryGet("trackThickness", geometryField))
+        {
+            c.hasSliderGeometry = true;
+            c.sliderGeometry.trackThickness = bsonFloat(f, "trackThickness", c.sliderGeometry.trackThickness);
+            c.sliderGeometry.handleWidth = bsonFloat(f, "handleWidth", c.sliderGeometry.handleWidth);
+            c.sliderGeometry.handleHeight = bsonFloat(f, "handleHeight", c.sliderGeometry.handleHeight);
+        }
+    }
+    if (doc.tryGet("indicator", f) && f.kind == BsonKind.document)
+    {
+        c.hasIndicatorGeometry = true;
+        c.indicatorGeometry.width = bsonFloat(f, "width", c.indicatorGeometry.width);
+        c.indicatorGeometry.height = bsonFloat(f, "height", c.indicatorGeometry.height);
+        c.indicatorGeometry.radius = bsonFloat(f, "radius", c.indicatorGeometry.radius);
+        c.indicatorGeometry.borderWidth = bsonFloat(f, "borderWidth", c.indicatorGeometry.borderWidth);
+        c.indicatorGeometry.gap = bsonFloat(f, "gap", c.indicatorGeometry.gap);
+        c.indicatorGeometry.markWidth = bsonFloat(f, "markWidth", c.indicatorGeometry.markWidth);
     }
     if (doc.tryGet("textField", f) && f.kind == BsonKind.document)
     {
@@ -804,6 +880,12 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
         c.allowCustomValue = bsonBool(f, "allowCustom", false);
         c.asyncItems = bsonBool(f, "async", false);
         c.selectedItemId = cast(ulong) bsonInt(f, "selected");
+        BsonValue itemStyle;
+        if (f.tryGet("itemStyle", itemStyle) && itemStyle.kind == BsonKind.document)
+        {
+            c.hasDropdownItemStyle = true;
+            c.dropdownItemStyle = decodeUiStyle(itemStyle);
+        }
         BsonValue arr;
         if (f.tryGet("items", arr) && arr.kind == BsonKind.array)
         {
@@ -923,6 +1005,12 @@ package BsonValue encodeUiDefinitionRecord(string pointer, const UiDefinition de
     if (def.theme.length != 0) doc.set("theme", BsonValue.fromString(def.theme));
     if (def.domainIdentifier.length != 0) doc.set("domain", BsonValue.fromString(def.domainIdentifier));
     if (def.presentationIdentifier.length != 0) doc.set("presentation", BsonValue.fromString(def.presentationIdentifier));
+    if (def.scaling.enabled)
+        doc.set("scaling", BsonValue.makeDocument([
+            BsonEntry("referenceWidth", BsonValue.fromDouble(def.scaling.referenceWidth)),
+            BsonEntry("referenceHeight", BsonValue.fromDouble(def.scaling.referenceHeight)),
+            BsonEntry("mode", BsonValue.fromString(to!string(def.scaling.mode))),
+        ]));
     if (def.scripts.length != 0) doc.set("scripts", encodeStringList(def.scripts));
     if (def.selectionGroups.length != 0)
     {
@@ -1033,6 +1121,13 @@ package bool decodeUiDefinitionRecord(const BsonValue record, out UiDefinition d
     def.domainIdentifier = bsonStr(record, "domain");
     def.presentationIdentifier = bsonStr(record, "presentation");
     BsonValue field;
+    if (record.tryGet("scaling", field) && field.kind == BsonKind.document)
+    {
+        def.scaling.enabled = true;
+        def.scaling.referenceWidth = bsonFloat(field, "referenceWidth", 0);
+        def.scaling.referenceHeight = bsonFloat(field, "referenceHeight", 0);
+        def.scaling.mode = parseEnum!UiScaleMode(bsonStr(field, "mode"), UiScaleMode.fit);
+    }
     if (record.tryGet("root", field))
         def.root = decodeUiControl(field);
     if (record.tryGet("scripts", field) && field.kind == BsonKind.array)

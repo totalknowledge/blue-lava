@@ -47,7 +47,7 @@ private final class UiTestModule : EngineModule {}
 
 /// An in-memory provider standing in for a UI toolkit, so the library-neutral parts are tested
 /// without a window or Vulkan device.
-private final class FakeUi : UiCapability
+private class FakeUi : UiCapability
 {
     static struct Control
     {
@@ -1057,6 +1057,9 @@ unittest
         textValue("spinner"), textValue("active"), floatingValue(50.0)).status == SULFUR_STATUS_SUCCESS);
     assert(invoke(fns, "ui_dropdown_open", integerValue(cast(long) dd1.value)).status == SULFUR_STATUS_SUCCESS);
     assert(fixture.ui.isDropdownOpen(dd1));
+    assert(invoke(fns, "ui_dropdown_is_open", integerValue(cast(long) dd1.value)).value.as.i64 == 1);
+    assert(invoke(fns, "ui_dropdown_close", integerValue(cast(long) dd1.value)).status == SULFUR_STATUS_SUCCESS);
+    assert(invoke(fns, "ui_dropdown_is_open", integerValue(cast(long) dd1.value)).value.as.i64 == 0);
 
     // Destroying the domain automatically cleans up all associated UI interfaces!
     assert(fixture.domain.destroy() == DomainStatus.success);
@@ -1247,4 +1250,118 @@ unittest
     assert(manager.findInterface("main_hud") == handle);
     assert(fixture.ui.text(manager.findControlInInterface(handle, "status"), txt) == UiStatus.success &&
         txt == "v2");
+}
+
+// A definition's scaling reaches the provider, and indicator and slider geometry survive instantiation.
+unittest
+{
+    static final class ScalingUi : FakeUi, UiScaleAccess
+    {
+        UiScaling applied;
+        UiControlDescription[string] created;
+
+        override UiStatus createControl(UiControlHandle parent, const UiControlDescription description,
+            out UiControlHandle control, out UiFailure failure)
+        {
+            created[description.identifier] = cast(UiControlDescription) description;
+            return super.createControl(parent, description, control, failure);
+        }
+
+        UiStatus setUiScale(double scale) { return UiStatus.success; }
+        double uiScale() { return 1.0; }
+        UiStatus setTextScale(double scale) { return UiStatus.success; }
+        double textScale() { return 1.0; }
+        UiStatus setLayoutScaling(const UiScaling scaling)
+        {
+            applied = scaling;
+            return UiStatus.success;
+        }
+        UiScaling layoutScaling() { return applied; }
+    }
+
+    static final class DefinitionProvider : ResourceProvider, UiDefinitionProvider
+    {
+        UiDefinition[string] defs;
+
+        bool exists(ResourceId id) { return (id.value in defs) !is null; }
+        ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+        OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+        void release(ResourceId id) {}
+        void destroy() {}
+
+        bool uiDefinitionExists(string id) { return (id in defs) !is null; }
+        bool loadUiDefinition(string id, out UiDefinition definition, out string error)
+        {
+            if (auto found = id in defs)
+            {
+                definition = *found;
+                return true;
+            }
+            error = "not found";
+            return false;
+        }
+        bool listUiDefinitions(out string[] identifiers, out string error)
+        {
+            identifiers = defs.keys.dup;
+            return true;
+        }
+    }
+
+    Fixture fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    auto scaled = new ScalingUi();
+    fixture.bindings.destroy();
+    fixture.ui = scaled;
+    fixture.bindings = new UiBindings(fixture.context, scaled);
+
+    UiDefinition definition;
+    definition.identifier = "menu";
+    definition.scaling = UiScaling(true, 1280, 720, UiScaleMode.height);
+    definition.root.kind = UiControlKind.column;
+    definition.root.identifier = "root";
+    UiControlDescription toggle;
+    toggle.kind = UiControlKind.checkbox;
+    toggle.identifier = "fullscreen";
+    toggle.hasIndicatorGeometry = true;
+    toggle.indicatorGeometry.width = 32;
+    toggle.indicatorGeometry.height = 32;
+    UiControlDescription volume;
+    volume.kind = UiControlKind.slider;
+    volume.identifier = "volume";
+    volume.maximum = 100;
+    volume.hasSliderGeometry = true;
+    volume.sliderGeometry = UiSliderGeometry(32, 30, 28);
+    definition.root.children = [toggle, volume];
+
+    UiDefinition invalid = definition;
+    invalid.scaling.referenceHeight = 0;
+    UiFailure failure;
+    assert(validateUiDefinition(invalid, failure) != UiStatus.success);
+    assert(validateUiDefinition(definition, failure) == UiStatus.success, failure.describe());
+
+    auto provider = new DefinitionProvider();
+    provider.defs["menu"] = definition;
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, scaled, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiInstantiateOptions options;
+    options.instanceIdentifier = "main_menu";
+    UiInterfaceHandle handle;
+    assert(manager.instantiateResource("game://@ui:menu", options, handle, failure) == UiStatus.success,
+        failure.describe());
+    assert(scaled.applied.enabled && scaled.applied.mode == UiScaleMode.height &&
+        scaled.applied.referenceWidth == 1280 && scaled.applied.referenceHeight == 720);
+    import std.algorithm.searching : endsWith;
+    const(UiControlDescription)* checkbox, slider;
+    foreach (identifier, ref description; scaled.created)
+    {
+        if (identifier.endsWith("fullscreen"))
+            checkbox = &description;
+        if (identifier.endsWith("volume"))
+            slider = &description;
+    }
+    assert(checkbox !is null && checkbox.hasIndicatorGeometry && checkbox.indicatorGeometry.width == 32);
+    assert(slider !is null && slider.hasSliderGeometry && slider.sliderGeometry.trackThickness == 32 &&
+        slider.sliderGeometry.handleWidth == 30 && slider.sliderGeometry.handleHeight == 28);
 }

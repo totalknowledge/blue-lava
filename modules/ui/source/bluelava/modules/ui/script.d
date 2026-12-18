@@ -192,6 +192,9 @@ final class ScriptUiApi
             ScriptFunction(ScriptApiSurface.ui, "ui_dropdown_close",
                 new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptUiApi, "dropdownClose", "ui_dropdown_close"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_dropdown_is_open",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(ScriptUiApi, "dropdownIsOpen", "ui_dropdown_is_open"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_dropdown_set_query",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptUiApi, "dropdownSetQuery", "ui_dropdown_set_query"), self),
@@ -765,6 +768,14 @@ final class ScriptUiApi
         if (!call.expectArguments(1) || !controlArgument(call, 0, control))
             return SULFUR_STATUS_INVALID_ARGUMENT;
         return uiResult(call, ui.closeDropdown(control));
+    }
+
+    sulfur_status dropdownIsOpen(ref ScriptCall call)
+    {
+        UiControlHandle control;
+        if (!call.expectArguments(1) || !controlArgument(call, 0, control))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return call.returnInteger(ui.isDropdownOpen(control) ? 1 : 0);
     }
 
     sulfur_status dropdownSetQuery(ref ScriptCall call)
