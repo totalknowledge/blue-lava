@@ -226,6 +226,7 @@ private class FakeUi : UiCapability
 
     UiStatus setTheme(UiTheme theme) { activeTheme = theme; return UiStatus.success; }
     UiStatus setAnimationsEnabled(bool en) { animations = en; return UiStatus.success; }
+    UiStatus setNaturalScrolling(bool) { return UiStatus.success; }
 
     UiStatus setSelected(UiControlHandle control, bool sel)
     {

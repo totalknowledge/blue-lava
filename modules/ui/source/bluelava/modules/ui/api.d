@@ -1464,6 +1464,16 @@ interface UiEventListener
     void onUiEvent(const UiEvent event);
 }
 
+/// Delta added to a pane's scroll offset for one wheel event.
+/// `wheelValue` is the Sulfur scroll value. Wayland reports a positive axis for a wheel-down
+/// and Sulfur negates it, so a negative value is a wheel-down.
+/// Traditional scrolling moves the view down for a wheel-down. Natural scrolling follows the wheel.
+double scrollWheelDelta(double wheelValue, bool naturalScrolling)
+{
+    double directed = naturalScrolling ? wheelValue : -wheelValue;
+    return directed * 28;
+}
+
 /// Library-neutral UI capability. A provider builds described controls with its own toolkit,
 /// which owns layout, drawing, focus and input dispatch, and reports user changes to listeners.
 interface UiCapability
@@ -1489,6 +1499,8 @@ interface UiCapability
     // Theme, animations, focus, and common properties
     UiStatus setTheme(UiTheme theme);
     UiStatus setAnimationsEnabled(bool enabled);
+    /// Traditional scrolling is the default. Natural scrolling follows the wheel or finger.
+    UiStatus setNaturalScrolling(bool enabled);
     UiStatus text(UiControlHandle control, out string text);
     UiStatus setSelected(UiControlHandle control, bool selected);
     UiStatus isSelected(UiControlHandle control, out bool selected);
