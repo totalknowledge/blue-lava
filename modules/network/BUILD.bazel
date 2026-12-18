@@ -2,9 +2,10 @@ load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# WebTransport is built wherever Sulfur provides it, so builds and tests include it without extra flags.
 config_setting(
     name = "with_webtransport",
-    define_values = {"bluelava_webtransport": "1"},
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )
 
 d_library(

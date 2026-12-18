@@ -3,8 +3,6 @@ build --repo_env=CC=clang
 build --color=yes
 
 test --test_output=errors
-# Build the WebTransport transport for tests, so the loopback test runs instead of being skipped.
-test --define bluelava_webtransport=1
 
 build:debug --compilation_mode=dbg
 build:debug --copt=-g
