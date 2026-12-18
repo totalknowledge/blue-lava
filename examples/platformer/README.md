@@ -38,7 +38,7 @@ Both flags also work with the packaged Player.
 | Zoom | Numpad + and − | Right and left triggers |
 | Pause menu | Escape | Start |
 
-These bindings are the ones in the original `project.godot`. The menus work with the mouse, the keyboard (Tab and Enter) and the controller.
+These bindings are the ones in the original `project.godot`. The menus work with the mouse, the keyboard (the Up and Down arrows or Tab to move, Enter to choose) and the controller.
 
 - **Pause** overlays the paused level. Escape or **Resume** returns to the game.
 - **Save Game** and **Load Game** keep one save. A save holds the following:

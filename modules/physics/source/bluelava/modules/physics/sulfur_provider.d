@@ -189,7 +189,11 @@ private final class World
     Joint[ulong] joints;
     sulfur_status eventStatus;
     version (BlueLavaPhysicsScene)
+    {
         sulfur_scene_physics* bridge;
+        int[3] axes;
+        bool adoptsSceneAxes;
+    }
 
     void publish(PhysicsEventKind kind, const ref sulfur_physics_event nativeEvent)
     {
@@ -289,6 +293,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     private World[ulong] worlds;
     private sulfur_event_subscription entitySubscription, componentSubscription;
     private PhysicsVector[string] pendingGravityRestore;
+    private int[3][string] pendingAxesRestore;
     private PendingBodyRestore[] pendingBodyRestores;
     version (BlueLavaPhysicsScene)
         private sulfur_event_subscription sceneDestroying;
@@ -378,7 +383,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             engine.configuration().get(key ~ name, value);
     }
 
-    private bool configure(Domain domain, out sulfur_physics_world_config config)
+    private bool configure(Domain domain, out sulfur_physics_world_config config, out bool adoptsSceneAxes)
     {
         PropertyValue option;
         auto dimension = SULFUR_PHYSICS_3D;
@@ -412,7 +417,8 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         }
         version (BlueLavaPhysicsScene)
         {
-            if (dimension == SULFUR_PHYSICS_3D && !explicitAxes)
+            adoptsSceneAxes = dimension == SULFUR_PHYSICS_3D && !explicitAxes;
+            if (adoptsSceneAxes)
                 adoptSceneAxes(domain, config);
         }
         foreach (name, field; [
@@ -462,14 +468,45 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                 return;
             sharedAxes = presented;
         }
+        if (sharedAxes[0] != 0)
+            convertAxes(config, sharedAxes);
+    }
+
+    version (BlueLavaPhysicsScene)
+    private static void convertAxes(ref sulfur_physics_world_config config, int[3] axes)
+    {
         sulfur_mat4d conversion;
-        if (sharedAxes[0] != 0 && sharedAxes != config.axes &&
-            sulfur_coordinate_axes_transform_f64(config.axes.ptr, sharedAxes.ptr, 1, &conversion) ==
-                SULFUR_STATUS_SUCCESS)
+        if (axes != config.axes &&
+            sulfur_coordinate_axes_transform_f64(config.axes.ptr, axes.ptr, 1, &conversion) == SULFUR_STATUS_SUCCESS)
         {
             config.gravity = sulfur_transform_direction_f64(conversion, config.gravity);
-            config.axes = sharedAxes;
+            config.axes = axes;
         }
+    }
+
+    version (BlueLavaPhysicsScene)
+    private bool restoreAxes(World world, int[3] axes)
+    {
+        if (!world.adoptsSceneAxes || axes == world.axes)
+            return true;
+        foreach (id; world.joints.keys)
+            if (!removeJoint(world, id))
+                return false;
+        foreach (id; world.bodies.keys)
+            if (!removeBody(world, id))
+                return false;
+        sulfur_physics_world_config config;
+        bool adoptsSceneAxes;
+        if (!configure(world.domain, config, adoptsSceneAxes))
+            return false;
+        convertAxes(config, axes);
+        if (config.axes != axes)
+            return false;
+        sulfur_scene_physics_destroy(world.bridge);
+        world.bridge = null;
+        sulfur_physics_world_destroy(world.native);
+        world.native = null;
+        return createNativeWorld(world, config);
     }
 
     bool initializeDomain(void* handle)
@@ -479,14 +516,27 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         world.domain = domain;
         world.engine = engine;
         sulfur_physics_world_config config;
-        if (!configure(domain, config))
+        bool adoptsSceneAxes;
+        if (!configure(domain, config, adoptsSceneAxes))
         {
             stderr.writeln(sulfurPhysicsModuleIdentifier, ": invalid configuration for ", domain.identifier());
             return false;
         }
+        version (BlueLavaPhysicsScene)
+            world.adoptsSceneAxes = adoptsSceneAxes;
+        if (!createNativeWorld(world, config))
+            return false;
+        worlds[domain.id()] = world;
+        return true;
+    }
+
+    private bool createNativeWorld(World world, ref sulfur_physics_world_config config)
+    {
         if (!succeeded(sulfur_physics_world_create(native, &config, &world.native)))
             return false;
         world.secondsPerUnit = config.seconds_per_unit;
+        version (BlueLavaPhysicsScene)
+            world.axes = config.axes;
         auto events = sulfur_physics_world_events(world.native);
         sulfur_event_subscription subscription;
         if (!succeeded(sulfur_event_on(events, sulfur_physics_collision_event_type(), 0,
@@ -497,9 +547,9 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                 &forwardEvent!(PhysicsEventKind.trigger), cast(void*) world, &subscription)))
         {
             sulfur_physics_world_destroy(world.native);
+            world.native = null;
             return false;
         }
-        worlds[domain.id()] = world;
         return true;
     }
 
@@ -1294,6 +1344,9 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                         PropertyMapEntry("gravityX", propFloat(cfg.gravity.x)),
                         PropertyMapEntry("gravityY", propFloat(cfg.gravity.y)),
                         PropertyMapEntry("gravityZ", propFloat(cfg.gravity.z)),
+                        PropertyMapEntry("rightAxis", propInt(cfg.axes[0])),
+                        PropertyMapEntry("upAxis", propInt(cfg.axes[1])),
+                        PropertyMapEntry("frontAxis", propInt(cfg.axes[2])),
                     ]));
             }
 
@@ -1358,6 +1411,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         const PersistenceEntry[] entries, out string error)
     {
         pendingGravityRestore.clear();
+        pendingAxesRestore.clear();
         pendingBodyRestores = null;
 
         foreach (ref entry; entries)
@@ -1370,6 +1424,11 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                     propMapFloat(entry.payload, "gravityX", 0.0),
                     propMapFloat(entry.payload, "gravityY", -9.81),
                     propMapFloat(entry.payload, "gravityZ", 0.0));
+                int[3] axes = [cast(int) propMapInt(entry.payload, "rightAxis", 0),
+                    cast(int) propMapInt(entry.payload, "upAxis", 0),
+                    cast(int) propMapInt(entry.payload, "frontAxis", 0)];
+                if (axes[0] != 0 && axes[1] != 0 && axes[2] != 0)
+                    pendingAxesRestore[domName] = axes;
             }
             else if (entry.recordKey.length > 13 && entry.recordKey[0 .. 13] == "physics_body:")
             {
@@ -1405,6 +1464,21 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     override PersistenceStatus reconstructTransient(ref PersistenceRestoreContext context,
         out string error)
     {
+        version (BlueLavaPhysicsScene)
+        {
+            foreach (domName, axes; pendingAxesRestore)
+            {
+                Domain dom;
+                World world = engine.domains().lookup(domName, dom) ? worldFor(dom.id()) : null;
+                if (world !is null && !restoreAxes(world, axes))
+                {
+                    pendingAxesRestore.clear();
+                    error = "unable to restore the physics axes of domain '" ~ domName ~ "'";
+                    return PersistenceStatus.restoreFailed;
+                }
+            }
+        }
+        pendingAxesRestore.clear();
         foreach (world; worlds.byValue)
         {
             if (world !is null && world.native !is null)
@@ -1453,6 +1527,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     override void releasePersistenceResources()
     {
         pendingGravityRestore.clear();
+        pendingAxesRestore.clear();
         pendingBodyRestores = null;
     }
 }

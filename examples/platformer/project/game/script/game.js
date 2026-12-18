@@ -194,6 +194,19 @@ function finishCapture() {
 
 // --- Menu actions ----------------------------------------------------------
 
+function loadSavedGame() {
+    if (backdropView) {
+        api.cutscene_destroy(backdropView);
+        backdropView = 0;
+    }
+    try {
+        api.session_load_game(scope, saveIdentifier);
+    } catch (error) {
+        if (api.session_state() === "mainMenu") backdropView = api.cutscene_start("content://@cutscene:menu-view", "menu");
+        throw error;
+    }
+}
+
 function handle(id) {
     if (id.endsWith("-key") || id.endsWith("-pad")) {
         if (!capturing) beginCapture(id);
@@ -216,7 +229,7 @@ function handle(id) {
             notice("");
             showPage("load");
             break;
-        case "restore": api.session_load_game(scope, saveIdentifier); break;
+        case "restore": loadSavedGame(); break;
         case "options": openOptions(); break;
         case "apply": applyOptions(); break;
         case "controls":
