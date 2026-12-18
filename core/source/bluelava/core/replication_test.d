@@ -512,8 +512,17 @@ unittest
 // Snapshots and updates larger than one encoded value are split into ordered parts.
 unittest
 {
+    import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ManifestStatus;
+    import bluelava.core.module_descriptors : ModuleExecutionEnvironment;
+
     auto authority = new Authority();
     scope (exit) authority.close();
+    // Sulfur's former 4,096-node limit, so 600 bodies need more than one encoded value.
+    ConfigurationLayer layer;
+    layer.scopeLevel = ConfigurationScope.gameDeveloper;
+    layer.sourceIdentifier = "replication-split-test";
+    layer.entries = [ConfigurationEntry("serialization.replication.maxNodes", propUint(4_096))];
+    assert(authority.ctx.configuration().applyLayer(layer, ModuleExecutionEnvironment.server) == ManifestStatus.success);
     EntityReference[] units;
     foreach (identifier; 1 .. 601)
     {

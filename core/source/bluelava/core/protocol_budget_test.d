@@ -117,27 +117,28 @@ unittest
     }
 }
 
-// Each limit of a budget is enforced on encode and decode; a larger budget accepts values over
-// Sulfur's former fixed limits.
+// Each limit of a budget is enforced on encode and decode; a larger budget accepts values over a
+// smaller one. The tight budget is Sulfur's former fixed node and depth limits.
 unittest
 {
+    SerializationBudget tight = SerializationBudget(4_096, 32);
     PropertyValue big = numbers(10_000);
     immutable(ubyte)[] encoded;
-    assert(encodeProtocolValue(big, encoded) == ProtocolStatus.serializationBudgetExceeded);
+    assert(encodeProtocolValue(big, encoded, tight) == ProtocolStatus.serializationBudgetExceeded);
     SerializationBudget large = SerializationBudget(20_000);
     assert(encodeProtocolValue(big, encoded, large) == ProtocolStatus.success);
     PropertyValue decoded;
     assert(decodeProtocolValue(encoded, decoded, large) == ProtocolStatus.success);
     assert(decoded.arrayValue.length == 10_000);
-    assert(decodeProtocolValue(encoded, decoded) != ProtocolStatus.success);
+    assert(decodeProtocolValue(encoded, decoded, tight) != ProtocolStatus.success);
 
     PropertyValue deep = nested(40);
-    assert(encodeProtocolValue(deep, encoded) == ProtocolStatus.serializationBudgetExceeded);
-    SerializationBudget deeper;
+    assert(encodeProtocolValue(deep, encoded, tight) == ProtocolStatus.serializationBudgetExceeded);
+    SerializationBudget deeper = tight;
     deeper.maxDepth = 64;
     assert(encodeProtocolValue(deep, encoded, deeper) == ProtocolStatus.success);
     assert(decodeProtocolValue(encoded, decoded, deeper) == ProtocolStatus.success);
-    assert(decodeProtocolValue(encoded, decoded) == ProtocolStatus.malformedFrame);
+    assert(decodeProtocolValue(encoded, decoded, tight) == ProtocolStatus.serializationBudgetExceeded);
 
     SerializationBudget small;
     small.maxEncodedBytes = 64;
@@ -330,8 +331,11 @@ unittest
         ProtocolStatus.success);
     ProtocolMessage bulk;
     bulk.type = "bluelava.test.bulk";
-    bulk.payload = numbers(5_000);
-    client.receive(bodyOf(bulk, SerializationBudget(100_000)));
+    // One level deeper than Sulfur's default depth budget, which the client uses.
+    bulk.payload = nested(SerializationBudget.init.maxDepth + 1);
+    SerializationBudget deeper;
+    deeper.maxDepth = SerializationBudget.init.maxDepth * 2;
+    client.receive(bodyOf(bulk, deeper));
     assert(client.state() == ProtocolClientState.closed);
     assert(client.closeReason() == ParticipantDisconnectReason.protocolViolation);
     assert(client.closeDiagnostic() == "message exceeds the serialization budget" ||

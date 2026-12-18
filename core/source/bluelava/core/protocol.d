@@ -207,9 +207,8 @@ ProtocolStatus encodeProtocolValue(const PropertyValue value, out immutable(ubyt
 }
 
 /// Decodes a value written by `encodeProtocolValue`, within `budget`. Untrusted input is rejected,
-/// not repaired: input over the encoded-size or decoded-memory budget returns
-/// `serializationBudgetExceeded`, and malformed input, or input over the node or depth budget,
-/// returns `malformedFrame`. Decoding allocates for the value received, never for the budget.
+/// not repaired: input over any limit of the budget returns `serializationBudgetExceeded`, and
+/// malformed input returns `malformedFrame`. Decoding allocates for the value received, never for the budget.
 ProtocolStatus decodeProtocolValue(const(ubyte)[] bytes, out PropertyValue value,
     const SerializationBudget budget = SerializationBudget.init)
 {
