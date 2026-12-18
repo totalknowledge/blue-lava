@@ -62,8 +62,9 @@ Everything is under `project/game/`.
 | `scene/models/` | The original glTF models and their textures. Also `particle.gltf`, a quad that draws the original `particle.png` for the coin stars. |
 | `scene/collision/` | Platform collision meshes. |
 | `script/` | One script per original object: `player`, `view`, `coin`, `brick`, `cloud` and `platform-falling`. Also `game` for the HUD and menus, and `backdrop` for the orbiting menu camera. |
-| `ui/platformer.json` | The HUD and menu layout. |
-| `asset/ui-skins.svg` | The skins for every control state. |
+| `ui/platformer.json` | The HUD and menu layout, laid out at 1280 × 720 and scaled to the window height. |
+| `asset/ui-skins.svg` | The button, field and focus skins for every control state. |
+| `asset/ui-indicators.svg` | The checkbox and slider skins, each drawn on one 32 × 32 artboard. |
 | `asset/icon.png` | A transparent render of the original character for the window decoration. |
 | `asset/menu-logo.png` | The original menu artwork. |
 | `font/` | The Lilita One font. |
@@ -90,7 +91,6 @@ Blue Lava cannot yet reproduce these parts of the original:
 - **Blob shadow.** The character has no blob shadow, because Sulfur has no projected decals; see `external-requests/004-particles-and-projected-decals.md`.
 - **Particle details.** Sulfur samples emission positions and spread directions with its own uniform distributions, which follow the same authored ranges as Godot's but not its random sequence. The coin stars have no proximity fade where they meet other surfaces.
 - **Environment.** The panorama uses the original texture. Lighting and post-processing currently differ from the original Godot environment, which also applies ambient tint, SSAO, glow and color adjustments.
-- **HUD.** The coin counter's text shadow is a second label offset by two pixels. The HUD keeps its pixel size when the window is resized: it does not scale with the window as the original's `canvas_items` stretch mode does.
 
 ## Licenses and credits
 

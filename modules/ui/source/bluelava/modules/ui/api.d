@@ -13,6 +13,37 @@ interface UiScaleAccess
     double uiScale();
     UiStatus setTextScale(double scale);
     double textScale();
+    /// Lays the interface out at a reference size and presents it scaled onto the window. Rendering,
+    /// layout, pointer hit testing and focus indicators share the presentation transform. A
+    /// disabled `scaling` returns to window units.
+    UiStatus setLayoutScaling(const UiScaling scaling);
+    UiScaling layoutScaling();
+}
+
+/// How a scaled interface maps its reference size onto the window.
+enum UiScaleMode
+{
+    /// One logical unit per window unit; the reference area is centered.
+    fixed,
+    /// Each axis scales independently to fill the window.
+    stretch,
+    /// The smaller uniform scale; the whole reference area is visible and centered.
+    fit,
+    /// The larger uniform scale; the reference area covers the window and is cropped.
+    fill,
+    /// Matches the reference width; the logical height follows the window's aspect ratio.
+    width,
+    /// Matches the reference height; the logical width follows the window's aspect ratio.
+    height,
+}
+
+/// Resolution-independent layout of an interface: a reference size and a scale mode.
+struct UiScaling
+{
+    bool enabled;
+    double referenceWidth = 0.0;
+    double referenceHeight = 0.0;
+    UiScaleMode mode = UiScaleMode.fit;
 }
 
 enum uiCapability = "bluelava.ui";
@@ -171,6 +202,25 @@ enum UiIndicatorPlacement
     below,
 }
 
+/// Size of a checkbox indicator and the space between it and the label, in logical pixels.
+struct UiIndicatorGeometry
+{
+    double width = 18.0;
+    double height = 18.0;
+    double radius = 4.0;
+    double borderWidth = 1.0;
+    double gap = 8.0;
+    double markWidth = 2.0;
+}
+
+/// Track thickness and handle size of a slider, in logical pixels.
+struct UiSliderGeometry
+{
+    double trackThickness = 6.0;
+    double handleWidth = 18.0;
+    double handleHeight = 18.0;
+}
+
 enum UiSkinSizing
 {
     stretch,
@@ -192,6 +242,8 @@ enum UiArtworkLayer
     focus,
     decrement,
     increment,
+    /// The list a dropdown opens. Its artwork is the whole SVG document, so the element is not used.
+    popup,
 }
 
 enum UiArtworkAppearance
@@ -259,6 +311,7 @@ enum UiStyleField : uint
     minSize = 1U << 10,
     focusWidth = 1U << 11,
     font = 1U << 12,
+    textShadow = 1U << 13,
 }
 
 struct UiStyleStateOverride
@@ -282,6 +335,12 @@ struct UiStyleStateOverride
     double minWidth = 0.0;
     double minHeight = 0.0;
     double focusWidth = 0.0;
+    /// Shadow drawn behind the text when `fields` includes `UiStyleField.textShadow`. Offsets and
+    /// blur radius are in logical pixels.
+    UiColor textShadowColor;
+    double textShadowOffsetX = 0.0;
+    double textShadowOffsetY = 0.0;
+    double textShadowBlur = 0.0;
 }
 
 struct UiStyle
@@ -919,6 +978,8 @@ struct UiControlDescription
     // Checkbox
     bool threeState;
     UiCheckboxState checkboxState = UiCheckboxState.unchecked;
+    bool hasIndicatorGeometry;
+    UiIndicatorGeometry indicatorGeometry;
 
     // Switch
     string trackTextOff;
@@ -936,6 +997,8 @@ struct UiControlDescription
     uint tickCount;
     bool tickLabels;
     bool showValueDisplay;
+    bool hasSliderGeometry;
+    UiSliderGeometry sliderGeometry;
 
     // Text field
     UiTextFieldConfig textField;
@@ -948,6 +1011,10 @@ struct UiControlDescription
     bool asyncItems;
     double popupMaxHeight = 0;
     ulong selectedItemId;
+    /// Style of the rows in the dropdown's list, when `hasDropdownItemStyle` is set. The list's own
+    /// artwork is a skin on the `popup` layer.
+    bool hasDropdownItemStyle;
+    UiStyle dropdownItemStyle;
 
     // Modal
     UiModalConfig modal;
@@ -1081,6 +1148,8 @@ struct UiDefinition
     string[] scripts;
     string domainIdentifier;
     string presentationIdentifier;
+    /// Optional reference size and scale mode the interface is laid out and presented with.
+    UiScaling scaling;
 }
 
 /// Reads structured UI definitions from a storage provider (implemented by Wardrobe).
@@ -1139,6 +1208,13 @@ struct UiFailure
     }
 }
 
+/// Whether `scaling` is disabled or has a finite, positive reference size.
+bool validUiScaling(const UiScaling scaling)
+{
+    return !scaling.enabled || (isFinite(scaling.referenceWidth) && isFinite(scaling.referenceHeight) &&
+        scaling.referenceWidth > 0 && scaling.referenceHeight > 0);
+}
+
 /// Checks a description before any provider builds it: only containers have children,
 /// identifiers are unique within the description, numbers are finite and control ranges are valid.
 UiStatus validateUiDescription(const UiControlDescription description, out UiFailure failure)
@@ -1152,6 +1228,12 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
     if (definition.identifier.length == 0)
     {
         failure = UiFailure(UiStatus.invalidDescription, "", "UI definition requires an identifier");
+        return failure.status;
+    }
+    if (!validUiScaling(definition.scaling))
+    {
+        failure = UiFailure(UiStatus.invalidDescription, definition.identifier,
+            "UI scaling needs a finite, positive reference width and height");
         return failure.status;
     }
     bool[string] groups;
@@ -1194,13 +1276,14 @@ private UiStatus validateUiControl(const UiControlDescription description, ref b
         placement.shrink, description.gap, description.padding, description.lineGap,
         description.minimum, description.maximum, description.step, description.value,
         description.minWidth, description.minHeight, description.maxWidth, description.maxHeight,
-        description.preferredWidth, description.preferredHeight])
+        description.preferredWidth, description.preferredHeight, description.iconWidth, description.iconHeight])
     {
         if (!isFinite(number))
             return refuse(UiStatus.invalidDescription, "numbers must be finite");
     }
     if (placement.width.value < 0 || placement.height.value < 0 || description.gap < 0 ||
-        description.padding < 0 || description.lineGap < 0)
+        description.padding < 0 || description.lineGap < 0 || description.iconWidth < 0 ||
+        description.iconHeight < 0)
         return refuse(UiStatus.invalidDescription, "sizes, gap and padding must not be negative");
     if (!isContainer(description.kind) && description.children.length != 0)
         return refuse(UiStatus.invalidDescription, "only container controls have children");
@@ -1209,6 +1292,22 @@ private UiStatus validateUiControl(const UiControlDescription description, ref b
             description.value < description.minimum || description.value > description.maximum))
         return refuse(UiStatus.invalidDescription,
             "a slider needs minimum < maximum, a non-negative step and a value in range");
+    if (description.hasIndicatorGeometry)
+    {
+        const g = description.indicatorGeometry;
+        foreach (number; [g.width, g.height, g.radius, g.borderWidth, g.gap, g.markWidth])
+            if (!isFinite(number) || number < 0)
+                return refuse(UiStatus.invalidDescription, "indicator geometry must be finite and not negative");
+        if ((g.width == 0) != (g.height == 0))
+            return refuse(UiStatus.invalidDescription, "an indicator needs both a width and a height, or neither");
+    }
+    if (description.hasSliderGeometry)
+    {
+        const g = description.sliderGeometry;
+        foreach (number; [g.trackThickness, g.handleWidth, g.handleHeight])
+            if (!isFinite(number) || number <= 0)
+                return refuse(UiStatus.invalidDescription, "slider geometry must be finite and positive");
+    }
     if (description.kind == UiControlKind.checkbox)
     {
         if (!description.threeState && description.value != 0 && description.value != 1)

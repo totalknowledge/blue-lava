@@ -931,13 +931,15 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         InputControlInfo ctrlInfo;
         ctrlInfo.index = ev.control_index;
         sulfur_input_control rawCtrl;
-        if (sulfur_input_control_get(input, ev.device_id, ev.control_index, &rawCtrl) == SULFUR_STATUS_SUCCESS)
-            ctrlInfo = toControlInfo(ev.control_index, devInfo.classification, rawCtrl);
-        else if (ev.kind == SULFUR_INPUT_POINTER_MOVED)
+        // Pointer motion leaves control_index at 0. On a pointer device that slot is the
+        // scroll wheel, so looking it up makes every mouse move activate scroll bindings.
+        if (ev.kind == SULFUR_INPUT_POINTER_MOVED)
         {
             ctrlInfo.kind = InputControlKind.relativeAxis;
             ctrlInfo.logicalName = "pointer.move";
         }
+        else if (sulfur_input_control_get(input, ev.device_id, ev.control_index, &rawCtrl) == SULFUR_STATUS_SUCCESS)
+            ctrlInfo = toControlInfo(ev.control_index, devInfo.classification, rawCtrl);
         else if (ev.kind == SULFUR_INPUT_CONTACT_BEGAN || ev.kind == SULFUR_INPUT_CONTACT_MOVED ||
             ev.kind == SULFUR_INPUT_CONTACT_ENDED || ev.kind == SULFUR_INPUT_CONTACT_CANCELLED)
         {
@@ -1012,7 +1014,10 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
             if (frame !is null)
             {
                 if (!self.captureActive || !self.captureRequest.suppressGameplayActions)
+                {
+                    self.recoverHeldKeys(frame.elapsed_ns);
                     self.engine.advanceRepeats(frame.elapsed_ns);
+                }
 
             }
         }
@@ -1020,6 +1025,50 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         {
         }
         return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void recoverHeldKeys(ulong timestampNs)
+    {
+        if (input is null)
+            return;
+        const bool textSession = hasActiveSulfurTextSession(0);
+        foreach (dev; devices())
+        {
+            if (dev.classification != InputDeviceClassification.keyboard || !dev.focused)
+                continue;
+            engine.recoverKeyboardLevels(dev, timestampNs, textSession,
+                (string logicalName, uint code, out InputControlInfo control, out double value) {
+                    return readKeyboardLevel(dev, logicalName, code, control, value);
+                });
+        }
+    }
+
+    private bool readKeyboardLevel(const InputDeviceInfo dev, string logicalName, uint code,
+        out InputControlInfo control, out double value)
+    {
+        bool matches(size_t index, const sulfur_input_control raw)
+        {
+            if (raw.kind != SULFUR_INPUT_CONTROL_KEY)
+                return false;
+            control = toControlInfo(index, dev.classification, raw);
+            return control.logicalName == logicalName;
+        }
+        if (code < dev.controlCount)
+        {
+            sulfur_input_control raw;
+            if (sulfur_input_control_get(input, dev.handle.value, code, &raw) == SULFUR_STATUS_SUCCESS &&
+                matches(code, raw))
+                return sulfur_input_state_get(input, dev.handle.value, code, &value) == SULFUR_STATUS_SUCCESS;
+        }
+        foreach (idx; 0 .. dev.controlCount)
+        {
+            sulfur_input_control raw;
+            if (sulfur_input_control_get(input, dev.handle.value, idx, &raw) != SULFUR_STATUS_SUCCESS ||
+                !matches(idx, raw))
+                continue;
+            return sulfur_input_state_get(input, dev.handle.value, idx, &value) == SULFUR_STATUS_SUCCESS;
+        }
+        return false;
     }
 
     // -------------------------------------------------------------------------

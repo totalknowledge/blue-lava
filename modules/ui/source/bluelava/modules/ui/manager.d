@@ -311,6 +311,18 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         else if (definition.theme == "dark")
             cast(void) ui.setTheme(UiTheme.dark);
 
+        if (definition.scaling.enabled)
+        {
+            auto scaleAccess = cast(UiScaleAccess) ui;
+            const UiStatus scaled = scaleAccess is null ? UiStatus.unsupportedOperation
+                : scaleAccess.setLayoutScaling(definition.scaling);
+            if (scaled != UiStatus.success)
+            {
+                failure = UiFailure(scaled, definition.identifier, "the UI provider cannot apply the definition's scaling");
+                return failure.status;
+            }
+        }
+
         // 1. Create scoped selection groups before controls so controls can join them.
         InterfaceInstance instance;
         instance.handle = UiInterfaceHandle(rawHandle);
@@ -865,6 +877,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         copy.trackTextOff = src.trackTextOff;
         copy.trackTextOn = src.trackTextOn;
         copy.transitionNanoseconds = src.transitionNanoseconds;
+        copy.hasIndicatorGeometry = src.hasIndicatorGeometry;
+        copy.indicatorGeometry = src.indicatorGeometry;
         copy.sliderOrientation = src.sliderOrientation;
         copy.reversed = src.reversed;
         copy.sliderUpdateMode = src.sliderUpdateMode;
@@ -875,6 +889,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         copy.tickCount = src.tickCount;
         copy.tickLabels = src.tickLabels;
         copy.showValueDisplay = src.showValueDisplay;
+        copy.hasSliderGeometry = src.hasSliderGeometry;
+        copy.sliderGeometry = src.sliderGeometry;
         copy.textField = src.textField;
         copy.dropdownKind = src.dropdownKind;
         copy.dropdownItems = src.dropdownItems.dup;
@@ -882,6 +898,9 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         copy.allowCustomValue = src.allowCustomValue;
         copy.asyncItems = src.asyncItems;
         copy.popupMaxHeight = src.popupMaxHeight;
+        copy.hasDropdownItemStyle = src.hasDropdownItemStyle;
+        copy.dropdownItemStyle.variant = src.dropdownItemStyle.variant;
+        copy.dropdownItemStyle.states = src.dropdownItemStyle.states.dup;
         copy.selectedItemId = src.selectedItemId;
         copy.modal = src.modal;
         copy.modalAnchorControl = src.modalAnchorControl;

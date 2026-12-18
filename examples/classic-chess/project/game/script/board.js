@@ -25,6 +25,18 @@ function createBoard(api, rules, domain) {
         api.component_set_number(domain, entity, transform, "translationY", square >= 0 ? height : -2);
     }
 
+    // Every piece faces the middle of the board: black looks toward +Z as modelled, and white is turned
+    // half a turn to look toward -Z. Gameplay owns the transform from here, so it sets the rotation
+    // itself rather than relying on whatever the scene had evaluated when authority changed.
+    function face(home) {
+        const entity = entityByHome.get(home);
+        const white = home < 16;
+        api.component_set_number(domain, entity, transform, "rotationX", 0);
+        api.component_set_number(domain, entity, transform, "rotationY", white ? 1 : 0);
+        api.component_set_number(domain, entity, transform, "rotationZ", 0);
+        api.component_set_number(domain, entity, transform, "rotationW", white ? 0 : 1);
+    }
+
     function promote(home) {
         const name = "abcdefgh"[home % 8] + ((home >> 3) + 1);
         api.scene_play_animation(domain, entityByHome.get(home), "promote-" + name);
@@ -47,6 +59,7 @@ function createBoard(api, rules, domain) {
         const promotions = rules.promotions(position);
         for (const [home, entity] of entityByHome) {
             api.component_set_text(domain, entity, transform, "authority", "gameplay");
+            face(home);
             const square = squareByHome.get(home) ?? -1;
             place(home, square);
             if (promotions & rules.promotionFlag(home)) promote(home);

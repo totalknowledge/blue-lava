@@ -1472,6 +1472,89 @@ invalid:
     return false;
 }
 
+/// Reads a control style: a variant and per-state background, text, font size, padding, font and text
+/// shadow overrides.
+private bool parseUiStyleJson(const ref JSONValue style, string field, ref UiStyle result, out string error)
+{
+    if (style.type != JSONType.object)
+    {
+        error = "Field '" ~ field ~ "' must be an object";
+        return false;
+    }
+    if (!readOptEnum!UiStyleVariant(style, "variant", result.variant, error))
+        return false;
+    if (auto states = "states" in style)
+    {
+        if (states.type != JSONType.array)
+        {
+            error = "Field '" ~ field ~ ".states' must be an array";
+            return false;
+        }
+        foreach (ref item; states.array)
+        {
+            if (item.type != JSONType.object)
+            {
+                error = "Each style state must be an object";
+                return false;
+            }
+            UiStyleStateOverride state;
+            if (!readOptEnum!UiVisualState(item, "state", state.state, error))
+                return false;
+            if (auto text = "text" in item)
+            {
+                if (!parseUiColorJson(*text, state.text, field ~ ".states.text", error))
+                    return false;
+                state.fields |= UiStyleField.text;
+            }
+            if (auto background = "background" in item)
+            {
+                if (!parseUiColorJson(*background, state.background, field ~ ".states.background", error))
+                    return false;
+                state.fields |= UiStyleField.background;
+            }
+            if ("fontSize" in item)
+            {
+                if (!readOptDouble(item, "fontSize", state.fontSize, error))
+                    return false;
+                state.fields |= UiStyleField.fontSize;
+            }
+            if ("paddingX" in item || "paddingY" in item)
+            {
+                if (!readOptDouble(item, "paddingX", state.paddingX, error) ||
+                    !readOptDouble(item, "paddingY", state.paddingY, error))
+                    return false;
+                state.fields |= UiStyleField.padding;
+            }
+            if ("font" in item)
+            {
+                if (!readOptStr(item, "font", state.font, error))
+                    return false;
+                state.fields |= UiStyleField.font;
+            }
+            if (auto shadow = "textShadow" in item)
+            {
+                if (shadow.type != JSONType.object)
+                {
+                    error = "Field '" ~ field ~ ".states.textShadow' must be an object";
+                    return false;
+                }
+                if (auto color = "color" in *shadow)
+                {
+                    if (!parseUiColorJson(*color, state.textShadowColor, field ~ ".states.textShadow.color", error))
+                        return false;
+                }
+                if (!readOptDouble(*shadow, "offsetX", state.textShadowOffsetX, error) ||
+                    !readOptDouble(*shadow, "offsetY", state.textShadowOffsetY, error) ||
+                    !readOptDouble(*shadow, "blur", state.textShadowBlur, error))
+                    return false;
+                state.fields |= UiStyleField.textShadow;
+            }
+            result.states ~= state;
+        }
+    }
+    return true;
+}
+
 private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescription c, out string error)
 {
     c = UiControlDescription.init;
@@ -1494,6 +1577,8 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
     if (!readOptStr(obj, "identifier", c.identifier, error, "id") ||
         !readOptStr(obj, "text", c.text, error) ||
         !readOptStr(obj, "icon", c.icon, error) ||
+        !readOptDouble(obj, "iconWidth", c.iconWidth, error) ||
+        !readOptDouble(obj, "iconHeight", c.iconHeight, error) ||
         !readOptStr(obj, "image", c.image, error) ||
         !readOptStr(obj, "skin", c.skin, error) ||
         !readOptBool(obj, "enabled", c.enabled, error) ||
@@ -1564,51 +1649,8 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
 
     if (auto style = "style" in obj)
     {
-        if (style.type != JSONType.object)
-        {
-            error = "Field 'style' must be an object";
+        if (!parseUiStyleJson(*style, "style", c.style, error))
             return false;
-        }
-        if (!readOptEnum!UiStyleVariant(*style, "variant", c.style.variant, error))
-            return false;
-        if (auto states = "states" in *style)
-        {
-            if (states.type != JSONType.array)
-            {
-                error = "Field 'style.states' must be an array";
-                return false;
-            }
-            foreach (ref item; states.array)
-            {
-                if (item.type != JSONType.object)
-                {
-                    error = "Each style state must be an object";
-                    return false;
-                }
-                UiStyleStateOverride state;
-                if (!readOptEnum!UiVisualState(item, "state", state.state, error))
-                    return false;
-                if (auto text = "text" in item)
-                {
-                    if (!parseUiColorJson(*text, state.text, "style.states.text", error))
-                        return false;
-                    state.fields |= UiStyleField.text;
-                }
-                if ("fontSize" in item)
-                {
-                    if (!readOptDouble(item, "fontSize", state.fontSize, error))
-                        return false;
-                    state.fields |= UiStyleField.fontSize;
-                }
-                if ("font" in item)
-                {
-                    if (!readOptStr(item, "font", state.font, error))
-                        return false;
-                    state.fields |= UiStyleField.font;
-                }
-                c.style.states ~= state;
-            }
-        }
         c.hasStyle = true;
     }
 
@@ -1680,6 +1722,31 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
             return false;
         }
         c.tickCount = cast(uint) ticks;
+        if ("trackThickness" in *sl || "handleWidth" in *sl || "handleHeight" in *sl)
+        {
+            if (!readOptDouble(*sl, "trackThickness", c.sliderGeometry.trackThickness, error) ||
+                !readOptDouble(*sl, "handleWidth", c.sliderGeometry.handleWidth, error) ||
+                !readOptDouble(*sl, "handleHeight", c.sliderGeometry.handleHeight, error))
+                return false;
+            c.hasSliderGeometry = true;
+        }
+    }
+
+    if (auto cb = "checkbox" in obj)
+    {
+        if (cb.type != JSONType.object)
+        {
+            error = "Field 'checkbox' must be a JSON object";
+            return false;
+        }
+        if (!readOptDouble(*cb, "indicatorWidth", c.indicatorGeometry.width, error) ||
+            !readOptDouble(*cb, "indicatorHeight", c.indicatorGeometry.height, error) ||
+            !readOptDouble(*cb, "indicatorRadius", c.indicatorGeometry.radius, error) ||
+            !readOptDouble(*cb, "indicatorBorderWidth", c.indicatorGeometry.borderWidth, error) ||
+            !readOptDouble(*cb, "indicatorGap", c.indicatorGeometry.gap, error) ||
+            !readOptDouble(*cb, "markWidth", c.indicatorGeometry.markWidth, error))
+            return false;
+        c.hasIndicatorGeometry = true;
     }
 
     if (auto tf = "textField" in obj)
@@ -1717,6 +1784,12 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
             !readOptUlong(*dd, "selectedItemId", c.selectedItemId, error, "selected"))
         {
             return false;
+        }
+        if (auto itemStyle = "itemStyle" in *dd)
+        {
+            if (!parseUiStyleJson(*itemStyle, "dropdown.itemStyle", c.dropdownItemStyle, error))
+                return false;
+            c.hasDropdownItemStyle = true;
         }
         if (auto items = lookupAny(*dd, "items", "dropdownItems"))
         {
@@ -2016,6 +2089,25 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
             !readOptStrArray(root, "scripts", def.scripts, error))
         {
             return false;
+        }
+
+        if (auto scaling = "scaling" in root)
+        {
+            if (scaling.type != JSONType.object)
+            {
+                error = "Field 'scaling' must be an object";
+                return false;
+            }
+            if (!readOptDouble(*scaling, "referenceWidth", def.scaling.referenceWidth, error) ||
+                !readOptDouble(*scaling, "referenceHeight", def.scaling.referenceHeight, error) ||
+                !readOptEnum!UiScaleMode(*scaling, "mode", def.scaling.mode, error))
+                return false;
+            def.scaling.enabled = true;
+            if (!validUiScaling(def.scaling))
+            {
+                error = "Field 'scaling' needs a positive referenceWidth and referenceHeight";
+                return false;
+            }
         }
 
         auto rootCtrl = "root" in root;

@@ -248,6 +248,7 @@ unittest
         "displayName": "Main HUD",
         "theme": "dark",
         "domainIdentifier": "world",
+        "scaling": { "referenceWidth": 1280, "referenceHeight": 720, "mode": "height" },
         "root": {
             "kind": "column",
             "identifier": "hud_root",
@@ -255,15 +256,27 @@ unittest
             "padding": 12,
             "children": [
                 { "kind": "label", "identifier": "status_label", "text": "Frontier Ready",
-                  "style": { "states": [ { "state": "normal", "font": "content://@font:title.ttf",
-                    "fontSize": 48, "text": "#ffffff80" } ] } },
+                  "icon": "content://@asset:badge.png", "iconWidth": 64, "iconHeight": 32,
+                  "style": { "variant": "flat", "states": [ { "state": "normal", "font": "content://@font:title.ttf",
+                    "fontSize": 48, "text": "#ffffff80",
+                    "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
                 { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
                   "skins": [
                     { "resource": "content://@asset:button.svg", "appearance": "hovered",
                       "layer": "focus", "selected": true, "elementId": "highlight",
                       "sizing": "nineSlice", "nineSlice": { "left": 6, "top": 4 } }
                   ] },
-                { "kind": "slider", "identifier": "volume_slider", "minimum": 0, "maximum": 100, "value": 75 }
+                { "kind": "slider", "identifier": "volume_slider", "minimum": 0, "maximum": 100, "value": 75,
+                  "slider": { "trackThickness": 14, "handleWidth": 32, "handleHeight": 30 } },
+                { "kind": "checkbox", "identifier": "fullscreen_box", "text": "Fullscreen",
+                  "checkbox": { "indicatorWidth": 32, "indicatorHeight": 30, "indicatorGap": 12 } },
+                { "kind": "dropdown", "identifier": "size_list",
+                  "skins": [ { "resource": "content://@asset:list.svg", "layer": "popup",
+                    "sizing": "nineSlice", "nineSlice": { "left": 10, "top": 10, "right": 10, "bottom": 10 } } ],
+                  "dropdown": { "items": [ { "id": 1, "label": "Small" } ],
+                    "itemStyle": { "states": [
+                      { "state": "normal", "text": "#fff4d6", "fontSize": 20, "paddingX": 14, "paddingY": 6 },
+                      { "state": "hovered", "background": "#986634" } ] } } }
             ]
         },
         "actions": [
@@ -511,11 +524,37 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         UiDefinition cookedUi;
         assert(reader.loadUiDefinition("hud", cookedUi, readErr), readErr);
         assert(cookedUi.identifier == "hud" && cookedUi.theme == "dark");
-        assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 3);
+        assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 5);
+        assert(cookedUi.scaling.enabled && cookedUi.scaling.referenceWidth == 1280 &&
+            cookedUi.scaling.referenceHeight == 720 && cookedUi.scaling.mode == UiScaleMode.height);
         assert(cookedUi.root.children[0].text == "Frontier Ready");
         auto labelStyle = cookedUi.root.children[0];
         assert(labelStyle.hasStyle && labelStyle.style.states.length == 1);
-        assert(labelStyle.style.states[0].fields == (UiStyleField.font | UiStyleField.fontSize | UiStyleField.text));
+        assert(labelStyle.style.states[0].fields ==
+            (UiStyleField.font | UiStyleField.fontSize | UiStyleField.text | UiStyleField.textShadow));
+        assert(labelStyle.style.variant == UiStyleVariant.flat);
+        assert(labelStyle.style.states[0].textShadowColor == UiColor(0.0f, 0.0f, 0.0f, 0x60 / 255.0f));
+        assert(labelStyle.style.states[0].textShadowOffsetX == 2 && labelStyle.style.states[0].textShadowOffsetY == 3 &&
+            labelStyle.style.states[0].textShadowBlur == 4);
+        assert(labelStyle.icon == "content://@asset:badge.png" && labelStyle.iconWidth == 64 &&
+            labelStyle.iconHeight == 32);
+        auto slider = cookedUi.root.children[2];
+        assert(slider.hasSliderGeometry && slider.sliderGeometry.trackThickness == 14 &&
+            slider.sliderGeometry.handleWidth == 32 && slider.sliderGeometry.handleHeight == 30);
+        auto list = cookedUi.root.children[4];
+        assert(list.skins.length == 1 && list.skins[0].layer == UiArtworkLayer.popup &&
+            list.skins[0].sizing == UiSkinSizing.nineSlice && list.skins[0].nineSlice.left == 10);
+        assert(list.hasDropdownItemStyle && list.dropdownItemStyle.states.length == 2);
+        assert(list.dropdownItemStyle.states[0].fields ==
+            (UiStyleField.text | UiStyleField.fontSize | UiStyleField.padding));
+        assert(list.dropdownItemStyle.states[0].paddingX == 14 && list.dropdownItemStyle.states[0].paddingY == 6);
+        assert(list.dropdownItemStyle.states[1].state == UiVisualState.hovered &&
+            list.dropdownItemStyle.states[1].fields == UiStyleField.background &&
+            list.dropdownItemStyle.states[1].background == UiColor(0x98 / 255.0f, 0x66 / 255.0f, 0x34 / 255.0f, 1.0f));
+        auto box = cookedUi.root.children[3];
+        assert(box.hasIndicatorGeometry && box.indicatorGeometry.width == 32 && box.indicatorGeometry.height == 30 &&
+            box.indicatorGeometry.gap == 12 && box.indicatorGeometry.radius == 4 &&
+            box.indicatorGeometry.markWidth == 2);
         assert(labelStyle.style.states[0].font == "content://@font:title.ttf" &&
             labelStyle.style.states[0].fontSize == 48);
         assert(labelStyle.style.states[0].text == UiColor(1.0f, 1.0f, 1.0f, 128 / 255.0f));
