@@ -111,6 +111,11 @@ private struct SulfurControl
     }
 }
 
+private enum uint keyUp = 103;
+private enum uint keyDown = 108;
+private enum uint controllerDirectionalUp = 544;
+private enum uint controllerDirectionalDown = 545;
+
 /// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
@@ -132,8 +137,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private UiScaling activeScaling;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
-    private sulfur_event_subscription scrollSubscription;
-    private bool scrollSubscribed;
+    private sulfur_input_context* nativeInput;
+    private sulfur_event_subscription inputSubscription;
+    private bool inputSubscribed;
     /// Off uses traditional scrolling. On follows the wheel or finger.
     private bool naturalScroll;
     private sulfur_event_subscription[11] controlSubscriptions;
@@ -254,11 +260,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return false;
 
         // Above the Sulfur UI context (100) and below the input observer (150), so every
-        // scrollable pane shares this sign and the toolkit does not scroll a second time.
-        if (context.registerEvent(&sulfur_input_event_type, 120, &handleScrollDirection,
-            cast(void*) this, &scrollSubscription) != SULFUR_STATUS_SUCCESS)
+        // scrollable pane shares this sign and the toolkit does not scroll a second time,
+        // and arrow keys reach the focused control before they move focus.
+        nativeInput = config.input;
+        if (context.registerEvent(&sulfur_input_event_type, 120, &handleUiInput,
+            cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
-        scrollSubscribed = true;
+        inputSubscribed = true;
 
         managerInstance = new UiInterfaceManager(context, this);
         return true;
@@ -284,11 +292,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             cast(void) context.unregisterEvent(windowSubscription);
             windowSubscribed = false;
         }
-        if (scrollSubscribed)
+        if (inputSubscribed)
         {
-            cast(void) context.unregisterEvent(scrollSubscription);
-            scrollSubscribed = false;
+            cast(void) context.unregisterEvent(inputSubscription);
+            inputSubscribed = false;
         }
+        nativeInput = null;
         foreach (subscription; controlSubscriptions[0 .. controlSubscriptionCount])
             cast(void) context.unregisterEvent(subscription);
         controlSubscriptionCount = 0;
@@ -3186,7 +3195,32 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         cast(void) sulfur_pane_frame_end(defaultPane);
     }
 
-    private static extern(C) sulfur_event_flow handleScrollDirection(const(void)* payload, void* user)
+    private bool moveFocus(const(sulfur_input_event)* event)
+    {
+        if (ui is null || nativeInput is null ||
+            (event.kind != SULFUR_INPUT_KEY_PRESSED && event.kind != SULFUR_INPUT_KEY_REPEATED &&
+             event.kind != SULFUR_INPUT_BUTTON_PRESSED))
+            return false;
+        sulfur_input_control control;
+        if (sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &control) !=
+            SULFUR_STATUS_SUCCESS)
+            return false;
+        const uint code = control.meaning != 0 ? control.meaning : control.native_code;
+        const bool previous = code == keyUp || code == controllerDirectionalUp;
+        if (!previous && code != keyDown && code != controllerDirectionalDown)
+            return false;
+        sulfur_ui_control* focused;
+        if (sulfur_ui_get_focus(ui, &focused) != SULFUR_STATUS_SUCCESS || focused is null)
+            return false;
+        bool handled;
+        if (sulfur_ui_handle_input(ui, cast(sulfur_input_event*) event, &handled) != SULFUR_STATUS_SUCCESS)
+            return false;
+        if (handled)
+            return true;
+        return sulfur_ui_focus_next(ui, previous) == SULFUR_STATUS_SUCCESS;
+    }
+
+    private static extern(C) sulfur_event_flow handleUiInput(const(void)* payload, void* user)
     {
         try
         {
@@ -3195,7 +3229,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 return SULFUR_EVENT_CONTINUE;
             auto event = cast(const(sulfur_input_event)*) payload;
             if (event.kind != SULFUR_INPUT_SCROLLED)
-                return SULFUR_EVENT_CONTINUE;
+                return self.moveFocus(event) ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
             double delta = scrollWheelDelta(event.value, self.naturalScroll);
             if (delta == 0)
                 return SULFUR_EVENT_CONTINUE;
