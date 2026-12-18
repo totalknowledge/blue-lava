@@ -83,6 +83,7 @@ final class NetworkParticipantBridge : ProtocolTransport, ProtocolTransportLimit
     private string lastDiagnostic;
     private BridgedSession[ulong] sessions;
     private sulfur_event_subscription subscription;
+    private bool acceptingGameplay = true;
 
     /// `servicePath` is the route the protocol is served on, such as `/game`.
     this(EngineContext context, NetworkCapability capability, ProtocolHost protocolHost,
@@ -130,6 +131,18 @@ final class NetworkParticipantBridge : ProtocolTransport, ProtocolTransportLimit
     string diagnostic() const
     {
         return lastDiagnostic;
+    }
+
+    /// When false, new gameplay sessions are refused. Sessions already accepted stay open, and
+    /// this does not affect any other route on the endpoint.
+    void setAcceptingGameplay(bool accepting)
+    {
+        acceptingGameplay = accepting;
+    }
+
+    bool acceptingGameplayConnections() const
+    {
+        return acceptingGameplay;
     }
 
     /// The service this bridge owns on the endpoint; empty until `open()` succeeds.
@@ -249,6 +262,13 @@ final class NetworkParticipantBridge : ProtocolTransport, ProtocolTransportLimit
             if (network.accept(service, session) != NetworkStatus.success || session.value == 0)
             {
                 return;
+            }
+            if (!acceptingGameplay)
+            {
+                cast(void) network.closeSession(session, ParticipantDisconnectReason.removed,
+                    "admission is closed");
+                cast(void) network.releaseSession(session);
+                continue;
             }
             auto bridged = new BridgedSession;
             bridged.session = session;

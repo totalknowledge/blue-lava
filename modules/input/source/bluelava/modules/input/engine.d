@@ -1044,6 +1044,9 @@ final class InputActionEngine
                 continue;
 
             bool matchedInContext = false;
+            // Consumption hides the event from lower contexts only. Every binding of this context
+            // still sees it, so two actions that read opposite halves of one axis both update.
+            bool consumedHere = false;
             foreach (ref binding; effectiveBindings)
             {
                 if (binding.context != ctxId)
@@ -1068,9 +1071,11 @@ final class InputActionEngine
                 {
                     matchedInContext = true;
                     if (ctxDef.consumesMatchedInputs && act.consumeInput)
-                        consumedByContext = true;
+                        consumedHere = true;
                 }
             }
+            if (consumedHere)
+                consumedByContext = true;
             if (ctxDef.blocksLowerContexts && !ctxDef.globalContext)
                 blockedLower = true;
             (cast(void) matchedInContext);

@@ -138,6 +138,9 @@ struct ParticipantInfo
     string principal;
     /// Permission identifiers granted by authentication, or given to a local participant.
     string[] permissions;
+    /// An administrative connection. It is not admitted to replicated domains and cannot
+    /// reclaim its record after a disconnect.
+    bool administrative;
 }
 
 /// Sulfur event payload emitted for every participant state change, including addition.
@@ -295,7 +298,7 @@ final class ParticipantRegistry
     /// Adds a participant that acts through this process, such as the player of a local game.
     /// It is `joined` immediately with `principal` and `permissions`. `displayName` may be empty.
     ParticipantStatus addLocal(string principal, string displayName, const(string)[] permissions,
-        out ParticipantId participant)
+        out ParticipantId participant, bool administrative = false)
     {
         if (!ready())
         {
@@ -313,6 +316,7 @@ final class ParticipantRegistry
         info.displayName = displayName;
         info.principal = principal.idup;
         info.permissions = copyPermissions(permissions);
+        info.administrative = administrative;
         insert(info);
         participant = info.id;
         notify(info, info.state);
@@ -322,7 +326,8 @@ final class ParticipantRegistry
     /// Adds a participant for a newly accepted or opened transport connection. It starts in
     /// `connecting`. A connection already held by a participant that is not `disconnected` is
     /// rejected with `duplicateConnection`.
-    ParticipantStatus addRemote(ParticipantConnection connection, out ParticipantId participant)
+    ParticipantStatus addRemote(ParticipantConnection connection, out ParticipantId participant,
+        bool administrative = false)
     {
         if (!ready())
         {
@@ -342,6 +347,7 @@ final class ParticipantRegistry
         info.kind = ParticipantKind.remote;
         info.state = ParticipantState.connecting;
         info.connection = ParticipantConnection(connection.transport.idup, connection.handle);
+        info.administrative = administrative;
         insert(info);
         connections[info.connection] = info.id.value;
         participant = info.id;
@@ -436,6 +442,44 @@ final class ParticipantRegistry
         info.permissions = copyPermissions(result.permissions);
         info.state = ParticipantState.joined;
         notify(*info, ParticipantState.authenticating);
+        return ParticipantStatus.success;
+    }
+
+    /// Decides a credential without creating a participant. Administrative connections use this so
+    /// they are not joined, admitted to domains, or given entity ownership. The secret is not stored.
+    ParticipantStatus checkCredential(const ParticipantCredential credential, out AuthenticationResult result)
+    {
+        if (!ready())
+        {
+            return ParticipantStatus.contextDestroyed;
+        }
+        if (!validIdentifier(credential.scheme) || !validIdentifier(credential.principal))
+        {
+            return ParticipantStatus.invalidArgument;
+        }
+        ParticipantAuthenticator* authenticator = credential.scheme in authenticatorsByScheme;
+        if (authenticator is null)
+        {
+            result.outcome = AuthenticationOutcome.rejected;
+            result.diagnostic = "no authenticator handles credential scheme '" ~ credential.scheme ~ "'";
+            return ParticipantStatus.authenticationRejected;
+        }
+        ParticipantInfo temporary;
+        temporary.kind = ParticipantKind.remote;
+        temporary.state = ParticipantState.authenticating;
+        result = (*authenticator).authenticate(temporary, credential);
+        if (result.outcome == AuthenticationOutcome.unavailable)
+        {
+            return ParticipantStatus.authenticationUnavailable;
+        }
+        if (result.outcome != AuthenticationOutcome.accepted || !validIdentifier(result.principal))
+        {
+            if (result.diagnostic.length == 0)
+            {
+                result.diagnostic = "authentication was rejected";
+            }
+            return ParticipantStatus.authenticationRejected;
+        }
         return ParticipantStatus.success;
     }
 
@@ -566,6 +610,27 @@ final class ParticipantRegistry
         return ParticipantStatus.success;
     }
 
+    /// Marks a participant administrative before it is admitted to gameplay. Already disconnected
+    /// records cannot change.
+    ParticipantStatus setAdministrative(ParticipantId participant)
+    {
+        if (!ready())
+        {
+            return ParticipantStatus.contextDestroyed;
+        }
+        ParticipantInfo* info = participant.value in records;
+        if (info is null)
+        {
+            return ParticipantStatus.notFound;
+        }
+        if (info.state == ParticipantState.disconnected)
+        {
+            return ParticipantStatus.invalidState;
+        }
+        info.administrative = true;
+        return ParticipantStatus.success;
+    }
+
     /// Reads a participant's record.
     bool find(ParticipantId participant, out ParticipantInfo info) const
     {
@@ -670,6 +735,7 @@ final class ParticipantRegistry
         copy.disconnectReason = source.disconnectReason;
         copy.principal = source.principal;
         copy.permissions = source.permissions.dup;
+        copy.administrative = source.administrative;
         return copy;
     }
 
@@ -730,7 +796,8 @@ final class ParticipantRegistry
         {
             connections.remove(info.connection);
         }
-        bool awaiting = !destroyed && info.kind == ParticipantKind.remote && info.principal.length != 0 &&
+        bool awaiting = !destroyed && info.kind == ParticipantKind.remote && !info.administrative &&
+            info.principal.length != 0 &&
             (info.disconnectReason == ParticipantDisconnectReason.duplicateLogin ||
                 (reconnection.gracePeriodNanoseconds != 0 &&
                     (info.disconnectReason == ParticipantDisconnectReason.transportClosed ||

@@ -9,6 +9,8 @@ import bluelava.application.host : adoptGameDatabase, applyApplicationManifest, 
     runApplicationRuntime, startStartupDomains;
 import bluelava.application.multiplayer : AuthorityService, registerAuthenticationGrants, serveOnNetwork;
 import bluelava.modules.network.participants : NetworkParticipantBridge;
+import bluelava.server.administration : AdministrationService, administrationEnabled;
+import bluelava.server.administration_network : AdminNetworkBridge, serveAdministration;
 import bluelava.application.options : ApplicationOptions, applicationValueOptions, finalizeNetworkOptions,
     networkUsage, parseApplicationValue;
 import bluelava.core.context;
@@ -57,6 +59,7 @@ private enum serverUsage = `Usage: bluelava-server (--game PATH | --content-root
 
   --manifest ID              Select a game manifest.
   --deployment-config PATH   Apply deployment settings from a separate read-only Wardrobe database.
+                             Administration is off until bluelava.server.admin.enabled is set there.
   --tick-rate HZ             Set the Sulfur Runtime tick rate (default approximately 60 Hz).
   --frames N                 Stop gracefully after N runtime ticks.
   --save-store ID=PATH       Mount a writable Wardrobe persistence store. Repeat for more.
@@ -311,8 +314,18 @@ private int runServer(const ServerOptions options, out string error)
 
     AuthorityService authority;
     NetworkParticipantBridge bridge;
+    AdministrationService administration;
+    AdminNetworkBridge administrationBridge;
     scope (exit)
     {
+        if (administrationBridge !is null)
+        {
+            administrationBridge.close();
+        }
+        if (administration !is null)
+        {
+            administration.close();
+        }
         if (bridge !is null)
         {
             bridge.close();
@@ -322,15 +335,16 @@ private int runServer(const ServerOptions options, out string error)
             authority.close();
         }
     }
-    // The authority claims its route before game scripts start, so scripts cannot take it (AD-21).
-    if (game.manifest.multiplayer.allowRemoteAuthority)
+    bool serveAdministrationNow = administrationEnabled(context);
+    // Gameplay and administration claim their routes before scripts start, so scripts cannot
+    // take them (AD-21). Administration stays available when remote gameplay is disabled.
+    if (game.manifest.multiplayer.allowRemoteAuthority || serveAdministrationNow)
     {
-        authority = new AuthorityService(context, game.manifest);
-        authority.admitParticipants();
         size_t grants;
         if (options.deploymentConfigPath.length != 0)
         {
-            auto deployment = WardrobeResourceProvider.open(options.deploymentConfigPath, WARDROBE_READ_ONLY, error);
+            auto deployment = WardrobeResourceProvider.open(options.deploymentConfigPath,
+                WARDROBE_READ_ONLY, error);
             if (deployment is null)
             {
                 error = "unable to open deployment configuration: " ~ error;
@@ -342,17 +356,38 @@ private int runServer(const ServerOptions options, out string error)
                 return 1;
             }
         }
-        if (app.network.listener.bindAddress.length != 0)
+        if (grants == 0 && (app.network.listener.bindAddress.length != 0 || serveAdministrationNow))
         {
-            if (grants == 0)
-            {
-                stderr.writeln(applicationName, ": warning: no authentication grants are configured; ",
-                    "remote participants cannot join.");
-            }
-            if (!serveOnNetwork(context, authority, app.network.listener.serverPath, bridge, error))
+            stderr.writeln(applicationName, ": warning: no authentication grants are configured; ",
+                "remote participants and administrators cannot sign in.");
+        }
+    }
+    if (game.manifest.multiplayer.allowRemoteAuthority)
+    {
+        authority = new AuthorityService(context, game.manifest);
+        authority.admitParticipants();
+        if (app.network.listener.bindAddress.length != 0 &&
+            !serveOnNetwork(context, authority, app.network.listener.serverPath, bridge, error))
+        {
+            return 1;
+        }
+    }
+    if (serveAdministrationNow)
+    {
+        version (BlueLavaWebTransport)
+        {
+            if (!serveAdministration(context, bridge, app.network.listener.certificateFile,
+                app.network.listener.privateKeyFile, options.tickNanoseconds,
+                () { atomicStore!(MemoryOrder.raw)(terminationRequested, 1); },
+                administration, administrationBridge, error))
             {
                 return 1;
             }
+        }
+        else
+        {
+            error = "administration is enabled, but this server was built without WebTransport.";
+            return 1;
         }
     }
 

@@ -716,6 +716,17 @@ unittest
     labelCtrl.identifier = "score_lbl";
     labelCtrl.text = "Score: 0";
     labelCtrl.textWrap = UiTextWrap.word;
+    labelCtrl.icon = "content://@asset:coin.png";
+    labelCtrl.iconWidth = 48;
+    labelCtrl.iconHeight = 40;
+    labelCtrl.hasStyle = true;
+    UiStyleStateOverride shadowed;
+    shadowed.fields = UiStyleField.textShadow;
+    shadowed.textShadowColor = UiColor(0, 0, 0, 0.5);
+    shadowed.textShadowOffsetX = 1;
+    shadowed.textShadowOffsetY = 2;
+    shadowed.textShadowBlur = 3;
+    labelCtrl.style.states = [shadowed];
 
     UiControlDescription toggleBtn;
     toggleBtn.kind = UiControlKind.button;
@@ -730,6 +741,9 @@ unittest
     triCheck.text = "Select All";
     triCheck.threeState = true;
     triCheck.value = 2;
+    triCheck.hasIndicatorGeometry = true;
+    triCheck.indicatorGeometry.width = 32;
+    triCheck.indicatorGeometry.gap = 12;
 
     UiControlDescription radioA;
     radioA.kind = UiControlKind.radioButton;
@@ -752,6 +766,8 @@ unittest
     volSlider.value = 0.7;
     volSlider.tickCount = 5;
     volSlider.showValueDisplay = true;
+    volSlider.hasSliderGeometry = true;
+    volSlider.sliderGeometry = UiSliderGeometry(32, 30, 28);
 
     UiControlDescription nameField;
     nameField.kind = UiControlKind.textField;
@@ -818,6 +834,7 @@ unittest
     uiDef.identifier = "main_hud";
     uiDef.displayName = "Main HUD";
     uiDef.theme = "dark";
+    uiDef.scaling = UiScaling(true, 1280, 720, UiScaleMode.height);
     uiDef.domainIdentifier = "gameplay";
     uiDef.root.kind = UiControlKind.column;
     uiDef.root.identifier = "hud_root";
@@ -900,6 +917,17 @@ unittest
     assert(loadedUi.root.children.length == 14);
     assert(loadedUi.root.children[1].toggle);
     assert(loadedUi.root.children[2].threeState && loadedUi.root.children[2].value == 2);
+    assert(loadedUi.scaling.enabled && loadedUi.scaling.mode == UiScaleMode.height &&
+        loadedUi.scaling.referenceWidth == 1280 && loadedUi.scaling.referenceHeight == 720);
+    assert(loadedUi.root.children[0].icon == "content://@asset:coin.png" &&
+        loadedUi.root.children[0].iconWidth == 48 && loadedUi.root.children[0].iconHeight == 40);
+    const shadow = loadedUi.root.children[0].style.states[0];
+    assert((shadow.fields & UiStyleField.textShadow) && shadow.textShadowColor.a == 0.5f &&
+        shadow.textShadowOffsetX == 1 && shadow.textShadowOffsetY == 2 && shadow.textShadowBlur == 3);
+    assert(loadedUi.root.children[2].hasIndicatorGeometry &&
+        loadedUi.root.children[2].indicatorGeometry.width == 32 && loadedUi.root.children[2].indicatorGeometry.gap == 12);
+    assert(loadedUi.root.children[5].hasSliderGeometry && loadedUi.root.children[5].sliderGeometry.trackThickness == 32 &&
+        loadedUi.root.children[5].sliderGeometry.handleWidth == 30 && loadedUi.root.children[5].sliderGeometry.handleHeight == 28);
     assert(loadedUi.root.children[5].tickCount == 5 && loadedUi.root.children[5].showValueDisplay);
     assert(loadedUi.root.children[6].textField.placeholder == "Pilot name");
     assert(loadedUi.root.children[7].dropdownKind == UiDropdownKind.typeahead);

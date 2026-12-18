@@ -315,6 +315,36 @@ struct CliRuntimeLocator
         return false;
     }
 
+    /// Locates `bluelava-admin` so a production bundle can ship it beside the Player.
+    /// Returns false when it is not installed; packaging continues without it.
+    bool findAdminExecutable(out string path) const
+    {
+        path = null;
+        string[] candidates;
+        foreach (rf; runfilesRoots)
+        {
+            candidates ~= buildPath(rf, "_main", "admin", "bluelava-admin");
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            candidates ~= buildPath(exeDir, "bluelava-admin");
+            candidates ~= buildNormalizedPath(exeDir, "..", "admin", "bluelava-admin");
+            candidates ~= buildNormalizedPath(exeDir, "..", "bin", "bluelava-admin");
+        }
+        candidates ~= buildPath("admin", "bluelava-admin");
+        candidates ~= buildPath("bazel-bin", "admin", "bluelava-admin");
+        foreach (cand; candidates)
+        {
+            if (exists(cand) && isFile(cand))
+            {
+                path = absolutePath(cand);
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool findBuiltinResourcesDir(string explicitOverride, out string path, out string error) const
     {
         path = null;

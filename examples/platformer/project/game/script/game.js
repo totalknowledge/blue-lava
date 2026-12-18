@@ -113,7 +113,9 @@ function openOptions() {
     api.ui_dropdown_select(control("frame-rate"), frameRateIndex + 1);
     api.ui_set_value(control("fullscreen"), Number(requested("window.fullscreen")));
     api.ui_set_value(control("vsync"), Number(requested("graphics.vsync")));
-    api.ui_set_value(control("volume"), Math.round(100 * Number(requested("audio.masterVolume"))));
+    const volume = Math.round(100 * Number(requested("audio.masterVolume")));
+    api.ui_set_value(control("volume"), volume);
+    api.ui_set_text(control("volume-value"), String(volume));
     notice("");
     showPage("options");
 }
@@ -145,14 +147,14 @@ function applyOptions() {
 // --- Controls --------------------------------------------------------------
 
 const controlNames = {
-    "key.space": "Space", "key.escape": "Escape", "key.left": "←", "key.right": "→", "key.up": "↑", "key.down": "↓",
+    "key.space": "Space", "key.escape": "Escape", "key.left": "Left", "key.right": "Right", "key.up": "Up", "key.down": "Down",
     "key.78": "Num +", "key.74": "Num −", "controller.south": "Pad A", "controller.east": "Pad B",
     "controller.west": "Pad X", "controller.north": "Pad Y", "controller.start": "Start", "controller.back": "Back",
     "controller.left_trigger": "LT", "controller.right_trigger": "RT", "controller.left_shoulder": "LB",
     "controller.right_shoulder": "RB"
 };
-const axisNames = { "controller.left_x": ["L →", "L ←"], "controller.left_y": ["L ↓", "L ↑"],
-    "controller.right_x": ["R →", "R ←"], "controller.right_y": ["R ↓", "R ↑"] };
+const axisNames = { "controller.left_x": ["L Right", "L Left"], "controller.left_y": ["L Down", "L Up"],
+    "controller.right_x": ["R Right", "R Left"], "controller.right_y": ["R Down", "R Up"] };
 
 function controlName(binding) {
     const name = String(binding.control);
@@ -266,6 +268,9 @@ function on_init() {
             if (id === "resolution") resolutionIndex = Number(event.item_id) - 1;
             if (id === "frame-rate") frameRateIndex = Number(event.item_id) - 1;
         }
+        if (id === "volume" && (event.kind === "sliderPreviewChanged" || event.kind === "sliderValueChanged")) {
+            api.ui_set_text(control("volume-value"), String(Math.round(Number(event.value))));
+        }
     });
 }
 
@@ -307,7 +312,6 @@ function on_update() {
         if (count !== coins) {
             coins = count;
             api.ui_set_text(control("coins"), String(count));
-            api.ui_set_text(control("coins-shadow"), String(count));
         }
     }
     for (const id of actions.splice(0)) {

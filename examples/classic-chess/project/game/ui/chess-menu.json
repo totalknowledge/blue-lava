@@ -970,7 +970,34 @@
                               "height": 52
                             },
                             "dropdown": {
-                              "kind": "select"
+                              "kind": "select",
+                              "itemStyle": {
+                                "states": [
+                                  {
+                                    "state": "normal",
+                                    "text": "#fff4d6",
+                                    "fontSize": 20,
+                                    "paddingX": 14,
+                                    "paddingY": 8
+                                  },
+                                  {
+                                    "state": "hovered",
+                                    "background": "#815f40"
+                                  },
+                                  {
+                                    "state": "pressed",
+                                    "background": "#35231c"
+                                  },
+                                  {
+                                    "state": "selected",
+                                    "background": "#986634"
+                                  },
+                                  {
+                                    "state": "selectedHovered",
+                                    "background": "#a8743f"
+                                  }
+                                ]
+                              }
                             },
                             "style": {
                               "states": [
@@ -1035,6 +1062,17 @@
                                 "elementId": "focus",
                                 "layer": "focus",
                                 "sizing": "stretch"
+                              },
+                              {
+                                "resource": "content://@asset:dropdown-list.svg",
+                                "layer": "popup",
+                                "sizing": "nineSlice",
+                                "nineSlice": {
+                                  "left": 14,
+                                  "top": 14,
+                                  "right": 14,
+                                  "bottom": 14
+                                }
                               }
                             ]
                           }
@@ -1116,7 +1154,34 @@
                                           "id": 6,
                                           "label": "1920 × 1080"
                                         }
-                                      ]
+                                      ],
+                                      "itemStyle": {
+                                        "states": [
+                                          {
+                                            "state": "normal",
+                                            "text": "#fff4d6",
+                                            "fontSize": 18,
+                                            "paddingX": 14,
+                                            "paddingY": 8
+                                          },
+                                          {
+                                            "state": "hovered",
+                                            "background": "#815f40"
+                                          },
+                                          {
+                                            "state": "pressed",
+                                            "background": "#35231c"
+                                          },
+                                          {
+                                            "state": "selected",
+                                            "background": "#986634"
+                                          },
+                                          {
+                                            "state": "selectedHovered",
+                                            "background": "#a8743f"
+                                          }
+                                        ]
+                                      }
                                     },
                                     "skins": [
                                       {
@@ -1172,6 +1237,17 @@
                                         "elementId": "focus",
                                         "layer": "focus",
                                         "sizing": "stretch"
+                                      },
+                                      {
+                                        "resource": "content://@asset:dropdown-list.svg",
+                                        "layer": "popup",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 14,
+                                          "top": 14,
+                                          "right": 14,
+                                          "bottom": 14
+                                        }
                                       }
                                     ],
                                     "style": {
@@ -1247,7 +1323,34 @@
                                           "id": 6,
                                           "label": "144 FPS"
                                         }
-                                      ]
+                                      ],
+                                      "itemStyle": {
+                                        "states": [
+                                          {
+                                            "state": "normal",
+                                            "text": "#fff4d6",
+                                            "fontSize": 18,
+                                            "paddingX": 14,
+                                            "paddingY": 8
+                                          },
+                                          {
+                                            "state": "hovered",
+                                            "background": "#815f40"
+                                          },
+                                          {
+                                            "state": "pressed",
+                                            "background": "#35231c"
+                                          },
+                                          {
+                                            "state": "selected",
+                                            "background": "#986634"
+                                          },
+                                          {
+                                            "state": "selectedHovered",
+                                            "background": "#a8743f"
+                                          }
+                                        ]
+                                      }
                                     },
                                     "skins": [
                                       {
@@ -1303,6 +1406,17 @@
                                         "elementId": "focus",
                                         "layer": "focus",
                                         "sizing": "stretch"
+                                      },
+                                      {
+                                        "resource": "content://@asset:dropdown-list.svg",
+                                        "layer": "popup",
+                                        "sizing": "nineSlice",
+                                        "nineSlice": {
+                                          "left": 14,
+                                          "top": 14,
+                                          "right": 14,
+                                          "bottom": 14
+                                        }
                                       }
                                     ],
                                     "style": {

@@ -667,6 +667,93 @@ unittest
     assert(checkedRebindPolicy);
 }
 
+// Two actions bound to opposite halves of one stick axis in the same context both follow the
+// stick, alongside keyboard bindings for the same actions (the 3D platformer's movement layout).
+// Context consumption must not stop the second binding on the axis from seeing the event.
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "split-axis";
+    InputContextDefinition gameplay;
+    gameplay.identifier = "gameplay";
+    gameplay.activeByDefault = true;
+    doc.contexts = [gameplay];
+    foreach (name; ["move_forward", "move_back"])
+        doc.actions ~= InputActionDefinition(name, name, "", InputActionValueKind.scalar, "gameplay");
+
+    InputBindingDefinition keyBinding(string action, string control)
+    {
+        InputBindingDefinition binding;
+        binding.identifier = action ~ "-key";
+        binding.action = action;
+        binding.context = "gameplay";
+        binding.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, control);
+        return binding;
+    }
+    InputBindingDefinition stickBinding(string action, bool invert)
+    {
+        InputBindingDefinition binding;
+        binding.identifier = action ~ "-pad";
+        binding.action = action;
+        binding.context = "gameplay";
+        binding.primary = InputControlMatch(InputDeviceClassification.controller, "",
+            InputControlKind.absoluteAxis, "controller.left_y");
+        binding.deadZone = 0.2;
+        binding.invert = invert;
+        return binding;
+    }
+    doc.bindings = [keyBinding("move_forward", "key.w"), stickBinding("move_forward", true),
+        keyBinding("move_back", "key.s"), stickBinding("move_back", false)];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceHandle kb, pad;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard, InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 17, 17, "key.w", 0, 1),
+         InputControlInfo(1, InputControlKind.key, 0, 31, 31, "key.s", 0, 1)], kb) == InputStatus.success);
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.controller, InputConnectionKind.virtualDevice, "Pad"),
+        [InputControlInfo(0, InputControlKind.absoluteAxis, 0, 1, 1, "controller.left_y", -1, 1)], pad) ==
+        InputStatus.success);
+
+    ulong time = 100;
+    void send(InputDeviceHandle device, size_t control, InputControlEventKind kind, double value)
+    {
+        assert(input.injectControlEvent(device, control, kind, value, 0, 0, 0, 0, time += 10) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    }
+    // The platformer clamps each action to [0, 1] before using it.
+    double clamped(string action)
+    {
+        InputActionState state;
+        assert(input.actionState(action, state));
+        return state.current.scalar < 0.0 ? 0.0 : (state.current.scalar > 1.0 ? 1.0 : state.current.scalar);
+    }
+
+    alias Kind = InputControlEventKind;
+    send(pad, 0, Kind.absoluteChanged, -1.0);
+    assert(clamped("move_forward") == 1.0 && clamped("move_back") == 0.0);
+    send(pad, 0, Kind.absoluteChanged, 1.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 1.0, "stick back must drive move_back");
+    send(pad, 0, Kind.absoluteChanged, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 0.0);
+
+    // Keyboard presses and releases still drive the same actions.
+    send(kb, 0, Kind.keyPressed, 1.0);
+    send(kb, 0, Kind.keyRepeated, 1.0);
+    assert(clamped("move_forward") == 1.0);
+    send(kb, 1, Kind.keyPressed, 1.0);
+    send(kb, 0, Kind.keyReleased, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 1.0);
+    send(kb, 1, Kind.keyReleased, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 0.0);
+}
+
 // A key level recovers a press or release when the edge event never arrived, and does not repeat it.
 unittest
 {

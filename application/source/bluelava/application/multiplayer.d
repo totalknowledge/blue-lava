@@ -154,6 +154,11 @@ final class AuthorityService
 
     private void admit(ParticipantId participant)
     {
+        ParticipantInfo info;
+        if (engine.participants().find(participant, info) && info.administrative)
+        {
+            return;
+        }
         foreach (domainIdentifier; domains)
         {
             Domain domain;

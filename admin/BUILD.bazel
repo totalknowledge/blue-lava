@@ -1,0 +1,103 @@
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+d_library(
+    name = "admin_protocol",
+    srcs = ["source/bluelava/admin/protocol.d"],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+)
+
+d_library(
+    name = "admin_client",
+    srcs = [
+        "source/bluelava/admin/client.d",
+        "source/bluelava/admin/commands.d",
+        "source/bluelava/admin/output.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":admin_protocol",
+        "//core:bluelava_core",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
+)
+
+d_library(
+    name = "admin_link",
+    srcs = ["source/bluelava/admin/link.d"],
+    imports = ["source"],
+    deps = [
+        ":admin_client",
+        "//core:bluelava_protocol",
+        "//integrations/sulfur:bluelava_sulfur",
+    ] + select({
+        "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport"],
+        "//conditions:default": [],
+    }),
+    versions = select({
+        "//modules/network:with_webtransport": ["BlueLavaWebTransport"],
+        "//conditions:default": [],
+    }),
+)
+
+d_binary(
+    name = "bluelava-admin",
+    srcs = [
+        "source/bluelava/admin/console.d",
+        "source/bluelava/admin/main.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":admin_client",
+        ":admin_link",
+        "//integrations/sulfur:bluelava_sulfur",
+        "@sulfur_sdk//:sulfur_ui",
+        "@sulfur_sdk//:sulfur_window",
+    ] + select({
+        "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport"],
+        "//conditions:default": [],
+    }),
+    versions = select({
+        "//modules/network:with_webtransport": ["BlueLavaWebTransport"],
+        "//conditions:default": [],
+    }),
+    data = [
+        "@sulfur_sdk//:sulfur_ui_runfiles",
+        "@sulfur_sdk//:sulfur_window_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ] + select({
+        "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
+        "//conditions:default": [],
+    }),
+    linkopts = [
+        "-Wl,-rpath,$ORIGIN/lib",
+        "-Wl,-rpath,$ORIGIN/../lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+    ],
+)
+
+d_test(
+    name = "admin_test",
+    srcs = ["source/bluelava/admin/admin_test.d"],
+    imports = ["source"],
+    deps = [
+        ":admin_client",
+        ":admin_protocol",
+        "//core:bluelava_core",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
+    data = [
+        "@sulfur_sdk//:sulfur_embed_runfiles",
+        "@sulfur_sdk//:sulfur_math_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+)

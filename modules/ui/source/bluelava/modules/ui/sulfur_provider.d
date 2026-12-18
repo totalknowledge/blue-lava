@@ -57,6 +57,9 @@ private struct SulfurControl
     string identifier;
     string cachedText;
     sulfur_ui_style authoredStyle;
+    /// Authored style of a dropdown's list rows, scaled with the UI like `authoredStyle`.
+    sulfur_ui_style authoredItemStyle;
+    bool hasItemStyle;
     UiControlHandle parent;
     UiControlHandle[] children;
 
@@ -125,6 +128,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private double logicalHeight;
     private size_t frameRendererHandle;
     private sulfur_pane* defaultPane;
+    private sulfur_pane* layoutRoot;
+    private UiScaling activeScaling;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
     private sulfur_event_subscription[11] controlSubscriptions;
@@ -273,6 +278,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         controlSubscriptionCount = 0;
         foreach (handle; topLevelControls())
             destroyControl(handle);
+        if (layoutRoot !is null)
+        {
+            sulfur_pane_destroy(layoutRoot);
+            layoutRoot = null;
+        }
+        activeScaling = UiScaling.init;
         ulong[] remainingGroups = groups.keys.dup;
         foreach (gid; remainingGroups)
             destroySelectionGroup(UiSelectionGroupHandle(gid));
@@ -311,7 +322,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         UiStatus status = validateUiDescription(description, failure);
         if (status != UiStatus.success)
             return status;
-        sulfur_pane* parentPane = defaultPane;
+        sulfur_pane* parentPane = layoutRoot !is null ? layoutRoot : defaultPane;
         if (parent.isValid())
         {
             SulfurControl* container = parent.value in controls;
@@ -476,6 +487,98 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     double textScale()
     {
         return textScaleFactor;
+    }
+
+    UiStatus setLayoutScaling(const UiScaling scaling)
+    {
+        if (ui is null)
+            return UiStatus.unavailable;
+        if (!validUiScaling(scaling))
+            return UiStatus.invalidDescription;
+        if (!scaling.enabled)
+        {
+            if (layoutRoot !is null)
+            {
+                sulfur_status moved = moveTopLevelChildren(layoutRoot, defaultPane);
+                if (moved != SULFUR_STATUS_SUCCESS)
+                    return result(moved);
+                sulfur_pane_destroy(layoutRoot);
+                layoutRoot = null;
+            }
+            activeScaling = scaling;
+            return result(sulfur_ui_set_scaling(ui, null));
+        }
+        sulfur_ui_scaling native;
+        native.reference_width = scaling.referenceWidth;
+        native.reference_height = scaling.referenceHeight;
+        native.mode = cast(sulfur_ui_scale_mode) scaling.mode;
+        sulfur_status status = sulfur_ui_set_scaling(ui, &native);
+        if (status == SULFUR_STATUS_SUCCESS && layoutRoot is null)
+        {
+            status = sulfur_pane_create(windowAccess.nativeWindow(), null, &layoutRoot);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = moveTopLevelChildren(defaultPane, layoutRoot);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = arrangeLayoutRoot();
+        if (status != SULFUR_STATUS_SUCCESS)
+            return result(status);
+        activeScaling = scaling;
+        if (defaultPane !is null)
+            cast(void) sulfur_pane_invalidate(defaultPane);
+        if (context !is null)
+            cast(void) context.requestRender();
+        return UiStatus.success;
+    }
+
+    UiScaling layoutScaling()
+    {
+        return activeScaling;
+    }
+
+    private sulfur_status arrangeLayoutRoot()
+    {
+        sulfur_ui_presentation presentation;
+        sulfur_status status = sulfur_ui_get_presentation(ui, &presentation);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_pane_arrange(layoutRoot, sulfur_layout_rect(0.0, 0.0,
+                presentation.logical_width, presentation.logical_height));
+        return status;
+    }
+
+    private sulfur_status moveTopLevelChildren(sulfur_pane* source, sulfur_pane* target)
+    {
+        bool[sulfur_pane*] ownedPanes;
+        bool[sulfur_ui_control*] ownedControls;
+        foreach (handle; topLevelControls())
+        {
+            SulfurControl* found = handle.value in controls;
+            if (found.pane !is null)
+                ownedPanes[found.pane] = true;
+            else if (auto native = found.nativeControl())
+                ownedControls[native] = true;
+        }
+        sulfur_pane_child[] moving;
+        foreach (position; 0 .. sulfur_pane_child_count(source))
+        {
+            sulfur_pane_child child;
+            sulfur_status status = sulfur_pane_get_child(source, position, &child);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            if ((child.pane !is null && (child.pane in ownedPanes) !is null) ||
+                (child.control !is null && (child.control in ownedControls) !is null))
+                moving ~= child;
+        }
+        foreach (ref child; moving)
+        {
+            const size_t position = sulfur_pane_child_count(target);
+            sulfur_status status = child.pane !is null
+                ? sulfur_pane_insert_pane(target, child.pane, position, &child.item)
+                : sulfur_pane_insert_control(target, child.control, position, &child.item);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+        }
+        return SULFUR_STATUS_SUCCESS;
     }
 
     UiStatus setText(UiControlHandle control, string text)
@@ -1654,6 +1757,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 status = sulfur_ui_checkbox_set_text(control.checkbox, description.text.toStringz);
             if (status == SULFUR_STATUS_SUCCESS && description.threeState)
                 status = sulfur_ui_checkbox_set_three_state(control.checkbox, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.hasIndicatorGeometry)
+            {
+                const g = description.indicatorGeometry;
+                status = sulfur_ui_checkbox_set_indicator_geometry(control.checkbox, g.width, g.height,
+                    g.radius, g.borderWidth, g.gap, g.markWidth);
+            }
             if (status == SULFUR_STATUS_SUCCESS)
             {
                 sulfur_ui_checkbox_value initVal = description.checkboxState != UiCheckboxState.unchecked
@@ -1720,6 +1829,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 status = sulfur_ui_slider_set_ticks(control.slider, description.tickCount, description.tickLabels);
             if (status == SULFUR_STATUS_SUCCESS && description.showValueDisplay)
                 status = sulfur_ui_slider_set_value_display(control.slider, true);
+            if (status == SULFUR_STATUS_SUCCESS && description.hasSliderGeometry)
+                status = sulfur_ui_slider_set_geometry(control.slider, description.sliderGeometry.trackThickness,
+                    description.sliderGeometry.handleWidth, description.sliderGeometry.handleHeight);
             if (status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_ui_slider_set_value(control.slider, description.value, false);
             break;
@@ -1763,6 +1875,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             }
             if (status == SULFUR_STATUS_SUCCESS && description.selectedItemId != 0)
                 status = sulfur_ui_dropdown_select(control.dropdown, description.selectedItemId, false);
+            if (status == SULFUR_STATUS_SUCCESS && description.hasDropdownItemStyle)
+            {
+                control.authoredItemStyle = toNativeStyle(description.dropdownItemStyle);
+                control.hasItemStyle = true;
+            }
             break;
 
         case UiControlKind.modal:
@@ -1979,7 +2096,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             status = sulfur_ui_control_set_indicator_placement(native,
                 cast(sulfur_ui_indicator_placement) description.indicatorPlacement);
         if (status == SULFUR_STATUS_SUCCESS &&
-            (description.hasStyle || uiScaleFactor != 1.0 || textScaleFactor != 1.0))
+            (description.hasStyle || control.hasItemStyle || uiScaleFactor != 1.0 || textScaleFactor != 1.0))
         {
             if (description.hasStyle)
                 control.authoredStyle = toNativeStyle(description.style);
@@ -2020,6 +2137,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_ui_control_set_icon(native, control.icon,
                     description.iconWidth, description.iconHeight);
+            if (status == SULFUR_STATUS_SUCCESS && control.label !is null &&
+                !description.hasContentLayout && description.text.length == 0)
+            {
+                status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
+                if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
+                    status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+            }
         }
         if (status == SULFUR_STATUS_SUCCESS && description.image.length != 0)
         {
@@ -2081,6 +2205,15 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (skin.layer == UiArtworkLayer.focus)
             state = SULFUR_UI_VISUAL_FOCUS;
 
+        if (skin.layer == UiArtworkLayer.popup)
+        {
+            if (control.dropdown is null)
+                return SULFUR_STATUS_UNSUPPORTED;
+            sulfur_svg* document = loadOwnedSvg(control, skin.resource);
+            if (document is null)
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            return sulfur_ui_dropdown_set_popup_svg(control.dropdown, document, sizing, insets);
+        }
         if (control.button !is null)
         {
             if (skin.layer == UiArtworkLayer.overlay)
@@ -2097,7 +2230,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 case UiArtworkLayer.background: layer = SULFUR_UI_CHECKBOX_BACKGROUND; break;
                 case UiArtworkLayer.indicator: layer = SULFUR_UI_CHECKBOX_INDICATOR; break;
                 case UiArtworkLayer.selectionMark: layer = SULFUR_UI_CHECKBOX_MARK; break;
-                case UiArtworkLayer.focus:
+                case UiArtworkLayer.focus: layer = SULFUR_UI_CHECKBOX_BACKGROUND; break;
                 case UiArtworkLayer.overlay: layer = SULFUR_UI_CHECKBOX_OVERLAY; break;
                 default: return SULFUR_STATUS_UNSUPPORTED;
             }
@@ -2394,7 +2527,19 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 
     private sulfur_status applyScaledStyle(ref SulfurControl control)
     {
-        auto style = control.authoredStyle;
+        auto style = scaledStyle(control.authoredStyle);
+        auto status = sulfur_ui_control_set_style(control.nativeControl(), &style);
+        if (status == SULFUR_STATUS_SUCCESS && control.dropdown !is null && control.hasItemStyle)
+        {
+            auto itemStyle = scaledStyle(control.authoredItemStyle);
+            status = sulfur_ui_dropdown_set_item_style(control.dropdown, &itemStyle);
+        }
+        return status;
+    }
+
+    /// The authored style with font sizes and spacing multiplied by the UI and text scale.
+    private sulfur_ui_style scaledStyle(sulfur_ui_style style)
+    {
         double fontScale = uiScaleFactor * textScaleFactor;
         auto normal = &style.states[0];
         if (fontScale != 1.0 && !(normal.fields & UiStyleField.fontSize))
@@ -2419,7 +2564,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (state.fields & UiStyleField.gap)
                 state.values.gap *= uiScaleFactor;
         }
-        return sulfur_ui_control_set_style(control.nativeControl(), &style);
+        return style;
     }
 
     /// The font created from the font resource `identifier`, or null when it cannot be read.
@@ -2465,6 +2610,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             slot.values.min_width = st.minWidth;
             slot.values.min_height = st.minHeight;
             slot.values.focus_width = st.focusWidth;
+            slot.values.text_shadow = sulfur_graphics_text_shadow(toNativeColor(st.textShadowColor),
+                cast(float) st.textShadowOffsetX, cast(float) st.textShadowOffsetY, cast(float) st.textShadowBlur);
             if (st.fields & UiStyleField.font)
             {
                 slot.values.font = styleFont(st.font);
@@ -3020,6 +3167,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 self.logicalHeight = event.info.logical_height;
                 cast(void) sulfur_ui_set_region(self.ui, self.windowIdentifier, 0.0, 0.0,
                     self.logicalWidth, self.logicalHeight);
+                if (self.layoutRoot !is null)
+                    cast(void) self.arrangeLayoutRoot();
             }
         }
         catch (Exception) {}

@@ -432,6 +432,11 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     bundleOpts.gameIdentifier = gameId;
     bundleOpts.gameName = gameName;
     bundleOpts.playerExecutablePath = prodPlayerExe;
+    string adminExecutable;
+    if (locator.findAdminExecutable(adminExecutable))
+    {
+        bundleOpts.adminExecutablePath = adminExecutable;
+    }
     bundleOpts.executableName = exeName;
     bundleOpts.builtinResourcesDir = hasBuiltinRes ? builtinResDir : null;
     bundleOpts.writeBundleMarker = true;

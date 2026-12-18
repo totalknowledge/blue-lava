@@ -77,6 +77,8 @@ struct BundleAssemblyOptions
     string gameName;
     string playerExecutablePath;
     string executableName;
+    /// Administration executable packaged beside the Player, under its own file name.
+    string adminExecutablePath;
     string builtinResourcesDir;
     bool writeBundleMarker = true;
     BundleAssetEntry[] runtimeLibraries;
@@ -923,6 +925,26 @@ final class ContentCooker
             catch (Exception ex)
             {
                 error = "Failed to copy production Player executable: " ~ ex.msg;
+                return false;
+            }
+        }
+
+        if (options.adminExecutablePath.length != 0)
+        {
+            if (!exists(options.adminExecutablePath) || !isFile(options.adminExecutablePath))
+            {
+                error = "Administration executable not found: '" ~ options.adminExecutablePath ~ "'";
+                return false;
+            }
+            string adminDestination = buildPath(stageBundle, "bluelava-admin");
+            try
+            {
+                copy(options.adminExecutablePath, adminDestination);
+                makeExecutable(adminDestination);
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to copy administration executable: " ~ ex.msg;
                 return false;
             }
         }
