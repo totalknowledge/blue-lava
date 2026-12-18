@@ -51,8 +51,16 @@ function selectable(id) {
         enabledControls[id] !== false;
 }
 
+const dropdowns = ["difficulty", "resolution", "frame-rate"];
+
+// An open dropdown list takes the arrow keys for its own items and blocks focus outside it.
+function dropdownOpen() {
+    return page === "options" && dropdowns.some(id => Number(api.ui_dropdown_is_open(control(id))) !== 0);
+}
+
 // Moves the keyboard highlight to the next usable button above or below the current one.
 function moveFocus(step) {
+    if (dropdownOpen()) return;
     const order = (menuButtons[page] || []).filter(selectable);
     if (order.length === 0) return;
     const current = order.indexOf(focusedControl);
@@ -275,7 +283,7 @@ function on_update() {
     if (next !== state) updateSession(next);
     const keys = keyPresses.splice(0);
     const pausePressed = keys.includes("escape");
-    if (pausePressed) actions.push("escape");
+    if (pausePressed && !dropdownOpen()) actions.push("escape");
     if (next === "mainMenu" || next === "paused") {
         for (const key of keys) {
             if (key === "menu-up") moveFocus(-1);
