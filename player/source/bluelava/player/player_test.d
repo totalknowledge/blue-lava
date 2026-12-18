@@ -1743,6 +1743,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
     }
     UiStatus setTheme(UiTheme t) { activeTheme = t; return UiStatus.success; }
     UiStatus setAnimationsEnabled(bool) { return UiStatus.success; }
+    UiStatus setNaturalScrolling(bool) { return UiStatus.success; }
     UiStatus setSelected(UiControlHandle h, bool s) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selected = s; return UiStatus.success; }
     UiStatus isSelected(UiControlHandle h, out bool s) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; s = c.selected; return UiStatus.success; }
     UiStatus focusControl(UiControlHandle h)

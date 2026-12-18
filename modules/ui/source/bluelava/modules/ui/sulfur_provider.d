@@ -132,6 +132,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private UiScaling activeScaling;
     private sulfur_event_subscription windowSubscription;
     private bool windowSubscribed;
+    private sulfur_event_subscription scrollSubscription;
+    private bool scrollSubscribed;
+    /// Off uses traditional scrolling. On follows the wheel or finger.
+    private bool naturalScroll;
     private sulfur_event_subscription[11] controlSubscriptions;
     private size_t controlSubscriptionCount;
 
@@ -249,6 +253,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (frameRendererHandle == 0)
             return false;
 
+        // Above the Sulfur UI context (100) and below the input observer (150), so every
+        // scrollable pane shares this sign and the toolkit does not scroll a second time.
+        if (context.registerEvent(&sulfur_input_event_type, 120, &handleScrollDirection,
+            cast(void*) this, &scrollSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        scrollSubscribed = true;
+
         managerInstance = new UiInterfaceManager(context, this);
         return true;
     }
@@ -272,6 +283,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             cast(void) context.unregisterEvent(windowSubscription);
             windowSubscribed = false;
+        }
+        if (scrollSubscribed)
+        {
+            cast(void) context.unregisterEvent(scrollSubscription);
+            scrollSubscribed = false;
         }
         foreach (subscription; controlSubscriptions[0 .. controlSubscriptionCount])
             cast(void) context.unregisterEvent(subscription);
@@ -441,6 +457,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     {
         if (ui is null) return UiStatus.unavailable;
         return result(sulfur_ui_set_animations_enabled(ui, enabled));
+    }
+
+    UiStatus setNaturalScrolling(bool enabled)
+    {
+        naturalScroll = enabled;
+        return UiStatus.success;
     }
 
     UiStatus setUiScale(double scale)
@@ -1608,6 +1630,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return UiStatus.success;
     }
 
+    // A layout pane must share its parent's window. Modal regions are often detached, and
+    // sulfur_pane_insert_pane rejects a child whose window does not match.
+    private sulfur_status createLayoutPane(sulfur_pane* parentPane, sulfur_pane** pane)
+    {
+        sulfur_window* owner = parentPane is null ? null : sulfur_pane_get_window(parentPane);
+        if (owner is null)
+            return sulfur_pane_create_detached(pane);
+        return sulfur_pane_create(owner, null, pane);
+    }
+
     private UiStatus build(UiControlHandle parent, sulfur_pane* parentPane,
         const UiControlDescription description, out UiControlHandle handle, out UiFailure failure)
     {
@@ -1630,7 +1662,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         case UiControlKind.column:
         case UiControlKind.row:
         case UiControlKind.pane:
-            status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
+            status = createLayoutPane(parentPane, &control.pane);
             if (status == SULFUR_STATUS_SUCCESS)
             {
                 sulfur_pane_layout layout = buildPaneLayout(description);
@@ -1663,7 +1695,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             break;
 
         case UiControlKind.tabs:
-            status = sulfur_pane_create(windowAccess.nativeWindow(), null, &control.pane);
+            status = createLayoutPane(parentPane, &control.pane);
             if (status == SULFUR_STATUS_SUCCESS)
             {
                 sulfur_pane_layout layout = buildPaneLayout(description);
@@ -3152,6 +3184,40 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS)
             sulfur_ui_clear_dirty(ui);
         cast(void) sulfur_pane_frame_end(defaultPane);
+    }
+
+    private static extern(C) sulfur_event_flow handleScrollDirection(const(void)* payload, void* user)
+    {
+        try
+        {
+            auto self = cast(SulfurUiModule) user;
+            if (self is null || payload is null || self.defaultPane is null)
+                return SULFUR_EVENT_CONTINUE;
+            auto event = cast(const(sulfur_input_event)*) payload;
+            if (event.kind != SULFUR_INPUT_SCROLLED)
+                return SULFUR_EVENT_CONTINUE;
+            double delta = scrollWheelDelta(event.value, self.naturalScroll);
+            if (delta == 0)
+                return SULFUR_EVENT_CONTINUE;
+            double dx = event.control_index == 1 ? delta : 0;
+            double dy = event.control_index == 1 ? 0 : delta;
+            bool handled;
+            if (sulfur_pane_scroll_at(self.defaultPane, event.x, event.y, dx, dy, &handled) !=
+                SULFUR_STATUS_SUCCESS)
+                return SULFUR_EVENT_CONTINUE;
+            if (!handled && self.layoutRoot !is null && self.layoutRoot != self.defaultPane)
+            {
+                bool nested;
+                if (sulfur_pane_scroll_at(self.layoutRoot, event.x, event.y, dx, dy, &nested) ==
+                    SULFUR_STATUS_SUCCESS && nested)
+                    handled = true;
+            }
+            return handled ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
+        }
+        catch (Exception)
+        {
+            return SULFUR_EVENT_CONTINUE;
+        }
     }
 
     private static extern(C) sulfur_event_flow receiveWindowEvent(const(void)* payload, void* user)

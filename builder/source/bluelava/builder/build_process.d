@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.builder.build_process;
+
+import bluelava.builder.builder : BuildRunner;
+import bluelava.sulfur.native;
+import core.stdc.errno : EAGAIN, EINTR, errno;
+import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
+import core.sys.posix.signal : SIGKILL;
+import core.sys.posix.unistd : close, read;
+import std.conv : to;
+import std.process : Pid, kill, pipe, Pipe, spawnProcess, tryWait, wait;
+import std.stdio : File, stderr;
+
+private enum systemCallPidfdOpen = 434;
+
+private extern (C) long syscall(long number, ...) nothrow @nogc;
+
+/// Runs one child process on the owner thread's Sulfur event loop: its combined standard output
+/// and error arrive through `onOutput` as they are written, and `onFinished` receives its exit
+/// status once it has exited and closed its output. Nothing blocks the loop while it runs.
+final class BuildProcess : BuildRunner
+{
+    private sulfur_event_loop* loop;
+    private void delegate(const(char)[] text) onOutput;
+    private void delegate(int status) onFinished;
+    private Pid process;
+    private File outputReader;
+    private int exitDescriptor = -1;
+    private sulfur_event_source outputSource;
+    private sulfur_event_source exitSource;
+    private bool outputWatched;
+    private bool exitWatched;
+    private bool outputClosed;
+    private bool exited;
+    private int exitStatus;
+
+    this(sulfur_event_loop* loop, void delegate(const(char)[] text) onOutput,
+        void delegate(int status) onFinished)
+    {
+        this.loop = loop;
+        this.onOutput = onOutput;
+        this.onFinished = onFinished;
+    }
+
+    bool isRunning() const
+    {
+        return process !is null;
+    }
+
+    bool start(const string[] arguments, out string error)
+    {
+        if (process !is null)
+        {
+            error = "a build is already running.";
+            return false;
+        }
+        if (loop is null || arguments.length == 0)
+        {
+            error = "the build process has no event loop or command.";
+            return false;
+        }
+        Pipe output;
+        try
+        {
+            output = pipe();
+            process = spawnProcess(arguments, File("/dev/null"), output.writeEnd, output.writeEnd);
+        }
+        catch (Exception ex)
+        {
+            error = "unable to start '" ~ arguments[0] ~ "': " ~ ex.msg;
+            process = null;
+            return false;
+        }
+        output.writeEnd.close();
+        outputReader = output.readEnd;
+        outputClosed = false;
+        exited = false;
+        exitStatus = 0;
+
+        int descriptor = outputReader.fileno;
+        int flags = fcntl(descriptor, F_GETFL);
+        if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+        {
+            error = "unable to read the build output without blocking.";
+            abandon();
+            return false;
+        }
+        sulfur_status status = sulfur_event_loop_add_source(loop, descriptor, SULFUR_EVENT_READABLE,
+            null, &outputReady, null, cast(void*) this, &outputSource);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            error = "unable to watch the build output: " ~ sulfur_status_string(status).to!string ~ ".";
+            abandon();
+            return false;
+        }
+        outputWatched = true;
+
+        exitDescriptor = cast(int) syscall(systemCallPidfdOpen, process.processID, 0);
+        if (exitDescriptor < 0)
+        {
+            error = "unable to watch the build process for its exit.";
+            abandon();
+            return false;
+        }
+        status = sulfur_event_loop_add_source(loop, exitDescriptor, SULFUR_EVENT_READABLE,
+            null, &exitReady, null, cast(void*) this, &exitSource);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            error = "unable to watch the build process: " ~ sulfur_status_string(status).to!string ~ ".";
+            abandon();
+            return false;
+        }
+        exitWatched = true;
+        return true;
+    }
+
+    /// Stops a running build and releases its descriptors without reporting completion.
+    void cancel()
+    {
+        if (process !is null)
+        {
+            abandon();
+        }
+    }
+
+    private void abandon()
+    {
+        try
+        {
+            kill(process, SIGKILL);
+        }
+        catch (Exception)
+        {
+        }
+        releaseOutput();
+        releaseExitWatch();
+        try
+        {
+            cast(void) wait(process);
+        }
+        catch (Exception)
+        {
+        }
+        process = null;
+    }
+
+    private void releaseOutput()
+    {
+        if (outputWatched)
+        {
+            cast(void) sulfur_event_loop_remove_source(loop, outputSource);
+            outputWatched = false;
+        }
+        if (outputReader.isOpen)
+        {
+            outputReader.close();
+        }
+        outputClosed = true;
+    }
+
+    private void releaseExitWatch()
+    {
+        if (exitWatched)
+        {
+            cast(void) sulfur_event_loop_remove_source(loop, exitSource);
+            exitWatched = false;
+        }
+        if (exitDescriptor >= 0)
+        {
+            cast(void) close(exitDescriptor);
+            exitDescriptor = -1;
+        }
+    }
+
+    private void drainOutput()
+    {
+        char[4096] buffer;
+        while (!outputClosed)
+        {
+            auto count = read(outputReader.fileno, buffer.ptr, buffer.length);
+            if (count > 0)
+            {
+                onOutput(buffer[0 .. count]);
+            }
+            else if (count == 0)
+            {
+                releaseOutput();
+            }
+            else if (errno == EINTR)
+            {
+                continue;
+            }
+            else if (errno == EAGAIN)
+            {
+                return;
+            }
+            else
+            {
+                onOutput("bluelava-builder: reading the build output failed.\n");
+                releaseOutput();
+            }
+        }
+    }
+
+    private void collectExit()
+    {
+        auto result = tryWait(process);
+        if (!result.terminated)
+        {
+            return;
+        }
+        exitStatus = result.status;
+        exited = true;
+        releaseExitWatch();
+    }
+
+    private void finishWhenDone()
+    {
+        if (process is null || !outputClosed || !exited)
+        {
+            return;
+        }
+        process = null;
+        onFinished(exitStatus);
+    }
+
+    private static extern (C) sulfur_status outputReady(void* user, uint readiness)
+    {
+        try
+        {
+            auto self = cast(BuildProcess) user;
+            self.drainOutput();
+            self.finishWhenDone();
+        }
+        catch (Exception ex)
+        {
+            reportCallbackFailure(ex);
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private static extern (C) sulfur_status exitReady(void* user, uint readiness)
+    {
+        try
+        {
+            auto self = cast(BuildProcess) user;
+            self.collectExit();
+            self.finishWhenDone();
+        }
+        catch (Exception ex)
+        {
+            reportCallbackFailure(ex);
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private static void reportCallbackFailure(Exception ex) nothrow
+    {
+        try
+        {
+            stderr.writeln("bluelava-builder: build process: ", ex.msg);
+        }
+        catch (Exception)
+        {
+        }
+    }
+}
