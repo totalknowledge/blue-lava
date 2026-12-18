@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Bryan Patrick Coleman. Starter Kit 3D Platformer checkbox and slider skins in the colors of Kenney's artwork. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <g id="blank-box">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#5c3fbf"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#ffffff" stroke="#8a68f0" stroke-width="2"/>
+  </g>
+  <g id="blank-box-hovered">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#5c3fbf"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#efeaff" stroke="#5c3fbf" stroke-width="3"/>
+  </g>
+  <g id="box-disabled">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#aaa6bb"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#d9d6e3" stroke="#e9e7f0" stroke-width="2"/>
+  </g>
+  <g id="checked-box">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#d68a00"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#ffbf1f" stroke="#ffe08a" stroke-width="2"/>
+    <path d="M8 14.5l6 6 11-12" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="checked-box-hovered">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#d68a00"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#ffd95c" stroke="#fff7da" stroke-width="3"/>
+    <path d="M8 14.5l6 6 11-12" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="checked-box-disabled">
+    <rect x="1" y="4" width="30" height="27" rx="9" fill="#aaa6bb"/>
+    <rect x="1" y="1" width="30" height="27" rx="9" fill="#d9d6e3" stroke="#e9e7f0" stroke-width="2"/>
+    <path d="M8 14.5l6 6 11-12" fill="none" stroke="#8f88b0" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <rect id="slider-track" x="1" y="9" width="30" height="14" rx="7" fill="#d9d4f2" stroke="#5c3fbf" stroke-width="2"/>
+  <rect id="slider-level" x="1" y="9" width="30" height="14" rx="7" fill="#ffbf1f" stroke="#d68a00" stroke-width="2"/>
+  <g id="slider-knob">
+    <circle cx="16" cy="17" r="13" fill="#d68a00"/>
+    <circle cx="16" cy="15" r="13" fill="#ffffff" stroke="#ffbf1f" stroke-width="4"/>
+  </g>
+  <g id="slider-knob-hovered">
+    <circle cx="16" cy="17" r="13" fill="#d68a00"/>
+    <circle cx="16" cy="15" r="13" fill="#fff7da" stroke="#ffd95c" stroke-width="4"/>
+  </g>
+</svg>

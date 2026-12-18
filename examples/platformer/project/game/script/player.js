@@ -20,6 +20,8 @@ let gravity = 0;
 let previouslyFloored = false;
 let jumpSingle = true;
 let jumpDouble = true;
+let jumpHeld = false;
+let jumpQueued = false;
 let rotationY = 0;
 let rotationDirection = 0;
 let scale = [1, 1, 1];
@@ -38,6 +40,7 @@ function entityNamed(name) {
 }
 
 function actionValue(action) {
+    if (Number(api.input_action_active(action)) === 0) return 0;
     return Math.min(1, Math.max(0, Number(api.input_action_value(action))));
 }
 
@@ -106,6 +109,10 @@ function on_init(domainId, entity) {
     view = entityNamed("View");
     for (const name of ["jump", "land"]) sounds[name] = entityNamed("Sound-" + name);
     footsteps = api.audio_source(domain, player);
+    api.event_on("input_action", event => {
+        if (Number(event.owner) !== 0 || event.action !== "jump") return;
+        if (event.pressed && !event.repeated) jumpQueued = true;
+    });
 }
 
 function on_update(domainId, entity, deltaNs) {
@@ -126,7 +133,10 @@ function on_update(domainId, entity, deltaNs) {
     const normalize = length > 1 ? 1 / length : 1;
     const movementX = rotatedX * normalize * movementSpeed * delta;
     const movementZ = rotatedZ * normalize * movementSpeed * delta;
-    if (api.input_action_pressed("jump") && (jumpSingle || jumpDouble)) jump();
+    const jumpDown = Number(api.input_action_active("jump")) !== 0;
+    if ((jumpQueued || (jumpDown && !jumpHeld)) && (jumpSingle || jumpDouble)) jump();
+    jumpQueued = false;
+    jumpHeld = jumpDown;
 
     // Gravity.
     gravity += 25 * delta;
