@@ -26,7 +26,8 @@ import bluelava.application.host : applyApplicationManifest, configureApplicatio
     reportUnavailableOptionalModules, restoreStartupSaves, runApplicationRuntime, startStartupDomains;
 public import bluelava.application.host : activatePersistenceStores, adoptGameDatabase,
     discoverAndActivateContentPackages, gameResourceProvider, playerTrustPolicy, registerNativeModules;
-import bluelava.wardrobe.game_database : GameDatabase, openGameDatabase;
+import bluelava.wardrobe.game_database : GameDatabase, openGameDatabase, openPersistenceDatabase;
+import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
 import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import core.memory : GC;
@@ -320,6 +321,81 @@ private string defaultUserConfigPath(string gameIdentifier)
         }
     }
     return isAbsolute(configRoot) ? buildPath(configRoot, "bluelava", gameIdentifier, "preferences") : null;
+}
+
+private string defaultSaveStorePath(string gameIdentifier)
+{
+    if (!isValidFilename(gameIdentifier) || gameIdentifier == "." || gameIdentifier == "..")
+    {
+        return null;
+    }
+    version (Windows)
+    {
+        string dataRoot = environment.get("LOCALAPPDATA", "");
+    }
+    else
+    {
+        string dataRoot = environment.get("XDG_DATA_HOME", "");
+        if (!isAbsolute(dataRoot))
+        {
+            dataRoot = expandTilde("~/.local/share");
+        }
+    }
+    return isAbsolute(dataRoot) ? buildPath(dataRoot, "bluelava", gameIdentifier, "saves") : null;
+}
+
+private bool mountDefaultSaveStore(EngineContext context, const PlayerOptions options,
+    const GameManifest manifest, out string error)
+{
+    if ("saves" in options.saveStores)
+    {
+        return true;
+    }
+    bool needed = false;
+    foreach (scopeDef; manifest.persistence.scopes)
+    {
+        if (scopeDef.providerIdentifier == "saves")
+        {
+            needed = true;
+        }
+    }
+    if (!needed)
+    {
+        return true;
+    }
+    string path = defaultSaveStorePath(manifest.identifier);
+    if (path.length == 0)
+    {
+        error = "unable to resolve a save directory for '" ~ manifest.identifier ~ "'";
+        return false;
+    }
+    try
+    {
+        mkdirRecurse(path);
+    }
+    catch (Exception ex)
+    {
+        error = "unable to create the save directory '" ~ path ~ "': " ~ ex.msg;
+        return false;
+    }
+    WardrobePersistenceStorageProvider store;
+    if (!openPersistenceDatabase(path, PersistenceAccessMode.readWrite, "saves", store, error))
+    {
+        error = "unable to open the save store at '" ~ path ~ "': " ~ error;
+        return false;
+    }
+    bool authority = options.localAuthority && !options.remote.requested();
+    PersistenceAuthority maxAuth = authority
+        ? PersistenceAuthority.authoritativeServer
+        : PersistenceAuthority.localClient;
+    PersistenceStatus status = context.persistence().registerStorageProvider("saves", store, maxAuth, true);
+    if (status != PersistenceStatus.success)
+    {
+        store.destroy();
+        error = "unable to register the save store: " ~ status.to!string ~ ".";
+        return false;
+    }
+    return true;
 }
 
 /// Binds the game's manifest, activates its modules and capabilities, and applies configuration
@@ -892,7 +968,8 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         }
     }
 
-    if (!configureApplication(context, options, hasGame ? &game : null, error))
+    if (!configureApplication(context, options, hasGame ? &game : null, error) ||
+        (hasGame && !mountDefaultSaveStore(context, options, game.manifest, error)))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;

@@ -14,21 +14,16 @@ bluelavacli build examples/classic-chess/
 
 **Apply** saves Options for the next launch. On Linux, Classic Chess stores them under `${XDG_CONFIG_HOME:-$HOME/.config}/bluelava/classic-chess/preferences`. The development and packaged Players use the same preferences. Pass `--user-config PATH` to use a different Wardrobe database directory.
 
-To keep saved chessboards across launches, pass a separate save directory.
-
-```sh
-chess_state="${XDG_DATA_HOME:-$HOME/.local/share}/classic-chess"
-mkdir -p "$chess_state/saves"
-bluelavacli run examples/classic-chess/ --save-store "saves=$chess_state/saves"
-```
+Saved games are kept under `${XDG_DATA_HOME:-$HOME/.local/share}/bluelava/classic-chess/saves`. Pass `--save-store saves=PATH` to use a different Wardrobe database.
 
 ## Controls
 
 - **Mouse**, **Tab**, or the **Up** and **Down** arrows with **Enter** operate the menus. Release an arrow key before pressing it again to move the highlight. **Exit Game** closes Classic Chess.
-- On your turn, click one of your pieces to lift it, then click a legal destination to place it. Click it again or click off the board to deselect it. Selection and placement play short wooden taps.
+- During a game, the **mouse wheel** zooms the board. The **Left** arrow rotates it clockwise and the **Right** arrow counterclockwise, up to 45 degrees from the starting view. The **Up** and **Down** arrows tilt the board. Three seconds after the view stops changing, that position is kept with the game. **Tab** shows or hides the rank and file labels.
+- On your turn, click one of your pieces to lift it, or type its square, such as `a2`. Click a legal destination or type that square, such as `a3`, to place it. A file can come before or after its rank. Click the piece again or click off the board to deselect it. Selection and placement play short wooden taps.
 - Moves include captures, castling and en passant. Pawns promote to queens. The board status shows “White’s Turn to Move” on your turn and “Black is Thinking” while the computer picks its move, along with check, checkmate and stalemate.
 - **Escape** opens the pause menu over the board. **Escape** or **Resume** returns to the same session.
-- **Save Game** writes the current position, turn, and camera side to the chessboard save slot. **Load Game** opens that slot when it exists.
+- **Save Game** opens a dialog whose name starts as today’s date. Change the name if you want, then save. **Load Game** lists the saved games, newest first.
 - **Options → Game Options** lets you choose a computer opponent by name and estimated Elo, from Tim (800) to Alice (2400). Bob (1100) is the default. **Apply** uses the selected difficulty for subsequent searches.
 - **Options → Display** adjusts fullscreen, windowed resolution, vertical synchronization, frame rate, and master volume.
 
