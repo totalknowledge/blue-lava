@@ -14,7 +14,7 @@ import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemPh
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api;
-import bluelava.modules.input.engine : inputAllowRebindingSetting;
+import bluelava.modules.input.engine : InputActionEngine, inputAllowRebindingSetting;
 import bluelava.modules.input.events;
 import bluelava.modules.input.script;
 import bluelava.modules.input.sulfur_provider;
@@ -665,4 +665,215 @@ unittest
         }
     }
     assert(checkedRebindPolicy);
+}
+
+// Two actions bound to opposite halves of one stick axis in the same context both follow the
+// stick, alongside keyboard bindings for the same actions (the 3D platformer's movement layout).
+// Context consumption must not stop the second binding on the axis from seeing the event.
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "split-axis";
+    InputContextDefinition gameplay;
+    gameplay.identifier = "gameplay";
+    gameplay.activeByDefault = true;
+    doc.contexts = [gameplay];
+    foreach (name; ["move_forward", "move_back"])
+        doc.actions ~= InputActionDefinition(name, name, "", InputActionValueKind.scalar, "gameplay");
+
+    InputBindingDefinition keyBinding(string action, string control)
+    {
+        InputBindingDefinition binding;
+        binding.identifier = action ~ "-key";
+        binding.action = action;
+        binding.context = "gameplay";
+        binding.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, control);
+        return binding;
+    }
+    InputBindingDefinition stickBinding(string action, bool invert)
+    {
+        InputBindingDefinition binding;
+        binding.identifier = action ~ "-pad";
+        binding.action = action;
+        binding.context = "gameplay";
+        binding.primary = InputControlMatch(InputDeviceClassification.controller, "",
+            InputControlKind.absoluteAxis, "controller.left_y");
+        binding.deadZone = 0.2;
+        binding.invert = invert;
+        return binding;
+    }
+    doc.bindings = [keyBinding("move_forward", "key.w"), stickBinding("move_forward", true),
+        keyBinding("move_back", "key.s"), stickBinding("move_back", false)];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceHandle kb, pad;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard, InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 17, 17, "key.w", 0, 1),
+         InputControlInfo(1, InputControlKind.key, 0, 31, 31, "key.s", 0, 1)], kb) == InputStatus.success);
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.controller, InputConnectionKind.virtualDevice, "Pad"),
+        [InputControlInfo(0, InputControlKind.absoluteAxis, 0, 1, 1, "controller.left_y", -1, 1)], pad) ==
+        InputStatus.success);
+
+    ulong time = 100;
+    void send(InputDeviceHandle device, size_t control, InputControlEventKind kind, double value)
+    {
+        assert(input.injectControlEvent(device, control, kind, value, 0, 0, 0, 0, time += 10) == InputStatus.success);
+        assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    }
+    // The platformer clamps each action to [0, 1] before using it.
+    double clamped(string action)
+    {
+        InputActionState state;
+        assert(input.actionState(action, state));
+        return state.current.scalar < 0.0 ? 0.0 : (state.current.scalar > 1.0 ? 1.0 : state.current.scalar);
+    }
+
+    alias Kind = InputControlEventKind;
+    send(pad, 0, Kind.absoluteChanged, -1.0);
+    assert(clamped("move_forward") == 1.0 && clamped("move_back") == 0.0);
+    send(pad, 0, Kind.absoluteChanged, 1.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 1.0, "stick back must drive move_back");
+    send(pad, 0, Kind.absoluteChanged, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 0.0);
+
+    // Keyboard presses and releases still drive the same actions.
+    send(kb, 0, Kind.keyPressed, 1.0);
+    send(kb, 0, Kind.keyRepeated, 1.0);
+    assert(clamped("move_forward") == 1.0);
+    send(kb, 1, Kind.keyPressed, 1.0);
+    send(kb, 0, Kind.keyReleased, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 1.0);
+    send(kb, 1, Kind.keyReleased, 0.0);
+    assert(clamped("move_forward") == 0.0 && clamped("move_back") == 0.0);
+}
+
+// A key level recovers a press or release when the edge event never arrived, and does not repeat it.
+unittest
+{
+    EngineConfig cfg;
+    cfg.mode = EngineExecutionMode.manual;
+    auto context = EngineContext.create(cfg);
+    assert(context !is null);
+    scope (exit) context.destroy();
+    auto engine = new InputActionEngine(context);
+    auto listener = new RecordingListener();
+    engine.addListener(listener);
+
+    InputDefinitionDocument doc;
+    doc.identifier = "held-keys";
+    doc.contexts = [
+        InputContextDefinition("play", "Play", "", 0, false, false, true, true)
+    ];
+    doc.actions = [
+        InputActionDefinition("file-a", "File a", "", InputActionValueKind.digital, "play", false, true),
+        InputActionDefinition("file-b", "File b", "", InputActionValueKind.digital, "play", false, false)
+    ];
+    InputBindingDefinition fileA;
+    fileA.identifier = "file-a.key";
+    fileA.action = "file-a";
+    fileA.context = "play";
+    fileA.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    InputBindingDefinition fileB;
+    fileB.identifier = "file-b.key";
+    fileB.action = "file-b";
+    fileB.context = "play";
+    fileB.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.b");
+    doc.bindings = [fileA, fileB];
+    InputFailure failure;
+    assert(engine.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceInfo keyboard;
+    keyboard.handle = InputDeviceHandle(7);
+    keyboard.classification = InputDeviceClassification.keyboard;
+    keyboard.focused = true;
+    double levelA = 1.0;
+    double levelB = 1.0;
+    bool readKey(string logicalName, uint code, out InputControlInfo control, out double value)
+    {
+        control = InputControlInfo.init;
+        control.kind = InputControlKind.key;
+        control.nativeCode = code;
+        control.logicalName = logicalName;
+        if (logicalName == "key.a")
+        {
+            value = levelA;
+            return true;
+        }
+        if (logicalName == "key.b")
+        {
+            value = levelB;
+            return true;
+        }
+        return false;
+    }
+
+    engine.recoverKeyboardLevels(keyboard, 1_000, true, &readKey);
+    assert(listener.actions.length == 1);
+    assert(listener.actions[0].action == "file-a" && listener.actions[0].pressed);
+    InputActionState state;
+    assert(engine.actionState("file-a", state) && state.active);
+    assert(engine.actionState("file-b", state) && !state.active);
+
+    engine.recoverKeyboardLevels(keyboard, 2_000, true, &readKey);
+    assert(listener.actions.length == 1);
+
+    levelA = 0.0;
+    engine.recoverKeyboardLevels(keyboard, 3_000, true, &readKey);
+    assert(listener.actions.length == 2);
+    assert(listener.actions[1].action == "file-a" && listener.actions[1].released);
+    assert(engine.actionState("file-a", state) && !state.active);
+}
+
+// A key repeat that arrives after release must not press the action again.
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "repeat-after-release";
+    doc.contexts = [
+        InputContextDefinition("play", "Play", "", 0, false, false, true, true)
+    ];
+    doc.actions = [
+        InputActionDefinition("file-a", "File a", "", InputActionValueKind.digital, "play")
+    ];
+    InputBindingDefinition fileA;
+    fileA.identifier = "file-a.key";
+    fileA.action = "file-a";
+    fileA.context = "play";
+    fileA.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.a");
+    doc.bindings = [fileA];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceHandle keyboard;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard,
+            InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 30, 30, "key.a", 0, 1)],
+        keyboard) == InputStatus.success);
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 100)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    InputActionState state;
+    assert(input.actionState("file-a", state) && state.active && state.pressed);
+
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyReleased, 0.0, 0, 0, 0, 0, 200)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("file-a", state) && !state.active && state.released);
+
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyRepeated, 1.0, 0, 0, 0, 0, 300)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("file-a", state) && !state.active && !state.pressed);
 }
