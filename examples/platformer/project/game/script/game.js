@@ -60,7 +60,7 @@ function showPage(next) {
     page = next;
     for (const name of pages) visible(name + "-page", name === next);
     visible("logo", next === "menu" || next === "options");
-    visible("game-title", next === "menu" || next === "options");
+    visible("game-title", next === "options" || (next === "menu" && state !== "paused"));
     visible("paused-label", next === "menu" && state === "paused");
     const first = { options: "resolution", controls: "move_forward-key", load: "restore", credits: "credits-back" }[next]
         ?? (state === "paused" ? "resume" : "new-game");

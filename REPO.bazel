@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Bryan Patrick Coleman
+
+# Keep `//...` out of Bazel convenience symlinks, including stale ones left
+# behind when the checkout is moved or renamed.
+ignore_directories(["bazel-*"])

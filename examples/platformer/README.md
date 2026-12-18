@@ -88,7 +88,7 @@ footstep pitch follow the player's movement speed.
 
 Blue Lava cannot yet reproduce these parts of the original:
 
-- **Blob shadow.** The character has no blob shadow, because Sulfur has no projected decals; see `external-requests/004-particles-and-projected-decals.md`.
+- **Blob shadow.** The character has no blob shadow. Sulfur can project a decal; this sample does not attach one.
 - **Particle details.** Sulfur samples emission positions and spread directions with its own uniform distributions, which follow the same authored ranges as Godot's but not its random sequence. The coin stars have no proximity fade where they meet other surfaces.
 - **Environment.** The panorama uses the original texture. Lighting and post-processing currently differ from the original Godot environment, which also applies ambient tint, SSAO, glow and color adjustments.
 
