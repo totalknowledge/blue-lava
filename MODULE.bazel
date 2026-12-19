@@ -25,7 +25,16 @@ use_repo(D, "d_toolchains")
 
 register_toolchains("@d_toolchains//:all")
 
-local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+bazel_dep(name = "sulfur", version = "0.26.1219")
+git_override(
+    module_name = "sulfur",
+    remote = "https://github.com/totalknowledge/sulfur.git",
+    commit = "c7341e5b0bb1085fc58447be8c9f576cfac10c42",
+    patches = ["//tools:sulfur-windows.patch"],
+    patch_strip = 1,
+)
+
+local_repository = use_repo_rule("//tools:sdks.bzl", "local_repository")
 
 local_repository(
     name = "sulfur_sdk",
@@ -49,7 +58,3 @@ http_archive(
     strip_prefix = "1.4.363.1/x86_64",
     build_file_content = 'exports_files(["bin/glslc", "bin/spirv-val"], visibility = ["//visibility:public"])',
 )
-
-
-windows_shader_tools = use_repo_rule("//tools:platform.bzl", "windows_shader_tools")
-windows_shader_tools(name = "windows_shader_tools")

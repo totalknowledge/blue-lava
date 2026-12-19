@@ -1,4 +1,5 @@
 exports_files([
+    "sulfur-windows.patch",
     "rules_d-providers.patch",
     "rules_d-importc-compile.patch",
 ])
@@ -7,7 +8,7 @@ exports_files([
 [alias(
     name = tool,
     actual = select({
-        "@platforms//os:windows": "@windows_shader_tools//:bin/" + tool + ".exe",
+        "@platforms//os:windows": "@sulfur//:bluelava_" + tool,
         "//conditions:default": "@vulkan_sdk_tools//:bin/" + tool,
     }),
     visibility = ["//visibility:public"],

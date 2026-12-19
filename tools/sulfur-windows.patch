@@ -1,0 +1,53 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -2199,4 +2199,39 @@
+     includes = ["include"],
+     deps = [":sulfur_format_audio_opus", ":sulfur_format_webm"],
+     visibility = ["//visibility:public"],
+ )
++
++load("//:src/distribution/libraries.bzl", "SDK_LIBRARIES")
++
++cc_library(
++    name = "bluelava_headers",
++    hdrs = glob(["include/**/*.h"]),
++    includes = ["include"],
++    deps = ["@sulfur_windows_vulkan//:headers"],
++    visibility = ["//visibility:public"],
++)
++
++[cc_library(
++    name = "bluelava_" + key.replace("-", "_"),
++    deps = [owner for owner in spec["owners"] if owner != ":sulfur_sandbox"] +
++           [":bluelava_" + req.replace("-", "_") for req in spec["requires"]],
++    visibility = ["//visibility:public"],
++) for key, spec in SDK_LIBRARIES.items() if key != "audio-pipewire"]
++
++[alias(
++    name = "bluelava_" + tool,
++    actual = "@sulfur_windows_vulkan_tools//:bin/" + tool + ".exe",
++    visibility = ["//visibility:public"],
++) for tool in ["glslc", "spirv-val"]]
++
++alias(
++    name = "bluelava_shader_runtime",
++    actual = "@sulfur_windows_vulkan_tools//:runtime",
++    visibility = ["//visibility:public"],
++)
++
++filegroup(
++    name = "bluelava_licenses",
++    srcs = glob(["LICENSE*", "LICENSES/**"]),
++    visibility = ["//visibility:public"],
++)
+diff --git a/include/sulfur/runtime.h b/include/sulfur/runtime.h
+--- a/include/sulfur/runtime.h
++++ b/include/sulfur/runtime.h
+@@ -4,6 +4,4 @@
+ #include <sulfur/event.h>
+ 
+-#include <stdatomic.h>
+-
+ #ifdef __cplusplus
+ extern "C" {
