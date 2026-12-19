@@ -62,3 +62,12 @@ diff --git a/tools/dependencies/vulkan/sdk.bzl b/tools/dependencies/vulkan/sdk.b
 +    includes = ["include"],
      visibility = ["//visibility:public"],
  )
+diff --git a/src/runtime/runtime.c b/src/runtime/runtime.c
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -3,4 +3,5 @@
+ #include <sulfur/runtime.h>
+ 
++#include <stdatomic.h>
+ #include "platform/platform_internal.h"
+ #include <stdlib.h>

@@ -12,13 +12,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: D:/bazel-cache
+          key: windows-${{ github.sha }}
+          restore-keys: windows-
       - name: Build all release targets from a clean checkout
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           echo build --keep_going>>.bazelrc
-          echo build --verbose_failures>>.bazelrc
+          echo build --disk_cache=D:/bazel-cache>>.bazelrc
           bazelisk build --config=release //...
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: D:/bazel-cache
+          key: windows-${{ github.sha }}
       - name: Check the native module DLL
         run: |
           python -c "import ctypes, pathlib; dll = ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())); print(dll.bluelava_module_entry)"

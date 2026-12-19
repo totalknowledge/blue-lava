@@ -24,7 +24,7 @@ import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import core.atomic : MemoryOrder, atomicLoad, atomicStore;
 import core.stdc.signal : SIGINT, SIGTERM;
-import core.sys.posix.signal : SA_RESTART, sigaction, sigaction_t, sigemptyset;
+version (Posix) import core.sys.posix.signal : SA_RESTART, sigaction, sigaction_t, sigemptyset;
 import std.algorithm.searching : canFind, startsWith;
 import std.array : join;
 import std.conv : ConvException, to;
@@ -453,14 +453,27 @@ int main(string[] arguments)
         return 0;
     }
 
-    sigaction_t action;
-    action.sa_handler = &requestTermination;
-    action.sa_flags = SA_RESTART;
-    if (sigemptyset(&action.sa_mask) != 0 ||
-        sigaction(SIGINT, &action, null) != 0 || sigaction(SIGTERM, &action, null) != 0)
+    version (Windows)
     {
-        stderr.writeln(applicationName, ": unable to install termination signal handlers.");
-        return 1;
+        import core.stdc.signal : signal, SIG_ERR;
+        if (signal(SIGINT, &requestTermination) == SIG_ERR ||
+            signal(SIGTERM, &requestTermination) == SIG_ERR)
+        {
+            stderr.writeln(applicationName, ": unable to install termination signal handlers.");
+            return 1;
+        }
+    }
+    else
+    {
+        sigaction_t action;
+        action.sa_handler = &requestTermination;
+        action.sa_flags = SA_RESTART;
+        if (sigemptyset(&action.sa_mask) != 0 ||
+            sigaction(SIGINT, &action, null) != 0 || sigaction(SIGTERM, &action, null) != 0)
+        {
+            stderr.writeln(applicationName, ": unable to install termination signal handlers.");
+            return 1;
+        }
     }
 
     try
