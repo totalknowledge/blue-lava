@@ -149,7 +149,7 @@ d_test(
         "@sulfur_sdk//:sulfur_network_runfiles",
         "//:native_module_test.so",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )
 
 # Shared application communication protocol. Payloads use Sulfur Embed's portable value encoding,
@@ -181,7 +181,7 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )
 
 # Scripting through Sulfur Embed. Sulfur finds the language runtime the application installs or
@@ -225,7 +225,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )
 
 # Resource surface of the script API.
@@ -268,5 +268,5 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )

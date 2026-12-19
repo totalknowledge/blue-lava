@@ -80,7 +80,7 @@ d_binary(
     linkopts = [
         "-Wl,-rpath,$ORIGIN/lib",
         "-Wl,-rpath,$ORIGIN/../lib",
-        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
     ],
 )
 
@@ -99,5 +99,5 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )

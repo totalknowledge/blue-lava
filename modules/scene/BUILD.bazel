@@ -60,7 +60,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )
 
 d_library(
@@ -117,5 +117,5 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )

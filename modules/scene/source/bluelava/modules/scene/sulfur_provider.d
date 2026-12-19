@@ -3390,7 +3390,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 private string findSceneScriptWorker()
 {
     enum worker = "sulfur-embed-javascript-worker";
-    enum sdk = "+local_repository+sulfur_sdk";
+    enum sdk = "+sulfur_release_repository+sulfur_sdk";
     string executable = thisExePath();
     string executableDirectory = dirName(executable);
     string runfiles = environment.get("RUNFILES_DIR", null);

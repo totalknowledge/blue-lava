@@ -22,5 +22,5 @@ d_test(
     imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_network"],
     data = ["@sulfur_sdk//:sulfur_network_runfiles"],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
 )

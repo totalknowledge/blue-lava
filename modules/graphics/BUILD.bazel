@@ -2,7 +2,7 @@ load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
-GRAPHICS_TEST_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]
+GRAPHICS_TEST_LINKOPTS = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]
 
 GRAPHICS_TEST_RUNFILES = [
     "@sulfur_sdk//:sulfur_network_runfiles",
