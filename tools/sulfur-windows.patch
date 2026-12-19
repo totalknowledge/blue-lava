@@ -71,3 +71,124 @@ diff --git a/src/runtime/runtime.c b/src/runtime/runtime.c
 +#include <stdatomic.h>
  #include "platform/platform_internal.h"
  #include <stdlib.h>
+diff --git a/src/window/win32.c b/src/window/win32.c
+--- a/src/window/win32.c
++++ b/src/window/win32.c
+@@ -26,4 +26,5 @@
+ typedef struct win32_window {
+     HWND hwnd;
++    HMONITOR selected_display;
+     VkInstance instance;
+     VkSurfaceKHR surface;
+@@ -695,4 +696,5 @@
+         native->placement.length = sizeof(native->placement);
+         if (!GetWindowPlacement(native->hwnd, &native->placement) ||
+-            !GetMonitorInfoW(MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
++            !GetMonitorInfoW(native->selected_display ? native->selected_display :
++                MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+             return SULFUR_STATUS_TRANSFER_FAILED;
+@@ -877,4 +879,104 @@
+         sulfur_window_reap_panes(window);
+     }
+     return status;
+ }
++
++typedef struct display_query {
++    size_t index, count;
++    HMONITOR match;
++} display_query;
++
++static BOOL CALLBACK collect_monitor(HMONITOR handle, HDC dc, LPRECT rect, LPARAM data)
++{
++    (void)dc;
++    (void)rect;
++    display_query *query = (display_query *)data;
++    if (query->count++ == query->index) query->match = handle;
++    return TRUE;
++}
++
++size_t sulfur_window_display_count(const sulfur_window_context *context)
++{
++    display_query query = {0};
++    if (!context || !EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)&query)) return 0;
++    return query.count;
++}
++
++sulfur_status sulfur_window_get_display(const sulfur_window_context *context, size_t index,
++                                        sulfur_window_display_info *info)
++{
++    if (!context || !info) return SULFUR_STATUS_INVALID_ARGUMENT;
++    display_query query = {.index = index};
++    if (!EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)&query)) return SULFUR_STATUS_TRANSFER_FAILED;
++    if (!query.match) return SULFUR_STATUS_INVALID_RANGE;
++    MONITORINFOEXW monitor = {.cbSize = sizeof(monitor)};
++    if (!GetMonitorInfoW(query.match, (MONITORINFO *)&monitor)) return SULFUR_STATUS_TRANSFER_FAILED;
++    *info = (sulfur_window_display_info){
++        .id = (uint64_t)(uintptr_t)query.match,
++        .mode_width = (uint32_t)(monitor.rcMonitor.right - monitor.rcMonitor.left),
++        .mode_height = (uint32_t)(monitor.rcMonitor.bottom - monitor.rcMonitor.top),
++        .scale = 1,
++    };
++    WideCharToMultiByte(CP_UTF8, 0, monitor.szDevice, -1, info->name, sizeof(info->name), NULL, NULL);
++    DISPLAY_DEVICEW device = {.cb = sizeof(device)};
++    if (EnumDisplayDevicesW(monitor.szDevice, 0, &device, 0)) {
++        WideCharToMultiByte(CP_UTF8, 0, device.DeviceString, -1, info->description, sizeof(info->description), NULL, NULL);
++    }
++    DEVMODEW mode = {.dmSize = sizeof(mode)};
++    if (EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
++        info->refresh_millihz = mode.dmDisplayFrequency * 1000U;
++    }
++    return SULFUR_STATUS_SUCCESS;
++}
++
++sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t id)
++{
++    if (!window || !window->native) return SULFUR_STATUS_INVALID_ARGUMENT;
++    if (window->confirmed.close_requested) return SULFUR_STATUS_RESOURCE_BUSY;
++    win32_window *native = window->native;
++    HMONITOR selected = (HMONITOR)(uintptr_t)id;
++    HMONITOR target = selected ? selected : MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST);
++    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
++    if (!GetMonitorInfoW(target, &monitor)) return SULFUR_STATUS_INVALID_RANGE;
++    RECT rect = monitor.rcMonitor;
++    if (native->fullscreen && !SetWindowPos(native->hwnd, HWND_TOP, rect.left, rect.top,
++        rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE)) return SULFUR_STATUS_TRANSFER_FAILED;
++    native->selected_display = selected;
++    return SULFUR_STATUS_SUCCESS;
++}
++
++sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, uint32_t height)
++{
++    if (!window || !window->native) return SULFUR_STATUS_INVALID_ARGUMENT;
++    win32_window *native = window->native;
++    if (window->confirmed.close_requested || native->fullscreen ||
++        sulfur_graphics_target_has_active_frame(native->target)) return SULFUR_STATUS_RESOURCE_BUSY;
++    const sulfur_window_info *info = &window->requested;
++    RECT size;
++    if (!width || !height || width < info->min_width || height < info->min_height ||
++        (info->max_width && width > info->max_width) || (info->max_height && height > info->max_height) ||
++        !frame_rect(window_style(window), window_dpi(native->hwnd), width, height, &size))
++        return SULFUR_STATUS_INVALID_RANGE;
++    if (!SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
++        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER)) return SULFUR_STATUS_TRANSFER_FAILED;
++    window->requested.width = width;
++    window->requested.height = height;
++    update_size(window);
++    return SULFUR_STATUS_SUCCESS;
++}
++
++sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
++    sulfur_graphics_presentation_preference preference)
++{
++    if (!window || !window->native) return SULFUR_STATUS_INVALID_ARGUMENT;
++    if (window->confirmed.close_requested) return SULFUR_STATUS_RESOURCE_BUSY;
++    win32_window *native = window->native;
++    return sulfur_graphics_target_set_presentation_preference(native->target, preference);
++}
++
++sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window, sulfur_graphics_presentation_info *info)
++{
++    if (!window || !window->native || !info) return SULFUR_STATUS_INVALID_ARGUMENT;
++    const win32_window *native = window->native;
++    return sulfur_graphics_target_get_presentation_info(native->target, info);
++}
