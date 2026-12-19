@@ -15,7 +15,33 @@ import bluelava.core.types : fromCString;
 import std.format : format;
 import std.string : toStringz;
 
-extern(C)
+version (Windows)
+{
+    import core.sys.windows.windows : HMODULE, LoadLibraryExW, FreeLibrary, GetProcAddress, GetLastError;
+    import std.path : absolutePath;
+    import std.utf : toUTF16z;
+
+    private void* moduleSymbol(void* handle, const(char)* name)
+    {
+        return cast(void*) GetProcAddress(cast(HMODULE) handle, name);
+    }
+
+    private bool closeModule(void* handle)
+    {
+        return FreeLibrary(cast(HMODULE) handle) != 0;
+    }
+}
+else
+{
+    private alias moduleSymbol = dlsym;
+
+    private bool closeModule(void* handle)
+    {
+        return dlclose(handle) == 0;
+    }
+}
+
+version (Posix) extern(C)
 {
     enum RTLD_NOW = 2;
     void* dlopen(const(char)* filename, int flags);
@@ -109,10 +135,10 @@ final class NativeLibrary
     private bool validateLoadedHandle(void* loadedHandle, out string error)
     {
         const(char)[] entryName = "bluelava_module_entry\0";
-        void* symbol = dlsym(loadedHandle, entryName.ptr);
+        void* symbol = moduleSymbol(loadedHandle, entryName.ptr);
         if (symbol is null)
         {
-            dlclose(loadedHandle);
+            closeModule(loadedHandle);
             error = "missing bluelava_module_entry";
             return false;
         }
@@ -123,7 +149,7 @@ final class NativeLibrary
         info.structure_size = bluelava_module_entry_info.sizeof;
         if (entry(&info, &nativeError) != BLUELAVA_MODULE_STATUS_SUCCESS)
         {
-            dlclose(loadedHandle);
+            closeModule(loadedHandle);
             string msg = fromCString(nativeError.message);
             error = msg.length != 0 ? msg : "native entry point failed";
             return false;
@@ -132,7 +158,7 @@ final class NativeLibrary
             info.abi_version != BLUELAVA_NATIVE_ABI_VERSION ||
             info.descriptor is null || info.lifecycle is null)
         {
-            dlclose(loadedHandle);
+            closeModule(loadedHandle);
             error = "incompatible ABI or invalid module descriptor";
             return false;
         }
@@ -142,14 +168,14 @@ final class NativeLibrary
             info.lifecycle.start is null || info.lifecycle.execute is null ||
             info.lifecycle.shutdown is null || info.lifecycle.destroy is null)
         {
-            dlclose(loadedHandle);
+            closeModule(loadedHandle);
             error = "invalid native module descriptor or lifecycle table";
             return false;
         }
         if (info.domain_lifecycle !is null &&
             info.domain_lifecycle.structure_size != bluelava_module_domain_lifecycle.sizeof)
         {
-            dlclose(loadedHandle);
+            closeModule(loadedHandle);
             error = "invalid native module domain lifecycle table";
             return false;
         }
@@ -167,13 +193,28 @@ final class NativeLibrary
             error = "library is already loaded";
             return false;
         }
-        const(char)[] terminated = path ~ '\0';
-        void* loadedHandle = dlopen(terminated.ptr, RTLD_NOW);
-        if (loadedHandle is null)
+        version (Windows)
         {
-            const(char)* failure = dlerror();
-            error = failure is null ? "dlopen failed" : fromCString(failure);
-            return false;
+            enum uint searchDllLoadDir = 0x00000100;
+            enum uint searchDefaultDirs = 0x00001000;
+            void* loadedHandle = LoadLibraryExW(absolutePath(path).toUTF16z, null,
+                searchDllLoadDir | searchDefaultDirs);
+            if (loadedHandle is null)
+            {
+                error = format("LoadLibraryExW failed for %s (Windows error %s)", path, GetLastError());
+                return false;
+            }
+        }
+        else
+        {
+            const(char)[] terminated = path ~ '\0';
+            void* loadedHandle = dlopen(terminated.ptr, RTLD_NOW);
+            if (loadedHandle is null)
+            {
+                const(char)* failure = dlerror();
+                error = failure is null ? "dlopen failed" : fromCString(failure);
+                return false;
+            }
         }
         return validateLoadedHandle(loadedHandle, error);
     }
@@ -296,10 +337,17 @@ final class NativeLibrary
         {
             return true;
         }
-        if (dlclose(handle) != 0)
+        if (!closeModule(handle))
         {
-            const(char)* failure = dlerror();
-            error = failure is null ? "dlclose failed" : fromCString(failure);
+            version (Windows)
+            {
+                error = format("FreeLibrary failed (Windows error %s)", GetLastError());
+            }
+            else
+            {
+                const(char)* failure = dlerror();
+                error = failure is null ? "dlclose failed" : fromCString(failure);
+            }
             return false;
         }
         handle = null;

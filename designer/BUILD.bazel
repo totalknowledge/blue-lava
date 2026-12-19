@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Bryan Patrick Coleman
 
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -17,11 +18,11 @@ DESIGNER_RUNTIME_DATA = [
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
 ]
 
-DESIGNER_LINKOPTS = [
+DESIGNER_LINKOPTS = elf_linkopts([
     "-Wl,-rpath,$ORIGIN/lib",
     "-Wl,-rpath,$ORIGIN/../lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
-]
+])
 
 d_library(
     name = "designer",
@@ -105,5 +106,5 @@ d_test(
         "@sulfur_sdk//:sulfur_network",
     ],
     data = ["@sulfur_sdk//:sulfur_network_runfiles"],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )

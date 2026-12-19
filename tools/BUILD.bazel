@@ -1,4 +1,16 @@
 exports_files([
+    "rules_cc_vswhere.patch",
+    "sulfur-windows.patch",
     "rules_d-providers.patch",
     "rules_d-importc-compile.patch",
 ])
+
+
+[alias(
+    name = tool,
+    actual = select({
+        "@platforms//os:windows": "@sulfur//:bluelava_" + tool,
+        "//conditions:default": "@vulkan_sdk_tools//:bin/" + tool,
+    }),
+    visibility = ["//visibility:public"],
+) for tool in ["glslc", "spirv-val"]]

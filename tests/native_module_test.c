@@ -348,7 +348,11 @@ static bluelava_module_status c_entry(bluelava_module_entry_info* out_info,
     return BLUELAVA_MODULE_STATUS_SUCCESS;
 }
 
+#ifdef _WIN32
+__declspec(dllexport)
+#else
 __attribute__((visibility("default")))
+#endif
 bluelava_module_status bluelava_module_entry(bluelava_module_entry_info* out_info,
     bluelava_module_error* error)
 {

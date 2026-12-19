@@ -14,8 +14,27 @@ import bluelava.core.authentication : ParticipantCredential;
 import bluelava.core.protocol : ProtocolStatus;
 import bluelava.core.persistence_model : propBool, propMap;
 import bluelava.core.types : PropertyMapEntry, PropertyValue;
-import core.sys.posix.termios : ECHO, TCSANOW, tcgetattr, tcsetattr, termios;
-import core.sys.posix.unistd : isatty;
+version (Windows)
+{
+    import core.sys.windows.windows : GetConsoleMode, SetConsoleMode, GetStdHandle,
+        STD_INPUT_HANDLE, ENABLE_ECHO_INPUT, DWORD;
+
+    private bool interactiveConsole()
+    {
+        DWORD mode;
+        return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+    }
+}
+else
+{
+    import core.sys.posix.termios : ECHO, TCSANOW, tcgetattr, tcsetattr, termios;
+    import core.sys.posix.unistd : isatty;
+
+    private bool interactiveConsole()
+    {
+        return isatty(0) != 0;
+    }
+}
 import std.algorithm.searching : canFind;
 import std.datetime.systime : Clock;
 import std.stdio : readln, stderr, stdin, write, writeln;
@@ -51,7 +70,7 @@ int main(string[] arguments)
             return 2;
         }
     }
-    else if (!interactive || isatty(0) == 0 || !promptSecret(secret, error))
+    else if (!interactive || !interactiveConsole() || !promptSecret(secret, error))
     {
         stderr.writeln("bluelava-admin: ",
             error.length != 0 ? error : "a credential file is required.");
@@ -181,20 +200,44 @@ private int runOne(AdminClient client, WebTransportAdminLink link, AdminInvocati
 
 private bool promptSecret(out immutable(ubyte)[] secret, out string error)
 {
-    termios original;
-    if (tcgetattr(0, &original) != 0)
+    version (Windows)
     {
-        error = "unable to read the terminal settings.";
-        return false;
+        auto input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD original;
+        if (!GetConsoleMode(input, &original) ||
+            !SetConsoleMode(input, original & ~cast(DWORD) ENABLE_ECHO_INPUT))
+        {
+            error = "unable to hide credential input.";
+            return false;
+        }
     }
-    termios hidden = original;
-    hidden.c_lflag &= ~ECHO;
-    if (tcsetattr(0, TCSANOW, &hidden) != 0)
+    else
     {
-        error = "unable to hide credential input.";
-        return false;
+        termios original;
+        if (tcgetattr(0, &original) != 0)
+        {
+            error = "unable to read the terminal settings.";
+            return false;
+        }
+        termios hidden = original;
+        hidden.c_lflag &= ~ECHO;
+        if (tcsetattr(0, TCSANOW, &hidden) != 0)
+        {
+            error = "unable to hide credential input.";
+            return false;
+        }
     }
-    scope (exit) tcsetattr(0, TCSANOW, &original);
+    scope (exit)
+    {
+        version (Windows)
+        {
+            SetConsoleMode(input, original);
+        }
+        else
+        {
+            tcsetattr(0, TCSANOW, &original);
+        }
+    }
     write("Credential: ");
     string line = readln();
     writeln();

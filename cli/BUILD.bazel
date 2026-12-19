@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Bryan Patrick Coleman
 
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -13,7 +14,6 @@ CLI_RUNTIME_DATA = [
     "//player:bluelava-player-dev",
     "//player:bluelava-player-dev-headless",
     "//resources:builtin",
-    "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
     "@sulfur_sdk//:redistribution_notices",
     "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
     "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
@@ -29,21 +29,24 @@ CLI_RUNTIME_DATA = [
     "@sulfur_sdk//:sulfur_scene_physics_runfiles",
     "@sulfur_sdk//:sulfur_ui_runfiles",
     "@sulfur_sdk//:sulfur_window_runfiles",
-    "@vulkan_sdk_tools//:bin/glslc",
-    "@vulkan_sdk_tools//:bin/spirv-val",
+    "//tools:glslc",
+    "//tools:spirv-val",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
     "@wardrobe_sdk//:redistribution_notices",
 ] + select({
+    "@platforms//os:windows": [],
+    "//conditions:default": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
+}) + select({
     "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
     "//conditions:default": [],
 })
 
-CLI_LINKOPTS = [
+CLI_LINKOPTS = elf_linkopts([
     "-Wl,-rpath,$ORIGIN/lib",
     "-Wl,-rpath,$ORIGIN/../lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-]
+])
 
 d_library(
     name = "cli",

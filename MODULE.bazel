@@ -14,7 +14,16 @@ single_version_override(
     ],
 )
 bazel_dep(name = "rules_cc", version = "0.2.28")
+# Only the root module's overrides take effect. Match Sulfur's discovery of
+# standalone Visual Studio Build Tools as well as full IDE installations.
+single_version_override(
+    module_name = "rules_cc",
+    patches = ["//tools:rules_cc_vswhere.patch"],
+)
 bazel_dep(name = "platforms", version = "1.0.0")
+
+cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+use_repo(cc_configure, "local_config_cc")
 
 D = use_extension("@rules_d//d:extensions.bzl", "d")
 D.toolchain(d_version = "ldc-1.43.0")
@@ -22,7 +31,16 @@ use_repo(D, "d_toolchains")
 
 register_toolchains("@d_toolchains//:all")
 
-local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+bazel_dep(name = "sulfur", version = "0.26.1219")
+git_override(
+    module_name = "sulfur",
+    remote = "https://github.com/totalknowledge/sulfur.git",
+    commit = "c7341e5b0bb1085fc58447be8c9f576cfac10c42",
+    patches = ["//tools:sulfur-windows.patch"],
+    patch_strip = 1,
+)
+
+local_repository = use_repo_rule("//tools:sdks.bzl", "local_repository")
 
 local_repository(
     name = "sulfur_sdk",

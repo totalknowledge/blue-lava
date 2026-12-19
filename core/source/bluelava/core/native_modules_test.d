@@ -3,6 +3,15 @@
 
 module bluelava.core.native_modules_test;
 
+version (Windows)
+{
+    private enum nativeFixtureName = "native_module_test.dll";
+}
+else
+{
+    private enum nativeFixtureName = "native_module_test.so";
+}
+
 import bluelava.core.context : EngineConfig, EngineContext;
 import bluelava.core.domain : Domain, DomainConfig, DomainStatus, DomainStepMode;
 import bluelava.core.module_descriptors : ModuleRegistrationStatus;
@@ -14,7 +23,7 @@ import std.file : exists, read;
 
 private string locateNativeTestSharedObject()
 {
-    string nativePath = "native_module_test.so";
+    string nativePath = nativeFixtureName;
     const(char)* testSrcdir = getenv("TEST_SRCDIR");
     const(char)* testWorkspace = getenv("TEST_WORKSPACE");
     if (testSrcdir !is null && testWorkspace !is null)
@@ -22,7 +31,7 @@ private string locateNativeTestSharedObject()
         import core.stdc.string : strlen;
         string srcdir = testSrcdir[0 .. strlen(testSrcdir)].idup;
         string workspace = testWorkspace[0 .. strlen(testWorkspace)].idup;
-        nativePath = srcdir ~ "/" ~ workspace ~ "/native_module_test.so";
+        nativePath = srcdir ~ "/" ~ workspace ~ "/" ~ nativeFixtureName;
     }
     return nativePath;
 }
@@ -39,7 +48,7 @@ unittest
     string loadError;
     if (!native.load(loadError))
     {
-        native = new NativeLibrary("bazel-bin/native_module_test.so");
+        native = new NativeLibrary("bazel-bin/" ~ nativeFixtureName);
         assert(native.load(loadError), loadError);
     }
     assert(native.moduleDescriptor() !is null);
@@ -58,7 +67,7 @@ unittest
     string nativePath = locateNativeTestSharedObject();
     if (!exists(nativePath))
     {
-        nativePath = "bazel-bin/native_module_test.so";
+        nativePath = "bazel-bin/" ~ nativeFixtureName;
     }
     immutable(ubyte)[] soBytes = cast(immutable(ubyte)[]) read(nativePath);
     assert(soBytes.length != 0);

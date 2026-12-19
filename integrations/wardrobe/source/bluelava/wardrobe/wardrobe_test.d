@@ -3,6 +3,15 @@
 
 module bluelava.wardrobe.wardrobe_test;
 
+version (Windows)
+{
+    private enum nativeFixtureName = "native_module_test.dll";
+}
+else
+{
+    private enum nativeFixtureName = "native_module_test.so";
+}
+
 import bluelava.core.context;
 import bluelava.core.domain : Domain, DomainConfig, DomainStepMode;
 import bluelava.core.manifest;
@@ -138,7 +147,7 @@ unittest
     mkdirRecurse(userPrefsDb);
     scope (exit) rmdirRecurse(baseDir);
 
-    string soPath = "native_module_test.so";
+    string soPath = nativeFixtureName;
     const(char)* testSrcdir = getenv("TEST_SRCDIR");
     const(char)* testWorkspace = getenv("TEST_WORKSPACE");
     if (testSrcdir !is null && testWorkspace !is null)
@@ -146,11 +155,11 @@ unittest
         import core.stdc.string : strlen;
         string srcdir = testSrcdir[0 .. strlen(testSrcdir)].idup;
         string workspace = testWorkspace[0 .. strlen(testWorkspace)].idup;
-        soPath = srcdir ~ "/" ~ workspace ~ "/native_module_test.so";
+        soPath = srcdir ~ "/" ~ workspace ~ "/" ~ nativeFixtureName;
     }
     if (!exists(soPath))
     {
-        soPath = "bazel-bin/native_module_test.so";
+        soPath = "bazel-bin/" ~ nativeFixtureName;
     }
     immutable(ubyte)[] soBytes = cast(immutable(ubyte)[]) read(soPath);
     assert(soBytes.length != 0);

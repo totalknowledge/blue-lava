@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -19,10 +20,10 @@ CONTENT_TEST_DEPS = [
     "//modules/ui:ui_api",
 ]
 
-CONTENT_TEST_LINKOPTS = [
+CONTENT_TEST_LINKOPTS = elf_linkopts([
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-]
+])
 
 NETWORK_RUNFILES = select({
     "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
@@ -47,7 +48,7 @@ d_test(
     }),
     deps = CONTENT_TEST_DEPS,
     data = [
-        "//:native_module_test.so",
+        "//:native_module_test",
         "//tests/integration:frontier_package_fixture",
         "//player:bluelava-player-dev-headless",
         "//player:bluelava-player-headless",
@@ -115,8 +116,8 @@ d_test(
         "@sulfur_sdk//:sulfur_network_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
     ],
-    linkopts = [
+    linkopts = elf_linkopts([
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-    ],
+    ]),
 )

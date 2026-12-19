@@ -3,6 +3,15 @@
 
 module bluelava.player.player_test;
 
+version (Windows)
+{
+    private enum nativeFixtureName = "native_module_test.dll";
+}
+else
+{
+    private enum nativeFixtureName = "native_module_test.so";
+}
+
 import bluelava.core.context;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.scene.api : sceneCapability;
@@ -524,8 +533,8 @@ private string nativeTestModulePath()
     const(char)* workspace = getenv("TEST_WORKSPACE");
     if (sourceDirectory !is null && workspace !is null)
         return buildPath(sourceDirectory.fromStringz.idup, workspace.fromStringz.idup,
-            "native_module_test.so");
-    return "bazel-bin/native_module_test.so";
+            nativeFixtureName);
+    return "bazel-bin/" ~ nativeFixtureName;
 }
 
 // P09: native modules load from the filesystem or from the game database, and failures stop the Player.

@@ -16,6 +16,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --source-dist)
             [[ $# -ge 2 ]] || { echo "Error: --source-dist requires a packaged Wardrobe distribution directory." >&2; exit 2; }
+            explicit_distribution=1
             source_distribution="$2"
             shift 2
             ;;
@@ -29,6 +30,8 @@ while [[ $# -gt 0 ]]; do
 Usage: ./tools/acquire-wardrobe.sh [--source /path/to/wardrobe] [--source-dist /path/to/dist] [--destination /path/to/sdk]
 
 Extract the packaged Wardrobe client distribution into external/wardrobe/.
+On Windows, Git Bash builds the MSVC C binding from --source by default.
+Use --source-dist to stage an existing include/ and lib/ tree instead.
 EOF
             exit 0
             ;;
@@ -39,6 +42,34 @@ EOF
     esac
 done
 
+windows=false
+case "$(uname -s)" in
+    MINGW*|MSYS*) windows=true ;;
+esac
+
+if $windows; then
+    if [[ -n "${explicit_distribution:-}" ]]; then
+        source_payload="$source_distribution"
+    else
+        target=x86_64-pc-windows-msvc
+        cargo build --locked --release --manifest-path "$source_root/Cargo.toml" \
+            --target "$target" --target-dir "$source_root/target" -p wardrobe-c
+        artifacts="$source_root/target/$target/release"
+        source_payload=$(mktemp -d)
+        trap 'rm -rf "$source_payload"' EXIT
+        mkdir -p "$source_payload/include" "$source_payload/lib"
+        cp "$source_root/bindings/c/include/wardrobe-client.h" "$source_payload/include/"
+        cp "$artifacts/wardrobe_c.dll" "$artifacts/wardrobe_c.dll.lib" \
+            "$artifacts/wardrobe_c.lib" "$source_payload/lib/"
+        cp "$source_root/bindings/c/LICENSE" "$source_payload/"
+    fi
+    for artifact in include/wardrobe-client.h lib/wardrobe_c.dll lib/wardrobe_c.dll.lib lib/wardrobe_c.lib LICENSE; do
+        if [[ ! -s "$source_payload/$artifact" ]]; then
+            echo "Error: missing Windows Wardrobe artifact '$artifact'." >&2
+            exit 1
+        fi
+    done
+else
 if [[ ! -d "$source_distribution" ]]; then
     echo "Error: Packaged Wardrobe distribution not found at '$source_distribution'." >&2
     exit 1
@@ -95,6 +126,7 @@ for required_symbol in \
         exit 1
     fi
 done
+fi
 
 mkdir -p "$(dirname "$destination_root")"
 destination_parent=$(cd "$(dirname "$destination_root")" && pwd)
@@ -106,7 +138,19 @@ cp -a "$source_payload/." "$staging_root/"
 
 printf 'repo(default_package_metadata = [])\n' > "$staging_root/REPO.bazel"
 printf 'module(name = "wardrobe_sdk", version = "0.0.0")\n' > "$staging_root/MODULE.bazel"
-cat > "$staging_root/BUILD.bazel" <<'EOF'
+if $windows; then
+    shared=lib/wardrobe_c.dll
+    static=lib/wardrobe_c.lib
+    interface='interface_library = "lib/wardrobe_c.dll.lib",'
+    system_libs='[]'
+else
+    shared=lib/libwardrobe-client.so
+    static=lib/libwardrobe-client.a
+    interface=''
+    system_libs='["-lc", "-lm", "-lrt", "-lpthread", "-lgcc_s", "-lutil", "-ldl"]'
+fi
+
+cat > "$staging_root/BUILD.bazel" <<EOF
 load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -119,12 +163,13 @@ cc_library(
 
 cc_import(
     name = "wardrobe_shared",
-    shared_library = "lib/libwardrobe-client.so",
+    $interface
+    shared_library = "$shared",
 )
 
 cc_import(
     name = "wardrobe_static",
-    static_library = "lib/libwardrobe-client.a",
+    static_library = "$static",
 )
 
 cc_library(
@@ -138,12 +183,12 @@ cc_library(
         ":wardrobe_headers",
         ":wardrobe_static",
     ],
-    linkopts = ["-lc", "-lm", "-lrt", "-lpthread", "-lgcc_s", "-lutil", "-ldl"],
+    linkopts = $system_libs,
 )
 
 filegroup(
     name = "wardrobe_shared_runfiles",
-    srcs = ["lib/libwardrobe-client.so"],
+    srcs = ["$shared"],
 )
 
 filegroup(
@@ -165,6 +210,9 @@ else
     exit 1
 fi
 if [[ -n "$old_destination" ]]; then rm -rf "$old_destination"; fi
+if [[ "$source_payload" != "$source_distribution" ]]; then
+    rm -rf "$source_payload"
+fi
 trap - EXIT
 
 echo "Acquired complete Wardrobe client SDK at $destination_root"
