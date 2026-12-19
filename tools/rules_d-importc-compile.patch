@@ -19,7 +19,14 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
          allow_files = D_FILE_EXTENSIONS,
          allow_empty = False,
      ),
-@@ -98,6 +98,8 @@
+@@ -63,5 +63,6 @@
+         toolchain,
+         compilation_mode,
+         env,
++        windows,
+         srcs,
+         deps,
+@@ -98,6 +99,8 @@
      """
      c_deps = [d[CcInfo] for d in deps if CcInfo in d]
      d_deps = [d[DInfo] for d in deps if DInfo in d]
@@ -28,17 +35,17 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
      compiler_flags = depset(
          dopts,
          transitive = [d.compiler_flags for d in d_deps],
-@@ -120,6 +122,9 @@
+@@ -120,6 +123,9 @@
      args.add_all(COMPILATION_MODE_FLAGS[compilation_mode])
      args.add_all(srcs)
      args.add_all([i for i in imports.to_list() if i], format_each = "-I=%s")
-+    include_dirs = [i for i in native_include_dirs.to_list() if i and (env.get("C_COMPILER") != "clang-cl" or i.endswith("include") and not i.startswith("bazel-out/"))]
++    include_dirs = [i for i in native_include_dirs.to_list() if i and (not windows or i.endswith("include") and not i.startswith("bazel-out/"))]
 +    args.add_all(include_dirs, format_each = "-P-I%s")
 +    args.add_all(include_dirs, format_each = "-I=%s")
      args.add_all([si for si in string_imports.to_list() if si], format_each = "-J=%s")
      args.add_all(toolchain.compiler_flags)
      args.add_all(compiler_flags.to_list())
-@@ -140,7 +145,7 @@
+@@ -140,7 +146,7 @@
      inputs = depset(
          direct = srcs + string_srcs,
          transitive = [toolchain.d_compiler[DefaultInfo].default_runfiles.files] +
@@ -47,14 +54,14 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
      )
  
      actions.run(
-@@ -150,5 +155,5 @@
+@@ -150,5 +156,5 @@
          arguments = [args],
          env = env,
 -        use_default_shell_env = False,
-+        use_default_shell_env = "CPP" not in env,
++        use_default_shell_env = windows,
          mnemonic = "Dcompile",
          progress_message = "Compiling D %s %s" % (target_type, label.name),
-@@ -174,6 +179,8 @@
+@@ -174,6 +180,8 @@
              direct_imports,
              transitive = [d.imports for d in d_deps],
          ),
@@ -66,36 +73,39 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
 diff --git a/d/private/rules/binary.bzl b/d/private/rules/binary.bzl
 --- a/d/private/rules/binary.bzl
 +++ b/d/private/rules/binary.bzl
-@@ -15,5 +15,7 @@
+@@ -15,5 +15,8 @@
          toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
          compilation_mode = ctx.var["COMPILATION_MODE"],
 -        env = ctx.var,
 +        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
 +            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
 +        ) else ctx.var,
++        windows = ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo]),
          srcs = ctx.files.srcs,
          deps = ctx.attr.deps,
 diff --git a/d/private/rules/library.bzl b/d/private/rules/library.bzl
 --- a/d/private/rules/library.bzl
 +++ b/d/private/rules/library.bzl
-@@ -13,5 +13,7 @@
+@@ -13,5 +13,8 @@
          toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
          compilation_mode = ctx.var["COMPILATION_MODE"],
 -        env = ctx.var,
 +        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
 +            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
 +        ) else ctx.var,
++        windows = ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo]),
          srcs = ctx.files.srcs,
          deps = ctx.attr.deps,
 diff --git a/d/private/rules/test.bzl b/d/private/rules/test.bzl
 --- a/d/private/rules/test.bzl
 +++ b/d/private/rules/test.bzl
-@@ -15,5 +15,7 @@
+@@ -15,5 +15,8 @@
          toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
          compilation_mode = ctx.var["COMPILATION_MODE"],
 -        env = ctx.var,
 +        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
 +            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
 +        ) else ctx.var,
++        windows = ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo]),
          srcs = ctx.files.srcs,
          deps = ctx.attr.deps,
