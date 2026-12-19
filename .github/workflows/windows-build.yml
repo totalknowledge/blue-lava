@@ -1,0 +1,19 @@
+name: Windows build check
+on:
+  push:
+    branches: [codex/windows-build]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the native module DLL
+        run: bazel build //:native_module_test.dll
+      - name: Confirm the ABI entry point
+        run: |
+          python -c "import ctypes, pathlib; dll = ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())); print(dll.bluelava_module_entry)"
