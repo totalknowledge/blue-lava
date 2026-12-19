@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -22,5 +23,5 @@ d_test(
     imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_network"],
     data = ["@sulfur_sdk//:sulfur_network_runfiles"],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )

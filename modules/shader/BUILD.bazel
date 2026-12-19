@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -105,12 +106,12 @@ d_library(
     srcs = ["tests/" + name + ".frag"],
     outs = ["tests/" + name + ".frag.spv"],
     tools = [
-        "@vulkan_sdk_tools//:bin/glslc",
-        "@vulkan_sdk_tools//:bin/spirv-val",
+        "//tools:glslc",
+        "//tools:spirv-val",
     ],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+    cmd = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
         "$(location tests/" + name + ".frag) -o $@ && " +
-        "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+        "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
 ) for name in ["tint", "swap"]]
 
 [genrule(
@@ -118,12 +119,12 @@ d_library(
     srcs = ["tests/" + name + ".frag"],
     outs = ["tests/" + name + "_buffer.frag.spv"],
     tools = [
-        "@vulkan_sdk_tools//:bin/glslc",
-        "@vulkan_sdk_tools//:bin/spirv-val",
+        "//tools:glslc",
+        "//tools:spirv-val",
     ],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+    cmd = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
         "-DBOUND_BUFFER $(location tests/" + name + ".frag) -o $@ && " +
-        "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+        "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
 ) for name in ["tint", "swap"]]
 
 # Definitions, trust, programs and entity associations; the provider tests create Sulfur shaders on an
@@ -147,5 +148,5 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )

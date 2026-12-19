@@ -46,3 +46,7 @@ http_archive(
     strip_prefix = "1.4.363.1/x86_64",
     build_file_content = 'exports_files(["bin/glslc", "bin/spirv-val"], visibility = ["//visibility:public"])',
 )
+
+
+windows_shader_tools = use_repo_rule("//tools:platform.bzl", "windows_shader_tools")
+windows_shader_tools(name = "windows_shader_tools")

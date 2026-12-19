@@ -14,11 +14,14 @@ import std.digest.sha : sha256Of;
 import std.json : JSONValue, parseJSON;
 import std.conv : to;
 import std.file : dirEntries, exists, isDir, isFile, read, readText, SpanMode, thisExePath;
-import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, relativePath;
+import std.path : dirSeparator, absolutePath, baseName, buildNormalizedPath, buildPath, dirName, relativePath;
 import std.process : environment;
 import std.string : fromStringz, strip, toStringz;
 import core.stdc.stdlib : free;
-import core.sys.posix.stdlib : realpath;
+version (Posix)
+{
+    import core.sys.posix.stdlib : realpath;
+}
 
 private ushort readU16LE(const(ubyte)[] data, size_t off)
 {
@@ -414,9 +417,27 @@ struct CliRuntimeLocator
             {
                 return absolutePath(envVal);
             }
+            version (Windows)
+            {
+                toolName ~= ".exe";
+                string sdk = environment.get("VULKAN_SDK", "");
+                if (sdk.length != 0)
+                {
+                    string installed = buildPath(sdk, "Bin", toolName);
+                    if (exists(installed) && isFile(installed))
+                    {
+                        return absolutePath(installed);
+                    }
+                }
+                enum toolRepository = "+windows_shader_tools+windows_shader_tools";
+            }
+            else
+            {
+                enum toolRepository = "+http_archive+vulkan_sdk_tools";
+            }
             foreach (rf; runfilesRoots)
             {
-                string cand = buildPath(rf, "+http_archive+vulkan_sdk_tools", "bin", toolName);
+                string cand = buildPath(rf, toolRepository, "bin", toolName);
                 if (exists(cand) && isFile(cand))
                 {
                     return absolutePath(cand);
@@ -701,7 +722,7 @@ package struct RuntimeNotices
                 return false;
             }
             string path = canonicalNoticePath(buildPath(root, relative));
-            if (!path.startsWith(root ~ "/"))
+            if (!path.startsWith(root ~ dirSeparator))
             {
                 error = "Redistribution notice '" ~ relative ~ "' resolves outside its SDK or content directory.";
                 return false;
@@ -810,11 +831,41 @@ package struct RuntimeNotices
 
 private string canonicalNoticePath(string path)
 {
-    auto resolved = realpath(path.toStringz, null);
-    if (resolved is null)
+    version (Windows)
     {
-        throw new Exception("Unable to resolve notice file '" ~ path ~ "'.");
+        import core.sys.windows.windows : CreateFileW, CloseHandle, INVALID_HANDLE_VALUE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE, OPEN_EXISTING,
+            GetFinalPathNameByHandleW;
+        import std.utf : toUTF16z, toUTF8;
+
+        auto file = CreateFileW(path.toUTF16z, 0, FILE_SHARE_READ | FILE_SHARE_WRITE |
+            FILE_SHARE_DELETE, null, OPEN_EXISTING, 0, null);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            throw new Exception("Unable to open notice file '" ~ path ~ "'.");
+        }
+        scope (exit) CloseHandle(file);
+        auto size = GetFinalPathNameByHandleW(file, null, 0, 0);
+        if (size == 0)
+        {
+            throw new Exception("Unable to resolve notice file '" ~ path ~ "'.");
+        }
+        auto buffer = new wchar[size];
+        auto count = GetFinalPathNameByHandleW(file, buffer.ptr, size, 0);
+        if (count == 0 || count >= size)
+        {
+            throw new Exception("Unable to resolve notice file '" ~ path ~ "'.");
+        }
+        return buffer[0 .. count].toUTF8;
     }
-    scope (exit) free(resolved);
-    return resolved.fromStringz.idup;
+    else
+    {
+        auto resolved = realpath(path.toStringz, null);
+        if (resolved is null)
+        {
+            throw new Exception("Unable to resolve notice file '" ~ path ~ "'.");
+        }
+        scope (exit) free(resolved);
+        return resolved.fromStringz.idup;
+    }
 }
