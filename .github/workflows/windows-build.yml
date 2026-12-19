@@ -17,3 +17,8 @@ jobs:
       - name: Confirm the ABI entry point
         run: |
           python -c "import ctypes, pathlib; dll = ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())); print(dll.bluelava_module_entry)"
+      - name: Compile Blue Lava Core types and ImportC bindings
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          bazel build //core:module_abi_check

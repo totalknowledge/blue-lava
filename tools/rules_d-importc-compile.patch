@@ -1,3 +1,4 @@
+diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
 --- a/d/private/rules/compile.bzl
 +++ b/d/private/rules/compile.bzl
 @@ -6,7 +6,7 @@
@@ -61,6 +62,7 @@
          interface_srcs = depset(
              srcs + string_srcs,
              transitive = [d.interface_srcs for d in d_deps],
+diff --git a/d/private/rules/binary.bzl b/d/private/rules/binary.bzl
 --- a/d/private/rules/binary.bzl
 +++ b/d/private/rules/binary.bzl
 @@ -15,5 +15,7 @@
@@ -72,6 +74,7 @@
 +        ) else ctx.var,
          srcs = ctx.files.srcs,
          deps = ctx.attr.deps,
+diff --git a/d/private/rules/library.bzl b/d/private/rules/library.bzl
 --- a/d/private/rules/library.bzl
 +++ b/d/private/rules/library.bzl
 @@ -13,5 +13,7 @@
@@ -83,6 +86,7 @@
 +        ) else ctx.var,
          srcs = ctx.files.srcs,
          deps = ctx.attr.deps,
+diff --git a/d/private/rules/test.bzl b/d/private/rules/test.bzl
 --- a/d/private/rules/test.bzl
 +++ b/d/private/rules/test.bzl
 @@ -15,5 +15,7 @@

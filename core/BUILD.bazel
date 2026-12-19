@@ -271,3 +271,15 @@ d_test(
     ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )
+
+# Exercise ImportC and the public module ABI without requiring the external SDKs.
+d_library(
+    name = "module_abi_check",
+    srcs = [
+        "include/bluelava_bindings.c",
+        "source/bluelava/core/types.d",
+    ],
+    imports = ["source", "include"],
+    tags = ["manual"],
+    deps = ["//:bluelava_module_headers"],
+)
