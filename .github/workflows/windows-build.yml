@@ -24,9 +24,17 @@ jobs:
           path: external/sulfur
           sparse-checkout: include
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 6802bb4733b63ed5efd3adb308a6c885ef180ea1
+          path: vulkan-headers
+          sparse-checkout: include
+          persist-credentials: false
       - name: Expose the public Sulfur headers for compile checks
         shell: bash
         run: |
+          cp -R vulkan-headers/include/{vulkan,vk_video} external/sulfur/include/
           cd external/sulfur
           echo 'module(name = "sulfur_sdk")' > MODULE.bazel
           cat > BUILD.bazel <<'EOF'
