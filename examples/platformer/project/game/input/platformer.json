@@ -16,6 +16,9 @@
     { "identifier": "camera_down", "displayName": "Camera down", "valueKind": "scalar", "contextIdentifier": "gameplay" },
     { "identifier": "zoom_in", "displayName": "Zoom in", "valueKind": "scalar", "contextIdentifier": "gameplay" },
     { "identifier": "zoom_out", "displayName": "Zoom out", "valueKind": "scalar", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_drag", "displayName": "Hold to turn the camera with the mouse", "valueKind": "digital", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_pointer", "displayName": "Mouse position for turning the camera", "valueKind": "vector2", "contextIdentifier": "gameplay" },
+    { "identifier": "camera_zoom", "displayName": "Zoom with the mouse wheel", "valueKind": "relative2", "contextIdentifier": "gameplay" },
     { "identifier": "pause", "displayName": "Pause or resume", "valueKind": "digital", "contextIdentifier": "menus", "globalAction": true }
   ],
   "bindings": [
@@ -41,6 +44,9 @@
     { "identifier": "zoom_in-pad", "action": "zoom_in", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "trigger", "control": "controller.right_trigger" } },
     { "identifier": "zoom_out-key", "action": "zoom_out", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.74" } },
     { "identifier": "zoom_out-pad", "action": "zoom_out", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "trigger", "control": "controller.left_trigger" } },
+    { "identifier": "camera_drag-mouse", "action": "camera_drag", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "pointer", "controlKind": "button", "control": "mouse.right" } },
+    { "identifier": "camera_pointer-mouse", "action": "camera_pointer", "context": "gameplay", "kind": "control", "interpretation": "absolute", "primary": { "deviceClass": "pointer", "control": "pointer.move" } },
+    { "identifier": "camera_zoom-wheel", "action": "camera_zoom", "context": "gameplay", "kind": "control", "primary": { "deviceClass": "pointer", "control": "scroll.vertical" } },
     { "identifier": "pause-key", "action": "pause", "context": "menus", "kind": "control", "primary": { "deviceClass": "keyboard", "controlKind": "key", "control": "key.escape" } },
     { "identifier": "pause-pad", "action": "pause", "context": "menus", "kind": "control", "primary": { "deviceClass": "controller", "controlKind": "button", "control": "controller.start" } }
   ]
