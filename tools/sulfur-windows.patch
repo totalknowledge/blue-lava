@@ -1,7 +1,7 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -2199,4 +2199,39 @@
+@@ -2199,4 +2199,40 @@
      includes = ["include"],
      deps = [":sulfur_format_audio_opus", ":sulfur_format_webm"],
      visibility = ["//visibility:public"],
@@ -19,7 +19,8 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +
 +[cc_library(
 +    name = "bluelava_" + key.replace("-", "_"),
-+    deps = [owner for owner in spec["owners"] if owner != ":sulfur_sandbox"] +
++    deps = [":bluelava_headers"],
++    implementation_deps = [owner for owner in spec["owners"] if owner != ":sulfur_sandbox"] +
 +           [":bluelava_" + req.replace("-", "_") for req in spec["requires"]],
 +    visibility = ["//visibility:public"],
 +) for key, spec in SDK_LIBRARIES.items() if key != "audio-pipewire"]
@@ -51,3 +52,13 @@ diff --git a/include/sulfur/runtime.h b/include/sulfur/runtime.h
 -
  #ifdef __cplusplus
  extern "C" {
+diff --git a/tools/dependencies/vulkan/sdk.bzl b/tools/dependencies/vulkan/sdk.bzl
+--- a/tools/dependencies/vulkan/sdk.bzl
++++ b/tools/dependencies/vulkan/sdk.bzl
+@@ -135,5 +135,5 @@
+     name = "headers",
+     hdrs = glob(["include/vulkan/**/*.h", "include/vk_video/**/*.h"]),
+-    strip_include_prefix = "include",
++    includes = ["include"],
+     visibility = ["//visibility:public"],
+ )

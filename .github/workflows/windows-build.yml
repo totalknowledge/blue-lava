@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -17,6 +17,7 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           echo build --keep_going>>.bazelrc
+          echo build --verbose_failures>>.bazelrc
           bazelisk build --config=release //...
       - name: Check the native module DLL
         run: |

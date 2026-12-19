@@ -6,7 +6,8 @@ module bluelava.builder.projects;
 import std.algorithm.searching : canFind;
 import std.algorithm.sorting : sort;
 import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse,
-    readLink, readText, rename, rmdirRecurse, symlink, write, SpanMode;
+    readText, rename, rmdirRecurse, write, SpanMode;
+version (Posix) import std.file : readLink, symlink;
 import std.json : JSONException, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
     expandTilde, isAbsolute, pathSplitter;
@@ -1576,7 +1577,15 @@ private bool copyChildren(string source, string destination, const string[] excl
             string target = buildPath(destination, name);
             if (entry.isSymlink)
             {
-                symlink(readLink(entry.name), target);
+                version (Windows)
+                {
+                    error = "Cannot preserve a Windows reparse point while copying " ~ entry.name;
+                    return false;
+                }
+                else
+                {
+                    symlink(readLink(entry.name), target);
+                }
                 continue;
             }
             if (entry.isDir)
