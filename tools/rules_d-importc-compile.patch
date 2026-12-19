@@ -45,13 +45,11 @@
      )
  
      actions.run(
-@@ -148,7 +152,7 @@
-         outputs = [output],
-         executable = toolchain.d_compiler[DefaultInfo].files_to_run,
+@@ -150,5 +154,5 @@
          arguments = [args],
--        env = env,
-+        env = dict(env, CC="/usr/bin/cc", CPP="/usr/bin/cpp"),
-         use_default_shell_env = False,
+         env = env,
+-        use_default_shell_env = False,
++        use_default_shell_env = "CPP" not in env,
          mnemonic = "Dcompile",
          progress_message = "Compiling D %s %s" % (target_type, label.name),
 @@ -174,6 +178,8 @@
@@ -63,3 +61,36 @@
          interface_srcs = depset(
              srcs + string_srcs,
              transitive = [d.interface_srcs for d in d_deps],
+--- a/d/private/rules/binary.bzl
++++ b/d/private/rules/binary.bzl
+@@ -15,5 +15,7 @@
+         toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
+         compilation_mode = ctx.var["COMPILATION_MODE"],
+-        env = ctx.var,
++        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
++            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
++        ) else ctx.var,
+         srcs = ctx.files.srcs,
+         deps = ctx.attr.deps,
+--- a/d/private/rules/library.bzl
++++ b/d/private/rules/library.bzl
+@@ -13,5 +13,7 @@
+         toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
+         compilation_mode = ctx.var["COMPILATION_MODE"],
+-        env = ctx.var,
++        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
++            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
++        ) else ctx.var,
+         srcs = ctx.files.srcs,
+         deps = ctx.attr.deps,
+--- a/d/private/rules/test.bzl
++++ b/d/private/rules/test.bzl
+@@ -15,5 +15,7 @@
+         toolchain = ctx.toolchains["//d:toolchain_type"].d_toolchain_info,
+         compilation_mode = ctx.var["COMPILATION_MODE"],
+-        env = ctx.var,
++        env = dict(ctx.var, CC = "/usr/bin/cc", CPP = "/usr/bin/cpp") if ctx.target_platform_has_constraint(
++            ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
++        ) else ctx.var,
+         srcs = ctx.files.srcs,
+         deps = ctx.attr.deps,

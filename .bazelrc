@@ -1,5 +1,14 @@
 build --enable_bzlmod
-build --repo_env=CC=clang
+build --enable_platform_specific_config
+build:linux --repo_env=CC=clang
+build:windows --extra_execution_platforms=//:windows_clang_cl
+build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
+build:windows --features=compiler_param_file
+build:windows --action_env=PATH
+build:windows --action_env=INCLUDE
+build:windows --action_env=LIB
+build:windows --action_env=TEMP
+build:windows --action_env=TMP
 build --color=yes
 
 test --test_output=errors
@@ -15,3 +24,4 @@ build:release --copt=-DNDEBUG
 test:debug --compilation_mode=dbg
 
 test:release --compilation_mode=opt
+
