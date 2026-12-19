@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+/// JSON text the way the project's hand-written files are laid out, for files the Designer edits
+/// and writes back: object members keep their order, slashes stay unescaped, and numbers keep the
+/// digits they were written with.
+module bluelava.designer.json_text;
+
+import std.conv : to;
+import std.json : JSONOptions, JSONType, JSONValue;
+
+/// `value` as compact JSON, the style prefab entity lines are written in.
+string compactJson(const JSONValue value)
+{
+    final switch (value.type)
+    {
+        case JSONType.object:
+            string text = "{";
+            foreach (index, entry; value.orderedObject)
+            {
+                text ~= (index == 0 ? "" : ",") ~ compactJson(JSONValue(entry.key)) ~ ":" ~ compactJson(entry.value);
+            }
+            return text ~ "}";
+        case JSONType.array:
+            string text = "[";
+            foreach (index, element; value.array)
+            {
+                text ~= (index == 0 ? "" : ",") ~ compactJson(element);
+            }
+            return text ~ "]";
+        case JSONType.float_:
+            return shortestNumber(value.floating);
+        case JSONType.string:
+            return value.toString(JSONOptions.doNotEscapeSlashes);
+        case JSONType.integer:
+        case JSONType.uinteger:
+        case JSONType.true_:
+        case JSONType.false_:
+        case JSONType.null_:
+            return value.toString();
+    }
+}
+
+/// How a file laid out its objects and arrays, so a file written back keeps the layout of every
+/// part that did not change: a hand-written one-line object stays on one line.
+struct JsonLayout
+{
+    /// Original text of each object and array, keyed by its indentation and its compact JSON.
+    private string[string] spans;
+
+    /// Records the layout of `text`, a JSON document. A document that cannot be read records nothing.
+    static JsonLayout of(string text)
+    {
+        JsonLayout layout;
+        try
+        {
+            size_t at = 0;
+            layout.scan(text, at, 0);
+        }
+        catch (Exception)
+        {
+            layout.spans = null;
+        }
+        return layout;
+    }
+
+    private void scan(string text, ref size_t at, size_t depth)
+    {
+        import std.json : JSONOptions, parseJSON;
+
+        skipSpace(text, at);
+        if (at >= text.length)
+        {
+            return;
+        }
+        char opening = text[at];
+        if (opening == '"')
+        {
+            skipString(text, at);
+            return;
+        }
+        if (opening != '{' && opening != '[')
+        {
+            while (at < text.length && text[at] != ',' && text[at] != '}' && text[at] != ']' &&
+                text[at] != ' ' && text[at] != '\n' && text[at] != '\r' && text[at] != '\t')
+            {
+                ++at;
+            }
+            return;
+        }
+        size_t start = at++;
+        char closing = opening == '{' ? '}' : ']';
+        for (;;)
+        {
+            skipSpace(text, at);
+            if (at >= text.length)
+            {
+                throw new Exception("unterminated");
+            }
+            if (text[at] == closing)
+            {
+                ++at;
+                break;
+            }
+            if (text[at] == ',')
+            {
+                ++at;
+                continue;
+            }
+            if (opening == '{')
+            {
+                skipString(text, at);
+                skipSpace(text, at);
+                if (at >= text.length || text[at] != ':')
+                {
+                    throw new Exception("missing colon");
+                }
+                ++at;
+            }
+            scan(text, at, depth + 1);
+        }
+        string span = text[start .. at];
+        string key = keyOf(depth, compactJson(parseJSON(span, JSONOptions.preserveObjectOrder)));
+        if ((key in spans) is null)
+        {
+            spans[key] = span;
+        }
+    }
+
+    private static void skipSpace(string text, ref size_t at)
+    {
+        while (at < text.length && (text[at] == ' ' || text[at] == '\n' || text[at] == '\r' || text[at] == '\t'))
+        {
+            ++at;
+        }
+    }
+
+    private static void skipString(string text, ref size_t at)
+    {
+        if (at >= text.length || text[at] != '"')
+        {
+            throw new Exception("expected a string");
+        }
+        for (++at; at < text.length; ++at)
+        {
+            if (text[at] == '\\')
+            {
+                ++at;
+            }
+            else if (text[at] == '"')
+            {
+                ++at;
+                return;
+            }
+        }
+        throw new Exception("unterminated string");
+    }
+
+    private static string keyOf(size_t depth, string compact)
+    {
+        import std.conv : to;
+        return depth.to!string ~ "\n" ~ compact;
+    }
+
+    /// The original text of `compact` at `depth`, or null.
+    string original(size_t depth, string compact) const
+    {
+        if (auto found = keyOf(depth, compact) in spans)
+        {
+            return *found;
+        }
+        return null;
+    }
+}
+
+/// `value` indented by two spaces a level, one member or element a line, `": "` after each key:
+/// the layout of the project's interface definition files. An object or array that `layout`
+/// recorded unchanged at the same depth is written as it was.
+string prettyJson(const JSONValue value, string indent = "", const(JsonLayout)* layout = null)
+{
+    string inner = indent ~ "  ";
+    if (layout !is null && (value.type == JSONType.object || value.type == JSONType.array))
+    {
+        string kept = layout.original(indent.length / 2, compactJson(value));
+        if (kept !is null)
+        {
+            return kept;
+        }
+    }
+    switch (value.type)
+    {
+        case JSONType.object:
+            if (value.orderedObject.length == 0)
+            {
+                return "{}";
+            }
+            string text = "{\n";
+            foreach (index, entry; value.orderedObject)
+            {
+                text ~= inner ~ compactJson(JSONValue(entry.key)) ~ ": " ~ prettyJson(entry.value, inner, layout) ~
+                    (index + 1 < value.orderedObject.length ? ",\n" : "\n");
+            }
+            return text ~ indent ~ "}";
+        case JSONType.array:
+            if (value.array.length == 0)
+            {
+                return "[]";
+            }
+            string text = "[\n";
+            foreach (index, element; value.array)
+            {
+                text ~= inner ~ prettyJson(element, inner, layout) ~ (index + 1 < value.array.length ? ",\n" : "\n");
+            }
+            return text ~ indent ~ "]";
+        default:
+            return compactJson(value);
+    }
+}
+
+/// The shortest `%g` text that reads back as exactly `number`, with `.0` kept on a whole number so
+/// it still reads as a floating-point value.
+string shortestNumber(double number)
+{
+    import std.algorithm.searching : canFind;
+    import std.format : format;
+    import std.math : isFinite;
+
+    if (!isFinite(number))
+    {
+        return "null";
+    }
+    string text = format("%.17g", number);
+    foreach (precision; 1 .. 18)
+    {
+        string candidate = format("%.*g", precision, number);
+        if (candidate.to!double == number)
+        {
+            text = candidate;
+            break;
+        }
+    }
+    if (!text.canFind('.') && !text.canFind('e'))
+    {
+        text ~= ".0";
+    }
+    return text;
+}
+
+/// The member `key` of an object parsed with `JSONOptions.preserveObjectOrder`, which changes
+/// through the pointer; `in` would only find it in a copy.
+JSONValue* member(ref JSONValue value, string key)
+{
+    if (value.type != JSONType.object)
+    {
+        return null;
+    }
+    foreach (ref entry; value.orderedObject)
+    {
+        if (entry.key == key)
+        {
+            return &entry.value;
+        }
+    }
+    return null;
+}
+
+/// Sets `key` on an object, keeping its place when it exists and appending it otherwise.
+void setMember(ref JSONValue value, string key, JSONValue newValue)
+{
+    if (value.type != JSONType.object)
+    {
+        return;
+    }
+    auto members = value.orderedObject;
+    foreach (ref existing; members)
+    {
+        if (existing.key == key)
+        {
+            existing.value = newValue;
+            value.orderedObject = members;
+            return;
+        }
+    }
+    members ~= JSONValue.OrderedObjectMember(key, newValue);
+    value.orderedObject = members;
+}
+
+/// Removes `key` from an object. Nothing happens when it is not there.
+void removeMember(ref JSONValue value, string key)
+{
+    if (value.type != JSONType.object)
+    {
+        return;
+    }
+    JSONValue.OrderedObjectMember[] kept;
+    foreach (entry; value.orderedObject)
+    {
+        if (entry.key != key)
+        {
+            kept ~= entry;
+        }
+    }
+    value.orderedObject = kept;
+}

@@ -1,0 +1,1367 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.designer.viewport;
+
+import bluelava.designer.modeling;
+import bluelava.designer.pages : modelerSurfaceIdentifier;
+import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
+import bluelava.core.component_pool : ComponentStatus;
+import bluelava.core.context : EngineContext;
+import bluelava.core.domain : Domain;
+import bluelava.core.domain_types : DomainConfig, DomainStatus;
+import bluelava.core.entity_model : EntityReference;
+import bluelava.core.prefab_model : Prefab, PrefabComponentTemplate, PrefabEntityTemplate,
+    PrefabInstantiationOptions, PrefabInstantiationResult, PrefabPropertyValue, PrefabRelationshipTemplate,
+    PrefabStatus;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata, ResourceProvider;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
+import bluelava.modules.graphics.api;
+import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
+    sulfurGraphicsModuleIdentifier;
+import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
+import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode, sceneCapability;
+import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneTransformComponent;
+import bluelava.modules.scene.presentation_api;
+import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess, sulfurSceneModuleIdentifier;
+import bluelava.modules.ui.api : UiCapability, UiControlGeometry, UiControlHandle, UiStatus;
+import bluelava.sulfur.native;
+import std.algorithm.searching : canFind, startsWith;
+import std.conv : to;
+import std.exception : assumeUnique;
+import std.file : exists, isFile, read;
+import std.json : JSONType, JSONValue, parseJSON;
+import std.math : abs, atan, cos, isFinite, PI, pow, sin, sqrt, tan;
+import std.path : buildNormalizedPath, buildPath;
+import std.string : indexOf;
+
+/// Identifier of the domain the viewport builds from the project's source. Only one is shown at a time.
+private enum viewDomainIdentifier = "designer.view";
+
+/// Stacking order of the viewport's panes, above the Designer interface they cover.
+private enum int sceneStackingOrder = 40;
+private enum int overlayStackingOrder = 41;
+
+/// Linux input codes of the pointer buttons and keys the viewport answers.
+private enum : size_t
+{
+    leftButton = 2,
+    rightButton = 3,
+    middleButton = 4,
+}
+
+private enum : uint
+{
+    keyEscape = 1,
+    keyQ = 16,
+    keyW = 17,
+    keyE = 18,
+    keyR = 19,
+    keyD = 32,
+    keyF = 33,
+    keyDelete = 111,
+}
+
+/// Scene components the viewport keeps when it builds a domain: everything that places or draws
+/// something. Physics, audio, particles and scripts stay out, so nothing moves on its own.
+private immutable string[] presentedComponents = [
+    "bluelava.scene.instance",
+    "bluelava.scene.node",
+    "bluelava.scene.mount",
+    "bluelava.scene.transform",
+    "bluelava.scene.environment",
+];
+
+/// Serves the open project's source content as the `game` provider, which `content://` references
+/// resolve to, so `@scene:environment/world.x3d` reads `<source>/scene/environment/world.x3d`.
+final class ProjectSourceProvider : ResourceProvider
+{
+    private string sourceRoot;
+
+    void setSourceRoot(string root)
+    {
+        sourceRoot = root;
+    }
+
+    private string filePath(ResourceId identifier)
+    {
+        if (sourceRoot.length == 0)
+            return null;
+        string value = identifier.value;
+        string category = "scene";
+        if (value.length > 1 && value[0] == '@')
+        {
+            ptrdiff_t colon = value.indexOf(':');
+            if (colon <= 1)
+                return null;
+            category = value[1 .. colon];
+            value = value[colon + 1 .. $];
+        }
+        if (value.length == 0 || value.canFind("..") || value[0] == '/')
+            return null;
+        return buildNormalizedPath(sourceRoot, category, value);
+    }
+
+    bool exists(ResourceId identifier)
+    {
+        string path = filePath(identifier);
+        try
+        {
+            return path !is null && .exists(path) && isFile(path);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    ResourceMetadata metadata(ResourceId identifier)
+    {
+        ResourceMetadata result;
+        result.identifier = identifier;
+        if (exists(identifier))
+            result.typeName = "binary";
+        return result;
+    }
+
+    OwnedResource retrieve(ResourceId identifier)
+    {
+        OwnedResource result;
+        result.identifier = identifier;
+        result.metadata = metadata(identifier);
+        if (result.metadata.typeName.length == 0)
+            return result;
+        try
+        {
+            result.bytes = assumeUnique(cast(ubyte[]) read(filePath(identifier)));
+        }
+        catch (Exception)
+        {
+            return OwnedResource(identifier, ResourceMetadata(identifier));
+        }
+        result.metadata.byteSize = result.bytes.length;
+        return result;
+    }
+
+    void release(ResourceId identifier)
+    {
+        cast(void) identifier;
+    }
+
+    void destroy()
+    {
+    }
+}
+
+/// The Domain Modeler's live viewport over Sulfur. It builds the shown domain from the project's
+/// prefab files with their scene components only, presents the entity holding the domain's
+/// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
+/// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
+/// takes the pointer and keyboard while the pointer is over the viewport.
+final class SulfurDomainViewport : DomainViewport
+{
+    private EngineContext context;
+    private UiCapability ui;
+    private UiControlGeometry geometry;
+    private DomainViewportListener listener;
+    private ProjectSourceProvider source;
+    private GraphicsCapability graphics;
+    private SulfurGraphicsAccess graphicsAccess;
+    private ScenePresentationCapability presentation;
+    private ScenePresentationPicking picking;
+    private SceneEntityAssociation association;
+    private SulfurSceneAccess sceneAccess;
+    private sulfur_input_context* nativeInput;
+    private sulfur_runtime_hook frameHook;
+    private bool hooked;
+
+    private Domain domain;
+    private size_t domainRow = size_t.max;
+    private EntityReference[size_t] entities;
+    private size_t[ulong] nodesByEntity;
+    private EntityTransform[size_t] transforms;
+    private EntityReference host;
+    private bool hasHost;
+    private string problem;
+
+    private ScenePresentationHandle presented;
+    private GraphicsHandle sceneSurface;
+    private GraphicsHandle overlay;
+    private sulfur_scene_instance* instance;
+    private uint viewpoint = uint.max;
+    private PaneBounds bounds;
+    private bool wantVisible;
+    private bool panesVisible;
+    private bool naturalScrolling;
+
+    private size_t selected = size_t.max;
+    private GizmoTool tool;
+
+    private double[3] target = [0, 0, 0];
+    private double distance = 10;
+    private double yaw = 0.7;
+    private double pitch = -0.45;
+    private double fieldOfView = 0.8;
+    private double sceneRadius = 10;
+    /// The project and domain the camera was last framed for; reloading the same domain keeps the camera.
+    private string loadedKey;
+    private string framedKey;
+
+    private enum Drag { none, orbit, pan, gizmo, pick }
+    private Drag drag;
+    private double lastX, lastY, pressX, pressY;
+    private int gizmoAxis = -1;
+    private EntityTransform dragStart;
+    private double dragAmount = 0;
+
+    this(EngineContext context, UiCapability ui, ProjectSourceProvider source)
+    {
+        this.context = context;
+        this.ui = ui;
+        this.source = source;
+        geometry = cast(UiControlGeometry) ui;
+        graphics = cast(GraphicsCapability) context.modules().capabilityProvider(graphicsCapability);
+        graphicsAccess = cast(SulfurGraphicsAccess) context.modules().activeModule(sulfurGraphicsModuleIdentifier);
+        presentation = cast(ScenePresentationCapability)
+            context.modules().capabilityProvider(scenePresentationCapability);
+        picking = cast(ScenePresentationPicking) presentation;
+        association = cast(SceneEntityAssociation) context.modules().capabilityProvider(sceneCapability);
+        sceneAccess = cast(SulfurSceneAccess) context.modules().activeModule(sulfurSceneModuleIdentifier);
+        auto input = cast(SulfurInputAccess) context.modules().activeModule(sulfurInputModuleIdentifier);
+        nativeInput = input is null ? null : input.nativeInput();
+        if (available())
+            hooked = context.registerRuntimeHook(SULFUR_RUNTIME_UPDATE, 0, &onFrame, cast(void*) this,
+                &frameHook) == SULFUR_STATUS_SUCCESS;
+    }
+
+    /// True when every provider the viewport needs is active.
+    bool available()
+    {
+        return geometry !is null && graphics !is null && graphicsAccess !is null && presentation !is null &&
+            picking !is null && association !is null && sceneAccess !is null && graphics.windowed();
+    }
+
+    void close()
+    {
+        unload();
+        if (hooked)
+            cast(void) context.removeRuntimeHook(frameHook);
+        hooked = false;
+    }
+
+    void setListener(DomainViewportListener listener)
+    {
+        this.listener = listener;
+    }
+
+    size_t loadedDomain()
+    {
+        return domainRow;
+    }
+
+    void setVisible(bool visible)
+    {
+        wantVisible = visible;
+        updatePanes();
+    }
+
+    void setNaturalScrolling(bool natural)
+    {
+        naturalScrolling = natural;
+    }
+
+    void setTool(GizmoTool tool)
+    {
+        this.tool = tool;
+        redrawOverlay();
+    }
+
+    void load(const ProjectComposition composition, size_t row)
+    {
+        unload();
+        if (!available() || row >= composition.nodes.length ||
+            composition.nodes[row].kind != CompositionNodeKind.domain)
+            return;
+        domainRow = row;
+        loadedKey = composition.sourceRoot ~ "\n" ~ composition.nodes[row].domainIdentifier;
+        source.setSourceRoot(composition.sourceRoot);
+        DomainConfig config;
+        config.identifier = viewDomainIdentifier;
+        config.name = composition.nodes[row].name;
+        config.description = "The Domain Modeler's view of " ~ composition.nodes[row].domainIdentifier ~ ".";
+        if (context.domains().create(config, domain) != DomainStatus.success || domain is null)
+        {
+            report("Could not create a view of " ~ config.name ~ ".");
+            domain = null;
+            return;
+        }
+        cast(void) domain.start();
+        string[] problems;
+        foreach (prefabRow, node; composition.nodes)
+        {
+            if (node.kind != CompositionNodeKind.prefab || node.parent != row || node.prefabPath.length == 0)
+                continue;
+            Prefab prefab;
+            string error;
+            if (!readPresentedPrefab(node.prefabPath, prefab, error))
+            {
+                problems ~= error;
+                continue;
+            }
+            PrefabInstantiationResult result;
+            PrefabStatus status = context.prefabs().instantiateDefinition(domain, prefab,
+                PrefabInstantiationOptions.init, result);
+            if (status != PrefabStatus.success)
+            {
+                problems ~= "Could not place prefab " ~ node.name ~ ": " ~ status.to!string ~
+                    (result.failedEntity.length != 0 ? " at entity " ~ result.failedEntity : "") ~
+                    (result.failedSubject.length != 0 ? " (" ~ result.failedSubject ~ ")" : "") ~ ".";
+                continue;
+            }
+            foreach (entityRow, entity; composition.nodes)
+            {
+                if (entity.kind != CompositionNodeKind.entity || entity.parent != prefabRow)
+                    continue;
+                auto reference = entity.localId in result.byLocalId;
+                if (reference is null)
+                    continue;
+                entities[entityRow] = *reference;
+                nodesByEntity[reference.entityIdentifier] = entityRow;
+                EntityTransform transform;
+                transform.translation = entity.translation;
+                transform.rotation = entity.rotation;
+                transform.scale = entity.scale;
+                transforms[entityRow] = transform;
+                if (!hasHost)
+                {
+                    foreach (component; composition.nodes)
+                    {
+                        if (component.kind == CompositionNodeKind.component && component.parent == entityRow &&
+                            component.name == "bluelava.scene.instance")
+                        {
+                            host = *reference;
+                            hasHost = true;
+                        }
+                    }
+                }
+            }
+        }
+        foreach (index, line; problems)
+            problem ~= (index == 0 ? "" : "\n") ~ line;
+        if (!hasHost)
+            report(problem.length != 0 ? problem :
+                composition.nodes[row].name ~ " has no entity holding a scene to show.");
+        else
+            report("Loading " ~ composition.nodes[row].name ~ "…" ~ (problem.length != 0 ? "\n" ~ problem : ""));
+    }
+
+    void unload()
+    {
+        drag = Drag.none;
+        if (presented.isValid())
+            cast(void) presentation.destroyPresentation(presented);
+        presented = ScenePresentationHandle.init;
+        sceneSurface = GraphicsHandle.init;
+        if (overlay.isValid())
+            cast(void) graphics.destroy(overlay);
+        overlay = GraphicsHandle.init;
+        panesVisible = false;
+        if (domain !is null)
+            cast(void) context.domains().destroy(viewDomainIdentifier);
+        domain = null;
+        domainRow = size_t.max;
+        entities = null;
+        nodesByEntity = null;
+        transforms = null;
+        hasHost = false;
+        instance = null;
+        viewpoint = uint.max;
+        selected = size_t.max;
+        problem = null;
+    }
+
+    void select(size_t node)
+    {
+        selected = (node in entities) is null ? size_t.max : node;
+        redrawOverlay();
+    }
+
+    void setTransform(size_t node, EntityTransform transform)
+    {
+        if ((node in entities) is null)
+            return;
+        transforms[node] = transform;
+        applyTransform(node);
+    }
+
+    void frameSelection()
+    {
+        if (instance is null)
+            return;
+        double[3] center;
+        double radius;
+        if (!selectionBounds(center, radius) && !sceneBounds(center, radius))
+            return;
+        target = center;
+        distance = frameDistance(radius);
+        applyCamera();
+    }
+
+    // --- Loading and presentation ---
+
+    /// Reads a prefab file keeping only the components the viewport presents. Transforms take
+    /// gameplay authority, so the authored values place every entity.
+    private static bool readPresentedPrefab(string path, out Prefab prefab, out string error)
+    {
+        JSONValue root;
+        try
+        {
+            root = parseJSON(cast(string) read(path));
+        }
+        catch (Exception ex)
+        {
+            error = "Could not read " ~ path ~ ": " ~ ex.msg;
+            return false;
+        }
+        if (root.type != JSONType.object)
+        {
+            error = "Expected a JSON object in " ~ path ~ ".";
+            return false;
+        }
+        prefab.identifier = text(root, "identifier");
+        auto entities = "entities" in root;
+        if (entities is null || entities.type != JSONType.array)
+            return true;
+        foreach (JSONValue entityValue; entities.array)
+        {
+            if (entityValue.type != JSONType.object)
+                continue;
+            PrefabEntityTemplate entity;
+            entity.localId = text(entityValue, "localId", "root");
+            entity.name = text(entityValue, "name", entity.localId);
+            if (auto components = "components" in entityValue)
+            {
+                if (components.type == JSONType.array)
+                {
+                    foreach (JSONValue componentValue; components.array)
+                    {
+                        if (componentValue.type != JSONType.object)
+                            continue;
+                        PrefabComponentTemplate component;
+                        component.typeIdentifier = text(componentValue, "typeIdentifier");
+                        if (!presentedComponents.canFind(component.typeIdentifier))
+                            continue;
+                        bool transform = component.typeIdentifier == "bluelava.scene.transform";
+                        if (auto properties = "properties" in componentValue)
+                        {
+                            if (properties.type == JSONType.object)
+                            {
+                                foreach (key, value; properties.object)
+                                {
+                                    if (transform && key == "authority")
+                                        continue;
+                                    PrefabPropertyValue property;
+                                    property.identifier = key;
+                                    property.value = propertyValue(value);
+                                    property.untypedNumeric = value.type == JSONType.integer ||
+                                        value.type == JSONType.uinteger || value.type == JSONType.float_;
+                                    component.properties ~= property;
+                                }
+                            }
+                        }
+                        if (transform)
+                        {
+                            PrefabPropertyValue authority;
+                            authority.identifier = "authority";
+                            authority.value.kind = PropertyValueKind.string;
+                            authority.value.stringValue = "gameplay";
+                            component.properties ~= authority;
+                        }
+                        entity.components ~= component;
+                    }
+                }
+            }
+            if (auto relationships = "relationships" in entityValue)
+            {
+                if (relationships.type == JSONType.array)
+                {
+                    foreach (JSONValue relationship; relationships.array)
+                    {
+                        if (relationship.type == JSONType.object)
+                            entity.relationships ~= PrefabRelationshipTemplate(text(relationship, "name"),
+                                text(relationship, "targetLocalId"));
+                    }
+                }
+            }
+            prefab.entities ~= entity;
+        }
+        return true;
+    }
+
+    private static string text(JSONValue root, string key, string fallback = null)
+    {
+        auto value = key in root;
+        return value !is null && value.type == JSONType.string ? value.str : fallback;
+    }
+
+    private static PropertyValue propertyValue(JSONValue value)
+    {
+        PropertyValue result;
+        final switch (value.type)
+        {
+            case JSONType.true_, JSONType.false_:
+                result.kind = PropertyValueKind.boolean;
+                result.booleanValue = value.type == JSONType.true_;
+                break;
+            case JSONType.integer:
+                result.kind = PropertyValueKind.signedInteger;
+                result.signedValue = value.integer;
+                break;
+            case JSONType.uinteger:
+                result.kind = PropertyValueKind.unsignedInteger;
+                result.unsignedValue = value.uinteger;
+                break;
+            case JSONType.float_:
+                result.kind = PropertyValueKind.floatingPoint;
+                result.floatingValue = value.floating;
+                break;
+            case JSONType.string:
+                result.kind = PropertyValueKind.string;
+                result.stringValue = value.str;
+                break;
+            case JSONType.array:
+                result.kind = PropertyValueKind.array;
+                PropertyValue[] items;
+                foreach (item; value.array)
+                    items ~= propertyValue(item);
+                result.arrayValue = cast(immutable) items;
+                break;
+            case JSONType.object:
+                result.kind = PropertyValueKind.map;
+                PropertyMapEntry[] entries;
+                foreach (key, item; value.object)
+                    entries ~= PropertyMapEntry(key, propertyValue(item));
+                result.mapValue = cast(immutable) entries;
+                break;
+            case JSONType.null_:
+                result.kind = PropertyValueKind.unsupported;
+                break;
+        }
+        return result;
+    }
+
+    private static extern(C) sulfur_status onFrame(sulfur_runtime* runtime, const(sulfur_runtime_context)* tick,
+        void* user)
+    {
+        try
+        {
+            (cast(SulfurDomainViewport) user).update();
+        }
+        catch (Exception)
+        {
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Presents the domain once its scene is loaded, and keeps the panes over the center column.
+    private void update()
+    {
+        if (domain !is null && hasHost && !presented.isValid())
+            present();
+        updatePanes();
+    }
+
+    private void present()
+    {
+        SceneInstanceHandle handle = association.entityInstance(host);
+        if (!handle.isValid())
+            return;
+        sulfur_scene_instance* native = sceneAccess.nativeInstance(handle);
+        if (native is null || !sulfur_scene_instance_is_evaluated(native))
+            return;
+        uint occurrence;
+        if (sulfur_scene_instance_add_default_viewpoint(native, &occurrence) != SULFUR_STATUS_SUCCESS)
+        {
+            report("Could not add the editor camera to the scene.");
+            hasHost = false;
+            return;
+        }
+        instance = native;
+        viewpoint = occurrence;
+        if (loadedKey != framedKey)
+        {
+            framedKey = loadedKey;
+            target = [0, 0, 0];
+            distance = 10;
+            yaw = 0.7;
+            pitch = -0.45;
+            double[3] center;
+            double radius;
+            if (sceneBounds(center, radius))
+            {
+                target = center;
+                sceneRadius = radius;
+                distance = frameDistance(radius) * 0.8;
+            }
+        }
+        if (!refreshBounds())
+            bounds = PaneBounds(0, 0, 1, 1);
+        PaneDescription pane;
+        pane.bounds = bounds;
+        pane.stackingOrder = sceneStackingOrder;
+        pane.visible = false;
+        pane.buffered = true;
+        pane.redrawEveryFrame = false;
+        ScenePresentationDescription description;
+        description.camera = SceneNode(viewpoint);
+        description.clearColor = [0.17f, 0.18f, 0.21f, 1];
+        description.drawBackground = true;
+        description.shadowAtlasSize = 1024;
+        ScenePresentationFailure failure;
+        if (presentation.presentInPane(handle, pane, description, presented, sceneSurface, failure) !=
+            ScenePresentationStatus.success)
+        {
+            report("Could not present the domain: " ~ failure.status.to!string ~ " " ~ failure.reason);
+            presented = ScenePresentationHandle.init;
+            hasHost = false;
+            return;
+        }
+        PaneDescription overlayPane = pane;
+        overlayPane.stackingOrder = overlayStackingOrder;
+        overlayPane.buffered = false;
+        overlay = graphics.createPane(overlayPane, &drawOverlay);
+        sulfur_pane* overlayPaneNative = overlay.isValid() ? graphicsAccess.nativePane(overlay) : null;
+        if (overlayPaneNative is null || sulfur_pane_set_input_handler(overlayPaneNative, &onPaneInput, cast(void*) this) !=
+            SULFUR_STATUS_SUCCESS)
+        {
+            report("Could not create the viewport's overlay.");
+        }
+        applyCamera();
+        report(problem);
+        if (selected != size_t.max)
+            redrawOverlay();
+    }
+
+    private bool refreshBounds()
+    {
+        UiControlHandle surface = ui.findControl(modelerSurfaceIdentifier);
+        double x, y, width, height;
+        if (!surface.isValid() || geometry.controlBounds(surface, x, y, width, height) != UiStatus.success ||
+            width < 2 || height < 2)
+            return false;
+        bounds = PaneBounds(cast(int) x, cast(int) y, cast(uint) width, cast(uint) height);
+        return true;
+    }
+
+    private void updatePanes()
+    {
+        if (!presented.isValid())
+            return;
+        PaneBounds previous = bounds;
+        bool laidOut = refreshBounds();
+        bool visible = wantVisible && laidOut;
+        if (laidOut && bounds != previous)
+        {
+            cast(void) graphics.setPaneBounds(sceneSurface, bounds);
+            if (overlay.isValid())
+                cast(void) graphics.setPaneBounds(overlay, bounds);
+            applyCamera();
+        }
+        if (visible != panesVisible)
+        {
+            panesVisible = visible;
+            cast(void) graphics.setPaneVisible(sceneSurface, visible);
+            if (overlay.isValid())
+                cast(void) graphics.setPaneVisible(overlay, visible);
+            if (!visible)
+                drag = Drag.none;
+            cast(void) context.requestRender();
+        }
+    }
+
+    private void report(string text)
+    {
+        if (listener !is null)
+            listener.viewportStatus(text);
+    }
+
+    // --- Camera ---
+
+    private double aspect()
+    {
+        return bounds.height == 0 ? 1 : cast(double) bounds.width / bounds.height;
+    }
+
+    /// Tangent of half the vertical field of view. Like X3D, Sulfur applies the camera's field of
+    /// view to the smaller side of the viewport.
+    private double tanHalfVertical()
+    {
+        double tangent = tan(fieldOfView / 2);
+        return aspect() < 1 ? tangent / aspect() : tangent;
+    }
+
+    private double frameDistance(double radius)
+    {
+        return (radius < 0.01 ? 1 : radius) / sin(fieldOfView / 2) * 1.1;
+    }
+
+    /// The camera's position and its right, up and backward axes, from the orbit around `target`.
+    private void cameraBasis(out double[3] origin, out double[3] right, out double[3] up, out double[3] back)
+    {
+        right = [cos(yaw), 0, -sin(yaw)];
+        back = [sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)];
+        up = cross(back, right);
+        foreach (axis; 0 .. 3)
+            origin[axis] = target[axis] + back[axis] * distance;
+    }
+
+    private void applyCamera()
+    {
+        if (instance is null || viewpoint == uint.max)
+            return;
+        sulfur_scene_camera_pose pose;
+        float ratio = cast(float) aspect();
+        cast(void) sulfur_scene_instance_camera_pose(instance, viewpoint, ratio, &pose);
+        double[3] origin, right, up, back;
+        cameraBasis(origin, right, up, back);
+        pose.origin = sulfur_vec3d(origin[0], origin[1], origin[2]);
+        pose.pivot = sulfur_vec3d(target[0], target[1], target[2]);
+        double[4] yawTurn = [0, sin(yaw / 2), 0, cos(yaw / 2)];
+        double[4] pitchTurn = [sin(pitch / 2), 0, 0, cos(pitch / 2)];
+        double[4] orientation = multiply(yawTurn, pitchTurn);
+        pose.orientation = sulfur_quatd(orientation[0], orientation[1], orientation[2], orientation[3]);
+        pose.vertical_fov = cast(float) fieldOfView;
+        pose.orthographic = false;
+        pose.aspect = ratio;
+        pose.near_plane = cast(float)(distance * 0.002 > 0.01 ? distance * 0.002 : 0.01);
+        pose.far_plane = cast(float)(distance * 20 + sceneRadius * 20);
+        cast(void) sulfur_scene_instance_set_camera_pose(instance, viewpoint, ratio, &pose);
+        if (sceneSurface.isValid())
+            cast(void) graphics.invalidate(sceneSurface);
+        redrawOverlay();
+    }
+
+    private void redrawOverlay()
+    {
+        if (overlay.isValid())
+            cast(void) graphics.invalidate(overlay);
+        cast(void) context.requestRender();
+    }
+
+    private bool sceneBounds(out double[3] center, out double radius)
+    {
+        sulfur_aabbd box;
+        bool found;
+        if (instance is null && hasHost)
+        {
+            SceneInstanceHandle handle = association.entityInstance(host);
+            auto native = handle.isValid() ? sceneAccess.nativeInstance(handle) : null;
+            if (native is null || sulfur_scene_instance_visible_bounds(native, &box, &found) != SULFUR_STATUS_SUCCESS)
+                return false;
+        }
+        else if (instance is null || sulfur_scene_instance_visible_bounds(instance, &box, &found) != SULFUR_STATUS_SUCCESS)
+            return false;
+        return found && boxSphere(box, center, radius);
+    }
+
+    private bool selectionBounds(out double[3] center, out double radius)
+    {
+        uint node;
+        if (!selectedNode(node))
+            return false;
+        sulfur_aabbd box;
+        if (subtreeBounds(node, box) && boxSphere(box, center, radius))
+            return true;
+        if (!entityOrigin(selected, center))
+            return false;
+        radius = 1;
+        return true;
+    }
+
+    /// The bounds in scene coordinates of every mesh at `node` or beneath it.
+    private bool subtreeBounds(uint node, out sulfur_aabbd bounds)
+    {
+        sulfur_scene_asset* asset = cast(sulfur_scene_asset*) sulfur_scene_instance_get_asset(instance);
+        bool found;
+        for (uint occurrence = 0; asset !is null && occurrence < 1_000_000 &&
+            sulfur_scene_occurrence_exists(asset, occurrence); ++occurrence)
+        {
+            uint ancestor = occurrence;
+            foreach (depth; 0 .. 256)
+            {
+                if (ancestor == node || ancestor == uint.max)
+                    break;
+                ancestor = sulfur_scene_instance_parent(instance, ancestor);
+            }
+            sulfur_aabbd box;
+            if (ancestor != node || sulfur_scene_instance_get_bounds(instance, occurrence, &box) != SULFUR_STATUS_SUCCESS)
+                continue;
+            if (!found)
+                bounds = box;
+            else
+            {
+                bounds.min = sulfur_vec3d(box.min.x < bounds.min.x ? box.min.x : bounds.min.x,
+                    box.min.y < bounds.min.y ? box.min.y : bounds.min.y, box.min.z < bounds.min.z ? box.min.z : bounds.min.z);
+                bounds.max = sulfur_vec3d(box.max.x > bounds.max.x ? box.max.x : bounds.max.x,
+                    box.max.y > bounds.max.y ? box.max.y : bounds.max.y, box.max.z > bounds.max.z ? box.max.z : bounds.max.z);
+            }
+            found = true;
+        }
+        return found;
+    }
+
+    private static bool boxSphere(sulfur_aabbd box, out double[3] center, out double radius)
+    {
+        double[3] low = [box.min.x, box.min.y, box.min.z];
+        double[3] high = [box.max.x, box.max.y, box.max.z];
+        double squared = 0;
+        foreach (axis; 0 .. 3)
+        {
+            if (!isFinite(low[axis]) || !isFinite(high[axis]) || high[axis] < low[axis])
+                return false;
+            center[axis] = (low[axis] + high[axis]) / 2;
+            squared += (high[axis] - low[axis]) * (high[axis] - low[axis]);
+        }
+        radius = sqrt(squared) / 2;
+        return true;
+    }
+
+    // --- Entities ---
+
+    /// The scene node of the selected entity in the presented instance.
+    private bool selectedNode(out uint node)
+    {
+        if (instance is null || selected == size_t.max)
+            return false;
+        auto reference = selected in entities;
+        if (reference is null)
+            return false;
+        SceneInstanceHandle owner;
+        SceneNode sceneNode;
+        if (!association.entityNode(*reference, owner, sceneNode) || sceneAccess.nativeInstance(owner) !is instance)
+            return false;
+        node = sceneNode.value;
+        return true;
+    }
+
+    /// Where the entity's node is in the scene's coordinates.
+    private bool entityOrigin(size_t row, out double[3] origin)
+    {
+        auto reference = row in entities;
+        if (reference is null)
+            return false;
+        SceneInstanceHandle owner;
+        SceneNode node;
+        if (instance !is null && association.entityNode(*reference, owner, node) &&
+            sceneAccess.nativeInstance(owner) is instance)
+        {
+            sulfur_mat4d world, geometryWorld;
+            if (sulfur_scene_instance_get_world_f64(instance, node.value, &world, &geometryWorld) ==
+                SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_vec3d point;
+                if (sulfur_transform_point_f64(world, sulfur_vec3d(0, 0, 0), &point) == SULFUR_STATUS_SUCCESS)
+                {
+                    origin = [point.x, point.y, point.z];
+                    return true;
+                }
+            }
+        }
+        auto transform = row in transforms;
+        if (transform is null)
+            return false;
+        origin = transform.translation;
+        return true;
+    }
+
+    private void applyTransform(size_t row)
+    {
+        auto reference = row in entities;
+        auto transform = row in transforms;
+        if (domain is null || reference is null || transform is null)
+            return;
+        SceneTransformComponent value;
+        bool existing = domain.components().read!SceneTransformComponent(*reference, value) == ComponentStatus.success;
+        value.authority = "gameplay";
+        value.translationX = transform.translation[0];
+        value.translationY = transform.translation[1];
+        value.translationZ = transform.translation[2];
+        value.rotationX = transform.rotation[0];
+        value.rotationY = transform.rotation[1];
+        value.rotationZ = transform.rotation[2];
+        value.rotationW = transform.rotation[3];
+        value.scaleX = transform.scale[0];
+        value.scaleY = transform.scale[1];
+        value.scaleZ = transform.scale[2];
+        if (existing)
+            cast(void) domain.components().set(*reference, value);
+        else
+            cast(void) domain.components().attach(*reference, value);
+        if (sceneSurface.isValid())
+            cast(void) graphics.invalidate(sceneSurface);
+        redrawOverlay();
+    }
+
+    // --- Input ---
+
+    private static extern(C) sulfur_status onPaneInput(sulfur_pane* pane, const(sulfur_input_event)* event,
+        sulfur_layout_rect area, sulfur_pane_input_result* result, void* user)
+    {
+        try
+        {
+            (cast(SulfurDomainViewport) user).handleInput(*event, area, *result);
+        }
+        catch (Exception)
+        {
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void handleInput(const sulfur_input_event event, sulfur_layout_rect area,
+        ref sulfur_pane_input_result result)
+    {
+        bool shift = (event.modifiers & SULFUR_INPUT_MOD_SHIFT) != 0;
+        bool alt = (event.modifiers & SULFUR_INPUT_MOD_ALT) != 0;
+        bool control = (event.modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
+        switch (event.kind)
+        {
+            case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_PRESSED:
+                result.consumed = true;
+                result.capture = true;
+                lastX = pressX = event.x;
+                lastY = pressY = event.y;
+                if (event.control_index == middleButton || (event.control_index == leftButton && alt))
+                    drag = shift ? Drag.pan : Drag.orbit;
+                else if (event.control_index == leftButton)
+                {
+                    gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
+                    if (gizmoAxis >= 0)
+                    {
+                        drag = Drag.gizmo;
+                        dragStart = transforms[selected];
+                        dragAmount = 0;
+                    }
+                    else
+                        drag = Drag.pick;
+                }
+                else if (event.control_index == rightButton)
+                    drag = Drag.orbit;
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
+                if (drag == Drag.none)
+                    return;
+                result.consumed = true;
+                double dx = event.x - lastX;
+                double dy = event.y - lastY;
+                lastX = event.x;
+                lastY = event.y;
+                if (drag == Drag.orbit)
+                {
+                    yaw -= dx * 0.008;
+                    pitch -= dy * 0.008;
+                    pitch = pitch < -1.55 ? -1.55 : pitch > 1.55 ? 1.55 : pitch;
+                    applyCamera();
+                }
+                else if (drag == Drag.pan)
+                {
+                    double[3] origin, right, up, back;
+                    cameraBasis(origin, right, up, back);
+                    double perPixel = 2 * distance * tanHalfVertical() / (bounds.height == 0 ? 1 : bounds.height);
+                    foreach (axis; 0 .. 3)
+                        target[axis] += (-dx * right[axis] + dy * up[axis]) * perPixel;
+                    applyCamera();
+                }
+                else if (drag == Drag.gizmo)
+                    dragGizmo(dx, dy);
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED:
+                if (drag == Drag.none)
+                    return;
+                result.consumed = true;
+                if (drag == Drag.pick && abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4)
+                    pickAt(event.x, event.y);
+                else if (drag == Drag.gizmo && selected != size_t.max && listener !is null)
+                    listener.viewportTransformChanged(selected, transforms[selected], true);
+                drag = Drag.none;
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_SCROLLED:
+                if (event.control_index != 0 || !isFinite(event.value))
+                    return;
+                result.consumed = true;
+                double steps = naturalScrolling ? -event.value : event.value;
+                distance *= pow(0.88, steps);
+                distance = distance < 0.05 ? 0.05 : distance;
+                applyCamera();
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_KEY_PRESSED:
+                handleKey(event, control, result);
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_POINTER_LEFT:
+                return;
+            default:
+                return;
+        }
+    }
+
+    private void handleKey(const sulfur_input_event event, bool control, ref sulfur_pane_input_result result)
+    {
+        if (nativeInput is null)
+            return;
+        sulfur_input_control key;
+        if (sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &key) != SULFUR_STATUS_SUCCESS)
+            return;
+        uint code = key.meaning != 0 ? key.meaning : key.native_code;
+        GizmoTool chosen;
+        bool choose;
+        switch (code)
+        {
+            case keyQ: chosen = GizmoTool.select; choose = !control; break;
+            case keyW: chosen = GizmoTool.move; choose = !control; break;
+            case keyE: chosen = GizmoTool.rotate; choose = !control; break;
+            case keyR: chosen = GizmoTool.scale; choose = !control; break;
+            case keyF:
+                if (control)
+                    return;
+                result.consumed = true;
+                frameSelection();
+                return;
+            case keyD:
+                if (!control)
+                    return;
+                result.consumed = true;
+                if (listener !is null)
+                    listener.viewportCommand(ViewportCommand.duplicateSelection);
+                return;
+            case keyDelete:
+                result.consumed = true;
+                if (listener !is null)
+                    listener.viewportCommand(ViewportCommand.deleteSelection);
+                return;
+            case keyEscape:
+                result.consumed = true;
+                if (drag == Drag.gizmo && selected != size_t.max)
+                {
+                    transforms[selected] = dragStart;
+                    applyTransform(selected);
+                    if (listener !is null)
+                        listener.viewportTransformChanged(selected, dragStart, false);
+                }
+                drag = Drag.none;
+                return;
+            default:
+                return;
+        }
+        if (!choose)
+            return;
+        result.consumed = true;
+        setTool(chosen);
+        if (listener !is null)
+            listener.viewportToolChanged(chosen);
+    }
+
+    private void pickAt(double x, double y)
+    {
+        if (!presented.isValid())
+            return;
+        bool found;
+        ScenePresentationHit hit;
+        ScenePresentationFailure failure;
+        if (picking.pick(presented, x, y, found, hit, failure) != ScenePresentationStatus.success)
+            return;
+        size_t row = size_t.max;
+        if (found)
+        {
+            if (auto entry = hit.entity.entityIdentifier in nodesByEntity)
+                row = *entry;
+        }
+        selected = row;
+        redrawOverlay();
+        if (listener !is null && row != size_t.max)
+            listener.viewportSelected(row);
+    }
+
+    // --- Gizmos ---
+
+    /// World length of the gizmo's handles, so they keep about the same size on screen.
+    private double gizmoLength()
+    {
+        return distance * 0.18;
+    }
+
+    private static immutable double[3][3] worldAxes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+    /// The handle of the active gizmo within 8 pixels of the pane point, or -1.
+    private int gizmoHandleAt(double x, double y)
+    {
+        double[3] origin;
+        if (selected == size_t.max || (selected in transforms) is null || !entityOrigin(selected, origin))
+            return -1;
+        double best = 8;
+        int axisFound = -1;
+        foreach (int axis; 0 .. 3)
+        {
+            double[2][] polyline = handlePolyline(origin, axis);
+            foreach (index; 1 .. polyline.length)
+            {
+                double gap = segmentDistance(x, y, polyline[index - 1], polyline[index]);
+                if (gap < best)
+                {
+                    best = gap;
+                    axisFound = axis;
+                }
+            }
+        }
+        return axisFound;
+    }
+
+    /// The handle of `axis` on screen: a line for Move and Scale, a ring for Rotate.
+    private double[2][] handlePolyline(double[3] origin, int axis)
+    {
+        double[2][] points;
+        double length = gizmoLength();
+        if (tool == GizmoTool.rotate)
+        {
+            int first = (axis + 1) % 3;
+            int second = (axis + 2) % 3;
+            foreach (step; 0 .. 49)
+            {
+                double angle = step * 2 * PI / 48;
+                double[3] point = origin;
+                point[first] += cos(angle) * length;
+                point[second] += sin(angle) * length;
+                double[2] screen;
+                if (project(point, screen))
+                    points ~= screen;
+            }
+            return points;
+        }
+        double[3] end = origin;
+        end[axis] += length;
+        double[2] from, to;
+        if (project(origin, from) && project(end, to))
+            points = [from, to];
+        return points;
+    }
+
+    private void dragGizmo(double dx, double dy)
+    {
+        if (selected == size_t.max || gizmoAxis < 0)
+            return;
+        double[3] origin;
+        if (!entityOrigin(selected, origin))
+            return;
+        double length = gizmoLength();
+        double[3] end = origin;
+        end[gizmoAxis] += length;
+        double[2] from, to;
+        EntityTransform transform = transforms[selected];
+        if (tool == GizmoTool.rotate)
+        {
+            dragAmount += (dx - dy) * 0.01;
+            double[4] turn = [0, 0, 0, cos(dragAmount / 2)];
+            turn[gizmoAxis] = sin(dragAmount / 2);
+            transform.rotation = normalize(multiply(turn, dragStart.rotation));
+        }
+        else if (project(origin, from) && project(end, to))
+        {
+            double ax = to[0] - from[0], ay = to[1] - from[1];
+            double squared = ax * ax + ay * ay;
+            if (squared < 1)
+                return;
+            double along = (dx * ax + dy * ay) / squared * length;
+            if (tool == GizmoTool.move)
+                transform.translation[gizmoAxis] += along;
+            else if (tool == GizmoTool.scale)
+            {
+                dragAmount += along / length;
+                double factor = 1 + dragAmount;
+                transform.scale[gizmoAxis] = dragStart.scale[gizmoAxis] * (factor < 0.01 ? 0.01 : factor);
+            }
+        }
+        transforms[selected] = transform;
+        applyTransform(selected);
+        if (listener !is null)
+            listener.viewportTransformChanged(selected, transform, false);
+    }
+
+    // --- Overlay ---
+
+    /// Projects a point of the scene to the pane, as the editor camera sees it.
+    private bool project(const double[3] point, out double[2] screen)
+    {
+        double[3] view;
+        if (!toView(point, view) || view[2] > -0.001)
+            return false;
+        screen = viewToScreen(view);
+        return true;
+    }
+
+    private bool toView(const double[3] point, out double[3] view)
+    {
+        double[3] origin, right, up, back;
+        cameraBasis(origin, right, up, back);
+        double[3] offset;
+        foreach (axis; 0 .. 3)
+            offset[axis] = point[axis] - origin[axis];
+        view = [dot(offset, right), dot(offset, up), dot(offset, back)];
+        return true;
+    }
+
+    private double[2] viewToScreen(const double[3] view)
+    {
+        double focal = 1 / tanHalfVertical();
+        double ndcX = focal / aspect() * view[0] / -view[2];
+        double ndcY = focal * view[1] / -view[2];
+        return [(ndcX + 1) / 2 * bounds.width, (1 - ndcY) / 2 * bounds.height];
+    }
+
+    private void line(sulfur_graphics_target* target, const double[3] from, const double[3] to, float thickness,
+        sulfur_graphics_color color)
+    {
+        double[3] a, b;
+        toView(from, a);
+        toView(to, b);
+        double near = distance * 0.002 > 0.01 ? distance * 0.002 : 0.01;
+        if (a[2] > -near && b[2] > -near)
+            return;
+        if (a[2] > -near || b[2] > -near)
+        {
+            double t = (-near - a[2]) / (b[2] - a[2]);
+            double[3] cut;
+            foreach (axis; 0 .. 3)
+                cut[axis] = a[axis] + (b[axis] - a[axis]) * t;
+            if (a[2] > -near)
+                a = cut;
+            else
+                b = cut;
+        }
+        double[2] p = viewToScreen(a), q = viewToScreen(b);
+        cast(void) sulfur_graphics_stroke_line(target, cast(float) p[0], cast(float) p[1], cast(float) q[0],
+            cast(float) q[1], thickness, color);
+    }
+
+    private void drawOverlay(GraphicsFrame frame)
+    {
+        auto sulfurFrame = cast(SulfurGraphicsFrame) frame;
+        sulfur_graphics_target* target = sulfurFrame is null ? null : sulfurFrame.nativeTarget();
+        if (target is null || instance is null)
+            return;
+        GraphicsExtent extent = frame.extent();
+        cast(void) sulfur_graphics_set_orthographic(target, 0, cast(float) extent.width, 0, cast(float) extent.height);
+        drawGrid(target);
+        drawSelection(target);
+    }
+
+    private void drawGrid(sulfur_graphics_target* target)
+    {
+        double step = 1;
+        while (distance / step > 60)
+            step *= 10;
+        int count = 30;
+        double extent = step * count;
+        double centerX = cast(long)(this.target[0] / step) * step;
+        double centerZ = cast(long)(this.target[2] / step) * step;
+        auto minor = sulfur_graphics_color(0.55f, 0.58f, 0.65f, 0.16f);
+        auto major = sulfur_graphics_color(0.6f, 0.63f, 0.7f, 0.32f);
+        foreach (index; -count .. count + 1)
+        {
+            double x = centerX + index * step;
+            double z = centerZ + index * step;
+            bool xMajor = cast(long)(x / step) % 10 == 0;
+            bool zMajor = cast(long)(z / step) % 10 == 0;
+            if (abs(x) > step / 2)
+                line(target, [x, 0, centerZ - extent], [x, 0, centerZ + extent], 1, xMajor ? major : minor);
+            if (abs(z) > step / 2)
+                line(target, [centerX - extent, 0, z], [centerX + extent, 0, z], 1, zMajor ? major : minor);
+        }
+        line(target, [centerX - extent, 0, 0], [centerX + extent, 0, 0], 2, sulfur_graphics_color(0.9f, 0.3f, 0.3f, 0.85f));
+        line(target, [0, 0, centerZ - extent], [0, 0, centerZ + extent], 2, sulfur_graphics_color(0.3f, 0.5f, 0.95f, 0.85f));
+        line(target, [0, 0, 0], [0, step * 3, 0], 2, sulfur_graphics_color(0.4f, 0.85f, 0.4f, 0.85f));
+    }
+
+    private void drawSelection(sulfur_graphics_target* target)
+    {
+        if (selected == size_t.max)
+            return;
+        uint node;
+        sulfur_aabbd box;
+        if (selectedNode(node) && subtreeBounds(node, box))
+        {
+            auto color = sulfur_graphics_color(1, 0.62f, 0.15f, 0.95f);
+            double[3][8] corners;
+            foreach (index; 0 .. 8)
+                corners[index] = [(index & 1) ? box.max.x : box.min.x, (index & 2) ? box.max.y : box.min.y,
+                    (index & 4) ? box.max.z : box.min.z];
+            foreach (index; 0 .. 8)
+            {
+                foreach (bit; [1, 2, 4])
+                {
+                    if ((index & bit) == 0)
+                        line(target, corners[index], corners[index | bit], 1.5f, color);
+                }
+            }
+        }
+        double[3] origin;
+        if (tool == GizmoTool.select || !entityOrigin(selected, origin))
+            return;
+        static immutable float[3][3] colors = [[0.95f, 0.3f, 0.3f], [0.35f, 0.9f, 0.35f], [0.3f, 0.55f, 1]];
+        foreach (int axis; 0 .. 3)
+        {
+            bool active = drag == Drag.gizmo && gizmoAxis == axis;
+            auto color = active ? sulfur_graphics_color(1, 0.9f, 0.2f, 1) :
+                sulfur_graphics_color(colors[axis][0], colors[axis][1], colors[axis][2], 1);
+            double[2][] polyline = handlePolyline(origin, axis);
+            foreach (index; 1 .. polyline.length)
+                cast(void) sulfur_graphics_stroke_line(target, cast(float) polyline[index - 1][0],
+                    cast(float) polyline[index - 1][1], cast(float) polyline[index][0], cast(float) polyline[index][1],
+                    3, color);
+            if (polyline.length == 2)
+            {
+                float size = tool == GizmoTool.scale ? 9 : 7;
+                cast(void) sulfur_graphics_fill_rect(target, cast(float) polyline[1][0] - size / 2,
+                    cast(float) polyline[1][1] - size / 2, size, size, color);
+            }
+        }
+    }
+}
+
+private double dot(const double[3] a, const double[3] b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+private double[3] cross(const double[3] a, const double[3] b)
+{
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+/// Hamilton product of quaternions (x, y, z, w): `a` applied after `b`.
+private double[4] multiply(const double[4] a, const double[4] b)
+{
+    return [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ];
+}
+
+private double[4] normalize(double[4] q)
+{
+    double length = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (length < 1e-12)
+        return [0, 0, 0, 1];
+    foreach (ref component; q)
+        component /= length;
+    return q;
+}
+
+private double segmentDistance(double x, double y, const double[2] a, const double[2] b)
+{
+    double dx = b[0] - a[0], dy = b[1] - a[1];
+    double squared = dx * dx + dy * dy;
+    double t = squared == 0 ? 0 : ((x - a[0]) * dx + (y - a[1]) * dy) / squared;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    double px = a[0] + dx * t - x, py = a[1] + dy * t - y;
+    return sqrt(px * px + py * py);
+}

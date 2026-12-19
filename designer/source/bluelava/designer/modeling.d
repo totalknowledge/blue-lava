@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.designer.modeling;
+
+import bluelava.designer.projects : ProjectComposition;
+
+/// What a press and drag in the Domain Modeler's viewport does to the selected entity.
+enum GizmoTool
+{
+    select,
+    move,
+    rotate,
+    scale,
+}
+
+/// Placement of one entity, in the coordinates of its node's parent.
+struct EntityTransform
+{
+    double[3] translation = [0, 0, 0];
+    double[4] rotation = [0, 0, 0, 1];
+    double[3] scale = [1, 1, 1];
+}
+
+/// Edits the viewport asks the Domain Modeler to make, from its keyboard shortcuts.
+enum ViewportCommand
+{
+    deleteSelection,
+    duplicateSelection,
+}
+
+/// What the viewport reports to the Domain Modeler. Node indexes are rows of the composition the
+/// viewport last loaded.
+interface DomainViewportListener
+{
+    void viewportSelected(size_t node);
+    /// `committed` is false while a gizmo drag is in progress and true when it ends.
+    void viewportTransformChanged(size_t node, EntityTransform transform, bool committed);
+    void viewportToolChanged(GizmoTool tool);
+    void viewportCommand(ViewportCommand command);
+    void viewportStatus(string text);
+}
+
+/// The Domain Modeler's live view of one domain. The Designer runs without one in tests and when
+/// no scene presentation provider is available.
+interface DomainViewport
+{
+    void setListener(DomainViewportListener listener);
+    /// Shows the domain at row `domain` of `composition`, replacing what was shown.
+    void load(const ProjectComposition composition, size_t domain);
+    void unload();
+    /// The domain row currently shown, or `size_t.max`.
+    size_t loadedDomain();
+    void setVisible(bool visible);
+    /// Selects the entity at row `node`, or nothing for `size_t.max`.
+    void select(size_t node);
+    void setTransform(size_t node, EntityTransform transform);
+    void setTool(GizmoTool tool);
+    void frameSelection();
+    void setNaturalScrolling(bool natural);
+}
+
+/// The tool a toolbar button or shortcut letter stands for.
+string gizmoToolName(GizmoTool tool)
+{
+    final switch (tool)
+    {
+        case GizmoTool.select: return "Select";
+        case GizmoTool.move: return "Move";
+        case GizmoTool.rotate: return "Rotate";
+        case GizmoTool.scale: return "Scale";
+    }
+}
+
+/// Euler angles in degrees, rotating about X, then Y, then Z, of the unit quaternion `rotation`
+/// (x, y, z, w).
+double[3] quaternionToEulerDegrees(const double[4] rotation)
+{
+    import std.math : asin, atan2, PI;
+    double x = rotation[0], y = rotation[1], z = rotation[2], w = rotation[3];
+    double sinPitch = 2 * (w * y - z * x);
+    sinPitch = sinPitch > 1 ? 1 : sinPitch < -1 ? -1 : sinPitch;
+    double[3] angles = [
+        atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
+        asin(sinPitch),
+        atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
+    ];
+    foreach (ref angle; angles)
+    {
+        angle = angle * 180 / PI;
+        if (angle > -1e-9 && angle < 1e-9)
+        {
+            angle = 0;
+        }
+    }
+    return angles;
+}
+
+/// The unit quaternion (x, y, z, w) rotating about X, then Y, then Z by `degrees`.
+double[4] eulerDegreesToQuaternion(const double[3] degrees)
+{
+    import std.math : cos, PI, sin;
+    double halfX = degrees[0] * PI / 360, halfY = degrees[1] * PI / 360, halfZ = degrees[2] * PI / 360;
+    double cr = cos(halfX), sr = sin(halfX);
+    double cp = cos(halfY), sp = sin(halfY);
+    double cy = cos(halfZ), sy = sin(halfZ);
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ];
+}
+
+/// `value` with at most four decimals and no trailing zeros, as the Property Inspector shows it.
+string formatNumber(double value)
+{
+    import std.format : format;
+    import std.string : stripRight;
+    if (value > -0.00005 && value < 0.00005)
+    {
+        return "0";
+    }
+    string text = format("%.4f", value);
+    text = text.stripRight("0");
+    if (text.length != 0 && text[$ - 1] == '.')
+    {
+        text = text[0 .. $ - 1];
+    }
+    return text;
+}
+
+/// What an Add menu item creates.
+enum NewEntity
+{
+    none,
+    empty,
+    box,
+    sphere,
+    cylinder,
+    plane,
+    directionalLight,
+    pointLight,
+    camera,
+}
+
+NewEntity newEntityKind(ulong item)
+{
+    import bluelava.designer.pages;
+    switch (item)
+    {
+        case modelerAddEmpty: return NewEntity.empty;
+        case modelerAddBox: return NewEntity.box;
+        case modelerAddSphere: return NewEntity.sphere;
+        case modelerAddCylinder: return NewEntity.cylinder;
+        case modelerAddPlane: return NewEntity.plane;
+        case modelerAddDirectionalLight: return NewEntity.directionalLight;
+        case modelerAddPointLight: return NewEntity.pointLight;
+        case modelerAddCamera: return NewEntity.camera;
+        default: return NewEntity.none;
+    }
+}
+
+/// File name, beneath the project's `scene/designer` folder, of the X3D scene a new entity of
+/// `kind` places, or null for an empty entity.
+string builtinSceneFile(NewEntity kind)
+{
+    final switch (kind)
+    {
+        case NewEntity.none, NewEntity.empty: return null;
+        case NewEntity.box: return "box.x3d";
+        case NewEntity.sphere: return "sphere.x3d";
+        case NewEntity.cylinder: return "cylinder.x3d";
+        case NewEntity.plane: return "plane.x3d";
+        case NewEntity.directionalLight: return "directional-light.x3d";
+        case NewEntity.pointLight: return "point-light.x3d";
+        case NewEntity.camera: return "camera.x3d";
+    }
+}
+
+/// The X3D scene `builtinSceneFile(kind)` holds: a unit primitive, a light or a viewpoint.
+string builtinSceneText(NewEntity kind)
+{
+    enum material = `<Appearance><Material diffuseColor="0.8 0.8 0.8"/></Appearance>`;
+    string content;
+    final switch (kind)
+    {
+        case NewEntity.none, NewEntity.empty: return null;
+        case NewEntity.box: content = `<Shape>` ~ material ~ `<Box size="1 1 1"/></Shape>`; break;
+        case NewEntity.sphere: content = `<Shape>` ~ material ~ `<Sphere radius="0.5"/></Shape>`; break;
+        case NewEntity.cylinder:
+            content = `<Shape>` ~ material ~ `<Cylinder radius="0.5" height="1"/></Shape>`;
+            break;
+        case NewEntity.plane:
+            content = `<Shape>` ~ material ~ `<IndexedFaceSet solid="false" coordIndex="0 1 2 3 -1">` ~
+                `<Coordinate point="-0.5 0 -0.5 -0.5 0 0.5 0.5 0 0.5 0.5 0 -0.5"/></IndexedFaceSet></Shape>`;
+            break;
+        case NewEntity.directionalLight:
+            content = `<DirectionalLight direction="-0.3 -1 -0.4" intensity="1" global="true"/>`;
+            break;
+        case NewEntity.pointLight:
+            content = `<PointLight location="0 0 0" radius="10" intensity="1" global="true"/>`;
+            break;
+        case NewEntity.camera: content = `<Viewpoint position="0 0 0" description="Camera"/>`; break;
+    }
+    return `<?xml version="1.0" encoding="UTF-8"?>` ~ "\n" ~
+        `<X3D profile="Interchange" version="4.0"><Scene>` ~ content ~ `</Scene></X3D>` ~ "\n";
+}

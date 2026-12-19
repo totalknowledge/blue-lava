@@ -1,0 +1,1042 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module bluelava.designer.pages;
+
+import bluelava.designer.interface_designer : kindLabel, paletteKinds;
+import bluelava.designer.script_languages : ScriptToken;
+import std.uni : toLower;
+import bluelava.modules.ui.api;
+
+enum pagesIdentifier = "designer.pages";
+enum moduleBarIdentifier = "designer.module-bar";
+enum moduleGroupIdentifier = "designer.modules";
+enum moduleProjectsIdentifier = "designer.module.projects";
+enum moduleDesignerIdentifier = "designer.module.designer";
+enum moduleModelerIdentifier = "designer.module.modeler";
+enum moduleScriptIdentifier = "designer.module.script";
+enum projectsPageIdentifier = "designer.page.projects";
+enum designerPageIdentifier = "designer.page.designer";
+enum modelerPageIdentifier = "designer.page.modeler";
+enum scriptPageIdentifier = "designer.page.script";
+enum settingsPageIdentifier = "designer.page.settings";
+enum settingsDirectoryIdentifier = "designer.settings.directory";
+
+enum designerIconProjects = "builtin://branding/designer/projects.svg";
+enum designerIconUi = "builtin://branding/designer/ui-designer.svg";
+enum designerIconModeler = "builtin://branding/designer/scene-composer.svg";
+enum designerIconScript = "builtin://branding/designer/script-editor.svg";
+enum designerIconSettings = "builtin://branding/designer/settings.svg";
+
+enum designerSelectionIdentifier = "designer.ui.selection";
+enum designerCanvasIdentifier = "designer.ui.canvas";
+enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
+enum designerCanvasImageIdentifier = "designer.ui.canvas.image";
+enum designerTreeIdentifier = "designer.ui.tree";
+enum designerFileIdentifier = "designer.ui.file";
+enum designerNewIdentifier = "designer.ui.new";
+enum designerShowHiddenIdentifier = "designer.ui.show-hidden";
+enum designerToolPrefix = "designer.ui.tool.";
+enum designerIdentifierField = "designer.ui.identifier";
+enum designerTextField = "designer.ui.text";
+enum designerBindingField = "designer.ui.binding";
+enum designerProblemIdentifier = "designer.ui.problem";
+enum designerMoveUpIdentifier = "designer.ui.move-up";
+enum designerMoveDownIdentifier = "designer.ui.move-down";
+enum designerDuplicateIdentifier = "designer.ui.duplicate";
+enum designerDeleteIdentifier = "designer.ui.delete";
+enum designerNewDialogIdentifier = "designer.dialog.designer-new";
+enum designerNewNameIdentifier = "designer.dialog.designer-new.name";
+enum designerNewErrorIdentifier = "designer.dialog.designer-new.error";
+enum modelerSelectionIdentifier = "designer.modeler.selection";
+enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
+enum modelerViewportIdentifier = "designer.modeler.viewport-label";
+enum modelerDetailsIdentifier = "designer.modeler.details";
+enum modelerEntityIdentifier = "designer.modeler.entity";
+enum modelerXIdentifier = "designer.modeler.x";
+enum modelerYIdentifier = "designer.modeler.y";
+enum modelerZIdentifier = "designer.modeler.z";
+enum modelerRotationXIdentifier = "designer.modeler.rotation-x";
+enum modelerRotationYIdentifier = "designer.modeler.rotation-y";
+enum modelerRotationZIdentifier = "designer.modeler.rotation-z";
+enum modelerScaleXIdentifier = "designer.modeler.scale-x";
+enum modelerScaleYIdentifier = "designer.modeler.scale-y";
+enum modelerScaleZIdentifier = "designer.modeler.scale-z";
+/// The column the Domain Modeler's live viewport covers.
+enum modelerSurfaceIdentifier = "designer.modeler.surface";
+enum modelerAddButtonIdentifier = "designer.modeler.add";
+enum modelerAddDialogIdentifier = "designer.dialog.modeler-add";
+enum modelerAddKindsIdentifier = "designer.dialog.modeler-add.kinds";
+enum modelerAddNameIdentifier = "designer.dialog.modeler-add.name";
+enum modelerAddXIdentifier = "designer.dialog.modeler-add.x";
+enum modelerAddYIdentifier = "designer.dialog.modeler-add.y";
+enum modelerAddZIdentifier = "designer.dialog.modeler-add.z";
+enum modelerAddFileIdentifier = "designer.dialog.modeler-add.file";
+enum modelerAddBrowseIdentifier = "designer.dialog.modeler-add.browse";
+enum modelerAddHintIdentifier = "designer.dialog.modeler-add.hint";
+enum modelerAddErrorIdentifier = "designer.dialog.modeler-add.error";
+enum modelerSelectToolIdentifier = "designer.modeler.tool.select";
+enum modelerMoveToolIdentifier = "designer.modeler.tool.move";
+enum modelerRotateToolIdentifier = "designer.modeler.tool.rotate";
+enum modelerScaleToolIdentifier = "designer.modeler.tool.scale";
+enum modelerFrameIdentifier = "designer.modeler.frame";
+enum modelerDuplicateIdentifier = "designer.modeler.duplicate";
+enum modelerDeleteIdentifier = "designer.modeler.delete";
+enum ulong modelerAddEmpty = 1;
+enum ulong modelerAddBox = 2;
+enum ulong modelerAddSphere = 3;
+enum ulong modelerAddCylinder = 4;
+enum ulong modelerAddPlane = 5;
+enum ulong modelerAddDirectionalLight = 6;
+enum ulong modelerAddPointLight = 7;
+enum ulong modelerAddCamera = 8;
+enum ulong modelerAddPrefabGroup = 9;
+/// "Mesh / 3D Asset": a model file chosen in the Add dialog.
+enum ulong modelerAddAssetFile = 10;
+enum ulong modelerAddShapeGroup = 11;
+enum ulong modelerAddLightGroup = 12;
+/// Shown, disabled, under "Prefab" when the project has no prefabs.
+enum ulong modelerAddNoPrefabs = 13;
+enum ulong modelerAddBasicGroup = 14;
+enum ulong modelerAddAssetGroup = 15;
+enum ulong modelerAddPrefabBase = 1_000;
+/// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
+immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
+
+enum scriptDetailsIdentifier = "designer.script.details";
+enum scriptEditorIdentifier = "designer.script.editor";
+enum scriptListIdentifier = "designer.script.list";
+enum scriptPolicyIdentifier = "designer.script.policy";
+enum scriptTrustTabsIdentifier = "designer.script.trust.tabs";
+enum scriptTrustGameTabIdentifier = "designer.script.trust.game";
+enum scriptTrustModTabIdentifier = "designer.script.trust.mods";
+enum scriptTrustEmbeddedTabIdentifier = "designer.script.trust.embedded";
+enum scriptTrustContextIdentifier = "designer.script.trust.context";
+enum scriptRuntimeWasm = "wasm";
+enum scriptRuntimeJavaScript = "javascript";
+enum scriptRuntimePython = "python";
+enum scriptRuntimeJava = "java";
+enum scriptModAccessIdentifier = "designer.script.mod.access";
+enum scriptModNativeIdentifier = "designer.script.mod.native";
+enum scriptModShaderIdentifier = "designer.script.mod.shaders";
+enum scriptModIdIdentifier = "designer.script.mod.id";
+enum scriptModAllowIdentifier = "designer.script.mod.allow";
+enum scriptModDenyIdentifier = "designer.script.mod.deny";
+enum scriptModClearIdentifier = "designer.script.mod.clear";
+enum scriptEmbeddedEnabledIdentifier = "designer.script.embedded.enabled";
+enum scriptEmbeddedNetworkIdentifier = "designer.script.embedded.network";
+enum scriptEmbeddedFilesIdentifier = "designer.script.embedded.filesystem";
+enum scriptEmbeddedNativeIdentifier = "designer.script.embedded.native";
+enum scriptEmbeddedOriginIdentifier = "designer.script.embedded.origin";
+enum scriptEmbeddedAllowIdentifier = "designer.script.embedded.allow";
+enum scriptEmbeddedDenyIdentifier = "designer.script.embedded.deny";
+enum scriptEmbeddedClearIdentifier = "designer.script.embedded.clear";
+enum ulong scriptModAccessUntrusted = 1;
+enum ulong scriptModAccessSandbox = 2;
+enum ulong scriptModAccessAllowed = 3;
+enum naturalScrollingIdentifier = "designer.settings.natural-scrolling";
+enum designerUiRootIdentifier = "designer.ui.ui-root";
+
+/// Identifier of a game-script runtime toggle, or one of its permission checkboxes.
+string scriptGameControl(string runtime, string permission = null)
+{
+    string identifier = "designer.script.game." ~ runtime;
+    if (permission.length != 0)
+    {
+        identifier ~= "." ~ permission;
+    }
+    return identifier;
+}
+
+/// Script Editor syntax colors for the dark Designer theme. False for text that keeps the style's color.
+bool scriptTokenColor(ScriptToken.Kind kind, out UiColor color)
+{
+    final switch (kind)
+    {
+        case ScriptToken.Kind.other:
+            return false;
+        case ScriptToken.Kind.keyword:
+            color = UiColor(0.78f, 0.57f, 0.96f, 1);
+            return true;
+        case ScriptToken.Kind.comment:
+            color = UiColor(0.50f, 0.56f, 0.62f, 1);
+            return true;
+        case ScriptToken.Kind.stringLiteral:
+            color = UiColor(0.62f, 0.84f, 0.52f, 1);
+            return true;
+        case ScriptToken.Kind.number:
+            color = UiColor(0.96f, 0.70f, 0.42f, 1);
+            return true;
+        case ScriptToken.Kind.typeName:
+            color = UiColor(0.44f, 0.76f, 0.96f, 1);
+            return true;
+    }
+}
+
+/// Flat menu and module buttons: no fill or border until hover or selection.
+UiStyle flatMenuStyle()
+{
+    UiStyle style;
+    style.variant = UiStyleVariant.flat;
+    style.states = [
+        flatState(UiVisualState.normal, UiColor(0, 0, 0, 0)),
+        flatState(UiVisualState.hovered, UiColor(1, 1, 1, 0.10f)),
+        flatState(UiVisualState.pressed, UiColor(1, 1, 1, 0.16f)),
+        flatState(UiVisualState.selected, UiColor(0.45f, 0.62f, 0.90f, 0.40f)),
+        flatState(UiVisualState.selectedHovered, UiColor(0.50f, 0.68f, 0.95f, 0.50f)),
+        flatState(UiVisualState.selectedPressed, UiColor(0.40f, 0.55f, 0.82f, 0.55f)),
+    ];
+    return style;
+}
+
+void useFlatMenuStyle(ref UiControlDescription control)
+{
+    control.hasStyle = true;
+    control.style = flatMenuStyle();
+}
+
+/// Action bar, then the module bar, then the module pages. Settings stays off the module bar.
+UiControlDescription designerWorkspace(UiControlDescription projectsBody)
+{
+    UiControlDescription projectsPage = {
+        kind: UiControlKind.pane,
+        identifier: projectsPageIdentifier,
+        text: "Projects",
+        visible: true,
+        placement: fill(),
+        children: [projectsBody],
+    };
+    UiControlDescription stack = {
+        kind: UiControlKind.column,
+        identifier: pagesIdentifier,
+        placement: fill(),
+        children: [projectsPage, designerPage(), modelerPage(), scriptPage(), settingsPage()],
+    };
+    UiControlDescription workspace = {
+        kind: UiControlKind.column,
+        identifier: "designer.workspace",
+        placement: fill(),
+        children: [moduleBar(), stack],
+    };
+    return workspace;
+}
+
+private UiControlDescription designerPage()
+{
+    UiControlDescription[] paletteRows;
+    foreach (pair; [[0, 1], [2, 3], [4, 5]])
+    {
+        UiControlDescription paletteRow = {
+            kind: UiControlKind.row,
+            gap: 2,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: [
+                modelerButton(designerToolPrefix ~ paletteKinds[pair[0]], kindLabel(paletteKinds[pair[0]]),
+                    "Add a " ~ kindLabel(paletteKinds[pair[0]]).toLower ~ " to the selected row or column"),
+                modelerButton(designerToolPrefix ~ paletteKinds[pair[1]], kindLabel(paletteKinds[pair[1]]),
+                    "Add a " ~ kindLabel(paletteKinds[pair[1]]).toLower ~ " to the selected row or column"),
+            ],
+        };
+        paletteRows ~= paletteRow;
+    }
+    UiControlDescription controlsTitle = wrappedLabel("designer.ui.tree.title", "Controls");
+    UiControlDescription tree = {
+        kind: UiControlKind.collection,
+        identifier: designerTreeIdentifier,
+        placement: fill(),
+        accessibilityName: "Controls of the interface",
+        minHeight: 120,
+    };
+    tree.collection.allowEmpty = true;
+    tree.collection.emptyText = "Choose or create an interface file.";
+    tree.collection.tree = true;
+    UiControlDescription palette = sideColumn("designer.ui.palette", "Palette",
+        paletteRows ~ [controlsTitle, tree], 216);
+    palette.padding = 8;
+    palette.gap = 4;
+
+    UiControlDescription file = {
+        kind: UiControlKind.dropdown,
+        identifier: designerFileIdentifier,
+        accessibilityName: "Interface file",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    file.dropdownKind = UiDropdownKind.select;
+    file.allowEmptySelection = true;
+    compactField(file);
+    UiControlDescription newButton = modelerButton(designerNewIdentifier, "New", "Create an interface file");
+    // As tall as the file switcher beside it.
+    newButton.placement = UiPlacement(UiSize(UiSizeMode.content), UiSize(UiSizeMode.fill, 1));
+    newButton.minWidth = 64;
+    UiControlDescription showHidden = checkbox(designerShowHiddenIdentifier, "Show hidden");
+    showHidden.accessibilityName = "Show the controls the file hides";
+    smallText(showHidden);
+    showHidden.placement.vertical = UiAlignment.center;
+    showHidden.placement.alignVertical = true;
+    UiControlDescription fileRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.file-row",
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [file, newButton, showHidden],
+    };
+    // The canvas draws into this label's image, over the status text, so dropdown lists and
+    // dialogs open over the canvas like over any other control.
+    UiControlDescription canvasImage = {
+        kind: UiControlKind.label,
+        identifier: designerCanvasImageIdentifier,
+        accessibilityName: "Interface preview",
+        hasAcceptsInput: true,
+        acceptsInput: false,
+    };
+    canvasImage.placement.absolute = true;
+    canvasImage.placement.width = UiSize(UiSizeMode.percent, 100);
+    canvasImage.placement.height = UiSize(UiSizeMode.percent, 100);
+    UiControlDescription surface = {
+        kind: UiControlKind.column,
+        identifier: designerCanvasIdentifier,
+        placement: fill(),
+        children: [
+            wrappedLabel(designerCanvasStatusIdentifier, "Open a project to edit its interface."),
+            canvasImage,
+        ],
+    };
+    UiControlDescription canvas = {
+        kind: UiControlKind.column,
+        identifier: "designer.ui.canvas-column",
+        padding: 8,
+        gap: 6,
+        placement: fill(),
+        children: [fileRow, surface],
+    };
+
+    UiControlDescription selection = wrappedLabel(designerSelectionIdentifier, "No control selected.");
+    smallText(selection);
+    UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
+    smallText(location);
+    UiControlDescription problem = wrappedLabel(designerProblemIdentifier, "");
+    smallText(problem);
+    UiControlDescription order = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.order",
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(designerMoveUpIdentifier, "Move up", "Move the control up (Alt+Up)"),
+            modelerButton(designerMoveDownIdentifier, "Move down", "Move the control down (Alt+Down)"),
+        ],
+    };
+    UiControlDescription actions = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.actions",
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(designerDuplicateIdentifier, "Duplicate", "Duplicate the control (Ctrl+D)"),
+            modelerButton(designerDeleteIdentifier, "Delete", "Delete the control (Delete)"),
+        ],
+    };
+    UiControlDescription spacer = {
+        kind: UiControlKind.pane,
+        identifier: "designer.ui.inspector.spacer",
+        placement: fill(),
+    };
+    UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
+        location,
+        selection,
+        inspectorRow("Identifier", [designerField(designerIdentifierField, "Identifier", "Control identifier")]),
+        inspectorRow("Text", [designerField(designerTextField, "Text", "Label, button or placeholder text")]),
+        inspectorRow("Binding", [designerField(designerBindingField, "Binding",
+            "component.type:property, setting:id or script:name")]),
+        problem,
+        spacer,
+        order,
+        actions,
+    ], 252);
+    inspector.padding = 8;
+    inspector.gap = 4;
+    return page(designerPageIdentifier, "UI Designer", [palette, canvas, inspector]);
+}
+
+/// A compact Property Inspector text field of the UI Designer.
+private UiControlDescription designerField(string identifier, string name, string placeholder)
+{
+    UiControlDescription input = {
+        kind: UiControlKind.textField,
+        identifier: identifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: name,
+    };
+    input.textField.placeholder = placeholder;
+    compactField(input);
+    return input;
+}
+
+private UiControlDescription modelerPage()
+{
+    UiControlDescription hierarchy = {
+        kind: UiControlKind.collection,
+        identifier: modelerHierarchyIdentifier,
+        placement: fill(),
+        accessibilityName: "Project hierarchy",
+        minHeight: 160,
+    };
+    hierarchy.collection.allowEmpty = true;
+    hierarchy.collection.emptyText = "Open a project to see its manifest, domains, prefabs, entities, and components.";
+    hierarchy.collection.tree = true;
+    UiControlDescription addButton = {
+        kind: UiControlKind.button,
+        identifier: modelerAddButtonIdentifier,
+        text: "+ Add",
+        accessibilityName: "Add to the selected prefab",
+    };
+    useFlatMenuStyle(addButton);
+    UiControlDescription hierarchyTitle = {
+        kind: UiControlKind.label,
+        identifier: "designer.modeler.hierarchy-column.title",
+        text: "Hierarchy",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    UiControlDescription hierarchyHeader = {
+        kind: UiControlKind.row,
+        identifier: "designer.modeler.hierarchy-header",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [hierarchyTitle, addButton],
+    };
+    UiControlDescription hierarchyColumn = sideColumn("designer.modeler.hierarchy-column", "",
+        [hierarchyHeader, hierarchy], 320);
+    UiControlDescription surface = {
+        kind: UiControlKind.column,
+        identifier: modelerSurfaceIdentifier,
+        placement: fill(),
+        children: [
+            wrappedLabel(modelerViewportIdentifier, "Open a project to model its domains."),
+        ],
+    };
+    UiControlDescription viewport = {
+        kind: UiControlKind.column,
+        identifier: "designer.modeler.viewport",
+        placement: fill(),
+        children: [surface],
+    };
+    UiControlDescription entityName = {
+        kind: UiControlKind.textField,
+        identifier: modelerEntityIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Entity",
+    };
+    entityName.textField.placeholder = "Entity name";
+    compactField(entityName);
+    UiControlDescription selection = wrappedLabel(modelerSelectionIdentifier,
+        "Select a domain, prefab, entity, or component to inspect it.");
+    smallText(selection);
+    UiControlDescription details = wrappedLabel(modelerDetailsIdentifier, "");
+    smallText(details);
+    UiControlDescription tools = {
+        kind: UiControlKind.row,
+        identifier: "designer.modeler.tools",
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(modelerSelectToolIdentifier, "Select", "Select tool (Q)"),
+            modelerButton(modelerMoveToolIdentifier, "Move", "Move tool (W)"),
+            modelerButton(modelerRotateToolIdentifier, "Rotate", "Rotate tool (E)"),
+            modelerButton(modelerScaleToolIdentifier, "Scale", "Scale tool (R)"),
+        ],
+    };
+    UiControlDescription actions = {
+        kind: UiControlKind.row,
+        identifier: "designer.modeler.actions",
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(modelerFrameIdentifier, "Frame", "Frame the selection (F)"),
+            modelerButton(modelerDuplicateIdentifier, "Duplicate", "Duplicate the entity (Ctrl+D)"),
+            modelerButton(modelerDeleteIdentifier, "Delete", "Delete the entity (Delete)"),
+        ],
+    };
+    // Takes the free height, so the tool buttons sit at the bottom of the column, below everything
+    // the Property Inspector shows.
+    UiControlDescription inspectorSpacer = {
+        kind: UiControlKind.pane,
+        identifier: "designer.modeler.inspector.spacer",
+        placement: fill(),
+    };
+    UiControlDescription inspector = sideColumn("designer.modeler.inspector", "Property Inspector", [
+        selection,
+        inspectorRow("Entity", [entityName]),
+        vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
+        vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
+            modelerRotationZIdentifier]),
+        vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
+        details,
+        inspectorSpacer,
+        tools,
+        actions,
+    ], 252);
+    inspector.padding = 8;
+    inspector.gap = 4;
+    hierarchyColumn.padding = 8;
+    return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector]);
+}
+
+/// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, a model
+/// file, and the project's prefabs, whose item ids run from `modelerAddPrefabBase`. Group rows
+/// have value 0.
+UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
+{
+    UiCollectionItem item(ulong id, ulong parent, string text, uint flags = 0)
+    {
+        UiCollectionItem entry;
+        entry.id = id;
+        entry.parentId = parent;
+        entry.value = parent == 0 ? 0 : id;
+        entry.text = text;
+        entry.flags = flags;
+        return entry;
+    }
+    UiCollectionItem[] items = [
+        item(modelerAddBasicGroup, 0, "Entity"),
+        item(modelerAddEmpty, modelerAddBasicGroup, "Empty Entity"),
+        item(modelerAddCamera, modelerAddBasicGroup, "Camera"),
+        item(modelerAddShapeGroup, 0, "Shape / Primitive"),
+        item(modelerAddBox, modelerAddShapeGroup, "Box"),
+        item(modelerAddSphere, modelerAddShapeGroup, "Sphere"),
+        item(modelerAddCylinder, modelerAddShapeGroup, "Cylinder"),
+        item(modelerAddPlane, modelerAddShapeGroup, "Plane"),
+        item(modelerAddLightGroup, 0, "Light"),
+        item(modelerAddDirectionalLight, modelerAddLightGroup, "Directional Light"),
+        item(modelerAddPointLight, modelerAddLightGroup, "Point Light"),
+        item(modelerAddAssetGroup, 0, "Mesh / 3D Asset"),
+        item(modelerAddAssetFile, modelerAddAssetGroup, "Model file…"),
+        item(modelerAddPrefabGroup, 0, "Prefab"),
+    ];
+    foreach (index, prefab; prefabs)
+    {
+        items ~= item(modelerAddPrefabBase + index, modelerAddPrefabGroup, prefab);
+    }
+    if (prefabs.length == 0)
+    {
+        items ~= item(modelerAddNoPrefabs, modelerAddPrefabGroup, "No prefabs in this project");
+        items[$ - 1].value = 0;
+    }
+    return items;
+}
+
+/// The default name of a new entity of Add dialog kind `kind`, or null for a group row.
+string modelerAddDefaultName(ulong kind)
+{
+    switch (kind)
+    {
+        case modelerAddEmpty: return "Entity";
+        case modelerAddCamera: return "Camera";
+        case modelerAddBox: return "Box";
+        case modelerAddSphere: return "Sphere";
+        case modelerAddCylinder: return "Cylinder";
+        case modelerAddPlane: return "Plane";
+        case modelerAddDirectionalLight: return "Directional Light";
+        case modelerAddPointLight: return "Point Light";
+        case modelerAddAssetFile: return "Model";
+        default: return null;
+    }
+}
+
+/// The Domain Modeler's Add dialog: what to add on the left, its name, position and model file
+/// on the right.
+UiControlDescription modelerAddDialog()
+{
+    UiControlDescription kinds = {
+        kind: UiControlKind.collection,
+        identifier: modelerAddKindsIdentifier,
+        accessibilityName: "What to add",
+        minWidth: 200,
+        maxWidth: 200,
+        minHeight: 300,
+    };
+    kinds.collection.tree = true;
+    kinds.collection.allowEmpty = true;
+    UiControlDescription name = {
+        kind: UiControlKind.textField,
+        identifier: modelerAddNameIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Name",
+    };
+    name.textField.placeholder = "Entity name";
+    UiControlDescription[] position;
+    foreach (index, identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
+    {
+        UiControlDescription input = {
+            kind: UiControlKind.textField,
+            identifier: identifier,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            accessibilityName: "Position " ~ ["X", "Y", "Z"][index],
+            minWidth: 48,
+        };
+        input.textField.placeholder = ["X", "Y", "Z"][index];
+        position ~= input;
+    }
+    UiControlDescription file = {
+        kind: UiControlKind.textField,
+        identifier: modelerAddFileIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Model file",
+    };
+    file.textField.placeholder = ".glb, .gltf, .x3d, .obj or .fbx file";
+    UiControlDescription browse = {
+        kind: UiControlKind.button,
+        identifier: modelerAddBrowseIdentifier,
+        text: "Browse",
+        accessibilityName: "Browse for a model file",
+    };
+    UiControlDescription properties = {
+        kind: UiControlKind.column,
+        identifier: "designer.dialog.modeler-add.properties",
+        gap: 6,
+        minWidth: 300,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            inspectorRow("Name", [name]),
+            inspectorRow("Position", position),
+            inspectorRow("File", [file, browse]),
+            wrappedLabel(modelerAddHintIdentifier, ""),
+            wrappedLabel(modelerAddErrorIdentifier, ""),
+        ],
+    };
+    UiControlDescription layout = {
+        kind: UiControlKind.row,
+        identifier: "designer.dialog.modeler-add.layout",
+        gap: 12,
+        children: [kinds, properties],
+    };
+    UiControlDescription dialog = {
+        kind: UiControlKind.modal,
+        identifier: modelerAddDialogIdentifier,
+        minWidth: 560,
+    };
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.tone = UiModalTone.information;
+    dialog.modal.title = "Add to the Domain Modeler";
+    dialog.modal.blocking = true;
+    dialog.modal.dimBackground = true;
+    dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [
+        UiModalActionDescription(modelerAddAcceptAction, "Add", true, false, false),
+        UiModalActionDescription(modelerAddCancelAction, "Cancel", false, true, true),
+    ];
+    dialog.modalBody = [layout];
+    return dialog;
+}
+
+/// Modal action ids of the Add dialog; they match the Designer's other dialogs.
+enum ulong modelerAddAcceptAction = 1;
+enum ulong modelerAddCancelAction = 2;
+
+private UiControlDescription modelerButton(string identifier, string text, string description)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.button,
+        identifier: identifier,
+        text: text,
+        accessibilityName: description,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    compactField(control);
+    return control;
+}
+
+/// One Property Inspector row: a small fixed-width label, then the inputs packed beside it.
+private UiControlDescription inspectorRow(string labelText, UiControlDescription[] inputs)
+{
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        text: labelText,
+        minWidth: 56,
+        maxWidth: 56,
+    };
+    smallText(label);
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [label] ~ inputs,
+    };
+    return row;
+}
+
+/// A Property Inspector row of three narrow fields, for one vector.
+private UiControlDescription vectorRow(string labelText, string[3] identifiers)
+{
+    UiControlDescription[] inputs;
+    foreach (index, identifier; identifiers)
+    {
+        UiControlDescription input = {
+            kind: UiControlKind.textField,
+            identifier: identifier,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            accessibilityName: labelText ~ " " ~ ["X", "Y", "Z"][index],
+            minWidth: 40,
+        };
+        input.textField.placeholder = ["X", "Y", "Z"][index];
+        compactField(input);
+        inputs ~= input;
+    }
+    return inspectorRow(labelText, inputs);
+}
+
+/// 12-point text, for the Property Inspector's labels and details.
+private void smallText(ref UiControlDescription control)
+{
+    UiStyleStateOverride state;
+    state.fields = UiStyleField.fontSize;
+    state.fontSize = 12;
+    control.hasStyle = true;
+    control.style.states = [state];
+}
+
+/// A short text field with small text and little padding.
+private void compactField(ref UiControlDescription control)
+{
+    UiStyleStateOverride state;
+    state.fields = UiStyleField.fontSize | UiStyleField.padding | UiStyleField.minSize;
+    state.fontSize = 12;
+    state.paddingX = 4;
+    state.paddingY = 2;
+    state.minHeight = 22;
+    control.hasStyle = true;
+    control.style.states = [state];
+}
+
+private UiControlDescription scriptPage()
+{
+    UiControlDescription editor = {
+        kind: UiControlKind.textField,
+        identifier: scriptEditorIdentifier,
+        placement: fill(),
+        accessibilityName: "Script source",
+        minHeight: 180,
+    };
+    editor.textField.multiline = true;
+    editor.textField.wrap = UiTextWrap.none;
+    editor.textField.placeholder = "Script source";
+
+    UiControlDescription scriptList = {
+        kind: UiControlKind.collection,
+        identifier: scriptListIdentifier,
+        placement: fill(),
+        accessibilityName: "Project scripts",
+        minHeight: 120,
+    };
+    scriptList.collection.allowEmpty = true;
+    scriptList.collection.emptyText = "Open a project to list its scripts.";
+    scriptList.collection.activation = UiCollectionActivation.singleClick;
+
+    UiControlDescription listColumn = sideColumn("designer.script.files", null, [scriptList]);
+    UiControlDescription editorColumn = {
+        kind: UiControlKind.column,
+        identifier: "designer.script.editor-column",
+        padding: 16,
+        gap: 8,
+        placement: fill(),
+        children: [
+            wrappedLabel(scriptDetailsIdentifier, "Select a script to edit it."),
+            editor,
+        ],
+    };
+    UiControlDescription modAccess = {
+        kind: UiControlKind.dropdown,
+        identifier: scriptModAccessIdentifier,
+        text: "Mod access",
+        dropdownKind: UiDropdownKind.select,
+        dropdownItems: [
+            UiDropdownItem(scriptModAccessUntrusted, 0, scriptModAccessUntrusted, "Untrusted"),
+            UiDropdownItem(scriptModAccessSandbox, 0, scriptModAccessSandbox, "Sandbox"),
+            UiDropdownItem(scriptModAccessAllowed, 0, scriptModAccessAllowed, "Allowed"),
+        ],
+        selectedItemId: scriptModAccessUntrusted,
+        accessibilityName: "Mod script access",
+    };
+    UiControlDescription tiers = {
+        kind: UiControlKind.tabs,
+        identifier: scriptTrustTabsIdentifier,
+        placement: fill(),
+        accessibilityName: "Execution trust tiers",
+        children: [
+            trustTab(scriptTrustGameTabIdentifier, "Project / Game", [
+                runtimeGroup(scriptRuntimeWasm, "WASM", true),
+                runtimeGroup(scriptRuntimeJavaScript, "JavaScript", true),
+                runtimeGroup(scriptRuntimePython, "Python", false),
+                runtimeGroup(scriptRuntimeJava, "Java", false),
+            ]),
+            trustTab(scriptTrustModTabIdentifier, "Mods", [
+                modAccess,
+                checkbox(scriptModNativeIdentifier, "Native modules"),
+                checkbox(scriptModShaderIdentifier, "Executable shaders"),
+                field(scriptModIdIdentifier, "Mod id", "Public mod identifier"),
+                actionButton(scriptModAllowIdentifier, "Allow mod"),
+                actionButton(scriptModDenyIdentifier, "Deny mod"),
+                actionButton(scriptModClearIdentifier, "Clear mod overrides"),
+            ]),
+            trustTab(scriptTrustEmbeddedTabIdentifier, "Embedded / X3D", [
+                checkedBox(scriptEmbeddedEnabledIdentifier, "Enable embedded scripts", true),
+                checkbox(scriptEmbeddedNetworkIdentifier, "Network"),
+                checkbox(scriptEmbeddedFilesIdentifier, "Filesystem"),
+                checkbox(scriptEmbeddedNativeIdentifier, "Native modules"),
+                field(scriptEmbeddedOriginIdentifier, "Document origin", "Origin of an embedded script"),
+                actionButton(scriptEmbeddedAllowIdentifier, "Allow origin"),
+                actionButton(scriptEmbeddedDenyIdentifier, "Deny origin"),
+                actionButton(scriptEmbeddedClearIdentifier, "Clear origin overrides"),
+            ]),
+        ],
+    };
+    UiControlDescription trust = sideColumn("designer.script.trust", "Execution trust", [
+        wrappedLabel(scriptTrustContextIdentifier,
+            "Project and game scripts, mod scripts, and embedded X3D scripts are authorized separately."),
+        tiers,
+        wrappedLabel(scriptPolicyIdentifier, ""),
+    ], 380);
+    return page(scriptPageIdentifier, "Script Editor", [listColumn, editorColumn, trust]);
+}
+
+private UiControlDescription trustTab(string identifier, string title, UiControlDescription[] children)
+{
+    UiControlDescription content = {
+        kind: UiControlKind.column,
+        identifier: identifier ~ ".content",
+        padding: 12,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: children,
+    };
+    UiControlDescription tab = {
+        kind: UiControlKind.pane,
+        identifier: identifier,
+        text: title,
+        placement: fill(),
+        children: [content],
+    };
+    tab.overflow = UiOverflow.scroll;
+    return tab;
+}
+
+private UiControlDescription runtimeGroup(string runtime, string label, bool compile)
+{
+    UiControlDescription[] children = [
+        checkedBox(scriptGameControl(runtime), label, true),
+        checkedBox(scriptGameControl(runtime, "scene"), "Scene", true),
+        checkedBox(scriptGameControl(runtime, "ui"), "UI", true),
+        checkedBox(scriptGameControl(runtime, "input"), "Input", true),
+        checkbox(scriptGameControl(runtime, "physics"), "Physics"),
+    ];
+    if (compile)
+    {
+        children ~= checkbox(scriptGameControl(runtime, "compile"), "Compile during cook and build");
+    }
+    UiControlDescription group = {
+        kind: UiControlKind.column,
+        identifier: "designer.script.game." ~ runtime ~ ".group",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: children,
+    };
+    return group;
+}
+
+private UiControlDescription checkedBox(string identifier, string text, bool on)
+{
+    UiControlDescription control = checkbox(identifier, text);
+    if (on)
+    {
+        control.value = 1;
+    }
+    return control;
+}
+
+private UiControlDescription moduleBar()
+{
+    UiControlDescription bar = {
+        kind: UiControlKind.row,
+        identifier: moduleBarIdentifier,
+        padding: 2,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            moduleButton(moduleProjectsIdentifier, "Projects", designerIconProjects),
+            moduleButton(moduleDesignerIdentifier, "UI Designer", designerIconUi),
+            moduleButton(moduleModelerIdentifier, "Domain Modeler", designerIconModeler),
+            moduleButton(moduleScriptIdentifier, "Script Editor", designerIconScript),
+        ],
+    };
+    return bar;
+}
+
+private UiControlDescription moduleButton(string identifier, string text, string icon)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.button,
+        identifier: identifier,
+        text: text,
+        icon: icon,
+        iconWidth: 16,
+        iconHeight: 16,
+        toggle: true,
+        selectionGroup: moduleGroupIdentifier,
+        hasContentLayout: true,
+        contentLayout: UiContentLayout.imageBeforeText,
+        accessibilityName: text,
+    };
+    useFlatMenuStyle(control);
+    return control;
+}
+
+private UiControlDescription settingsPage()
+{
+    UiControlDescription scrolling = checkbox(naturalScrollingIdentifier, "Natural scrolling");
+    scrolling.accessibilityDescription = "Invert scroll direction. Off uses traditional scrolling.";
+    UiControlDescription body = {
+        kind: UiControlKind.column,
+        identifier: "designer.settings.body",
+        padding: 16,
+        gap: 12,
+        placement: fill(),
+        children: [
+            wrappedLabel("designer.settings.heading", "Settings"),
+            scrolling,
+            wrappedLabel(settingsDirectoryIdentifier, "Projects directory: not set"),
+        ],
+    };
+    UiControlDescription description = page(settingsPageIdentifier, "Settings", [body]);
+    description.visible = false;
+    return description;
+}
+
+private UiControlDescription page(string identifier, string title, UiControlDescription[] columns)
+{
+    UiControlDescription description = {
+        kind: UiControlKind.pane,
+        identifier: identifier,
+        text: title,
+        visible: false,
+        placement: fill(),
+        children: [
+            {
+                kind: UiControlKind.row,
+                gap: 8,
+                placement: fill(),
+                children: columns,
+            },
+        ],
+    };
+    return description;
+}
+
+private UiStyleStateOverride flatState(UiVisualState state, UiColor background)
+{
+    UiStyleStateOverride description;
+    description.state = state;
+    description.fields = UiStyleField.background | UiStyleField.border | UiStyleField.radius |
+        UiStyleField.padding | UiStyleField.minSize;
+    description.background = background;
+    description.border = UiColor(0, 0, 0, 0);
+    description.radius = 4;
+    description.paddingX = 10;
+    description.paddingY = 4;
+    description.minWidth = 28;
+    description.minHeight = 28;
+    return description;
+}
+
+private UiControlDescription sideColumn(string identifier, string title, UiControlDescription[] children,
+    double width = 280)
+{
+    UiControlDescription[] content;
+    if (title.length != 0)
+    {
+        content ~= wrappedLabel(identifier ~ ".title", title);
+    }
+    content ~= children;
+    UiPlacement placement;
+    placement.width = UiSize(UiSizeMode.fixed, width);
+    placement.height = UiSize(UiSizeMode.fill, 1);
+    UiControlDescription column = {
+        kind: UiControlKind.column,
+        identifier: identifier,
+        padding: 12,
+        gap: 8,
+        placement: placement,
+        children: content,
+    };
+    return column;
+}
+
+private UiControlDescription toolButton(string identifier, string text)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.button,
+        identifier: identifier,
+        text: text,
+        accessibilityDescription: "Choose " ~ text ~ " for the interface canvas",
+    };
+    return control;
+}
+
+private UiControlDescription actionButton(string identifier, string text)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.button,
+        identifier: identifier,
+        text: text,
+    };
+    return control;
+}
+
+private UiControlDescription checkbox(string identifier, string text)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.checkbox,
+        identifier: identifier,
+        text: text,
+    };
+    return control;
+}
+
+private UiControlDescription field(string identifier, string labelText, string placeholder)
+{
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        text: labelText,
+    };
+    UiControlDescription input = {
+        kind: UiControlKind.textField,
+        identifier: identifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: labelText,
+    };
+    input.textField.placeholder = placeholder;
+    UiControlDescription row = {
+        kind: UiControlKind.column,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [label, input],
+    };
+    return row;
+}
+
+private UiControlDescription wrappedLabel(string identifier, string text)
+{
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        identifier: identifier,
+        text: text,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    label.textWrap = UiTextWrap.word;
+    return label;
+}
+
+private UiPlacement fill()
+{
+    return UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1));
+}

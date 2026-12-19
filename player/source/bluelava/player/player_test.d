@@ -1783,6 +1783,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
     UiControlHandle groupSelectedControl(UiSelectionGroupHandle g) { auto p = g.value in groupSelected; return p ? *p : UiControlHandle.init; }
     UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle g) { auto s = groupSelectedControl(g); return s.isValid() ? [s] : null; }
 
+    UiStatus setTextRanges(UiControlHandle h, const UiTextRange[]) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
     UiStatus setTextSelection(UiControlHandle h, size_t a, size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selAnchor = a; c.selCaret = b; return UiStatus.success; }
     UiStatus getTextSelection(UiControlHandle h, out size_t a, out size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; a = c.selAnchor; b = c.selCaret; return UiStatus.success; }
 
