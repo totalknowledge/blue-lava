@@ -3,13 +3,6 @@
 
 #include <sulfur/status.h>
 #include <sulfur/event.h>
-// MSVC emits diagnostic __pragma statements inside its atomic inline functions.
-// ImportC parses the preprocessed header but does not implement that extension.
-#if defined(_WIN32) && defined(_MSC_VER)
-#define __pragma(...)
-#include <stdatomic.h>
-#undef __pragma
-#endif
 #include <sulfur/runtime.h>
 #include <sulfur/scheduler_native.h>
 #include <sulfur/input.h>

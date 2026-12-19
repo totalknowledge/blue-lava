@@ -36,6 +36,12 @@ jobs:
         run: |
           cp -R vulkan-headers/include/{vulkan,vk_video} external/sulfur/include/
           cd external/sulfur
+          # runtime.h includes stdatomic.h without using it. ImportC cannot parse MSVC's
+          # intrinsic definitions. Keep every public declaration and fail on new atomic use.
+          if grep -Ev '^#include <stdatomic.h>' include/sulfur/runtime.h | grep -Eq '(_Atomic|atomic_|ATOMIC_)'; then
+            exit 1
+          fi
+          sed -i '/^#include <stdatomic.h>/d' include/sulfur/runtime.h
           echo 'module(name = "sulfur_sdk")' > MODULE.bazel
           cat > BUILD.bazel <<'EOF'
           load("@rules_cc//cc:defs.bzl", "cc_library")
