@@ -1,0 +1,6 @@
+--- cc/private/toolchain/windows_cc_configure.bzl
++++ cc/private/toolchain/windows_cc_configure.bzl
+@@ -178,2 +178,2 @@
+     if repository_ctx.path(vswhere_binary).exists:
+-        result = repository_ctx.execute([vswhere_binary, "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-latest"])
++        result = repository_ctx.execute([vswhere_binary, "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-latest"])
