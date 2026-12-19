@@ -17,8 +17,29 @@ jobs:
       - name: Confirm the ABI entry point
         run: |
           python -c "import ctypes, pathlib; dll = ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())); print(dll.bluelava_module_entry)"
-      - name: Compile Blue Lava Core types and ImportC bindings
+      - uses: actions/checkout@v4
+        with:
+          repository: totalknowledge/sulfur
+          ref: c7341e5b0bb1085fc58447be8c9f576cfac10c42
+          path: external/sulfur
+          sparse-checkout: include
+          persist-credentials: false
+      - name: Expose the public Sulfur headers for compile checks
+        shell: bash
+        run: |
+          cd external/sulfur
+          echo 'module(name = "sulfur_sdk")' > MODULE.bazel
+          cat > BUILD.bazel <<'EOF'
+          load("@rules_cc//cc:defs.bzl", "cc_library")
+          cc_library(
+              name = "sulfur_headers",
+              hdrs = glob(["include/**/*.h"]),
+              includes = ["include"],
+              visibility = ["//visibility:public"],
+          )
+          EOF
+      - name: Compile Blue Lava Core and ImportC bindings
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          bazel build //core:module_abi_check
+          bazel build //core:core_compile_check
