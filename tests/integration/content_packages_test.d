@@ -3,6 +3,15 @@
 
 module bluelava.examples.content_packages_test;
 
+version (Windows)
+{
+    private enum nativeFixtureName = "native_module_test.dll";
+}
+else
+{
+    private enum nativeFixtureName = "native_module_test.so";
+}
+
 import bluelava.cooking;
 import bluelava.core.manifest : ContentPackageKind;
 import bluelava.modules.cutscene.api : CutsceneDefinition;
@@ -231,7 +240,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
         "server/bluelava-server",
         "--content-root", buildPath(bundleDir, "content"),
         "--publisher-key", pubKeyHex,
-        "--module", absolutePath("native_module_test.so"),
+        "--module", absolutePath(nativeFixtureName),
         "--capability", "native-test",
         "--provider", "native-test=bluelava.test.native-c",
         "--frames", "2",

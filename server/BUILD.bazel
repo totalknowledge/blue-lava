@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -23,6 +24,12 @@ config_setting(
         "bluelava_server_offscreen": "1",
         "bluelava_server_video": "1",
     },
+)
+
+config_setting(
+    name = "linux_audio",
+    constraint_values = ["@platforms//os:linux"],
+    define_values = {"bluelava_server_audio": "1"},
 )
 
 SERVER_FEATURES = select({
@@ -80,7 +87,7 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )
 
 d_binary(
@@ -122,7 +129,10 @@ d_binary(
         "//modules/network:with_webtransport": ["//modules/network:network_webtransport"],
         "//conditions:default": [],
     }),
-    data = [
+    data = select({
+        ":linux_audio": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
+        "//conditions:default": [],
+    }) + [
         "@sulfur_sdk//:sulfur_compute_runfiles",
         "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
@@ -135,7 +145,6 @@ d_binary(
         "//conditions:default": [],
     }) + select({
         ":with_audio": [
-            "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
             "@sulfur_sdk//:sulfur_format_audio_runfiles",
             "@sulfur_sdk//:sulfur_scene_audio_runfiles",
         ],
@@ -150,10 +159,10 @@ d_binary(
         "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
         "//conditions:default": [],
     }),
-    linkopts = [
+    linkopts = elf_linkopts([
         "-Wl,-rpath,$ORIGIN/lib",
         "-Wl,-rpath,$ORIGIN/../lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-    ],
+    ]),
 )

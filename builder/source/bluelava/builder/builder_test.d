@@ -13,11 +13,12 @@ import bluelava.builder.projects;
 import bluelava.builder.script_languages;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
-import core.sys.posix.unistd : geteuid;
+version (Posix) import core.sys.posix.unistd : geteuid;
+version (Posix) import std.file : symlink;
 import std.algorithm.searching : canFind;
 import std.conv : octal;
 import std.datetime : DateTime, SysTime, UTC;
-import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse, setAttributes, symlink,
+import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse, setAttributes,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, buildNormalizedPath, buildPath;
@@ -1187,7 +1188,14 @@ unittest
     write(buildPath(root, "a.txt"), "hello");
     write(buildPath(root, "b.txt"), "xy");
     write(buildPath(root, ".secret"), "hide");
-    symlink(buildPath(root, "missing-target"), buildPath(root, "broken"));
+    version (Posix)
+    {
+        symlink(buildPath(root, "missing-target"), buildPath(root, "broken"));
+    }
+    else
+    {
+        write(buildPath(root, "broken"), "not a directory");
+    }
 
     DirectorySnapshot listing = readDirectoryListing(root, false);
     assert(listing.error.length == 0, listing.error);
@@ -1234,7 +1242,9 @@ unittest
     string locked = buildPath(root, "locked");
     mkdirRecurse(locked);
     bool lockedDown;
-    if (geteuid() != 0)
+    version (Posix)
+    {
+        if (geteuid() != 0)
     {
         try
         {
@@ -1244,6 +1254,7 @@ unittest
         catch (Exception)
         {
         }
+    }
     }
     scope (exit)
     {

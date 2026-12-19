@@ -1,0 +1,19 @@
+name: Windows build check
+on:
+  push:
+    branches: [codex/windows-build]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build all Windows release targets
+        run: bazelisk build --config=release //...
+      - name: Check the native module DLL
+        run: |
+          python -c "import ctypes, pathlib; dll = ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())); print(dll.bluelava_module_entry)"
