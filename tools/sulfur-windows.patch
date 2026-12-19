@@ -38,7 +38,7 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +
 +filegroup(
 +    name = "bluelava_licenses",
-+    srcs = glob(["LICENSE*", "LICENSES/**"]),
++    srcs = glob(["LICENSE*"]),
 +    visibility = ["//visibility:public"],
 +)
 diff --git a/include/sulfur/runtime.h b/include/sulfur/runtime.h
