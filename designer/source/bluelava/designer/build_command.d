@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.build_command;
+module bluelava.designer.build_command;
 
 import std.file : exists, isFile;
 import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
@@ -9,7 +9,7 @@ import std.string : strip;
 
 enum cliExecutableName = "bluelavacli";
 
-/// The choices the Builder window passes to `bluelavacli build`.
+/// The choices the Designer window passes to `bluelavacli build`.
 struct BundleBuildRequest
 {
     string projectPath;

@@ -1,114 +1,121 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.builder;
+module bluelava.designer.designer;
 
-import bluelava.builder.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
-import bluelava.builder.filesystem_browser;
-import bluelava.builder.pages;
-import bluelava.builder.projects : ModScriptAccess, ProjectCatalog, ProjectDetails,
-    ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy, isProjectDirectory, modScriptAccessLabel,
-    readProjectDetails, readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails,
-    writeScriptPolicy;
-import bluelava.builder.script_languages;
+import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
+import bluelava.designer.filesystem_browser;
+import bluelava.designer.interface_designer;
+import bluelava.designer.modeling;
+import bluelava.designer.pages;
+import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModScriptAccess,
+    ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
+    appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
+    designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset, projectPrefabFiles, removeEntity,
+    writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
+    readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
+import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputStatus;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native : sulfur_event_loop;
+import std.algorithm.sorting : sort;
+import std.array : replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText;
-import std.path : baseName, buildPath, extension;
+import std.json : JSONValue;
+import std.path : baseName, buildPath, extension, stripExtension;
 import std.string : indexOf, strip, toLower;
 
 enum designerApplicationName = "Blue Lava Designer";
-enum builderWindowTitle = designerApplicationName;
+enum designerWindowTitle = designerApplicationName;
 
-enum projectMenuIdentifier = "builder.menu.project";
-enum buildMenuIdentifier = "builder.menu.build";
-enum settingsMenuIdentifier = "builder.menu.settings";
-enum actionBarIdentifier = "builder.action-bar";
-enum projectListIdentifier = "builder.project-list";
-enum projectsDirectoryIdentifier = "builder.projects-directory";
-enum openProjectIdentifier = "builder.open-project";
-enum outputFieldIdentifier = "builder.output";
-enum outputBrowseIdentifier = "builder.output.browse";
-enum headlessIdentifier = "builder.headless";
-enum forceRecookIdentifier = "builder.force-recook";
-enum projectNameIdentifier = "builder.project.name";
-enum projectTitleIdentifier = "builder.project.title";
-enum projectVersionIdentifier = "builder.project.version";
-enum projectAuthorIdentifier = "builder.project.author";
-enum projectDescriptionIdentifier = "builder.project.description";
-enum projectLicenseIdentifier = "builder.project.license";
-enum projectPackageIdentifier = "builder.project.package";
-enum projectIconIdentifier = "builder.project.icon";
-enum projectIconBrowseIdentifier = "builder.project.icon.browse";
+enum projectMenuIdentifier = "designer.menu.project";
+enum buildMenuIdentifier = "designer.menu.build";
+enum settingsMenuIdentifier = "designer.menu.settings";
+enum actionBarIdentifier = "designer.action-bar";
+enum projectListIdentifier = "designer.project-list";
+enum projectsDirectoryIdentifier = "designer.projects-directory";
+enum openProjectIdentifier = "designer.open-project";
+enum outputFieldIdentifier = "designer.output";
+enum outputBrowseIdentifier = "designer.output.browse";
+enum headlessIdentifier = "designer.headless";
+enum forceRecookIdentifier = "designer.force-recook";
+enum projectNameIdentifier = "designer.project.name";
+enum projectTitleIdentifier = "designer.project.title";
+enum projectVersionIdentifier = "designer.project.version";
+enum projectAuthorIdentifier = "designer.project.author";
+enum projectDescriptionIdentifier = "designer.project.description";
+enum projectLicenseIdentifier = "designer.project.license";
+enum projectPackageIdentifier = "designer.project.package";
+enum projectIconIdentifier = "designer.project.icon";
+enum projectIconBrowseIdentifier = "designer.project.icon.browse";
 enum ulong packageKindGameItem = 1;
 enum ulong packageKindExpansionItem = 2;
 enum ulong packageKindModItem = 3;
-enum statusIdentifier = "builder.status";
-enum logIdentifier = "builder.log";
+enum statusIdentifier = "designer.status";
+enum logIdentifier = "designer.log";
 
-enum exportButtonIdentifier = "builder.project.export";
-enum moveButtonIdentifier = "builder.project.move";
-enum deleteButtonIdentifier = "builder.project.delete";
-enum removeButtonIdentifier = "builder.project.remove";
+enum exportButtonIdentifier = "designer.project.export";
+enum moveButtonIdentifier = "designer.project.move";
+enum deleteButtonIdentifier = "designer.project.delete";
+enum removeButtonIdentifier = "designer.project.remove";
 
-enum newDialogIdentifier = "builder.dialog.new";
-enum newBrowseIdentifier = "builder.dialog.new.browse";
-enum addBrowseIdentifier = "builder.dialog.add.browse";
-enum importBrowseIdentifier = "builder.dialog.import.browse";
-enum exportBrowseIdentifier = "builder.dialog.export.browse";
-enum moveBrowseIdentifier = "builder.dialog.move.browse";
-enum directoryBrowseIdentifier = "builder.dialog.directory.browse";
-enum browseDialogIdentifier = "builder.dialog.browse";
-enum browsePathIdentifier = "builder.dialog.browse.path";
-enum browseErrorIdentifier = "builder.dialog.browse.error";
-enum browseUpIdentifier = "builder.dialog.browse.up";
-enum browseBackIdentifier = "builder.dialog.browse.back";
-enum browseForwardIdentifier = "builder.dialog.browse.forward";
-enum browseNewFolderIdentifier = "builder.dialog.browse.new-folder";
-enum browseHiddenIdentifier = "builder.dialog.browse.hidden";
-enum browseSidebarIdentifier = "builder.dialog.browse.sidebar";
-enum browseNameHeaderIdentifier = "builder.dialog.browse.name";
-enum browseTypeHeaderIdentifier = "builder.dialog.browse.type";
-enum browseSizeHeaderIdentifier = "builder.dialog.browse.size";
-enum browseDateHeaderIdentifier = "builder.dialog.browse.modified";
-enum browseListIdentifier = "builder.dialog.browse.list";
-enum browseSelectionIdentifier = "builder.dialog.browse.selection";
-enum browseFilterIdentifier = "builder.dialog.browse.filter";
-enum browseAcceptIdentifier = "builder.dialog.browse.accept";
-enum browseCancelIdentifier = "builder.dialog.browse.cancel";
+enum newDialogIdentifier = "designer.dialog.new";
+enum newBrowseIdentifier = "designer.dialog.new.browse";
+enum addBrowseIdentifier = "designer.dialog.add.browse";
+enum importBrowseIdentifier = "designer.dialog.import.browse";
+enum exportBrowseIdentifier = "designer.dialog.export.browse";
+enum moveBrowseIdentifier = "designer.dialog.move.browse";
+enum directoryBrowseIdentifier = "designer.dialog.directory.browse";
+enum browseDialogIdentifier = "designer.dialog.browse";
+enum browsePathIdentifier = "designer.dialog.browse.path";
+enum browseErrorIdentifier = "designer.dialog.browse.error";
+enum browseUpIdentifier = "designer.dialog.browse.up";
+enum browseBackIdentifier = "designer.dialog.browse.back";
+enum browseForwardIdentifier = "designer.dialog.browse.forward";
+enum browseNewFolderIdentifier = "designer.dialog.browse.new-folder";
+enum browseHiddenIdentifier = "designer.dialog.browse.hidden";
+enum browseSidebarIdentifier = "designer.dialog.browse.sidebar";
+enum browseNameHeaderIdentifier = "designer.dialog.browse.name";
+enum browseTypeHeaderIdentifier = "designer.dialog.browse.type";
+enum browseSizeHeaderIdentifier = "designer.dialog.browse.size";
+enum browseDateHeaderIdentifier = "designer.dialog.browse.modified";
+enum browseListIdentifier = "designer.dialog.browse.list";
+enum browseSelectionIdentifier = "designer.dialog.browse.selection";
+enum browseFilterIdentifier = "designer.dialog.browse.filter";
+enum browseAcceptIdentifier = "designer.dialog.browse.accept";
+enum browseCancelIdentifier = "designer.dialog.browse.cancel";
 enum ulong browseFilterAllItem = 1;
-private enum browserContextIdentifier = "builder.browser";
-private enum browserParentAction = "builder.browser.parent";
-enum aboutDialogIdentifier = "builder.dialog.about";
-enum aboutNameIdentifier = "builder.dialog.about.name";
-enum aboutVersionIdentifier = "builder.dialog.about.version";
-enum newNameIdentifier = "builder.dialog.new.name";
-enum newDirectoryIdentifier = "builder.dialog.new.directory";
-enum newLocationIdentifier = "builder.dialog.new.location";
-enum newErrorIdentifier = "builder.dialog.new.error";
-enum addDialogIdentifier = "builder.dialog.add";
-enum addPathIdentifier = "builder.dialog.add.path";
-enum addErrorIdentifier = "builder.dialog.add.error";
-enum importDialogIdentifier = "builder.dialog.import";
-enum importSourceIdentifier = "builder.dialog.import.source";
-enum importDirectoryIdentifier = "builder.dialog.import.directory";
-enum importErrorIdentifier = "builder.dialog.import.error";
-enum exportDialogIdentifier = "builder.dialog.export";
-enum exportDestinationIdentifier = "builder.dialog.export.destination";
-enum exportErrorIdentifier = "builder.dialog.export.error";
-enum moveDialogIdentifier = "builder.dialog.move";
-enum moveDestinationIdentifier = "builder.dialog.move.destination";
-enum moveErrorIdentifier = "builder.dialog.move.error";
-enum deleteDialogIdentifier = "builder.dialog.delete";
-enum deleteMessageIdentifier = "builder.dialog.delete.message";
-enum deleteErrorIdentifier = "builder.dialog.delete.error";
-enum directoryDialogIdentifier = "builder.dialog.directory";
-enum directoryPathIdentifier = "builder.dialog.directory.path";
-enum directoryErrorIdentifier = "builder.dialog.directory.error";
+private enum browserContextIdentifier = "designer.browser";
+private enum browserParentAction = "designer.browser.parent";
+enum aboutDialogIdentifier = "designer.dialog.about";
+enum aboutNameIdentifier = "designer.dialog.about.name";
+enum aboutVersionIdentifier = "designer.dialog.about.version";
+enum newNameIdentifier = "designer.dialog.new.name";
+enum newDirectoryIdentifier = "designer.dialog.new.directory";
+enum newLocationIdentifier = "designer.dialog.new.location";
+enum newErrorIdentifier = "designer.dialog.new.error";
+enum addDialogIdentifier = "designer.dialog.add";
+enum addPathIdentifier = "designer.dialog.add.path";
+enum addErrorIdentifier = "designer.dialog.add.error";
+enum importDialogIdentifier = "designer.dialog.import";
+enum importSourceIdentifier = "designer.dialog.import.source";
+enum importDirectoryIdentifier = "designer.dialog.import.directory";
+enum importErrorIdentifier = "designer.dialog.import.error";
+enum exportDialogIdentifier = "designer.dialog.export";
+enum exportDestinationIdentifier = "designer.dialog.export.destination";
+enum exportErrorIdentifier = "designer.dialog.export.error";
+enum moveDialogIdentifier = "designer.dialog.move";
+enum moveDestinationIdentifier = "designer.dialog.move.destination";
+enum moveErrorIdentifier = "designer.dialog.move.error";
+enum deleteDialogIdentifier = "designer.dialog.delete";
+enum deleteMessageIdentifier = "designer.dialog.delete.message";
+enum deleteErrorIdentifier = "designer.dialog.delete.error";
+enum directoryDialogIdentifier = "designer.dialog.directory";
+enum directoryPathIdentifier = "designer.dialog.directory.path";
+enum directoryErrorIdentifier = "designer.dialog.directory.error";
 
 enum ulong projectNewItem = 1;
 enum ulong projectAddItem = 2;
@@ -152,7 +159,7 @@ interface BuildRunner
 }
 
 /// The Designer window: a project list, the open project, and the build log.
-UiControlDescription builderInterface(string versionText = "")
+UiControlDescription designerInterface(string versionText = "")
 {
     UiControlDescription projectMenu = {
         kind: UiControlKind.dropdown,
@@ -201,7 +208,7 @@ UiControlDescription builderInterface(string versionText = "")
     settingsMenu.maxWidth = 44;
     UiControlDescription menuSpacer = {
         kind: UiControlKind.pane,
-        identifier: "builder.action-bar.spacer",
+        identifier: "designer.action-bar.spacer",
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
     };
     UiControlDescription menuBar = {
@@ -227,7 +234,7 @@ UiControlDescription builderInterface(string versionText = "")
 
     UiControlDescription actions = {
         kind: UiControlKind.row,
-        identifier: "builder.project-actions",
+        identifier: "designer.project-actions",
         gap: 8,
         wrap: true,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
@@ -245,14 +252,14 @@ UiControlDescription builderInterface(string versionText = "")
     sidePlacement.height = UiSize(UiSizeMode.fill, 1);
     UiControlDescription projects = {
         kind: UiControlKind.column,
-        identifier: "builder.projects",
+        identifier: "designer.projects",
         padding: 12,
         gap: 8,
         placement: sidePlacement,
         children: [
             wrappedLabel(projectsDirectoryIdentifier, "Projects directory: not set"),
             list,
-            wrappedLabel("builder.project-hint", "Click a project to select it. Double-click to open it."),
+            wrappedLabel("designer.project-hint", "Click a project to select it. Double-click to open it."),
             actions,
         ],
     };
@@ -270,7 +277,7 @@ UiControlDescription builderInterface(string versionText = "")
 
     UiControlDescription buildOptions = {
         kind: UiControlKind.row,
-        identifier: "builder.build-options",
+        identifier: "designer.build-options",
         gap: 24,
         wrap: true,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
@@ -282,16 +289,16 @@ UiControlDescription builderInterface(string versionText = "")
 
     UiControlDescription shortFields = {
         kind: UiControlKind.row,
-        identifier: "builder.project.fields",
+        identifier: "designer.project.fields",
         gap: 16,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            fieldColumn("builder.project.fields.left", [
+            fieldColumn("designer.project.fields.left", [
                 inlineField(projectNameIdentifier, "Project Name", "Internal project name"),
                 inlineField(projectVersionIdentifier, "Version", "1.0.0"),
                 packageKindField(),
             ]),
-            fieldColumn("builder.project.fields.right", [
+            fieldColumn("designer.project.fields.right", [
                 inlineField(projectTitleIdentifier, "Display Name", "Title shown in the project list"),
                 inlineField(projectAuthorIdentifier, "Author", "Author"),
                 inlineField(projectIconIdentifier, "Icon", "Icon resource", projectIconBrowseIdentifier),
@@ -301,7 +308,7 @@ UiControlDescription builderInterface(string versionText = "")
 
     UiControlDescription details = {
         kind: UiControlKind.column,
-        identifier: "builder.project-details",
+        identifier: "designer.project-details",
         gap: 8,
         overflow: UiOverflow.scroll,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
@@ -310,16 +317,16 @@ UiControlDescription builderInterface(string versionText = "")
             shortFields,
             inlineTextArea(projectDescriptionIdentifier, "Description", "What this project is"),
             inlineTextArea(projectLicenseIdentifier, "License", "SPDX license expression"),
-            wrappedLabel("builder.build-options.heading", "Build Options"),
+            wrappedLabel("designer.build-options.heading", "Build Options"),
             buildOptions,
-            pathRow("builder.output-row", "Bundle Folder", outputFieldIdentifier, null,
+            pathRow("designer.output-row", "Bundle Folder", outputFieldIdentifier, null,
                 "Leave empty to use the project's bundle folder", outputBrowseIdentifier),
         ],
     };
 
     UiControlDescription form = {
         kind: UiControlKind.column,
-        identifier: "builder.form",
+        identifier: "designer.form",
         padding: 16,
         gap: 8,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
@@ -332,50 +339,50 @@ UiControlDescription builderInterface(string versionText = "")
 
     UiControlDescription body = {
         kind: UiControlKind.row,
-        identifier: "builder.body",
+        identifier: "designer.body",
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
         children: [projects, form],
     };
 
     UiControlDescription root = {
         kind: UiControlKind.column,
-        identifier: "builder.root",
+        identifier: "designer.root",
         placement: UiPlacement(UiSize(UiSizeMode.percent, 100), UiSize(UiSizeMode.percent, 100)),
         children: [
             menuBar,
-            builderWorkspace(body),
+            designerWorkspace(body),
             dialogShell(newDialogIdentifier, "New project", "Create", UiModalTone.information, [
-                wrappedLabel("builder.dialog.new.name-label", "Display name"),
+                wrappedLabel("designer.dialog.new.name-label", "Display name"),
                 dialogField(newNameIdentifier, "Name shown in the project list"),
-                wrappedLabel("builder.dialog.new.directory-label", "Folder name"),
+                wrappedLabel("designer.dialog.new.directory-label", "Folder name"),
                 dialogField(newDirectoryIdentifier, "Defaults to a name based on the display name"),
-                wrappedLabel("builder.dialog.new.location-label", "Location"),
+                wrappedLabel("designer.dialog.new.location-label", "Location"),
                 dialogField(newLocationIdentifier, "Defaults to the projects directory"),
                 browseButton(newBrowseIdentifier),
                 wrappedLabel(newErrorIdentifier, ""),
             ]),
             dialogShell(addDialogIdentifier, "Add project", "Add", UiModalTone.information, [
-                wrappedLabel("builder.dialog.add.path-label", "Project folder"),
+                wrappedLabel("designer.dialog.add.path-label", "Project folder"),
                 dialogField(addPathIdentifier, "Existing project folder to add in place"),
                 browseButton(addBrowseIdentifier),
                 wrappedLabel(addErrorIdentifier, ""),
             ]),
             dialogShell(importDialogIdentifier, "Import project", "Import", UiModalTone.information, [
-                wrappedLabel("builder.dialog.import.source-label", "Project folder"),
+                wrappedLabel("designer.dialog.import.source-label", "Project folder"),
                 dialogField(importSourceIdentifier, "Project folder to copy"),
                 browseButton(importBrowseIdentifier),
-                wrappedLabel("builder.dialog.import.directory-label", "Folder name"),
+                wrappedLabel("designer.dialog.import.directory-label", "Folder name"),
                 dialogField(importDirectoryIdentifier, "Defaults to the source folder name"),
                 wrappedLabel(importErrorIdentifier, ""),
             ]),
             dialogShell(exportDialogIdentifier, "Export project", "Export", UiModalTone.information, [
-                wrappedLabel("builder.dialog.export.destination-label", "Destination"),
+                wrappedLabel("designer.dialog.export.destination-label", "Destination"),
                 dialogField(exportDestinationIdentifier, "New folder for the exported project"),
                 browseButton(exportBrowseIdentifier),
                 wrappedLabel(exportErrorIdentifier, ""),
             ]),
             dialogShell(moveDialogIdentifier, "Move project", "Move", UiModalTone.information, [
-                wrappedLabel("builder.dialog.move.destination-label", "New location"),
+                wrappedLabel("designer.dialog.move.destination-label", "New location"),
                 dialogField(moveDestinationIdentifier, "New folder path for the project"),
                 browseButton(moveBrowseIdentifier),
                 wrappedLabel(moveErrorIdentifier, ""),
@@ -385,12 +392,19 @@ UiControlDescription builderInterface(string versionText = "")
                 wrappedLabel(deleteErrorIdentifier, ""),
             ]),
             dialogShell(directoryDialogIdentifier, "Projects directory", "Save", UiModalTone.information, [
-                wrappedLabel("builder.dialog.directory.hint",
+                wrappedLabel("designer.dialog.directory.hint",
                     "Projects in this folder are listed automatically. Leave the path empty to use the SDK projects directory."),
-                wrappedLabel("builder.dialog.directory.path-label", "Folder"),
+                wrappedLabel("designer.dialog.directory.path-label", "Folder"),
                 dialogField(directoryPathIdentifier, "Folder that holds projects"),
                 browseButton(directoryBrowseIdentifier),
                 wrappedLabel(directoryErrorIdentifier, ""),
+            ]),
+            modelerAddDialog(),
+            dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
+                wrappedLabel("designer.dialog.designer-new.hint",
+                    "Creates ui/<name>.json with a full-screen root column."),
+                dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
+                wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
             browseDialog(),
             aboutDialog(versionText),
@@ -648,7 +662,7 @@ private UiControlDescription browseDialog()
     };
     UiControlDescription header = {
         kind: UiControlKind.row,
-        identifier: "builder.dialog.browse.header",
+        identifier: "designer.dialog.browse.header",
         gap: 8,
         placement: fillWidth,
         children: [
@@ -684,7 +698,7 @@ private UiControlDescription browseDialog()
     files.collection.activation = UiCollectionActivation.doubleClick;
     UiControlDescription columns = {
         kind: UiControlKind.row,
-        identifier: "builder.dialog.browse.columns",
+        identifier: "designer.dialog.browse.columns",
         gap: 8,
         placement: fillWidth,
         children: [
@@ -696,14 +710,14 @@ private UiControlDescription browseDialog()
     };
     UiControlDescription listColumn = {
         kind: UiControlKind.column,
-        identifier: "builder.dialog.browse.files",
+        identifier: "designer.dialog.browse.files",
         gap: 6,
         placement: fillBoth,
         children: [columns, files],
     };
     UiControlDescription browser = {
         kind: UiControlKind.row,
-        identifier: "builder.dialog.browse.body",
+        identifier: "designer.dialog.browse.body",
         gap: 8,
         placement: fillBoth,
         children: [sidebar, listColumn],
@@ -731,7 +745,7 @@ private UiControlDescription browseDialog()
     accept.enabled = false;
     UiControlDescription footer = {
         kind: UiControlKind.row,
-        identifier: "builder.dialog.browse.footer",
+        identifier: "designer.dialog.browse.footer",
         gap: 8,
         placement: fillWidth,
         children: [selection, filter, accept, browseTool(browseCancelIdentifier, "Cancel")],
@@ -822,7 +836,7 @@ private UiControlDescription dialogShell(string identifier, string title, string
 }
 
 /// Drives the project list and the Build menu.
-final class BuilderController : UiEventListener, InputListener
+final class DesignerController : UiEventListener, InputListener, DomainViewportListener, InterfaceCanvasListener
 {
     private UiCapability ui;
     private BuildRunner runner;
@@ -838,15 +852,41 @@ final class BuilderController : UiEventListener, InputListener
     private ulong nextItemId = 1;
     private FoundScript[ulong] scriptsById;
     private ulong[] scriptListIds;
+    private enum ulong compositionIdBase = 400_000;
+    private ProjectComposition composition;
+    private ulong[] compositionIds;
+    private size_t selectedNode = size_t.max;
+    private bool selectingFromViewport;
+    private DomainViewport viewport;
+    private InterfaceCanvas canvas;
+    private InterfaceDocument uiDocument;
+    private size_t uiSelected = size_t.max;
+    private string[] uiFiles;
+    private enum ulong uiTreeIdBase = 500_000;
+    private ulong[] uiTreeIds;
+    private bool uiDirty;
+    private bool selectingInterfaceTree;
+    private bool uiShowHidden;
+    private GizmoTool activeTool;
+    private string shownPage;
+    private bool[string] openModals;
+    private string[] addPrefabs;
+    private enum ulong addKindIdBase = 900_000;
+    private ulong[] addKindIds;
+    /// The kind chosen in the Add dialog (an Add item id), or 0 for a group row.
+    private ulong addKind;
+    private string addDefaultName;
     private ulong nextScriptId = 100_000;
     private ProjectScriptPolicy scriptPolicy;
+    /// Language of the file in the Script Editor. Highlighting applies only while `editorHighlighted`.
+    private ScriptSyntax editorLanguage;
+    private bool editorHighlighted;
     private bool applyingFields;
     private bool projectViewReady;
     private string projectViewPath;
     private DesignerCommand activeCommand;
     private bool runAfterBuild;
     private string packageKindValue = "game";
-    private string languageSample;
     private UiSelectionGroupHandle moduleGroup;
     private bool browseOpen;
     private string browseTarget;
@@ -879,6 +919,20 @@ final class BuilderController : UiEventListener, InputListener
         this.runner = runner;
         this.cliExecutable = cliExecutable;
         this.projects = projects;
+    }
+
+    /// Gives the Domain Modeler a live viewport. Without one it shows the hierarchy and Property
+    /// Inspector only.
+    void attachViewport(DomainViewport viewport)
+    {
+        this.viewport = viewport;
+        if (viewport !is null)
+        {
+            viewport.setListener(this);
+            viewport.setTool(activeTool);
+            viewport.setNaturalScrolling(projects.naturalScrolling());
+            updateViewportVisibility();
+        }
     }
 
     /// The text of the build log shown in the window.
@@ -916,6 +970,10 @@ final class BuilderController : UiEventListener, InputListener
 
     void onUiEvent(const UiEvent event)
     {
+        if (handleModelerEvent(event) || handleDesignerEvent(event))
+        {
+            return;
+        }
         if (event.kind == UiEventKind.modalClosed && event.controlIdentifier == browseDialogIdentifier)
         {
             dismissBrowser(false, null);
@@ -924,6 +982,11 @@ final class BuilderController : UiEventListener, InputListener
         if (event.kind == UiEventKind.textChanged && event.controlIdentifier == browseSelectionIdentifier)
         {
             noteBrowseSelectionEdit(event.text);
+            return;
+        }
+        if (event.kind == UiEventKind.textChanged && event.controlIdentifier == scriptEditorIdentifier)
+        {
+            highlightEditor();
             return;
         }
         if (event.kind == UiEventKind.checkboxChanged && event.controlIdentifier == browseHiddenIdentifier)
@@ -980,6 +1043,10 @@ final class BuilderController : UiEventListener, InputListener
             bool enabled = event.value == 1;
             projects.setNaturalScrolling(enabled);
             cast(void) ui.setNaturalScrolling(enabled);
+            if (viewport !is null)
+            {
+                viewport.setNaturalScrolling(enabled);
+            }
             return;
         }
         if (!applyingFields && (event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
@@ -1055,12 +1122,6 @@ final class BuilderController : UiEventListener, InputListener
             {
                 runCommand(command);
             }
-            return;
-        }
-        if (event.kind == UiEventKind.dropdownSelectionChanged &&
-            event.controlIdentifier == scriptLanguageIdentifier)
-        {
-            showLanguage(event.itemId);
             return;
         }
         if (event.kind == UiEventKind.collectionSelectionChanged &&
@@ -1234,6 +1295,8 @@ final class BuilderController : UiEventListener, InputListener
         showOpenProject();
         showProjectsDirectory();
         refreshScripts();
+        refreshComposition();
+        refreshInterfaces();
         updateProjectActions();
         return error;
     }
@@ -1242,7 +1305,6 @@ final class BuilderController : UiEventListener, InputListener
     {
         string path = projects.openProjectPath();
         string text = noOpenProject;
-        string interfaceText = "Open a project to edit its interface.";
         if (path.length != 0)
         {
             string name = projectName(path);
@@ -1257,10 +1319,8 @@ final class BuilderController : UiEventListener, InputListener
                 text ~= " (" ~ identifier ~ ")";
             }
             text ~= " - " ~ path;
-            interfaceText = "Interface definitions: " ~ buildPath(path, "project", "game", "ui");
         }
         setField(openProjectIdentifier, text);
-        setField(designerUiRootIdentifier, interfaceText);
         if (!projectViewReady || projectViewPath != path)
         {
             projectViewReady = true;
@@ -1341,6 +1401,12 @@ final class BuilderController : UiEventListener, InputListener
                 return;
             case directoryDialogIdentifier:
                 confirmDirectory();
+                return;
+            case modelerAddDialogIdentifier:
+                confirmAddEntity();
+                return;
+            case designerNewDialogIdentifier:
+                confirmNewInterface();
                 return;
             default:
                 return;
@@ -1670,14 +1736,6 @@ final class BuilderController : UiEventListener, InputListener
 
     private bool handlePageAction(string identifier)
     {
-        enum toolPrefix = "builder.designer.tool.";
-        if (identifier.length > toolPrefix.length && identifier[0 .. toolPrefix.length] == toolPrefix)
-        {
-            setField(designerSelectionIdentifier,
-                "Selected " ~ identifier[toolPrefix.length .. $] ~
-                ". Placement on the canvas is not wired yet.");
-            return true;
-        }
         if (identifier == scriptModAllowIdentifier)
         {
             changeNamedEntry(fieldText(scriptModIdIdentifier), true, true);
@@ -1738,7 +1796,7 @@ final class BuilderController : UiEventListener, InputListener
             else
             {
                 foreach (identifier; [moduleProjectsIdentifier, moduleDesignerIdentifier,
-                    moduleSceneIdentifier, moduleScriptIdentifier])
+                    moduleModelerIdentifier, moduleScriptIdentifier])
                 {
                     cast(void) ui.addToSelectionGroup(moduleGroup, ui.findControl(identifier));
                 }
@@ -1763,9 +1821,9 @@ final class BuilderController : UiEventListener, InputListener
             showPage(designerPageIdentifier);
             return true;
         }
-        if (identifier == moduleSceneIdentifier)
+        if (identifier == moduleModelerIdentifier)
         {
-            showPage(scenePageIdentifier);
+            showPage(modelerPageIdentifier);
             return true;
         }
         if (identifier == moduleScriptIdentifier)
@@ -1778,7 +1836,9 @@ final class BuilderController : UiEventListener, InputListener
 
     private void showPage(string page)
     {
-        foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, scenePageIdentifier,
+        shownPage = page;
+        scope (exit) updateViewportVisibility();
+        foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
             scriptPageIdentifier, settingsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
@@ -1793,7 +1853,8 @@ final class BuilderController : UiEventListener, InputListener
     }
 
     /// Opens the filesystem browser on `targetField`. Confirm writes one absolute path back.
-    void openBrowser(string targetField, BrowseMode mode, string actionLabel, const(string)[] extensions)
+    void openBrowser(string targetField, BrowseMode mode, string actionLabel, const(string)[] extensions,
+        string startDirectory = null)
     {
         browseTarget = targetField;
         browseMode = mode;
@@ -1844,8 +1905,8 @@ final class BuilderController : UiEventListener, InputListener
         browseOpen = true;
         setBrowserKeysActive(true);
         openDialog(browseDialogIdentifier);
-        navigateBrowser(browseStartDirectory(fieldText(targetField), projects.projectsDirectory()),
-            BrowseNavigation.visit);
+        string start = startDirectory.length != 0 && exists(startDirectory) ? startDirectory : fieldText(targetField);
+        navigateBrowser(browseStartDirectory(start, projects.projectsDirectory()), BrowseNavigation.visit);
     }
 
     void watchDirectories(sulfur_event_loop* loop)
@@ -1895,7 +1956,7 @@ final class BuilderController : UiEventListener, InputListener
             return;
         }
         InputBindingDefinition binding;
-        binding.identifier = "builder.browser.parent.backspace";
+        binding.identifier = "designer.browser.parent.backspace";
         binding.action = browserParentAction;
         binding.context = browserContextIdentifier;
         binding.primary.deviceClass = InputDeviceClassification.keyboard;
@@ -2492,48 +2553,9 @@ final class BuilderController : UiEventListener, InputListener
         storeScriptPolicy();
     }
 
-    private void showLanguage(ulong itemId)
-    {
-        if (itemId < scriptLanguageItemBase)
-        {
-            return;
-        }
-        ScriptSyntax[] languages = scriptLanguages();
-        ulong index = itemId - scriptLanguageItemBase;
-        if (index >= languages.length)
-        {
-            return;
-        }
-        ScriptSyntax language = languages[cast(size_t) index];
-        setField(scriptDetailsIdentifier, scriptLanguageSummary(language));
-        string current = fieldText(scriptEditorIdentifier);
-        if (current.length == 0 || current == languageSample)
-        {
-            setField(scriptEditorIdentifier, language.sample);
-        }
-        languageSample = language.sample;
-    }
-
     private void refreshScripts()
     {
         string projectPath = projects.openProjectPath();
-        string buildText = "Open a project to see src/build.sh.";
-        if (projectPath.length != 0)
-        {
-            string buildScript = buildPath(projectPath, scriptBuildScript);
-            if (exists(buildScript) && isFile(buildScript))
-            {
-                buildText = scriptBuildScript ~
-                    " is present. Cook, build, and bundle run it when the project is trusted.";
-            }
-            else
-            {
-                buildText = scriptBuildScript ~
-                    " is not in this project. Cook, build, and bundle run it when it exists and the project is trusted.";
-            }
-        }
-        setField(scriptBuildIdentifier, buildText);
-
         UiControlHandle list = ui.findControl(scriptListIdentifier);
         foreach (id; scriptListIds)
         {
@@ -2554,11 +2576,1283 @@ final class BuilderController : UiEventListener, InputListener
                 scriptListIds ~= id;
             }
         }
-        if (languageSample.length == 0)
-        {
-            showLanguage(scriptLanguageItemBase);
-        }
         showTrustPolicy();
+    }
+
+    /// Shows the open project in the Domain Modeler: its manifest, the domains it starts, the
+    /// prefabs placed in each domain, and their entities with components and scripts. The live
+    /// viewport shows the domain of the selection, or the domain with the most entities.
+    private void refreshComposition()
+    {
+        reloadComposition(null, null, CompositionNodeKind.manifest);
+    }
+
+    /// Reads the project's composition again and selects the row of `kind` with `prefabPath` and
+    /// `localId`, or the row selected before when that is gone.
+    private void reloadComposition(string prefabPath, string localId, CompositionNodeKind kind)
+    {
+        CompositionNode previous;
+        bool hadSelection = selectedNode < composition.nodes.length;
+        if (hadSelection)
+        {
+            previous = composition.nodes[selectedNode];
+        }
+        if (prefabPath.length == 0 && hadSelection)
+        {
+            prefabPath = previous.prefabPath;
+            localId = previous.localId;
+            kind = previous.kind;
+        }
+        string projectPath = projects.openProjectPath();
+        UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
+        foreach (id; compositionIds)
+        {
+            cast(void) ui.removeCollectionItem(hierarchy, id);
+        }
+        compositionIds = null;
+        composition = projectPath.length == 0 ? ProjectComposition.init : readProjectComposition(projectPath);
+        foreach (index, node; composition.nodes)
+        {
+            UiCollectionItem item;
+            item.id = compositionIdBase + index + 1;
+            item.parentId = node.parent == size_t.max ? 0 : compositionIdBase + node.parent + 1;
+            item.text = compositionLabel(node);
+            cast(void) ui.insertCollectionItem(hierarchy, item);
+            compositionIds ~= item.id;
+        }
+        string status = "Open a project to model its domains.";
+        if (projectPath.length != 0)
+        {
+            status = viewport is null
+                ? "The live viewport needs the Sulfur graphics and scene presentation providers."
+                : "Loading the domain…";
+            foreach (problem; composition.problems)
+            {
+                status ~= "\n" ~ problem;
+            }
+        }
+        setField(modelerViewportIdentifier, status);
+
+        size_t target = size_t.max;
+        if (prefabPath.length != 0 || kind != CompositionNodeKind.manifest)
+        {
+            foreach (index, node; composition.nodes)
+            {
+                if (node.kind == kind && node.prefabPath == prefabPath && node.localId == localId &&
+                    (!hadSelection || kind != CompositionNodeKind.domain ||
+                        node.domainIdentifier == previous.domainIdentifier))
+                {
+                    target = index;
+                    break;
+                }
+            }
+        }
+        size_t domain = target == size_t.max ? size_t.max : compositionDomain(composition, target);
+        if (domain == size_t.max)
+        {
+            domain = busiestDomain();
+        }
+        if (viewport !is null)
+        {
+            if (domain == size_t.max)
+            {
+                viewport.unload();
+            }
+            else
+            {
+                viewport.load(composition, domain);
+            }
+        }
+        selectedNode = size_t.max;
+        selectNode(target == size_t.max ? 0 : target, false);
+    }
+
+    /// The domain row with the most entities, which the viewport shows when nothing in a domain is selected.
+    private size_t busiestDomain()
+    {
+        size_t best = size_t.max;
+        size_t bestCount;
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind != CompositionNodeKind.domain)
+            {
+                continue;
+            }
+            size_t count;
+            foreach (other; composition.nodes)
+            {
+                count += other.kind == CompositionNodeKind.entity &&
+                    other.domainIdentifier == node.domainIdentifier;
+            }
+            if (best == size_t.max || count > bestCount)
+            {
+                best = index;
+                bestCount = count;
+            }
+        }
+        return best;
+    }
+
+    private void refreshAddKinds()
+    {
+        string[string] prefabFiles = projectPrefabFiles(composition);
+        addPrefabs = prefabFiles.keys;
+        addPrefabs.sort();
+        UiControlHandle list = ui.findControl(modelerAddKindsIdentifier);
+        foreach (id; addKindIds)
+        {
+            cast(void) ui.removeCollectionItem(list, id);
+        }
+        addKindIds = null;
+        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs))
+        {
+            // Offset so the rows never share ids with the Designer's other collections.
+            item.id += addKindIdBase;
+            if (item.parentId != 0)
+            {
+                item.parentId += addKindIdBase;
+            }
+            cast(void) ui.insertCollectionItem(list, item);
+            addKindIds ~= item.id;
+        }
+        foreach (id; addKindIds)
+        {
+            cast(void) ui.expandCollectionItem(list, id, true);
+        }
+    }
+
+    private void showCompositionNode(ulong itemId)
+    {
+        if (itemId > compositionIdBase && itemId - compositionIdBase <= composition.nodes.length)
+        {
+            selectNode(cast(size_t)(itemId - compositionIdBase - 1), false);
+        }
+    }
+
+    /// Selects row `index` in the hierarchy, the Property Inspector and the viewport. A row in
+    /// another domain shows that domain in the viewport.
+    private void selectNode(size_t index, bool fromViewport)
+    {
+        if (index >= composition.nodes.length)
+        {
+            selectedNode = size_t.max;
+            showInspector();
+            return;
+        }
+        selectedNode = index;
+        if (fromViewport)
+        {
+            selectingFromViewport = true;
+            scope (exit) selectingFromViewport = false;
+            UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
+            for (size_t parent = composition.nodes[index].parent; parent < composition.nodes.length;
+                parent = composition.nodes[parent].parent)
+            {
+                cast(void) ui.expandCollectionItem(hierarchy, compositionIdBase + parent + 1, true);
+            }
+            cast(void) ui.selectCollectionItem(hierarchy, compositionIdBase + index + 1, true);
+            cast(void) ui.scrollCollectionToItem(hierarchy, compositionIdBase + index + 1);
+        }
+        else if (viewport !is null)
+        {
+            size_t domain = compositionDomain(composition, index);
+            if (domain != size_t.max && domain != viewport.loadedDomain())
+            {
+                viewport.load(composition, domain);
+            }
+            viewport.select(compositionEntity(composition, index));
+        }
+        showInspector();
+    }
+
+    private void showInspector()
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        string selection = "Select a domain, prefab, entity, or component to inspect it.";
+        string details;
+        string entity;
+        EntityTransform transform;
+        if (selectedNode < composition.nodes.length)
+        {
+            CompositionNode node = composition.nodes[selectedNode];
+            selection = compositionLabel(node);
+            foreach (line; node.details)
+            {
+                details ~= (details.length == 0 ? "" : "\n") ~ line;
+            }
+            if (node.kind == CompositionNodeKind.entity)
+            {
+                entity = node.name;
+                transform = nodeTransform(node);
+            }
+        }
+        setField(modelerSelectionIdentifier, selection);
+        setField(modelerDetailsIdentifier, details);
+        setField(modelerEntityIdentifier, entity);
+        showTransformFields(entity.length != 0, transform);
+    }
+
+    private void showTransformFields(bool shown, EntityTransform transform)
+    {
+        double[3] euler = quaternionToEulerDegrees(transform.rotation);
+        foreach (axis; 0 .. 3)
+        {
+            setField(positionFields[axis], shown ? formatNumber(transform.translation[axis]) : "");
+            setField(rotationFields[axis], shown ? formatNumber(euler[axis]) : "");
+            setField(scaleFields[axis], shown ? formatNumber(transform.scale[axis]) : "");
+        }
+    }
+
+    private static immutable string[3] positionFields = [modelerXIdentifier, modelerYIdentifier,
+        modelerZIdentifier];
+    private static immutable string[3] rotationFields = [modelerRotationXIdentifier,
+        modelerRotationYIdentifier, modelerRotationZIdentifier];
+    private static immutable string[3] scaleFields = [modelerScaleXIdentifier, modelerScaleYIdentifier,
+        modelerScaleZIdentifier];
+
+    private static EntityTransform nodeTransform(const CompositionNode node)
+    {
+        EntityTransform transform;
+        transform.translation = node.translation;
+        transform.rotation = node.rotation;
+        transform.scale = node.scale;
+        return transform;
+    }
+
+    private bool isInspectorField(string identifier)
+    {
+        if (identifier == modelerEntityIdentifier)
+        {
+            return true;
+        }
+        foreach (axis; 0 .. 3)
+        {
+            if (identifier == positionFields[axis] || identifier == rotationFields[axis] ||
+                identifier == scaleFields[axis])
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Writes the Property Inspector's entity name and transform to the selected entity's prefab
+    /// file, and moves the entity in the viewport. A field that is not a number is restored.
+    private void saveInspector()
+    {
+        if (selectedNode >= composition.nodes.length ||
+            composition.nodes[selectedNode].kind != CompositionNodeKind.entity)
+        {
+            return;
+        }
+        CompositionNode* node = &composition.nodes[selectedNode];
+        if (node.prefabPath.length == 0)
+        {
+            return;
+        }
+        EntityEdit edit;
+        string name = fieldText(modelerEntityIdentifier).strip;
+        if (name.length != 0 && name != node.name)
+        {
+            edit.rename = true;
+            edit.name = name;
+        }
+        EntityTransform current = nodeTransform(*node);
+        EntityTransform transform = current;
+        double[3] euler = quaternionToEulerDegrees(current.rotation);
+        double[3] newEuler = euler;
+        bool valid = readNumbers(positionFields, transform.translation) &&
+            readNumbers(rotationFields, newEuler) && readNumbers(scaleFields, transform.scale);
+        if (!valid)
+        {
+            showStatus("Position, rotation and scale must be numbers.");
+            showInspector();
+            return;
+        }
+        if (newEuler != euler)
+        {
+            transform.rotation = eulerDegreesToQuaternion(newEuler);
+        }
+        if (transform != current)
+        {
+            edit.transform = true;
+            edit.translation = transform.translation;
+            edit.rotation = transform.rotation;
+            edit.scale = transform.scale;
+        }
+        if (!edit.rename && !edit.transform)
+        {
+            return;
+        }
+        string error;
+        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
+        {
+            showStatus(error);
+            showInspector();
+            return;
+        }
+        if (edit.rename)
+        {
+            node.name = name;
+            UiCollectionItem item;
+            item.id = compositionIdBase + selectedNode + 1;
+            item.parentId = node.parent == size_t.max ? 0 : compositionIdBase + node.parent + 1;
+            item.text = compositionLabel(*node);
+            cast(void) ui.updateCollectionItem(ui.findControl(modelerHierarchyIdentifier), item);
+            setField(modelerSelectionIdentifier, item.text);
+        }
+        if (edit.transform)
+        {
+            node.hasTransform = true;
+            node.translation = transform.translation;
+            node.rotation = transform.rotation;
+            node.scale = transform.scale;
+            if (viewport !is null)
+            {
+                viewport.setTransform(selectedNode, transform);
+            }
+        }
+        showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+    }
+
+    private bool readNumbers(const string[3] identifiers, ref double[3] values)
+    {
+        foreach (axis; 0 .. 3)
+        {
+            string text = fieldText(identifiers[axis]).strip;
+            if (text.length == 0)
+            {
+                return false;
+            }
+            try
+            {
+                values[axis] = text.to!double;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Handles the Domain Modeler's toolbar, Add menu and Property Inspector. True when handled.
+    private bool handleModelerEvent(const UiEvent event)
+    {
+        if (event.kind == UiEventKind.modalOpened)
+        {
+            openModals[event.controlIdentifier] = true;
+            updateViewportVisibility();
+            return false;
+        }
+        if (event.kind == UiEventKind.modalClosed || event.kind == UiEventKind.modalDismissed)
+        {
+            openModals.remove(event.controlIdentifier);
+            updateViewportVisibility();
+            return false;
+        }
+        if (event.kind == UiEventKind.collectionSelectionChanged &&
+            event.controlIdentifier == modelerHierarchyIdentifier)
+        {
+            if (!selectingFromViewport)
+            {
+                showCompositionNode(event.itemId);
+            }
+            return true;
+        }
+        if (event.controlIdentifier == modelerAddKindsIdentifier &&
+            (event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated))
+        {
+            chooseAddKind(event.itemId > addKindIdBase ? event.itemId - addKindIdBase : 0);
+            if (event.kind == UiEventKind.collectionActivated && addKind != 0)
+            {
+                confirmAddEntity();
+            }
+            return true;
+        }
+        if (!applyingFields && (event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+            isInspectorField(event.controlIdentifier))
+        {
+            saveInspector();
+            return true;
+        }
+        if (event.kind != UiEventKind.activated)
+        {
+            return false;
+        }
+        switch (event.controlIdentifier)
+        {
+            case modelerSelectToolIdentifier: chooseTool(GizmoTool.select); return true;
+            case modelerMoveToolIdentifier: chooseTool(GizmoTool.move); return true;
+            case modelerRotateToolIdentifier: chooseTool(GizmoTool.rotate); return true;
+            case modelerScaleToolIdentifier: chooseTool(GizmoTool.scale); return true;
+            case modelerFrameIdentifier:
+                if (viewport !is null)
+                {
+                    viewport.frameSelection();
+                }
+                return true;
+            case modelerDuplicateIdentifier: duplicateSelection(); return true;
+            case modelerDeleteIdentifier: deleteSelection(); return true;
+            case modelerAddButtonIdentifier: beginAddEntity(); return true;
+            case modelerAddBrowseIdentifier:
+                openBrowser(modelerAddFileIdentifier, BrowseMode.selectFile, "Select", modelerAssetExtensions,
+                    buildPath(composition.sourceRoot, "scene"));
+                return true;
+            default: return false;
+        }
+    }
+
+    private void chooseTool(GizmoTool tool)
+    {
+        activeTool = tool;
+        if (viewport !is null)
+        {
+            viewport.setTool(tool);
+        }
+        showStatus(gizmoToolName(tool) ~ " tool.");
+    }
+
+    private void updateViewportVisibility()
+    {
+        if (viewport !is null)
+        {
+            viewport.setVisible(shownPage == modelerPageIdentifier && openModals.length == 0);
+        }
+        if (canvas !is null)
+        {
+            canvas.setVisible(shownPage == designerPageIdentifier && openModals.length == 0);
+        }
+    }
+
+    /// The prefab row that new entities go into: the selection's prefab, otherwise the first
+    /// prefab of the viewport's domain or of the project.
+    private size_t targetPrefab()
+    {
+        for (size_t index = selectedNode; index < composition.nodes.length; index = composition.nodes[index].parent)
+        {
+            if (composition.nodes[index].kind == CompositionNodeKind.prefab)
+            {
+                return composition.nodes[index].prefabPath.length == 0 ? size_t.max : index;
+            }
+            if (composition.nodes[index].kind == CompositionNodeKind.domain)
+            {
+                break;
+            }
+        }
+        size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+            viewport is null ? size_t.max : viewport.loadedDomain();
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.prefab && node.prefabPath.length != 0 &&
+                (domain == size_t.max || node.parent == domain))
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    /// The local identifier of the entity in prefab row `prefab` that holds a scene instance, which
+    /// new entities are placed in.
+    private string sceneHost(size_t prefab)
+    {
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.component && node.name == "bluelava.scene.instance" &&
+                composition.nodes[node.parent].parent == prefab)
+            {
+                return node.localId;
+            }
+        }
+        return null;
+    }
+
+    /// Opens the Add dialog for the target prefab, with Empty Entity chosen and the position one
+    /// unit along X from the selected entity.
+    private void beginAddEntity()
+    {
+        if (projects.openProjectPath().length == 0)
+        {
+            showStatus("Open a project before adding to it.");
+            return;
+        }
+        if (targetPrefab() == size_t.max)
+        {
+            showStatus("Select a prefab to add entities to.");
+            return;
+        }
+        refreshAddKinds();
+        double[3] position = [0, 0, 0];
+        size_t entity = compositionEntity(composition, selectedNode);
+        if (entity != size_t.max)
+        {
+            position = composition.nodes[entity].translation;
+            position[0] += 1;
+        }
+        setField(modelerAddXIdentifier, formatNumber(position[0]));
+        setField(modelerAddYIdentifier, formatNumber(position[1]));
+        setField(modelerAddZIdentifier, formatNumber(position[2]));
+        setField(modelerAddFileIdentifier, "");
+        setField(modelerAddErrorIdentifier, "");
+        setField(modelerAddNameIdentifier, "");
+        addDefaultName = null;
+        cast(void) ui.selectCollectionItem(ui.findControl(modelerAddKindsIdentifier), addKindIdBase + modelerAddEmpty, true);
+        chooseAddKind(modelerAddEmpty);
+        openDialog(modelerAddDialogIdentifier);
+    }
+
+    /// Follows the kind chosen in the Add dialog: offers its default name, and the model file only
+    /// for a mesh, and explains what a prefab adds.
+    private void chooseAddKind(ulong kind)
+    {
+        bool prefab = kind >= modelerAddPrefabBase;
+        string defaultName = prefab ? null : modelerAddDefaultName(kind);
+        addKind = prefab || defaultName !is null ? kind : 0;
+        string name = fieldText(modelerAddNameIdentifier);
+        if (!prefab && defaultName !is null && (name.length == 0 || name == addDefaultName))
+        {
+            setField(modelerAddNameIdentifier, defaultName);
+            addDefaultName = defaultName;
+        }
+        bool asset = kind == modelerAddAssetFile;
+        cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
+        foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
+        {
+            cast(void) ui.setEnabled(ui.findControl(identifier), !prefab);
+        }
+        cast(void) ui.setEnabled(ui.findControl(modelerAddFileIdentifier), asset);
+        cast(void) ui.setEnabled(ui.findControl(modelerAddBrowseIdentifier), asset);
+        string hint;
+        if (prefab)
+        {
+            size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+                viewport is null ? size_t.max : viewport.loadedDomain();
+            hint = "Places the whole prefab in " ~ (domain == size_t.max ? "the selected domain" :
+                composition.nodes[domain].name) ~ " at startup.";
+        }
+        else if (asset)
+        {
+            hint = "A file outside the project's scene folder is copied into scene/models.";
+        }
+        else if (addKind != 0)
+        {
+            size_t target = targetPrefab();
+            hint = target == size_t.max ? "" : "Adds to " ~ baseName(composition.nodes[target].prefabPath) ~ ".";
+        }
+        else
+        {
+            hint = "Choose what to add.";
+        }
+        setField(modelerAddHintIdentifier, hint);
+    }
+
+    private void confirmAddEntity()
+    {
+        if (addKind == 0)
+        {
+            failDialog(modelerAddErrorIdentifier, "Choose what to add.");
+            return;
+        }
+        if (addKind >= modelerAddPrefabBase)
+        {
+            size_t index = cast(size_t)(addKind - modelerAddPrefabBase);
+            size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+                viewport is null ? size_t.max : viewport.loadedDomain();
+            if (index >= addPrefabs.length || domain == size_t.max)
+            {
+                failDialog(modelerAddErrorIdentifier, "Select a domain to place the prefab in.");
+                return;
+            }
+            string placeError;
+            if (!appendStartupInstance(composition.manifestPath, composition.nodes[domain].domainIdentifier,
+                addPrefabs[index], placeError))
+            {
+                failDialog(modelerAddErrorIdentifier, placeError);
+                return;
+            }
+            closeDialog(modelerAddDialogIdentifier);
+            showStatus("Placed prefab " ~ addPrefabs[index] ~ " in " ~ composition.nodes[domain].name ~ ".");
+            reloadComposition(projectPrefabFiles(composition).get(addPrefabs[index], null), null,
+                CompositionNodeKind.prefab);
+            return;
+        }
+        string name = fieldText(modelerAddNameIdentifier).strip;
+        if (name.length == 0)
+        {
+            failDialog(modelerAddErrorIdentifier, "Give the entity a name.");
+            return;
+        }
+        double[3] position;
+        if (!readNumbers([modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier], position))
+        {
+            failDialog(modelerAddErrorIdentifier, "Position X, Y and Z must be numbers.");
+            return;
+        }
+        string scene;
+        string error;
+        if (addKind == modelerAddAssetFile)
+        {
+            string file = fieldText(modelerAddFileIdentifier).strip;
+            if (file.length == 0)
+            {
+                failDialog(modelerAddErrorIdentifier, "Choose a model file.");
+                return;
+            }
+            scene = importSceneAsset(composition, file, error);
+            if (scene is null)
+            {
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
+            }
+        }
+        else
+        {
+            NewEntity kind = newEntityKind(addKind);
+            string file = builtinSceneFile(kind);
+            if (file.length != 0)
+            {
+                if (ensureSourceFile(composition, buildPath("scene", designerSceneDirectory, file),
+                    builtinSceneText(kind), error) is null)
+                {
+                    failDialog(modelerAddErrorIdentifier, error);
+                    return;
+                }
+                scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
+            }
+        }
+        if (addEntity(name, scene, position, error))
+        {
+            closeDialog(modelerAddDialogIdentifier);
+        }
+        else
+        {
+            failDialog(modelerAddErrorIdentifier, error);
+        }
+    }
+
+    /// Appends an entity named `name` at `position` to the target prefab, mounting the `@scene:`
+    /// file `scene` when it is not empty.
+    private bool addEntity(string name, string scene, double[3] position, out string error)
+    {
+        size_t prefab = targetPrefab();
+        if (prefab == size_t.max)
+        {
+            error = "Select a prefab to add entities to.";
+            return false;
+        }
+        string host = sceneHost(prefab);
+        JSONValue[] components;
+        if (scene.length != 0)
+        {
+            // The scene module resolves `content://` resources through the project's provider.
+            components ~= newComponent("bluelava.scene.mount", "scene", "content://" ~ scene);
+        }
+        string localId;
+        string base = name.toLower.replace(" ", "-");
+        if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
+            localId, error))
+        {
+            return false;
+        }
+        showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
+        reloadComposition(composition.nodes[prefab].prefabPath, localId, CompositionNodeKind.entity);
+        return true;
+    }
+
+    private void duplicateSelection()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
+        {
+            showStatus("Select an entity to duplicate.");
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        string copy;
+        string error;
+        if (!duplicateEntity(node.prefabPath, node.localId, copy, error))
+        {
+            showStatus(error);
+            return;
+        }
+        showStatus("Duplicated " ~ node.name ~ ".");
+        reloadComposition(node.prefabPath, copy, CompositionNodeKind.entity);
+    }
+
+    private void deleteSelection()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
+        {
+            showStatus("Select an entity to delete.");
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        string error;
+        if (!removeEntity(node.prefabPath, node.localId, error))
+        {
+            showStatus(error);
+            return;
+        }
+        showStatus("Deleted " ~ node.name ~ ".");
+        selectedNode = size_t.max;
+        reloadComposition(node.prefabPath, null, CompositionNodeKind.prefab);
+    }
+
+    // --- UI Designer ---
+
+    /// Gives the UI Designer its live canvas. Without one it edits through the control tree and
+    /// Property Inspector only.
+    void attachCanvas(InterfaceCanvas canvas)
+    {
+        this.canvas = canvas;
+        if (canvas !is null)
+        {
+            canvas.setListener(this);
+            canvas.show(uiDocument, uiSelected, uiShowHidden);
+            updateViewportVisibility();
+        }
+    }
+
+    /// The interface file open in the UI Designer, for tests.
+    InterfaceDocument openInterface()
+    {
+        return uiDocument;
+    }
+
+    private string interfaceSourceRoot()
+    {
+        string path = projects.openProjectPath();
+        return path.length == 0 ? null : buildPath(path, "project", "game");
+    }
+
+    /// Lists the project's interface files in the file switcher and keeps the open one, or opens
+    /// the first.
+    private void refreshInterfaces()
+    {
+        string root = interfaceSourceRoot();
+        uiFiles = projectInterfaceFiles(root);
+        UiDropdownItem[] items;
+        foreach (index, file; uiFiles)
+        {
+            UiDropdownItem item;
+            item.id = index + 1;
+            item.value = index + 1;
+            item.label = file;
+            items ~= item;
+        }
+        cast(void) ui.setDropdownItems(ui.findControl(designerFileIdentifier), items);
+        string keep = uiDocument is null || root.length == 0 ? null : relativeInterfacePath(uiDocument.path);
+        size_t chosen = size_t.max;
+        foreach (index, file; uiFiles)
+        {
+            if (file == keep)
+            {
+                chosen = index;
+            }
+        }
+        if (chosen == size_t.max && uiFiles.length != 0)
+        {
+            chosen = 0;
+        }
+        if (chosen == size_t.max)
+        {
+            uiDocument = null;
+            showInterface(size_t.max);
+            return;
+        }
+        if (keep != uiFiles[chosen])
+        {
+            openInterfaceFile(chosen);
+        }
+        else
+        {
+            selectInterfaceFileItem(chosen);
+        }
+    }
+
+    private string relativeInterfacePath(string path)
+    {
+        import std.path : relativePath;
+        string root = interfaceSourceRoot();
+        return root.length == 0 ? baseName(path) : relativePath(path, root).replace("\\", "/");
+    }
+
+    private void selectInterfaceFileItem(size_t index)
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        cast(void) ui.selectDropdownItem(ui.findControl(designerFileIdentifier), index + 1);
+    }
+
+    private void openInterfaceFile(size_t index)
+    {
+        if (index >= uiFiles.length)
+        {
+            return;
+        }
+        commitInterfaceFields();
+        string error;
+        InterfaceDocument loaded = InterfaceDocument.load(buildPath(interfaceSourceRoot(), uiFiles[index]), error);
+        uiDocument = loaded;
+        uiDirty = false;
+        selectInterfaceFileItem(index);
+        showInterface(loaded is null ? size_t.max : 0);
+        if (loaded is null)
+        {
+            setField(designerCanvasStatusIdentifier, error);
+            showStatus(error);
+        }
+    }
+
+    private void beginNewInterface()
+    {
+        if (interfaceSourceRoot().length == 0)
+        {
+            showStatus("Open a project before creating an interface.");
+            return;
+        }
+        setField(designerNewNameIdentifier, "");
+        setField(designerNewErrorIdentifier, "");
+        openDialog(designerNewDialogIdentifier);
+    }
+
+    private void confirmNewInterface()
+    {
+        commitInterfaceFields();
+        string error;
+        InterfaceDocument created = InterfaceDocument.create(interfaceSourceRoot(),
+            fieldText(designerNewNameIdentifier), error);
+        if (created is null)
+        {
+            setField(designerNewErrorIdentifier, error);
+            return;
+        }
+        closeDialog(designerNewDialogIdentifier);
+        uiDocument = created;
+        uiDirty = false;
+        refreshInterfaces();
+        showInterface(0);
+        showStatus("Created " ~ relativeInterfacePath(created.path) ~ ".");
+    }
+
+    /// Rebuilds the control tree and selects row `select` in it, the canvas and the Property Inspector.
+    private void showInterface(size_t select)
+    {
+        UiControlHandle tree = ui.findControl(designerTreeIdentifier);
+        foreach (id; uiTreeIds)
+        {
+            cast(void) ui.removeCollectionItem(tree, id);
+        }
+        uiTreeIds = null;
+        string location = "Open a project to edit its interface.";
+        string status = location;
+        if (uiDocument !is null)
+        {
+            foreach (index, node; uiDocument.nodes)
+            {
+                UiCollectionItem item;
+                item.id = uiTreeIdBase + index + 1;
+                item.parentId = node.parent == size_t.max ? 0 : uiTreeIdBase + node.parent + 1;
+                item.text = interfaceNodeLabel(node);
+                cast(void) ui.insertCollectionItem(tree, item);
+                uiTreeIds ~= item.id;
+            }
+            cast(void) ui.expandAllCollectionItems(tree, true);
+            location = "File: " ~ relativeInterfacePath(uiDocument.path);
+            status = canvas is null ? "The live canvas needs the Sulfur graphics provider." : "";
+        }
+        else if (interfaceSourceRoot().length != 0)
+        {
+            location = "No interface files in ui/ yet.";
+            status = "Choose New to create an interface file.";
+        }
+        setField(designerUiRootIdentifier, location);
+        setField(designerCanvasStatusIdentifier, status);
+        uiSelected = size_t.max;
+        selectInterfaceRow(select, false);
+    }
+
+    /// Selects row `row` of the open interface. `fromTree` is true when the control tree chose it.
+    private void selectInterfaceRow(size_t row, bool fromTree)
+    {
+        if (uiDocument is null || row >= uiDocument.nodes.length)
+        {
+            row = size_t.max;
+        }
+        uiSelected = row;
+        if (!fromTree && row != size_t.max)
+        {
+            selectingInterfaceTree = true;
+            scope (exit) selectingInterfaceTree = false;
+            UiControlHandle tree = ui.findControl(designerTreeIdentifier);
+            cast(void) ui.selectCollectionItem(tree, uiTreeIdBase + row + 1, true);
+            cast(void) ui.scrollCollectionToItem(tree, uiTreeIdBase + row + 1);
+        }
+        showInterfaceInspector();
+        if (canvas !is null)
+        {
+            canvas.show(uiDocument, uiSelected, uiShowHidden);
+        }
+    }
+
+    private void showInterfaceInspector()
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        string selection = uiDocument is null ? "No interface open." : "No control selected.";
+        string identifier, text, binding;
+        if (uiDocument !is null && uiSelected < uiDocument.nodes.length)
+        {
+            InterfaceNode node = uiDocument.nodes[uiSelected];
+            selection = kindLabel(node.kind) ~ (node.parent == size_t.max ? " (root)" : "");
+            identifier = node.identifier;
+            text = uiDocument.text(uiSelected);
+            binding = uiDocument.binding(uiSelected);
+        }
+        setField(designerSelectionIdentifier, selection);
+        setField(designerIdentifierField, identifier);
+        setField(designerTextField, text);
+        setField(designerBindingField, binding);
+        setField(designerProblemIdentifier, "");
+    }
+
+    private bool isInterfaceField(string identifier)
+    {
+        return identifier == designerIdentifierField || identifier == designerTextField ||
+            identifier == designerBindingField;
+    }
+
+    /// Shows an edit of the Text or Identifier field on the canvas as it is typed. The file is
+    /// written when the field is committed.
+    private void previewInterfaceField(string identifier)
+    {
+        if (uiDocument is null || uiSelected >= uiDocument.nodes.length)
+        {
+            return;
+        }
+        if (identifier == designerTextField)
+        {
+            string text = fieldText(designerTextField);
+            if (text != uiDocument.text(uiSelected))
+            {
+                uiDocument.setText(uiSelected, text);
+                uiDirty = true;
+            }
+        }
+        else if (identifier == designerIdentifierField)
+        {
+            string error;
+            string before = uiDocument.nodes[uiSelected].identifier;
+            if (uiDocument.setIdentifier(uiSelected, fieldText(designerIdentifierField), error))
+            {
+                uiDirty = uiDirty || before != uiDocument.nodes[uiSelected].identifier;
+                setField(designerProblemIdentifier, "");
+            }
+            else
+            {
+                setField(designerProblemIdentifier, error);
+            }
+        }
+        else
+        {
+            return;
+        }
+        refreshTreeLabel(uiSelected);
+        if (canvas !is null)
+        {
+            canvas.show(uiDocument, uiSelected, uiShowHidden);
+        }
+    }
+
+    private void refreshTreeLabel(size_t row)
+    {
+        if (uiDocument is null || row >= uiDocument.nodes.length)
+        {
+            return;
+        }
+        UiCollectionItem item;
+        item.id = uiTreeIdBase + row + 1;
+        InterfaceNode node = uiDocument.nodes[row];
+        item.parentId = node.parent == size_t.max ? 0 : uiTreeIdBase + node.parent + 1;
+        item.text = interfaceNodeLabel(node);
+        cast(void) ui.updateCollectionItem(ui.findControl(designerTreeIdentifier), item);
+    }
+
+    /// Applies the Property Inspector's fields to the selected control and writes the file when
+    /// anything changed. A refused identifier or binding is restored and explained.
+    private void commitInterfaceFields()
+    {
+        if (applyingFields || uiDocument is null || uiSelected >= uiDocument.nodes.length)
+        {
+            return;
+        }
+        string problem;
+        string error;
+        string before = uiDocument.nodes[uiSelected].identifier;
+        if (uiDocument.setIdentifier(uiSelected, fieldText(designerIdentifierField), error))
+        {
+            uiDirty = uiDirty || before != uiDocument.nodes[uiSelected].identifier;
+        }
+        else
+        {
+            problem = error;
+        }
+        string text = fieldText(designerTextField);
+        if (text != uiDocument.text(uiSelected))
+        {
+            uiDocument.setText(uiSelected, text);
+            uiDirty = true;
+        }
+        string binding = fieldText(designerBindingField).strip;
+        if (binding != uiDocument.binding(uiSelected))
+        {
+            if (uiDocument.setBinding(uiSelected, binding, error))
+            {
+                uiDirty = true;
+            }
+            else
+            {
+                problem = problem.length == 0 ? error : problem ~ " " ~ error;
+            }
+        }
+        saveInterface();
+        refreshTreeLabel(uiSelected);
+        showInterfaceInspector();
+        setField(designerProblemIdentifier, problem);
+        if (canvas !is null)
+        {
+            canvas.show(uiDocument, uiSelected, uiShowHidden);
+        }
+    }
+
+    private void saveInterface()
+    {
+        if (uiDocument is null || !uiDirty)
+        {
+            return;
+        }
+        string error;
+        if (uiDocument.save(error))
+        {
+            uiDirty = false;
+            showStatus("Saved " ~ relativeInterfacePath(uiDocument.path) ~ ".");
+        }
+        else
+        {
+            showStatus(error);
+        }
+    }
+
+    /// Runs a structural edit: `edit` returns the row to select, or `size_t.max` with `error` set.
+    private void editInterface(size_t delegate(out string error) edit, string done)
+    {
+        if (uiDocument is null)
+        {
+            showStatus("Choose or create an interface file first.");
+            return;
+        }
+        commitInterfaceFields();
+        string error;
+        size_t row = edit(error);
+        if (error.length != 0)
+        {
+            showStatus(error);
+            if (row == size_t.max)
+            {
+                return;
+            }
+        }
+        if (row == size_t.max)
+        {
+            return;
+        }
+        uiDirty = true;
+        saveInterface();
+        showInterface(row);
+        if (error.length == 0 && done.length != 0)
+        {
+            showStatus(done);
+        }
+    }
+
+    private void insertInterfaceControl(string kind)
+    {
+        editInterface((out string error) => uiDocument.insert(uiSelected, kind, error),
+            "Added a " ~ kindLabel(kind).toLower ~ ".");
+    }
+
+    private void interfaceCommand(CanvasCommand command)
+    {
+        final switch (command)
+        {
+            case CanvasCommand.deleteSelection:
+                editInterface((out string error) => uiDocument.remove(uiSelected, error), "Deleted the control.");
+                return;
+            case CanvasCommand.duplicateSelection:
+                editInterface((out string error) => uiDocument.duplicate(uiSelected, error),
+                    "Duplicated the control.");
+                return;
+            case CanvasCommand.moveUp:
+            case CanvasCommand.moveDown:
+                size_t before = uiSelected;
+                int delta = command == CanvasCommand.moveUp ? -1 : 1;
+                editInterface((out string error) {
+                    size_t row = uiDocument.move(uiSelected, delta, error);
+                    return error.length != 0 && row == before ? size_t.max : row;
+                }, "Moved the control.");
+                return;
+        }
+    }
+
+    private bool handleDesignerEvent(const UiEvent event)
+    {
+        if (event.controlIdentifier == designerTreeIdentifier &&
+            event.kind == UiEventKind.collectionSelectionChanged)
+        {
+            if (!selectingInterfaceTree && event.itemId > uiTreeIdBase)
+            {
+                commitInterfaceFields();
+                selectInterfaceRow(cast(size_t) (event.itemId - uiTreeIdBase - 1), true);
+            }
+            return true;
+        }
+        if (event.controlIdentifier == designerShowHiddenIdentifier && event.kind == UiEventKind.checkboxChanged)
+        {
+            uiShowHidden = event.value == 1;
+            if (canvas !is null)
+            {
+                canvas.show(uiDocument, uiSelected, uiShowHidden);
+            }
+            return true;
+        }
+        if (event.controlIdentifier == designerFileIdentifier &&
+            event.kind == UiEventKind.dropdownSelectionChanged)
+        {
+            if (!applyingFields && event.itemId != 0)
+            {
+                openInterfaceFile(cast(size_t) (event.itemId - 1));
+            }
+            return true;
+        }
+        if (event.kind == UiEventKind.textChanged && !applyingFields &&
+            (event.controlIdentifier == designerTextField || event.controlIdentifier == designerIdentifierField))
+        {
+            previewInterfaceField(event.controlIdentifier);
+            return true;
+        }
+        if ((event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+            isInterfaceField(event.controlIdentifier))
+        {
+            commitInterfaceFields();
+            return true;
+        }
+        if (event.kind != UiEventKind.activated)
+        {
+            return false;
+        }
+        string identifier = event.controlIdentifier;
+        if (identifier.length > designerToolPrefix.length &&
+            identifier[0 .. designerToolPrefix.length] == designerToolPrefix)
+        {
+            insertInterfaceControl(identifier[designerToolPrefix.length .. $]);
+            return true;
+        }
+        switch (identifier)
+        {
+            case designerNewIdentifier: beginNewInterface(); return true;
+            case designerDeleteIdentifier: interfaceCommand(CanvasCommand.deleteSelection); return true;
+            case designerDuplicateIdentifier: interfaceCommand(CanvasCommand.duplicateSelection); return true;
+            case designerMoveUpIdentifier: interfaceCommand(CanvasCommand.moveUp); return true;
+            case designerMoveDownIdentifier: interfaceCommand(CanvasCommand.moveDown); return true;
+            default: return false;
+        }
+    }
+
+    // --- InterfaceCanvasListener ---
+
+    void canvasSelected(size_t row)
+    {
+        if (row == uiSelected)
+        {
+            return;
+        }
+        commitInterfaceFields();
+        selectInterfaceRow(row, false);
+    }
+
+    void canvasMoveInto(size_t row, size_t container)
+    {
+        editInterface((out string error) => uiDocument.moveInto(row, container, error), "Moved the control.");
+    }
+
+    void canvasCommand(CanvasCommand command)
+    {
+        interfaceCommand(command);
+    }
+
+    // --- DomainViewportListener ---
+
+    void viewportSelected(size_t node)
+    {
+        selectNode(node, true);
+    }
+
+    void viewportTransformChanged(size_t index, EntityTransform transform, bool committed)
+    {
+        if (index >= composition.nodes.length || composition.nodes[index].kind != CompositionNodeKind.entity)
+        {
+            return;
+        }
+        CompositionNode* node = &composition.nodes[index];
+        node.hasTransform = true;
+        node.translation = transform.translation;
+        node.rotation = transform.rotation;
+        node.scale = transform.scale;
+        if (index == selectedNode)
+        {
+            applyingFields = true;
+            showTransformFields(true, transform);
+            applyingFields = false;
+        }
+        if (!committed || node.prefabPath.length == 0)
+        {
+            return;
+        }
+        EntityEdit edit;
+        edit.transform = true;
+        edit.translation = transform.translation;
+        edit.rotation = transform.rotation;
+        edit.scale = transform.scale;
+        string error;
+        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
+        {
+            showStatus(error);
+            return;
+        }
+        showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+    }
+
+    void viewportToolChanged(GizmoTool tool)
+    {
+        activeTool = tool;
+        showStatus(gizmoToolName(tool) ~ " tool.");
+    }
+
+    void viewportCommand(ViewportCommand command)
+    {
+        final switch (command)
+        {
+            case ViewportCommand.deleteSelection: deleteSelection(); break;
+            case ViewportCommand.duplicateSelection: duplicateSelection(); break;
+        }
+    }
+
+    void viewportStatus(string text)
+    {
+        setField(modelerViewportIdentifier, text);
     }
 
     private void openListedScript(ulong itemId)
@@ -2568,57 +3862,126 @@ final class BuilderController : UiEventListener, InputListener
             return;
         }
         FoundScript script = scriptsById[itemId];
+        showScriptContext(script);
+        editorHighlighted = false;
         string lower = script.path.toLower();
+        string source;
         if (lower.extension == ".wasm")
         {
-            setField(scriptEditorIdentifier,
-                "Compiled WebAssembly. Edit the matching source; cook writes this file.");
-            languageSample = "";
-            return;
+            source = "Compiled WebAssembly. Edit the matching source; cook writes this file.";
         }
-        string source;
-        try
+        else
         {
-            if (getSize(script.path) > 256 * 1024)
+            try
             {
-                setField(scriptEditorIdentifier, "This file is too large to show in the editor.");
-                languageSample = "";
-                return;
-            }
-            source = readText(script.path);
-        }
-        catch (Exception)
-        {
-            setField(scriptEditorIdentifier, "Could not read " ~ script.relative ~ ".");
-            languageSample = "";
-            return;
-        }
-        setField(scriptEditorIdentifier, source);
-        languageSample = "";
-        ScriptSyntax language;
-        if (languageById(script.languageId, language))
-        {
-            ulong languageItem = scriptLanguageItemBase;
-            foreach (index, candidate; scriptLanguages())
-            {
-                if (candidate.id == language.id)
+                if (getSize(script.path) > 256 * 1024)
                 {
-                    languageItem = scriptLanguageItemBase + cast(ulong) index;
-                    break;
+                    source = "This file is too large to show in the editor.";
+                }
+                else
+                {
+                    source = readText(script.path);
+                    editorHighlighted = languageForPath(script.path, editorLanguage);
                 }
             }
-            cast(void) ui.selectDropdownItem(ui.findControl(scriptLanguageIdentifier), languageItem);
-            setField(scriptDetailsIdentifier, scriptLanguageSummary(language));
+            catch (Exception)
+            {
+                source = "Could not read " ~ script.relative ~ ".";
+            }
         }
-        else if (script.buildScript)
+        setField(scriptEditorIdentifier, source);
+        highlightEditor();
+    }
+
+    /// Colors the Script Editor's keywords, strings, comments, numbers, and type names for the
+    /// language detected from the open file, or clears the colors when no language applies.
+    private void highlightEditor()
+    {
+        UiTextRange[] ranges;
+        if (editorHighlighted)
         {
-            setField(scriptDetailsIdentifier, scriptBuildScript ~
-                " compiles D, JavaScript, and TypeScript to WebAssembly during cook, build, and bundle when the project is trusted.");
+            size_t offset;
+            foreach (token; tokenize(editorLanguage, fieldText(scriptEditorIdentifier)))
+            {
+                UiColor color;
+                if (scriptTokenColor(token.kind, color))
+                {
+                    ranges ~= UiTextRange(offset, token.text.length, color);
+                }
+                offset += token.text.length;
+            }
+        }
+        cast(void) ui.setTextRanges(ui.findControl(scriptEditorIdentifier), ranges);
+    }
+
+    /// Shows what is true about `script`: its language detected from the file extension, and the
+    /// execution trust tab that governs it.
+    private void showScriptContext(const FoundScript script)
+    {
+        string details;
+        ScriptSyntax language;
+        if (languageForPath(script.path, language))
+        {
+            string projectPath = projects.openProjectPath();
+            string buildScript = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
+            bool hasBuildScript = buildScript.length != 0 && exists(buildScript) && isFile(buildScript);
+            details = scriptLanguageSummary(language, hasBuildScript);
+        }
+        else
+        {
+            details = "Language: not detected from the file extension.";
+        }
+        if (script.buildScript)
+        {
+            details ~= " Cook, build, and bundle run this script when the project is trusted.";
         }
         else if (script.embeddedDocument)
         {
-            setField(scriptDetailsIdentifier,
-                "Embedded document script. It stays sandboxed unless this origin is allowed, and --no-scripts disables it.");
+            details ~= " Embedded document script. It stays sandboxed unless this origin is allowed, and --no-scripts disables it.";
+        }
+        setField(scriptDetailsIdentifier, details);
+
+        string tab;
+        string context;
+        if (script.embeddedDocument)
+        {
+            tab = scriptTrustEmbeddedTabIdentifier;
+            context = script.relative ~ " is an embedded X3D document. Embedded / X3D settings apply.";
+        }
+        else if (packageKindValue == "mod")
+        {
+            tab = scriptTrustModTabIdentifier;
+            context = script.relative ~ " is a mod script. Mods settings apply.";
+        }
+        else
+        {
+            tab = scriptTrustGameTabIdentifier;
+            string runtime = gameRuntimeLabel(script);
+            context = runtime.length != 0
+                ? script.relative ~ " is a project script. The " ~ runtime ~ " settings under Project / Game apply."
+                : script.relative ~ " is a project script. Project / Game settings apply.";
+        }
+        setField(scriptTrustContextIdentifier, context);
+        cast(void) ui.selectTab(ui.findControl(scriptTrustTabsIdentifier), ui.findControl(tab));
+    }
+
+    /// The Project / Game runtime group that runs `script`, or empty when no single group does.
+    private static string gameRuntimeLabel(const FoundScript script)
+    {
+        switch (script.languageId)
+        {
+            case "d":
+            case "typescript":
+            case "webassembly":
+                return "WASM";
+            case "javascript":
+                return "JavaScript";
+            case "python":
+                return "Python";
+            case "java":
+                return "Java";
+            default:
+                return null;
         }
     }
 
@@ -2841,7 +4204,7 @@ final class BuilderController : UiEventListener, InputListener
 
     private bool applyGameToggle(string identifier, bool enabled)
     {
-        enum prefix = "builder.script.game.";
+        enum prefix = "designer.script.game.";
         if (identifier.length <= prefix.length || identifier[0 .. prefix.length] != prefix)
         {
             return false;

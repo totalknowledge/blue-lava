@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.build_process;
+module bluelava.designer.build_process;
 
-import bluelava.builder.builder : BuildRunner;
+import bluelava.designer.designer : BuildRunner;
 import bluelava.sulfur.native;
 import core.stdc.errno : EAGAIN, EINTR, errno;
 version (Windows)
@@ -272,7 +272,7 @@ final class BuildProcess : BuildRunner
             }
             else
             {
-                onOutput("bluelava-builder: reading the build output failed.\n");
+                onOutput("bluelava-designer: reading the build output failed.\n");
                 releaseOutput();
             }
         }
@@ -359,7 +359,7 @@ final class BuildProcess : BuildRunner
     {
         try
         {
-            stderr.writeln("bluelava-builder: build process: ", ex.msg);
+            stderr.writeln("bluelava-designer: build process: ", ex.msg);
         }
         catch (Exception)
         {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.script_languages;
+module bluelava.designer.script_languages;
 
 import std.algorithm.searching : endsWith;
 import std.file : DirEntry, dirEntries, exists, isDir, isFile, isSymlink, SpanMode;
@@ -25,7 +25,10 @@ struct ScriptSyntax
     string blockCommentStart;
     string blockCommentEnd;
     string[] keywords;
-    string sample;
+    /// Built-in type names the editor colors as types.
+    string[] types;
+    /// True when an identifier that starts with a capital letter names a type, as in D, Java, and X3D.
+    bool capitalizedTypes;
 }
 
 struct ScriptToken
@@ -36,6 +39,8 @@ struct ScriptToken
         keyword,
         comment,
         stringLiteral,
+        number,
+        typeName,
     }
 
     Kind kind;
@@ -52,32 +57,64 @@ struct FoundScript
     bool buildScript;
 }
 
-/// Languages the Script Editor knows. D, JavaScript, and TypeScript compile to Wasm through
-/// `scriptBuildScript`. JavaScript, Python, Java, and WebAssembly also name Sulfur Embed adapters.
+/// Languages the Script Editor detects from a file extension. D, JavaScript, and TypeScript are the
+/// sources a project's `scriptBuildScript` usually compiles to Wasm. JavaScript, Python, Java, and
+/// WebAssembly also name Sulfur Embed adapters. Shell and X3D are detected so the project build script
+/// and embedded documents name their language.
 ScriptSyntax[] scriptLanguages()
 {
     ScriptSyntax[] languages;
     languages ~= ScriptSyntax("d", "D", [".d"], null, true, "//", "/*", "*/",
-        ["module", "import", "void", "struct", "class", "return", "if", "else"],
-        "module game.script;\n\nvoid start()\n{\n}\n");
+        ["module", "import", "struct", "class", "interface", "enum", "union", "alias", "return", "if",
+            "else", "for", "foreach", "while", "do", "switch", "case", "default", "break", "continue",
+            "new", "null", "true", "false", "this", "const", "immutable", "auto", "static", "private",
+            "public", "package", "ref", "out", "in", "scope", "nothrow", "pure", "try", "catch", "finally",
+            "throw"],
+        ["void", "bool", "byte", "ubyte", "short", "ushort", "int", "uint", "long", "ulong", "float",
+            "double", "real", "char", "wchar", "dchar", "string", "size_t"],
+        true);
     languages ~= ScriptSyntax("javascript", "JavaScript", [".js", ".mjs"], "javascript", true,
         "//", "/*", "*/",
-        ["function", "const", "let", "return", "if", "else", "import", "export"],
-        "export function start() {\n}\n");
+        ["function", "const", "let", "var", "return", "if", "else", "for", "while", "do", "switch",
+            "case", "default", "break", "continue", "new", "class", "extends", "import", "export", "from",
+            "async", "await", "try", "catch", "finally", "throw", "typeof", "instanceof", "null",
+            "undefined", "true", "false", "this"],
+        null, true);
     languages ~= ScriptSyntax("typescript", "TypeScript", [".ts", ".tsx"], null, true,
         "//", "/*", "*/",
-        ["function", "const", "let", "return", "interface", "type", "export", "import"],
-        "export function start(): void {\n}\n");
+        ["function", "const", "let", "var", "return", "if", "else", "for", "while", "switch", "case",
+            "default", "break", "continue", "new", "class", "extends", "implements", "interface", "type",
+            "enum", "import", "export", "from", "async", "await", "try", "catch", "finally", "throw",
+            "null", "undefined", "true", "false", "this", "readonly", "public", "private"],
+        ["void", "number", "string", "boolean", "any", "unknown", "never", "object"], true);
     languages ~= ScriptSyntax("python", "Python", [".py"], "python", false, "#", null, null,
-        ["def", "class", "return", "if", "else", "import", "lambda"],
-        "def start():\n    pass\n");
+        ["def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or",
+            "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda", "pass",
+            "break", "continue", "yield", "None", "True", "False", "self"],
+        ["int", "float", "str", "bool", "list", "dict", "tuple", "set", "bytes"], true);
     languages ~= ScriptSyntax("java", "Java", [".java"], "java", false, "//", "/*", "*/",
-        ["class", "void", "return", "if", "else", "import", "package"],
-        "void start() {\n}\n");
+        ["class", "interface", "enum", "extends", "implements", "return", "if", "else", "for", "while",
+            "do", "switch", "case", "default", "break", "continue", "new", "import", "package", "public",
+            "private", "protected", "static", "final", "try", "catch", "finally", "throw", "throws",
+            "null", "true", "false", "this"],
+        ["void", "boolean", "byte", "short", "int", "long", "float", "double", "char", "var"], true);
     languages ~= ScriptSyntax("webassembly", "WebAssembly", [".wasm", ".wat"], "webassembly", false,
         ";;", "(;", ";)",
-        ["module", "func", "export", "param", "result"],
-        "(module)\n");
+        ["module", "func", "export", "import", "param", "result", "local", "global", "memory", "table",
+            "call", "block", "loop", "br", "br_if", "if", "then", "else", "end", "return"],
+        ["i32", "i64", "f32", "f64"], false);
+    languages ~= ScriptSyntax("shell", "Shell", [".sh"], null, false, "#", null, null,
+        ["if", "then", "elif", "else", "fi", "for", "in", "do", "done", "while", "case", "esac",
+            "function", "return", "exit", "set", "local", "export"],
+        null, false);
+    languages ~= ScriptSyntax("x3d", "X3D", [".x3d"], null, false, null, "<!--", "-->",
+        ["DEF", "USE", "containerField", "name", "type", "accessType", "value", "url", "fromNode",
+            "fromField", "toNode", "toField"],
+        null, true);
+    languages ~= ScriptSyntax("x3dv", "X3D Classic", [".x3dv"], null, false, "#", null, null,
+        ["DEF", "USE", "ROUTE", "TO", "PROTO", "EXTERNPROTO", "IS", "field", "inputOnly", "outputOnly",
+            "initializeOnly", "inputOutput", "TRUE", "FALSE", "NULL"],
+        null, true);
     return languages;
 }
 
@@ -114,26 +151,32 @@ bool languageForPath(string path, out ScriptSyntax language)
     return found;
 }
 
-string scriptLanguageSummary(const ScriptSyntax language)
+/// What is true about a selected file: its detected language, how to comment a line, and its Sulfur
+/// Embed adapter. `hasBuildScript` adds the project's Wasm build script only when the project has one.
+string scriptLanguageSummary(const ScriptSyntax language, bool hasBuildScript)
 {
-    string text = language.displayName;
-    if (language.compilesToWasm)
+    string text = "Language: " ~ language.displayName ~ ".";
+    if (language.lineComment.length != 0)
     {
-        text ~= " compiles to WebAssembly. " ~ scriptBuildScript ~
-            " runs during cook, build, and bundle when the project is trusted.";
+        text ~= " Line comment: " ~ language.lineComment ~ ".";
+    }
+    else if (language.blockCommentStart.length != 0)
+    {
+        text ~= " Comment: " ~ language.blockCommentStart ~ " " ~ language.blockCommentEnd ~ ".";
     }
     if (language.embedAdapter.length != 0)
     {
         text ~= " Sulfur Embed adapter: " ~ language.embedAdapter ~ ".";
     }
-    if (language.lineComment.length != 0)
+    if (language.compilesToWasm && hasBuildScript)
     {
-        text ~= " Line comment: " ~ language.lineComment ~ ".";
+        text ~= " Cook, build, and bundle run " ~ scriptBuildScript ~ " when the project is trusted.";
     }
     return text;
 }
 
-/// Classifies words, comments, and strings for `language`. The keyword list is the extension point.
+/// Classifies comments, strings, numbers, keywords, and type names for `language`. The keyword and
+/// type lists are the extension point.
 ScriptToken[] tokenize(const ScriptSyntax language, string source)
 {
     ScriptToken[] tokens;
@@ -195,8 +238,7 @@ ScriptToken[] tokenize(const ScriptSyntax language, string source)
                 ++end;
             }
             string word = source[index .. end];
-            ScriptToken.Kind kind = isKeyword(language, word) ? ScriptToken.Kind.keyword : ScriptToken.Kind.other;
-            tokens ~= ScriptToken(kind, word);
+            tokens ~= ScriptToken(wordKind(language, word), word);
             index = end;
             continue;
         }
@@ -308,14 +350,29 @@ private bool isWord(char character)
         (character >= '0' && character <= '9') || character == '_';
 }
 
-private bool isKeyword(const ScriptSyntax language, string word)
+private ScriptToken.Kind wordKind(const ScriptSyntax language, string word)
 {
+    if (word[0] >= '0' && word[0] <= '9')
+    {
+        return ScriptToken.Kind.number;
+    }
     foreach (keyword; language.keywords)
     {
         if (keyword == word)
         {
-            return true;
+            return ScriptToken.Kind.keyword;
         }
     }
-    return false;
+    foreach (type; language.types)
+    {
+        if (type == word)
+        {
+            return ScriptToken.Kind.typeName;
+        }
+    }
+    if (language.capitalizedTypes && word[0] >= 'A' && word[0] <= 'Z')
+    {
+        return ScriptToken.Kind.typeName;
+    }
+    return ScriptToken.Kind.other;
 }

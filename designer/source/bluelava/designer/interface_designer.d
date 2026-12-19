@@ -1,0 +1,1468 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+/// The UI Designer's model of one interface definition file (`ui/*.json`): its control tree as
+/// rows, and the edits the Designer makes to it. Edits change the parsed file in place, so every
+/// member the Designer does not touch keeps its value and its place when the file is written back.
+module bluelava.designer.interface_designer;
+
+import bluelava.designer.json_text : JsonLayout, member, prettyJson, removeMember, setMember;
+import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.algorithm.sorting : sort;
+import std.array : join, replace;
+import std.conv : to;
+import std.functional : toDelegate;
+import std.file : DirEntry, SpanMode, dirEntries, exists, isDir, mkdirRecurse, readText, write;
+import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
+import std.path : baseName, buildPath, dirName, relativePath, stripExtension;
+import std.string : strip, toLower;
+
+/// Control kinds the palette inserts, as interface definition files spell them.
+enum string[] paletteKinds = ["button", "label", "textField", "checkbox", "row", "column"];
+
+/// Control kinds that hold children in an interface definition.
+private enum string[] containerKinds = ["row", "column", "pane", "modal", "tabs"];
+
+/// One control of the open interface: where it sits in the file and what the Designer shows of it.
+struct InterfaceNode
+{
+    /// Row of the containing control; `size_t.max` for the root.
+    size_t parent = size_t.max;
+    size_t depth;
+    /// Child indices from the root control down to this one; empty for the root.
+    size_t[] path;
+    string kind;
+    string identifier;
+    string text;
+    bool container;
+    /// The file sets `visible` to false.
+    bool hidden;
+}
+
+/// The interface definition files of a project's `ui` folder, as paths relative to the source root,
+/// sorted.
+string[] projectInterfaceFiles(string sourceRoot)
+{
+    string folder = buildPath(sourceRoot, "ui");
+    string[] files;
+    if (sourceRoot.length == 0 || !exists(folder) || !isDir(folder))
+    {
+        return files;
+    }
+    try
+    {
+        foreach (DirEntry entry; dirEntries(folder, "*.json", SpanMode.depth))
+        {
+            if (entry.isFile)
+            {
+                files ~= relativePath(entry.name, sourceRoot).replace("\\", "/");
+            }
+        }
+    }
+    catch (Exception)
+    {
+    }
+    files.sort();
+    return files;
+}
+
+/// The tree row text for a control: its kind, then its identifier or text.
+string interfaceNodeLabel(const InterfaceNode node)
+{
+    string kind = kindLabel(node.kind);
+    string label = node.identifier.length != 0 ? kind ~ ": " ~ node.identifier :
+        node.text.length != 0 ? kind ~ " \"" ~ node.text ~ "\"" : kind;
+    return node.hidden ? label ~ " (hidden)" : label;
+}
+
+/// The name the palette and Property Inspector give a control kind.
+string kindLabel(string kind)
+{
+    switch (kind)
+    {
+        case "textField": return "Text field";
+        case "radioButton": return "Radio button";
+        case "toggleSwitch": return "Switch";
+        default:
+            return kind.length == 0 ? "Control" : kind[0 .. 1].toUpper ~ kind[1 .. $];
+    }
+}
+
+private string toUpper(string text)
+{
+    import std.uni : toUpper;
+    return text.toUpper();
+}
+
+final class InterfaceDocument
+{
+    /// Absolute path of the file.
+    string path;
+    InterfaceNode[] nodes;
+    private JSONValue document;
+    /// How the file was laid out when it was read; unchanged parts are written the same way.
+    private JsonLayout layout;
+
+    /// Reads the interface definition at `path`. Returns null with `error` when it cannot be read
+    /// or has no root control.
+    static InterfaceDocument load(string path, out string error)
+    {
+        try
+        {
+            string text = readText(path);
+            JSONValue parsed = parseJSON(text, JSONOptions.preserveObjectOrder);
+            if (parsed.type != JSONType.object)
+            {
+                error = baseName(path) ~ " is not a JSON object.";
+                return null;
+            }
+            JSONValue* root = member(parsed, "root");
+            if (root is null || root.type != JSONType.object)
+            {
+                error = baseName(path) ~ " has no root control.";
+                return null;
+            }
+            auto loaded = new InterfaceDocument();
+            loaded.path = path;
+            loaded.document = parsed;
+            loaded.layout = JsonLayout.of(text);
+            loaded.reindex();
+            return loaded;
+        }
+        catch (Exception ex)
+        {
+            error = "Could not read " ~ baseName(path) ~ ": " ~ ex.msg;
+            return null;
+        }
+    }
+
+    /// Writes a new interface definition `ui/<name>.json` beneath `sourceRoot`, with a full-screen
+    /// root column, and reads it back. Refuses a name already in use.
+    static InterfaceDocument create(string sourceRoot, string name, out string error)
+    {
+        string identifier = name.strip.toLower.replace(" ", "-");
+        if (identifier.endsWith(".json"))
+        {
+            identifier = identifier[0 .. $ - 5];
+        }
+        if (identifier.length == 0 || identifier.canFind('/') || identifier.canFind('\\') || identifier.startsWith("."))
+        {
+            error = "Give the interface a file name without folders.";
+            return null;
+        }
+        string path = buildPath(sourceRoot, "ui", identifier ~ ".json");
+        if (exists(path))
+        {
+            error = "ui/" ~ identifier ~ ".json already exists.";
+            return null;
+        }
+        JSONValue document = parseJSON(`{"identifier": "", "scaling": {"referenceWidth": 1280,
+            "referenceHeight": 720, "mode": "height"}, "root": {"kind": "column", "identifier": "root",
+            "padding": 24, "gap": 12, "placement": {"width": {"mode": "percent", "value": 100},
+            "height": {"mode": "percent", "value": 100}}, "children": []}}`, JSONOptions.preserveObjectOrder);
+        setMember(document, "identifier", JSONValue(identifier));
+        try
+        {
+            mkdirRecurse(dirName(path));
+            write(path, prettyJson(document) ~ "\n");
+        }
+        catch (Exception ex)
+        {
+            error = "Could not write " ~ path ~ ": " ~ ex.msg;
+            return null;
+        }
+        return load(path, error);
+    }
+
+    /// The file's text as it is written: two-space indentation, members in their order.
+    string source() const
+    {
+        return prettyJson(document, "", &layout) ~ "\n";
+    }
+
+    bool save(out string error)
+    {
+        try
+        {
+            write(path, source());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "Could not write " ~ path ~ ": " ~ ex.msg;
+            return false;
+        }
+    }
+
+    /// The project's source root: the folder that holds the `ui` folder this file is in.
+    string sourceRoot() const
+    {
+        for (string folder = dirName(path); folder.length != 0 && folder != dirName(folder); folder = dirName(folder))
+        {
+            if (baseName(folder) == "ui")
+            {
+                return dirName(folder);
+            }
+        }
+        return dirName(dirName(path));
+    }
+
+    /// The file's reference size from `scaling`, or 1280 by 720 when it has none.
+    double[2] referenceSize()
+    {
+        double[2] size = [1280, 720];
+        JSONValue* scaling = member(document, "scaling");
+        if (scaling !is null)
+        {
+            size[0] = numberOr(member(*scaling, "referenceWidth"), size[0]);
+            size[1] = numberOr(member(*scaling, "referenceHeight"), size[1]);
+        }
+        return size[0] > 0 && size[1] > 0 ? size : [1280.0, 720.0];
+    }
+
+    /// Rebuilds `nodes` from the file. Called after every edit.
+    void reindex()
+    {
+        nodes = null;
+        JSONValue* root = member(document, "root");
+        if (root !is null)
+        {
+            addNode(*root, size_t.max, 0, null);
+        }
+    }
+
+    private void addNode(ref JSONValue control, size_t parent, size_t depth, size_t[] path)
+    {
+        InterfaceNode node;
+        node.parent = parent;
+        node.depth = depth;
+        node.path = path.dup;
+        node.kind = stringOf(member(control, "kind"));
+        node.identifier = stringOf(member(control, "identifier"));
+        node.text = displayText(control);
+        node.container = containerKinds.canFind(node.kind);
+        JSONValue* visible = member(control, "visible");
+        node.hidden = visible !is null && visible.type == JSONType.false_;
+        size_t index = nodes.length;
+        nodes ~= node;
+        JSONValue* children = member(control, "children");
+        if (children !is null && children.type == JSONType.array)
+        {
+            foreach (childIndex, ref child; children.array)
+            {
+                if (child.type == JSONType.object)
+                {
+                    addNode(child, index, depth + 1, path ~ childIndex);
+                }
+            }
+        }
+    }
+
+    /// The row whose path is `path`, or `size_t.max`.
+    size_t find(const size_t[] path) const
+    {
+        foreach (index, node; nodes)
+        {
+            if (node.path == path)
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    /// The row of the control named `identifier`, or `size_t.max`.
+    size_t findIdentifier(string identifier) const
+    {
+        foreach (index, node; nodes)
+        {
+            if (identifier.length != 0 && node.identifier == identifier)
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    /// The text the Property Inspector edits: a text field's placeholder, otherwise the control's text.
+    string text(size_t row)
+    {
+        JSONValue* control = controlAt(row);
+        return control is null ? null : displayText(*control);
+    }
+
+    /// Inserts a new control of `kind` (one of `paletteKinds`). It goes into `selected` when that is
+    /// a container, after `selected` in its container otherwise, and into the root when nothing is
+    /// selected. Returns the new row.
+    size_t insert(size_t selected, string kind, out string error)
+    {
+        if (!paletteKinds.canFind(kind))
+        {
+            error = "Unknown control kind '" ~ kind ~ "'.";
+            return size_t.max;
+        }
+        size_t container = 0;
+        size_t position = size_t.max;
+        if (selected < nodes.length)
+        {
+            if (nodes[selected].container)
+            {
+                container = selected;
+            }
+            else if (nodes[selected].parent != size_t.max)
+            {
+                container = nodes[selected].parent;
+                position = nodes[selected].path[$ - 1] + 1;
+            }
+        }
+        if (!nodes.length || !nodes[container].container)
+        {
+            error = "The root control does not hold children.";
+            return size_t.max;
+        }
+        JSONValue control = newControl(kind, uniqueIdentifier(kind == "textField" ? "text-field" : kind));
+        size_t[] path = nodes[container].path.dup;
+        size_t inserted = insertChild(container, position, control);
+        reindex();
+        return find(path ~ inserted);
+    }
+
+    /// Copies `row` with fresh identifiers and puts the copy right after it. Returns the copy's row.
+    size_t duplicate(size_t row, out string error)
+    {
+        if (row >= nodes.length || nodes[row].parent == size_t.max)
+        {
+            error = "Select a control other than the root to duplicate.";
+            return size_t.max;
+        }
+        JSONValue copy = parseJSON(prettyJson(*controlAt(row)), JSONOptions.preserveObjectOrder);
+        renameCopies(copy);
+        size_t parent = nodes[row].parent;
+        size_t[] parentPath = nodes[parent].path.dup;
+        size_t inserted = insertChild(parent, nodes[row].path[$ - 1] + 1, copy);
+        reindex();
+        return find(parentPath ~ inserted);
+    }
+
+    /// Removes `row` and everything in it, and the bindings of the removed controls. Returns the
+    /// row to select afterwards: the next sibling, else the previous one, else the container.
+    size_t remove(size_t row, out string error)
+    {
+        if (row >= nodes.length || nodes[row].parent == size_t.max)
+        {
+            error = "The root control cannot be deleted.";
+            return size_t.max;
+        }
+        string[] removed;
+        foreach (index, node; nodes)
+        {
+            if (index == row || isInside(index, row))
+            {
+                if (node.identifier.length != 0)
+                {
+                    removed ~= node.identifier;
+                }
+            }
+        }
+        size_t parent = nodes[row].parent;
+        size_t[] parentPath = nodes[parent].path.dup;
+        size_t position = nodes[row].path[$ - 1];
+        JSONValue* children = member(*controlAt(parent), "children");
+        JSONValue[] kept = children.array[0 .. position] ~ children.array[position + 1 .. $];
+        *children = JSONValue(kept);
+        foreach (identifier; removed)
+        {
+            setBindingEntry(identifier, null);
+        }
+        reindex();
+        if (position < kept.length)
+        {
+            return find(parentPath ~ position);
+        }
+        return position > 0 ? find(parentPath ~ (position - 1)) : find(parentPath);
+    }
+
+    /// Moves `row` one place earlier (`delta` -1) or later (+1) among its siblings. Returns its new row.
+    size_t move(size_t row, int delta, out string error)
+    {
+        if (row >= nodes.length || nodes[row].parent == size_t.max)
+        {
+            error = "The root control cannot move.";
+            return size_t.max;
+        }
+        size_t parent = nodes[row].parent;
+        size_t[] parentPath = nodes[parent].path.dup;
+        size_t position = nodes[row].path[$ - 1];
+        JSONValue* children = member(*controlAt(parent), "children");
+        long target = cast(long) position + delta;
+        if (target < 0 || target >= cast(long) children.array.length)
+        {
+            error = delta < 0 ? "Already first in its container." : "Already last in its container.";
+            return row;
+        }
+        JSONValue[] items = children.array.dup;
+        JSONValue moving = items[position];
+        items[position] = items[cast(size_t) target];
+        items[cast(size_t) target] = moving;
+        *children = JSONValue(items);
+        reindex();
+        return find(parentPath ~ cast(size_t) target);
+    }
+
+    /// Moves `row` to the end of `container`, as a drop onto a row or column does. Returns its new row.
+    size_t moveInto(size_t row, size_t container, out string error)
+    {
+        if (row >= nodes.length || container >= nodes.length || nodes[row].parent == size_t.max)
+        {
+            error = "Nothing to move.";
+            return size_t.max;
+        }
+        if (!nodes[container].container)
+        {
+            error = kindLabel(nodes[container].kind) ~ " does not hold controls.";
+            return row;
+        }
+        if (container == row || isInside(container, row))
+        {
+            error = "A control cannot move into itself.";
+            return row;
+        }
+        if (nodes[row].parent == container)
+        {
+            return row;
+        }
+        JSONValue moving = parseJSON(prettyJson(*controlAt(row)), JSONOptions.preserveObjectOrder);
+        string identifier = nodes[row].identifier;
+        // Insert first: removing first could shift the container's own path.
+        size_t[] containerPath = nodes[container].path.dup;
+        size_t[] rowPath = nodes[row].path.dup;
+        size_t inserted = insertChild(container, size_t.max, moving);
+        size_t parentRow = nodes[row].parent;
+        JSONValue* children = member(*controlAt(parentRow), "children");
+        size_t position = rowPath[$ - 1];
+        *children = JSONValue(children.array[0 .. position] ~ children.array[position + 1 .. $]);
+        // A container after the moved control among the same siblings has moved up by one.
+        if (containerPath.length >= rowPath.length && containerPath[0 .. rowPath.length - 1] == rowPath[0 .. $ - 1] &&
+            containerPath[rowPath.length - 1] > position)
+        {
+            --containerPath[rowPath.length - 1];
+        }
+        reindex();
+        size_t found = find(containerPath ~ inserted);
+        if (found == size_t.max && identifier.length != 0)
+        {
+            found = findIdentifier(identifier);
+        }
+        return found;
+    }
+
+    /// Renames `row`, keeping its bindings. Refuses an empty or duplicate identifier.
+    bool setIdentifier(size_t row, string identifier, out string error)
+    {
+        identifier = identifier.strip;
+        if (row >= nodes.length)
+        {
+            return false;
+        }
+        if (identifier == nodes[row].identifier)
+        {
+            return true;
+        }
+        if (identifier.length == 0)
+        {
+            error = "A control needs an identifier.";
+            return false;
+        }
+        if (findIdentifier(identifier) != size_t.max)
+        {
+            error = "Another control is already called '" ~ identifier ~ "'.";
+            return false;
+        }
+        string previous = nodes[row].identifier;
+        setMember(*controlAt(row), "identifier", JSONValue(identifier));
+        JSONValue* bindings = member(document, "bindings");
+        if (previous.length != 0 && bindings !is null && bindings.type == JSONType.array)
+        {
+            foreach (ref binding; bindings.array)
+            {
+                JSONValue* control = member(binding, "controlIdentifier");
+                if (control !is null && control.type == JSONType.string && control.str == previous)
+                {
+                    *control = JSONValue(identifier);
+                }
+            }
+        }
+        reindex();
+        return true;
+    }
+
+    /// Sets the text of `row`: a text field's placeholder, otherwise its `text`. An empty text is
+    /// removed from the file.
+    void setText(size_t row, string text)
+    {
+        JSONValue* control = controlAt(row);
+        if (control is null)
+        {
+            return;
+        }
+        if (nodes[row].kind == "textField")
+        {
+            JSONValue* field = member(*control, "textField");
+            if (field is null)
+            {
+                if (text.length == 0)
+                {
+                    return;
+                }
+                setMember(*control, "textField", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+                field = member(*control, "textField");
+            }
+            if (text.length == 0)
+            {
+                removeMember(*field, "placeholder");
+            }
+            else
+            {
+                setMember(*field, "placeholder", JSONValue(text));
+            }
+        }
+        else if (text.length == 0)
+        {
+            removeMember(*control, "text");
+        }
+        else
+        {
+            setMember(*control, "text", JSONValue(text));
+        }
+        reindex();
+    }
+
+    /// The binding of `row` as the Property Inspector shows it: `setting:<id>` for a setting,
+    /// `script:<name>` for a script value, `<component type>:<property>` for a component property,
+    /// or empty.
+    string binding(size_t row)
+    {
+        if (row >= nodes.length || nodes[row].identifier.length == 0)
+        {
+            return null;
+        }
+        JSONValue* entry = bindingEntry(nodes[row].identifier);
+        if (entry is null)
+        {
+            return null;
+        }
+        string kind = stringOf(member(*entry, "targetKind"));
+        string property = stringOf(member(*entry, "property"));
+        string setting = stringOf(member(*entry, "settingIdentifier"));
+        if (setting.length != 0)
+        {
+            return "setting:" ~ setting;
+        }
+        if (kind == "scriptValue")
+        {
+            return "script:" ~ property;
+        }
+        string component = stringOf(member(*entry, "componentType"));
+        return component.length != 0 ? component ~ ":" ~ property : property;
+    }
+
+    /// Sets the binding of `row` from the Property Inspector's text (see `binding`). Empty text
+    /// removes it. A control needs an identifier to be bound.
+    bool setBinding(size_t row, string text, out string error)
+    {
+        text = text.strip;
+        if (row >= nodes.length)
+        {
+            return false;
+        }
+        if (nodes[row].identifier.length == 0)
+        {
+            error = "Give the control an identifier before binding it.";
+            return false;
+        }
+        if (text == binding(row))
+        {
+            return true;
+        }
+        if (text.length == 0)
+        {
+            setBindingEntry(nodes[row].identifier, null);
+            return true;
+        }
+        JSONValue entry = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+        setMember(entry, "controlIdentifier", JSONValue(nodes[row].identifier));
+        if (text.startsWith("setting:"))
+        {
+            setMember(entry, "targetKind", JSONValue("configuration"));
+            setMember(entry, "settingIdentifier", JSONValue(text["setting:".length .. $].strip));
+        }
+        else if (text.startsWith("script:"))
+        {
+            setMember(entry, "targetKind", JSONValue("scriptValue"));
+            setMember(entry, "property", JSONValue(text["script:".length .. $].strip));
+        }
+        else
+        {
+            ptrdiff_t colon = -1;
+            foreach_reverse (index, character; text)
+            {
+                if (character == ':')
+                {
+                    colon = index;
+                    break;
+                }
+            }
+            if (colon <= 0 || colon + 1 >= text.length)
+            {
+                error = "Write a binding as component.type:property, setting:identifier or script:name.";
+                return false;
+            }
+            setMember(entry, "targetKind", JSONValue("componentProperty"));
+            setMember(entry, "componentType", JSONValue(text[0 .. colon].strip));
+            setMember(entry, "property", JSONValue(text[colon + 1 .. $].strip));
+        }
+        if (JSONValue* existing = bindingEntry(nodes[row].identifier))
+        {
+            // Keep the members the Designer does not edit, such as the direction.
+            foreach (key; ["targetKind", "settingIdentifier", "componentType", "property"])
+            {
+                removeMember(*existing, key);
+            }
+            foreach (item; entry.orderedObject)
+            {
+                setMember(*existing, item.key, item.value);
+            }
+        }
+        else
+        {
+            setBindingEntry(nodes[row].identifier, &entry);
+        }
+        return true;
+    }
+
+    private JSONValue* bindingEntry(string identifier)
+    {
+        JSONValue* bindings = member(document, "bindings");
+        if (bindings is null || bindings.type != JSONType.array)
+        {
+            return null;
+        }
+        foreach (ref binding; bindings.array)
+        {
+            JSONValue* control = member(binding, "controlIdentifier");
+            if (control !is null && control.type == JSONType.string && control.str == identifier)
+            {
+                return &binding;
+            }
+        }
+        return null;
+    }
+
+    /// Replaces the binding of `identifier` with `entry`, or removes it when `entry` is null.
+    private void setBindingEntry(string identifier, JSONValue* entry)
+    {
+        JSONValue* bindings = member(document, "bindings");
+        if (bindings is null || bindings.type != JSONType.array)
+        {
+            if (entry is null)
+            {
+                return;
+            }
+            setMember(document, "bindings", JSONValue(cast(JSONValue[]) []));
+            bindings = member(document, "bindings");
+        }
+        JSONValue[] kept;
+        foreach (binding; bindings.array)
+        {
+            JSONValue* control = member(binding, "controlIdentifier");
+            if (control is null || control.type != JSONType.string || control.str != identifier)
+            {
+                kept ~= binding;
+            }
+        }
+        if (entry !is null)
+        {
+            kept ~= *entry;
+        }
+        if (kept.length == 0)
+        {
+            removeMember(document, "bindings");
+        }
+        else
+        {
+            *bindings = JSONValue(kept);
+        }
+    }
+
+    /// True when row `index` lies somewhere inside row `ancestor`.
+    bool isInside(size_t index, size_t ancestor) const
+    {
+        for (size_t at = index < nodes.length ? nodes[index].parent : size_t.max; at != size_t.max;
+            at = nodes[at].parent)
+        {
+            if (at == ancestor)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private JSONValue* controlAt(size_t row)
+    {
+        if (row >= nodes.length)
+        {
+            return null;
+        }
+        JSONValue* control = member(document, "root");
+        foreach (step; nodes[row].path)
+        {
+            control = &member(*control, "children").array[step];
+        }
+        return control;
+    }
+
+    /// Puts `control` among the children of row `container` at `position` (the end when past it).
+    /// Returns the index it landed at.
+    private size_t insertChild(size_t container, size_t position, JSONValue control)
+    {
+        JSONValue* parent = controlAt(container);
+        JSONValue* children = member(*parent, "children");
+        if (children is null || children.type != JSONType.array)
+        {
+            setMember(*parent, "children", JSONValue(cast(JSONValue[]) []));
+            children = member(*parent, "children");
+        }
+        JSONValue[] items = children.array;
+        if (position > items.length)
+        {
+            position = items.length;
+        }
+        *children = JSONValue(items[0 .. position] ~ control ~ items[position .. $]);
+        return position;
+    }
+
+    private string uniqueIdentifier(string base)
+    {
+        bool[string] used;
+        foreach (node; nodes)
+        {
+            used[node.identifier] = true;
+        }
+        if ((base in used) is null)
+        {
+            return base;
+        }
+        for (size_t suffix = 2;; ++suffix)
+        {
+            string candidate = base ~ "-" ~ suffix.to!string;
+            if ((candidate in used) is null)
+            {
+                used[candidate] = true;
+                return candidate;
+            }
+        }
+    }
+
+    /// Gives every control in `copy` an identifier no control in the file has.
+    private void renameCopies(ref JSONValue copy)
+    {
+        JSONValue* identifier = member(copy, "identifier");
+        if (identifier !is null && identifier.type == JSONType.string && identifier.str.length != 0)
+        {
+            string fresh = uniqueIdentifier(identifier.str ~ "-copy");
+            *identifier = JSONValue(fresh);
+            nodes ~= InterfaceNode(size_t.max, 0, null, null, fresh);
+        }
+        JSONValue* children = member(copy, "children");
+        if (children !is null && children.type == JSONType.array)
+        {
+            foreach (ref child; children.array)
+            {
+                renameCopies(child);
+            }
+        }
+    }
+}
+
+private JSONValue newControl(string kind, string identifier)
+{
+    JSONValue control = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(control, "kind", JSONValue(kind));
+    setMember(control, "identifier", JSONValue(identifier));
+    switch (kind)
+    {
+        case "button":
+            setMember(control, "text", JSONValue("Button"));
+            break;
+        case "label":
+            setMember(control, "text", JSONValue("Label"));
+            break;
+        case "checkbox":
+            setMember(control, "text", JSONValue("Checkbox"));
+            break;
+        case "textField":
+            setMember(control, "textField", parseJSON(`{"placeholder": "Text"}`, JSONOptions.preserveObjectOrder));
+            break;
+        case "row":
+        case "column":
+            setMember(control, "gap", JSONValue(8));
+            setMember(control, "children", JSONValue(cast(JSONValue[]) []));
+            break;
+        default:
+            break;
+    }
+    return control;
+}
+
+private string displayText(ref JSONValue control)
+{
+    if (stringOf(member(control, "kind")) == "textField")
+    {
+        JSONValue* field = member(control, "textField");
+        string placeholder = field is null ? null : stringOf(member(*field, "placeholder"));
+        if (placeholder.length != 0)
+        {
+            return placeholder;
+        }
+    }
+    return stringOf(member(control, "text"));
+}
+
+private string stringOf(const(JSONValue)* value)
+{
+    return value !is null && value.type == JSONType.string ? value.str : null;
+}
+
+private double numberOr(const(JSONValue)* value, double fallback)
+{
+    if (value is null)
+    {
+        return fallback;
+    }
+    switch (value.type)
+    {
+        case JSONType.integer: return value.integer;
+        case JSONType.uinteger: return value.uinteger;
+        case JSONType.float_: return value.floating;
+        default: return fallback;
+    }
+}
+
+// --- Preview layout ---
+
+/// One control of the preview, in the interface's reference coordinates.
+struct PreviewBox
+{
+    /// False for a hidden control the selection does not reveal; it is neither drawn nor hit.
+    bool shown;
+    double x = 0;
+    double y = 0;
+    double width = 0;
+    double height = 0;
+    string kind;
+    string text;
+    double fontSize = 16;
+    /// RGBA, from the style's normal state; `hasTextColor` and `hasBackground` say whether set.
+    float[4] textColor = [0.92f, 0.93f, 0.96f, 1];
+    bool hasTextColor;
+    float[4] background = [0, 0, 0, 0];
+    bool hasBackground;
+    bool flat;
+    bool icon;
+    /// The `icon` or `image` resource, as the file writes it (`content://@asset:...`).
+    string iconResource;
+    /// True for an `image`, which fills the control; an `icon` keeps its icon size.
+    bool image;
+    /// SVG or image skins the file gives the control's resting look, in drawing order.
+    PreviewSkin[] skins;
+    /// The style's font resource; empty for the theme font.
+    string font;
+    bool hasTextShadow;
+    float[4] shadowColor = [0, 0, 0, 0.5f];
+    double shadowX = 0;
+    double shadowY = 0;
+    double shadowBlur = 0;
+    double iconWidth = 0;
+    double iconHeight = 0;
+    bool centered;
+    /// Hidden in the file, shown because the selection is inside it.
+    bool revealed;
+}
+
+/// One skin of a control at rest: SVG (or image) artwork drawn over part of the control.
+struct PreviewSkin
+{
+    /// `background`, `track`, `trackContent`, `indicator`, `thumb` or another artwork layer.
+    string layer = "background";
+    string resource;
+    string elementId;
+    /// `stretch`, `contain`, `cover`, `natural` or `nineSlice`.
+    string sizing = "stretch";
+    /// Left, top, right, bottom.
+    double[4] nineSlice = [0, 0, 0, 0];
+}
+
+/// The skin layers the preview draws; hover, pressed, focus and popup artwork never shows at rest.
+private enum string[] restingLayers = ["background", "track", "trackContent", "indicator", "thumb"];
+
+/// The file a `content://@category:path` reference names beneath the project's source root, the
+/// way the Designer's `game` resource provider resolves it; null for one outside the root.
+string contentPath(string sourceRoot, string reference)
+{
+    import std.path : buildNormalizedPath;
+    import std.string : indexOf;
+
+    string value = reference;
+    if (value.startsWith("content://"))
+    {
+        value = value["content://".length .. $];
+    }
+    else if (value.canFind("://"))
+    {
+        return null;
+    }
+    string category = "scene";
+    if (value.length > 1 && value[0] == '@')
+    {
+        ptrdiff_t colon = value.indexOf(':');
+        if (colon <= 1)
+        {
+            return null;
+        }
+        category = value[1 .. colon];
+        value = value[colon + 1 .. $];
+    }
+    if (sourceRoot.length == 0 || value.length == 0 || value.canFind("..") || value[0] == '/')
+    {
+        return null;
+    }
+    return buildNormalizedPath(sourceRoot, category, value);
+}
+
+/// Measures `text` at `size` logical pixels; the preview's canvas uses the renderer's font.
+/// `font` is the style's font resource, empty for the theme font.
+alias TextMeasure = double delegate(string text, double size, string font);
+
+/// A rough width for `text` when no renderer is at hand: an average glyph of 0.55 em.
+double estimateTextWidth(string text, double size, string font = null)
+{
+    import std.utf : count;
+    return count(text) * size * 0.55;
+}
+
+/// What the Designer can see of one control's placement.
+private struct PreviewSize
+{
+    UiSizeKind kind;
+    double value = 0;
+}
+
+private enum UiSizeKind { content, fixed, percent, fill }
+
+private struct PreviewPlacement
+{
+    PreviewSize width;
+    PreviewSize height;
+    bool absolute;
+    double x = 0;
+    double y = 0;
+    string horizontal;
+    string vertical;
+    bool reserveHidden;
+}
+
+/// Lays the interface out at its reference size the way its rows, columns and panes stack their
+/// controls: each child gets its fixed, percent or content size, and fill children share the
+/// space left on the main axis. Hidden controls take no space unless the selection is inside them.
+/// Returns one box a row of `document.nodes`.
+PreviewBox[] layoutInterface(InterfaceDocument document, size_t selected, TextMeasure measure,
+    bool showHidden = false)
+{
+    auto layout = PreviewLayout(document, selected, measure);
+    layout.showHidden = showHidden;
+    return layout.run();
+}
+
+private struct PreviewLayout
+{
+    InterfaceDocument document;
+    size_t selected;
+    TextMeasure measure;
+    bool showHidden;
+    PreviewBox[] boxes;
+    PreviewPlacement[] placements;
+    double[] gaps;
+    double[] paddings;
+    size_t[][] children;
+    bool[] visible;
+
+    this(InterfaceDocument document, size_t selected, TextMeasure measure)
+    {
+        this.document = document;
+        this.selected = selected;
+        this.measure = measure is null ? toDelegate(&estimateTextWidth) : measure;
+    }
+
+    PreviewBox[] run()
+    {
+        size_t count = document.nodes.length;
+        boxes = new PreviewBox[count];
+        placements = new PreviewPlacement[count];
+        gaps = new double[count];
+        paddings = new double[count];
+        children = new size_t[][count];
+        visible = new bool[count];
+        foreach (row; 0 .. count)
+        {
+            JSONValue* control = document.controlAt(row);
+            describe(row, *control);
+            if (document.nodes[row].parent != size_t.max)
+            {
+                children[document.nodes[row].parent] ~= row;
+            }
+        }
+        // The selection and every control around it are shown even when the file hides them.
+        for (size_t at = selected; at < count; at = document.nodes[at].parent)
+        {
+            if (!visible[at])
+            {
+                visible[at] = true;
+                boxes[at].revealed = true;
+            }
+        }
+        if (count == 0)
+        {
+            return boxes;
+        }
+        double[2] reference = document.referenceSize();
+        double width = resolve(placements[0].width, reference[0], contentWidth(0), reference[0]);
+        double height = resolve(placements[0].height, reference[1], contentHeight(0), reference[1]);
+        arrange(0, placements[0].absolute ? placements[0].x : 0, placements[0].absolute ? placements[0].y : 0,
+            width, height, true);
+        return boxes;
+    }
+
+    private void describe(size_t row, ref JSONValue control)
+    {
+        PreviewBox box;
+        box.kind = document.nodes[row].kind;
+        box.text = document.nodes[row].text;
+        visible[row] = showHidden || boolOr(member(control, "visible"), true);
+        gaps[row] = numberOr(member(control, "gap"), 0);
+        paddings[row] = numberOr(member(control, "padding"), 0);
+        string iconPath = stringOf(member(control, "icon"));
+        string imagePath = stringOf(member(control, "image"));
+        box.icon = iconPath.length != 0 || imagePath.length != 0;
+        box.image = iconPath.length == 0 && imagePath.length != 0;
+        box.iconResource = iconPath.length != 0 ? iconPath : imagePath;
+        if (JSONValue* skins = member(control, "skins"))
+        {
+            if (skins.type == JSONType.array)
+            {
+                foreach (ref skin; skins.array)
+                {
+                    PreviewSkin entry;
+                    entry.layer = stringOf(member(skin, "layer"));
+                    entry.layer = entry.layer.length == 0 ? "background" : entry.layer;
+                    string appearance = stringOf(member(skin, "appearance"));
+                    if (!restingLayers.canFind(entry.layer) || (appearance.length != 0 && appearance != "normal") ||
+                        boolOr(member(skin, "selected"), false))
+                    {
+                        continue;
+                    }
+                    entry.resource = stringOf(member(skin, "resource"));
+                    entry.elementId = stringOf(member(skin, "elementId"));
+                    string sizing = stringOf(member(skin, "sizing"));
+                    entry.sizing = sizing.length == 0 ? "stretch" : sizing;
+                    if (JSONValue* slice = member(skin, "nineSlice"))
+                    {
+                        entry.nineSlice = [numberOr(member(*slice, "left"), 0), numberOr(member(*slice, "top"), 0),
+                            numberOr(member(*slice, "right"), 0), numberOr(member(*slice, "bottom"), 0)];
+                    }
+                    if (entry.resource.length != 0)
+                    {
+                        box.skins ~= entry;
+                    }
+                }
+            }
+        }
+        string skin = stringOf(member(control, "skin"));
+        if (skin.length != 0)
+        {
+            PreviewSkin entry;
+            entry.resource = skin;
+            box.skins = entry ~ box.skins;
+        }
+        box.iconWidth = numberOr(member(control, "iconWidth"), box.icon ? 24 : 0);
+        box.iconHeight = numberOr(member(control, "iconHeight"), box.iconWidth);
+        if (JSONValue* style = member(control, "style"))
+        {
+            box.flat = stringOf(member(*style, "variant")) == "flat";
+            JSONValue* states = member(*style, "states");
+            if (states !is null && states.type == JSONType.array)
+            {
+                foreach (ref state; states.array)
+                {
+                    string name = stringOf(member(state, "state"));
+                    if (name.length != 0 && name != "normal")
+                    {
+                        continue;
+                    }
+                    box.fontSize = numberOr(member(state, "fontSize"), box.fontSize);
+                    string font = stringOf(member(state, "font"));
+                    box.font = font.length != 0 ? font : box.font;
+                    if (JSONValue* shadow = member(state, "textShadow"))
+                    {
+                        box.hasTextShadow = parseColor(stringOf(member(*shadow, "color")), box.shadowColor);
+                        box.shadowX = numberOr(member(*shadow, "offsetX"), 0);
+                        box.shadowY = numberOr(member(*shadow, "offsetY"), 0);
+                        box.shadowBlur = numberOr(member(*shadow, "blur"), 0);
+                    }
+                    box.hasTextColor = parseColor(stringOf(member(state, "text")), box.textColor) || box.hasTextColor;
+                    box.hasBackground = parseColor(stringOf(member(state, "background")), box.background) ||
+                        box.hasBackground;
+                }
+            }
+        }
+        PreviewPlacement placement;
+        if (JSONValue* place = member(control, "placement"))
+        {
+            placement.width = sizeOf(member(*place, "width"));
+            placement.height = sizeOf(member(*place, "height"));
+            placement.absolute = boolOr(member(*place, "absolute"), false);
+            placement.x = numberOr(member(*place, "x"), 0);
+            placement.y = numberOr(member(*place, "y"), 0);
+            placement.horizontal = stringOf(member(*place, "horizontal"));
+            placement.vertical = stringOf(member(*place, "vertical"));
+            placement.reserveHidden = boolOr(member(*place, "reserveHidden"), false);
+        }
+        box.centered = box.kind == "button";
+        boxes[row] = box;
+        placements[row] = placement;
+    }
+
+    /// The children of `row` that take part in its layout.
+    private size_t[] flowChildren(size_t row)
+    {
+        size_t[] result;
+        foreach (child; children[row])
+        {
+            if ((visible[child] || placements[child].reserveHidden) && !placements[child].absolute)
+            {
+                result ~= child;
+            }
+        }
+        return result;
+    }
+
+    private double textHeight(size_t row)
+    {
+        return boxes[row].fontSize * 1.3;
+    }
+
+    private double textWidth(size_t row)
+    {
+        return boxes[row].text.length == 0 ? 0 : measure(boxes[row].text, boxes[row].fontSize, boxes[row].font);
+    }
+
+    double contentWidth(size_t row)
+    {
+        PreviewBox box = boxes[row];
+        double icon = box.icon ? box.iconWidth + (box.text.length != 0 ? 8 : 0) : 0;
+        switch (box.kind)
+        {
+            case "label": return textWidth(row) + icon;
+            case "button": return max(textWidth(row) + icon + 28, 32);
+            case "textField": return max(textWidth(row) + 16, 180);
+            case "checkbox":
+            case "radioButton":
+            case "toggleSwitch": return box.fontSize + 8 + textWidth(row);
+            case "slider":
+            case "progress": return 160;
+            case "dropdown": return max(textWidth(row) + 40, 140);
+            case "row":
+            case "column":
+            case "pane":
+            case "tabs":
+                return containerContent(row, true);
+            default: return 40;
+        }
+    }
+
+    double contentHeight(size_t row)
+    {
+        PreviewBox box = boxes[row];
+        double text = box.text.length != 0 || box.kind != "label" ? textHeight(row) : 0;
+        double icon = box.icon ? box.iconHeight : 0;
+        switch (box.kind)
+        {
+            case "label": return max(text, icon);
+            case "button":
+            case "textField":
+            case "dropdown": return max(max(text, icon) + 12, 32);
+            case "checkbox":
+            case "radioButton":
+            case "toggleSwitch": return max(text, box.fontSize + 4);
+            case "slider": return 24;
+            case "progress": return 16;
+            case "row":
+            case "column":
+            case "pane":
+            case "tabs":
+                return containerContent(row, false);
+            default: return 24;
+        }
+    }
+
+    /// The content size of a container along x (`horizontal`) or y.
+    private double containerContent(size_t row, bool horizontal)
+    {
+        size_t[] flow = flowChildren(row);
+        bool alongMain = (boxes[row].kind == "row") == horizontal && boxes[row].kind != "pane" &&
+            boxes[row].kind != "tabs";
+        double total = 0;
+        foreach (index, child; flow)
+        {
+            PreviewSize size = horizontal ? placements[child].width : placements[child].height;
+            double own = size.kind == UiSizeKind.fixed ? size.value :
+                size.kind == UiSizeKind.percent ? 0 : (horizontal ? contentWidth(child) : contentHeight(child));
+            if (alongMain)
+            {
+                total += own + (index == 0 ? 0 : gaps[row]);
+            }
+            else
+            {
+                total = max(total, own);
+            }
+        }
+        return total + 2 * paddings[row];
+    }
+
+    private double resolve(PreviewSize size, double available, double content, double fillSpace)
+    {
+        final switch (size.kind)
+        {
+            case UiSizeKind.content: return content;
+            case UiSizeKind.fixed: return size.value;
+            case UiSizeKind.percent: return available * size.value / 100;
+            case UiSizeKind.fill: return fillSpace;
+        }
+    }
+
+    private void arrange(size_t row, double x, double y, double width, double height, bool shown)
+    {
+        shown = shown && visible[row];
+        boxes[row].shown = shown;
+        boxes[row].x = x;
+        boxes[row].y = y;
+        boxes[row].width = max(width, 0);
+        boxes[row].height = max(height, 0);
+        if (children[row].length == 0)
+        {
+            return;
+        }
+        double pad = paddings[row];
+        double innerX = x + pad, innerY = y + pad;
+        double innerWidth = max(width - 2 * pad, 0), innerHeight = max(height - 2 * pad, 0);
+        string kind = boxes[row].kind;
+        size_t[] flow = flowChildren(row);
+        if (kind == "row" || kind == "column")
+        {
+            bool horizontal = kind == "row";
+            double mainSpace = horizontal ? innerWidth : innerHeight;
+            double used = flow.length > 1 ? gaps[row] * (flow.length - 1) : 0;
+            double weights = 0;
+            double[] main = new double[flow.length];
+            foreach (index, child; flow)
+            {
+                PreviewSize size = horizontal ? placements[child].width : placements[child].height;
+                if (size.kind == UiSizeKind.fill)
+                {
+                    weights += size.value > 0 ? size.value : 1;
+                    continue;
+                }
+                main[index] = resolve(size, mainSpace, horizontal ? contentWidth(child) : contentHeight(child), 0);
+                used += main[index];
+            }
+            double left = max(mainSpace - used, 0);
+            double at = horizontal ? innerX : innerY;
+            foreach (index, child; flow)
+            {
+                PreviewSize size = horizontal ? placements[child].width : placements[child].height;
+                if (size.kind == UiSizeKind.fill)
+                {
+                    main[index] = weights > 0 ? left * (size.value > 0 ? size.value : 1) / weights : 0;
+                }
+                PreviewSize crossSize = horizontal ? placements[child].height : placements[child].width;
+                double crossSpace = horizontal ? innerHeight : innerWidth;
+                double cross = resolve(crossSize, crossSpace,
+                    horizontal ? contentHeight(child) : contentWidth(child), crossSpace);
+                string align_ = horizontal ? placements[child].vertical : placements[child].horizontal;
+                if (align_ == "stretch")
+                {
+                    cross = crossSpace;
+                }
+                double offset = align_ == "center" ? (crossSpace - cross) / 2 : align_ == "end" ? crossSpace - cross : 0;
+                if (horizontal)
+                {
+                    arrange(child, at, innerY + offset, main[index], cross, shown);
+                }
+                else
+                {
+                    arrange(child, innerX + offset, at, cross, main[index], shown);
+                }
+                at += main[index] + gaps[row];
+            }
+        }
+        else
+        {
+            foreach (child; flow)
+            {
+                double childWidth = resolve(placements[child].width, innerWidth, contentWidth(child), innerWidth);
+                double childHeight = resolve(placements[child].height, innerHeight, contentHeight(child), innerHeight);
+                string horizontal = placements[child].horizontal, vertical = placements[child].vertical;
+                double offsetX = horizontal == "center" ? (innerWidth - childWidth) / 2 :
+                    horizontal == "end" ? innerWidth - childWidth : 0;
+                double offsetY = vertical == "center" ? (innerHeight - childHeight) / 2 :
+                    vertical == "end" ? innerHeight - childHeight : 0;
+                arrange(child, innerX + offsetX, innerY + offsetY, childWidth, childHeight, shown);
+            }
+        }
+        foreach (child; children[row])
+        {
+            if (placements[child].absolute && (visible[child] || placements[child].reserveHidden))
+            {
+                double childWidth = resolve(placements[child].width, width, contentWidth(child), width);
+                double childHeight = resolve(placements[child].height, height, contentHeight(child), height);
+                arrange(child, x + placements[child].x, y + placements[child].y, childWidth, childHeight, shown);
+            }
+            else if (!visible[child] && !placements[child].reserveHidden)
+            {
+                arrange(child, x, y, 0, 0, false);
+            }
+        }
+    }
+}
+
+/// The deepest shown box at (`x`, `y`) in reference coordinates, or `size_t.max`. Later rows draw
+/// over earlier ones, so they are hit first.
+size_t previewHit(const PreviewBox[] boxes, double x, double y)
+{
+    foreach_reverse (row, box; boxes)
+    {
+        if (box.shown && x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height)
+        {
+            return row;
+        }
+    }
+    return size_t.max;
+}
+
+private PreviewSize sizeOf(const(JSONValue)* value)
+{
+    PreviewSize size;
+    if (value is null)
+    {
+        return size;
+    }
+    if (value.type == JSONType.integer || value.type == JSONType.uinteger || value.type == JSONType.float_)
+    {
+        return PreviewSize(UiSizeKind.fixed, numberOr(value, 0));
+    }
+    if (value.type == JSONType.object)
+    {
+        JSONValue copy = *value;
+        string mode = stringOf(member(copy, "mode"));
+        double amount = numberOr(member(copy, "value"), 0);
+        switch (mode)
+        {
+            case "fixed": return PreviewSize(UiSizeKind.fixed, amount);
+            case "percent": return PreviewSize(UiSizeKind.percent, amount);
+            case "fill": return PreviewSize(UiSizeKind.fill, amount);
+            default: return size;
+        }
+    }
+    return size;
+}
+
+/// Reads `#rgb`, `#rrggbb` or `#rrggbbaa` into `color`. False leaves it unchanged.
+bool parseColor(string text, ref float[4] color)
+{
+    import std.conv : parse;
+
+    if (text.length < 4 || text[0] != '#')
+    {
+        return false;
+    }
+    string digits = text[1 .. $];
+    if (digits.length == 3)
+    {
+        digits = [digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]].idup;
+    }
+    if (digits.length != 6 && digits.length != 8)
+    {
+        return false;
+    }
+    try
+    {
+        float[4] result = [0, 0, 0, 1];
+        foreach (channel; 0 .. digits.length / 2)
+        {
+            string pair = digits[channel * 2 .. channel * 2 + 2];
+            result[channel] = parse!uint(pair, 16) / 255.0f;
+        }
+        color = result;
+        return true;
+    }
+    catch (Exception)
+    {
+        return false;
+    }
+}
+
+private bool boolOr(const(JSONValue)* value, bool fallback)
+{
+    if (value is null)
+    {
+        return fallback;
+    }
+    if (value.type == JSONType.true_)
+    {
+        return true;
+    }
+    return value.type == JSONType.false_ ? false : fallback;
+}
+
+private double max(double a, double b)
+{
+    return a > b ? a : b;
+}
+
+/// What the UI Designer's canvas reports. Rows are rows of the document it last showed.
+interface InterfaceCanvasListener
+{
+    void canvasSelected(size_t row);
+    /// A drag dropped `row` onto the container at row `container`.
+    void canvasMoveInto(size_t row, size_t container);
+    void canvasCommand(CanvasCommand command);
+}
+
+enum CanvasCommand
+{
+    deleteSelection,
+    duplicateSelection,
+    moveUp,
+    moveDown,
+}
+
+/// The UI Designer's live preview of one interface file. The Designer runs without one in tests
+/// and when no graphics provider is available.
+interface InterfaceCanvas
+{
+    void setListener(InterfaceCanvasListener listener);
+    /// Shows `document` (or nothing for null) with `selected` outlined, and every hidden control
+    /// when `showHidden` is set. Call again after every edit.
+    void show(InterfaceDocument document, size_t selected, bool showHidden);
+    void setVisible(bool visible);
+}
