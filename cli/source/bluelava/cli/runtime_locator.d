@@ -212,7 +212,7 @@ struct CliRuntimeLocator
 
         foreach (rf; runfilesRoots)
         {
-            addIfDir(buildPath(rf, "+local_repository+sulfur_sdk", "lib"));
+            addIfDir(buildPath(rf, "+sulfur_release_repository+sulfur_sdk", "lib"));
             addIfDir(buildPath(rf, "+local_repository+wardrobe_sdk", "lib"));
         }
         if (executablePath.length != 0)
@@ -220,7 +220,7 @@ struct CliRuntimeLocator
             string exeDir = dirName(executablePath);
             addIfDir(buildPath(exeDir, "lib"));
             addIfDir(buildNormalizedPath(exeDir, "..", "lib"));
-            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+sulfur_sdk", "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk", "lib"));
             addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+wardrobe_sdk", "lib"));
         }
         addIfDir(buildPath("external", "sulfur", "lib"));
@@ -254,7 +254,7 @@ struct CliRuntimeLocator
 
         foreach (rf; runfilesRoots)
         {
-            addIfDir(buildPath(rf, "+local_repository+sulfur_sdk", "libexec"));
+            addIfDir(buildPath(rf, "+sulfur_release_repository+sulfur_sdk", "libexec"));
         }
         if (executablePath.length != 0)
         {

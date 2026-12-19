@@ -24,10 +24,9 @@ register_toolchains("@d_toolchains//:all")
 
 local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
 
-local_repository(
-    name = "sulfur_sdk",
-    path = "external/sulfur",
-)
+sulfur_release_repository = use_repo_rule("//tools:sulfur_release.bzl", "sulfur_release_repository")
+
+sulfur_release_repository(name = "sulfur_sdk")
 
 local_repository(
     name = "wardrobe_sdk",

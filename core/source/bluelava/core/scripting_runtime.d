@@ -1268,7 +1268,7 @@ package string scriptWorkerPath(string adapter)
     import std.path : absolutePath, buildPath, dirName;
     import std.process : environment;
 
-    enum sdk = "+local_repository+sulfur_sdk";
+    enum sdk = "+sulfur_release_repository+sulfur_sdk";
     string name = "sulfur-embed-" ~ adapter ~ "-worker";
     string executable = thisExePath();
     string directory = dirName(executable);

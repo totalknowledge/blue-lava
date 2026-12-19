@@ -1,0 +1,107 @@
+"""@sulfur_sdk: the Sulfur SDK in external/sulfur, updated from the latest official Sulfur release.
+
+Each time Bazel fetches this repository (the first build in a new Bazel server, or after
+external/sulfur/VERSION changes) it asks GitHub for the latest Sulfur release. A release whose version
+is newer than external/sulfur/VERSION is downloaded, checked against its published SHA-256 and
+installed with tools/acquire-sulfur.sh. An SDK of the same or a newer version, such as one built
+locally and acquired from ../sulfur/dist, is kept.
+"""
+
+_LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
+_ARCHIVE_NAME = "sulfur-linux-x86_64.tar.gz"
+
+def _version_numbers(version):
+    numbers = []
+    for part in version.strip().removeprefix("v").split("."):
+        if not part.isdigit():
+            return None
+        numbers.append(int(part))
+    return numbers
+
+def _modular_subsystems(manifest_text):
+    manifest = json.decode(manifest_text)
+    return [entry["subsystem"] for entry in manifest.get("libraries", []) if entry.get("model") == "modular"]
+
+def _asset_url(release, name):
+    for asset in release.get("assets", []):
+        if asset.get("name") == name:
+            return asset["browser_download_url"]
+    fail("Sulfur release %s has no '%s' asset." % (release["tag_name"], name))
+
+def _install_release(rctx, release, release_version, sdk_path, installed_subsystems):
+    rctx.report_progress("Downloading Sulfur %s" % release_version)
+    rctx.download(url = _asset_url(release, _ARCHIVE_NAME + ".sha256"), output = "release/archive.sha256")
+    archive_sha256 = rctx.read("release/archive.sha256").split(" ")[0].strip()
+    rctx.download_and_extract(
+        url = _asset_url(release, _ARCHIVE_NAME),
+        output = "release/extracted",
+        sha256 = archive_sha256,
+        type = "tar.gz",
+    )
+    top_level = rctx.path("release/extracted").readdir()
+    if len(top_level) != 1:
+        fail("Sulfur release %s archive must contain one top-level directory." % release_version)
+    distribution = top_level[0]
+
+    missing = [
+        subsystem
+        for subsystem in installed_subsystems
+        if subsystem not in _modular_subsystems(rctx.read(distribution.get_child("manifest.json")))
+    ]
+    if missing:
+        print(("WARNING: Sulfur release %s is newer than the SDK in external/sulfur but lacks its " +
+               "libraries %s; keeping the installed SDK.") % (release_version, ", ".join(missing)))
+        rctx.delete("release")
+        return
+
+    rctx.symlink(distribution, "release/source/dist")
+    result = rctx.execute([
+        rctx.which("bash"),
+        str(rctx.path(Label("//tools:acquire-sulfur.sh"))),
+        "--source",
+        str(rctx.path("release/source")),
+        "--destination",
+        str(sdk_path),
+    ])
+    rctx.delete("release")
+    if result.return_code != 0:
+        fail("Installing Sulfur release %s failed:\n%s%s" % (release_version, result.stdout, result.stderr))
+    print("Installed Sulfur release %s in external/sulfur." % release_version)
+
+def _sulfur_release_repository_impl(rctx):
+    sdk_path = rctx.workspace_root.get_child("external").get_child("sulfur")
+    if sdk_path.exists:
+        sdk_path = sdk_path.realpath
+    installed_version_file = sdk_path.get_child("VERSION")
+    installed_version = rctx.read(installed_version_file).strip() if installed_version_file.exists else None
+
+    rctx.report_progress("Checking the latest Sulfur release")
+    lookup = rctx.download(url = _LATEST_RELEASE_API, output = "latest-release.json", allow_fail = True)
+    if not lookup.success:
+        if installed_version == None:
+            fail("No Sulfur SDK in external/sulfur and the latest Sulfur release could not be looked up: %s" %
+                 lookup)
+        print("WARNING: Could not look up the latest Sulfur release; building with Sulfur %s from external/sulfur." %
+              installed_version)
+    else:
+        release = json.decode(rctx.read("latest-release.json"))
+        rctx.delete("latest-release.json")
+        release_version = release["tag_name"].removeprefix("v")
+        release_numbers = _version_numbers(release_version)
+        if release_numbers == None:
+            fail("Latest Sulfur release tag '%s' is not a version." % release["tag_name"])
+        installed_numbers = _version_numbers(installed_version) if installed_version != None else None
+        if installed_numbers == None or release_numbers > installed_numbers:
+            installed_subsystems = []
+            if installed_numbers != None:
+                installed_subsystems = _modular_subsystems(rctx.read(sdk_path.get_child("manifest.json")))
+            _install_release(rctx, release, release_version, sdk_path, installed_subsystems)
+
+    rctx.watch(installed_version_file)
+    for entry in sdk_path.readdir():
+        rctx.symlink(entry, entry.basename)
+
+sulfur_release_repository = repository_rule(
+    implementation = _sulfur_release_repository_impl,
+    local = True,
+)
