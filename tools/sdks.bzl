@@ -17,8 +17,8 @@ def _windows_wardrobe(ctx):
                           "--target-dir", "target"], timeout = 900)
     if result.return_code:
         fail("Wardrobe MSVC build failed: " + result.stderr)
-    ctx.symlink("src/bindings/c/include", "include")
-    ctx.symlink("src/bindings/c/LICENSE", "LICENSE")
+    ctx.file("include/wardrobe-client.h", ctx.read("src/bindings/c/include/wardrobe-client.h"), executable = False)
+    ctx.file("LICENSE", ctx.read("src/bindings/c/LICENSE"), executable = False)
     for name in ["wardrobe_c.dll", "wardrobe_c.dll.lib", "wardrobe_c.lib"]:
         ctx.symlink("target/" + target + "/release/" + name, "lib/" + name)
     ctx.file("BUILD.bazel", """

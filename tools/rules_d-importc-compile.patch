@@ -28,16 +28,17 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
      compiler_flags = depset(
          dopts,
          transitive = [d.compiler_flags for d in d_deps],
-@@ -120,6 +122,8 @@
+@@ -120,6 +122,9 @@
      args.add_all(COMPILATION_MODE_FLAGS[compilation_mode])
      args.add_all(srcs)
      args.add_all([i for i in imports.to_list() if i], format_each = "-I=%s")
-+    args.add_all([i for i in native_include_dirs.to_list() if i and (env.get("C_COMPILER") != "clang-cl" or i.endswith("include") and not i.startswith("bazel-out/"))], format_each = "-P-I%s")
-+    args.add_all([i for i in native_include_dirs.to_list() if i and (env.get("C_COMPILER") != "clang-cl" or i.endswith("include") and not i.startswith("bazel-out/"))], format_each = "-I=%s")
++    include_dirs = [i for i in native_include_dirs.to_list() if i and (env.get("C_COMPILER") != "clang-cl" or i.endswith("include") and not i.startswith("bazel-out/"))]
++    args.add_all(include_dirs, format_each = "-P-I%s")
++    args.add_all(include_dirs, format_each = "-I=%s")
      args.add_all([si for si in string_imports.to_list() if si], format_each = "-J=%s")
      args.add_all(toolchain.compiler_flags)
      args.add_all(compiler_flags.to_list())
-@@ -140,7 +144,7 @@
+@@ -140,7 +145,7 @@
      inputs = depset(
          direct = srcs + string_srcs,
          transitive = [toolchain.d_compiler[DefaultInfo].default_runfiles.files] +
@@ -46,14 +47,14 @@ diff --git a/d/private/rules/compile.bzl b/d/private/rules/compile.bzl
      )
  
      actions.run(
-@@ -150,5 +154,5 @@
+@@ -150,5 +155,5 @@
          arguments = [args],
          env = env,
 -        use_default_shell_env = False,
 +        use_default_shell_env = "CPP" not in env,
          mnemonic = "Dcompile",
          progress_message = "Compiling D %s %s" % (target_type, label.name),
-@@ -174,6 +178,8 @@
+@@ -174,6 +179,8 @@
              direct_imports,
              transitive = [d.imports for d in d_deps],
          ),

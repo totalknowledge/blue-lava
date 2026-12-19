@@ -24,6 +24,12 @@ jobs:
           echo build --keep_going>>.bazelrc
           echo build --disk_cache=D:/bazel-cache>>.bazelrc
           bazelisk build --config=release //...
+      - name: Diagnose ImportC failures separately with a single compiler process
+        if: failure()
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          bazelisk build --config=release --jobs=1 --verbose_failures //integrations/wardrobe:bluelava_wardrobe //player:bluelava-player //cli:bluelavacli
       - uses: actions/cache/save@v4
         if: always()
         with:
