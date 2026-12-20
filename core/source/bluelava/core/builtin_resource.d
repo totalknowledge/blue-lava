@@ -104,7 +104,7 @@ enum BuiltinResourceRootStatus
 /// `<exe dir>/resources/`) means bundled mode; no marker means development mode.
 ///
 /// Development: the explicit root, then `BLUELAVA_RESOURCES`, then Bazel runfiles (`RUNFILES_DIR`,
-/// `RUNFILES_MANIFEST_FILE`, `<exe>.runfiles`, `<exe>.runfiles_manifest`).
+/// `RUNFILES_MANIFEST_FILE`, `<exe>.runfiles`, `<exe>.runfiles_manifest`), then a versioned SDK.
 /// Bundled: the explicit root, then the marker's resource directories (default: the layout's
 /// `resources/` directory). `BLUELAVA_RESOURCES` and runfiles are ignored, so a development
 /// environment cannot redirect a shipped game.
@@ -169,6 +169,17 @@ BuiltinResourceRootStatus findBuiltinResourceRoot(const BuiltinResourceSearch se
         if (files.length != 0)
         {
             root.manifestFiles = files;
+            return BuiltinResourceRootStatus.found;
+        }
+    }
+    if (search.executablePath.length != 0)
+    {
+        string installed = buildNormalizedPath(dirName(search.executablePath), "..", "share", "bluelava");
+        string marker = buildPath(installed, "VERSION");
+        string resources = buildPath(installed, "resources");
+        if (exists(marker) && isFile(marker) && directoryExists(resources))
+        {
+            root.directory = resources;
             return BuiltinResourceRootStatus.found;
         }
     }

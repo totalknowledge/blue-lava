@@ -972,6 +972,10 @@ unittest
     write(buildPath(sdk, "MODULE.bazel"), "module(\n    name = \"blue-lava\",\n)\n");
     assert(findBlueLavaRoot([buildPath(sdk, "nested", "down")]) == sdk);
     assert(findBlueLavaRoot([buildPath(root, "missing")]) is null);
+    string installed = buildPath(root, "installed");
+    mkdirRecurse(buildPath(installed, "share", "bluelava"));
+    write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1219");
+    assert(findBlueLavaRoot([buildPath(installed, "bin")]) == installed);
 
     string previousConfig = environment.get("XDG_CONFIG_HOME", null);
     environment["XDG_CONFIG_HOME"] = root;

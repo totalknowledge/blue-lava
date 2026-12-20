@@ -153,6 +153,11 @@ unittest
     assert(found.mode == BuiltinResourceMode.development);
     assert(!found.isFound());
 
+    write(buildPath(base, "share", "bluelava", "VERSION"), "0.26.1219");
+    assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
+    assert(found.mode == BuiltinResourceMode.development);
+    assert(found.directory == buildPath(base, "share", "bluelava", "resources"));
+
     mkdirRecurse(buildPath(executable ~ ".runfiles", "_main", "resources"));
     assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
     assert(found.directory == buildPath(executable ~ ".runfiles", "_main", "resources"));
