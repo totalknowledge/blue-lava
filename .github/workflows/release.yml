@@ -77,9 +77,17 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          else
+            output_base=$(cygpath -u "$(bazelisk info --config=release output_base | tr -d '\r')")
+            for loader in "$output_base"/external/*sulfur_windows_vulkan/bin/vulkan-1.dll; do
+              if [[ -f "$loader" ]]; then
+                export PATH="$(dirname "$loader"):$PATH"
+              fi
+            done
+            python -c "import ctypes; print(ctypes.WinDLL('vulkan-1.dll', winmode=0))"
           fi
           ${{ matrix.python }} tools/package-release.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: bluelava-${{ runner.os }}
           path: dist/*
@@ -93,7 +101,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: bluelava-*
           merge-multiple: true

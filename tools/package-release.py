@@ -108,8 +108,8 @@ def linux_runtime(root, binaries):
 
 
 def windows_runtime(root, binaries):
-    for binary in binaries:
-        for dll in binary.parent.glob("*.dll"):
+    for folder in {binary.parent for binary in binaries}:
+        for dll in folder.glob("*.dll"):
             copy(dll, root / "bin" / dll.name)
     notices = Path("external/notices/sulfur-0.26.1219-windows-x86_64/share/sulfur/licenses")
     shutil.copytree(notices, root / "bin/notices")
@@ -156,8 +156,14 @@ def stage(root, package, programs):
 
 def verify(root, package, programs):
     def run(name, *args):
-        result = subprocess.run([root / "bin" / (name + EXE), *args], cwd=root, check=True,
-                                stdout=subprocess.PIPE, text=True, timeout=120)
+        binary = root / "bin" / (name + EXE)
+        result = subprocess.run([binary, *args], cwd=root, stdout=subprocess.PIPE, text=True, timeout=120)
+        if WINDOWS and result.returncode == 0xC0000135:
+            print("Available DLLs:", [path.name for path in binary.parent.glob("*.dll")])
+            if shutil.which("llvm-readobj"):
+                imports = subprocess.check_output(["llvm-readobj", "--coff-imports", binary], text=True)
+                print("Imported DLLs:", re.findall(r"Name: (.*)", imports))
+        result.check_returncode()
         return result.stdout
 
     for program in programs:
