@@ -92,6 +92,17 @@ code, pre { font-family: var(--mono); }
 .support p:last-child { margin: 0; }
 
 .document { padding-block: clamp(2rem, 6vw, 4.5rem) 5rem; min-height: 60vh; }
+#downloads-and-releases { text-wrap: balance; }
+.suite-downloads {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1rem;
+  max-width: 42rem;
+  margin-block: 1.5rem;
+  text-align: center;
+}
+.suite-downloads .button { width: 100%; min-height: 3.25rem; font-size: 1rem; }
+.suite-downloads p { margin: .5rem 0 0; font-size: .9rem; }
 .document.has-toc { display: grid; grid-template-columns: minmax(0, 1fr) 14rem; gap: clamp(1.6rem, 4vw, 4rem); }
 .prose { min-width: 0; max-width: 58rem; }
 .prose h1 { margin-bottom: 1.25rem; overflow-wrap: anywhere; }

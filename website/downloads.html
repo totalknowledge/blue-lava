@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="description" content="Download the complete Blue Lava suite for Windows or Linux in one archive, or choose individual components.">
 <meta name="color-scheme" content="dark">
 <title>Downloads | Blue Lava</title>
 <link rel="icon" href="assets/icon.png">
@@ -18,13 +18,26 @@
     <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
   </div>
 </header>
-<main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Project</p><h1 id="downloads-and-releases">Downloads and releases</h1>
-<p>Start with the <strong>0.26.1219 SDK layout</strong> to open a project in Designer, run any of the three examples or build a standalone game. It includes every component below.</p>
-<h2 id="release-downloads">Release downloads</h2>
+<main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Blue Lava 0.26.1219</p>
+<h1 id="downloads-and-releases">Download the complete suite</h1>
+<p id="release-downloads"><strong>One download includes everything.</strong> Get the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin and all three example games.</p>
+<div class="suite-downloads">
+  <div>
+    <a class="button primary-button" href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip">Download for Windows x86-64 <span aria-hidden="true">↓</span></a>
+    <p>ZIP · 73 MB · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip.sha256" aria-label="Windows suite SHA-256 checksum">SHA-256</a></p>
+  </div>
+  <div>
+    <a class="button primary-button" href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz">Download for Linux x86-64 <span aria-hidden="true">↓</span></a>
+    <p>tar.gz · 44 MB · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz.sha256" aria-label="Linux suite SHA-256 checksum">SHA-256</a></p>
+  </div>
+</div>
+<p><a href="#verify-and-extract">Verify and extract</a> · <a href="getting-started.html#designer">Open an example in Designer</a> · <a href="changelog.html#0261219">What changed</a></p>
+<p>The Linux build requires glibc 2.43 and uses Wayland for graphical applications. Graphical tools and games need Vulkan on both platforms. WebTransport, remote Server Admin connections and script sandbox workers require Linux in this release.</p>
+<h2 id="individual-components">Individual components (optional)</h2>
+<p>Use these smaller downloads if you only need part of the suite. <a href="https://github.com/totalknowledge/blue-lava/blob/v0.26.1219/project.md">Compare package contents</a></p>
 <table>
 <thead><tr><th>Package</th><th>Linux x86-64</th><th>Windows x86-64</th></tr></thead>
 <tbody>
-<tr><th scope="row">Complete SDK layout</th><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz">tar.gz</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz.sha256" aria-label="SHA-256 for bluelava-sdk-layout-linux-x86_64.tar.gz">SHA-256</a></td><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip">zip</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip.sha256" aria-label="SHA-256 for bluelava-sdk-layout-windows-x86_64.zip">SHA-256</a></td></tr>
 <tr><th scope="row">SDK libraries and headers</th><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-linux-x86_64.tar.gz">tar.gz</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-linux-x86_64.tar.gz.sha256" aria-label="SHA-256 for bluelava-sdk-linux-x86_64.tar.gz">SHA-256</a></td><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-windows-x86_64.zip">zip</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-windows-x86_64.zip.sha256" aria-label="SHA-256 for bluelava-sdk-windows-x86_64.zip">SHA-256</a></td></tr>
 <tr><th scope="row">Designer</th><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-designer-linux-x86_64.tar.gz">tar.gz</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-designer-linux-x86_64.tar.gz.sha256" aria-label="SHA-256 for bluelava-designer-linux-x86_64.tar.gz">SHA-256</a></td><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-designer-windows-x86_64.zip">zip</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-designer-windows-x86_64.zip.sha256" aria-label="SHA-256 for bluelava-designer-windows-x86_64.zip">SHA-256</a></td></tr>
 <tr><th scope="row">Development CLI</th><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-cli-linux-x86_64.tar.gz">tar.gz</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-cli-linux-x86_64.tar.gz.sha256" aria-label="SHA-256 for bluelava-cli-linux-x86_64.tar.gz">SHA-256</a></td><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-cli-windows-x86_64.zip">zip</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-cli-windows-x86_64.zip.sha256" aria-label="SHA-256 for bluelava-cli-windows-x86_64.zip">SHA-256</a></td></tr>
@@ -33,14 +46,13 @@
 <tr><th scope="row">Server Admin</th><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-server-admin-linux-x86_64.tar.gz">tar.gz</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-server-admin-linux-x86_64.tar.gz.sha256" aria-label="SHA-256 for bluelava-server-admin-linux-x86_64.tar.gz">SHA-256</a></td><td><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-server-admin-windows-x86_64.zip">zip</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-server-admin-windows-x86_64.zip.sha256" aria-label="SHA-256 for bluelava-server-admin-windows-x86_64.zip">SHA-256</a></td></tr>
 </tbody>
 </table>
-<p><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-source.tar.gz">Source archive</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-source.tar.gz.sha256" aria-label="SHA-256 for bluelava-source.tar.gz">SHA-256</a> · <a href="changelog.html#0261219">What changed</a> · <a href="https://github.com/totalknowledge/blue-lava/blob/v0.26.1219/project.md">Package contents</a></p>
-<p>Linux binaries require glibc 2.43. Use Wayland on Linux and native Win32 on Windows. Graphical tools and games need Vulkan. WebTransport, remote Server Admin connections and script sandbox workers require Linux in this release.</p>
+<p><a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-source.tar.gz">Source archive</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-source.tar.gz.sha256" aria-label="SHA-256 for bluelava-source.tar.gz">SHA-256</a> · <a href="getting-started.html#install-prerequisites">Build from source</a></p>
 <h2 id="verify-and-extract">Verify and extract</h2>
 <p>Save the archive and its SHA-256 file together. On Linux, run these commands from the download directory.</p>
 <div class="codehilite"><pre><code>sha256sum -c bluelava-sdk-layout-linux-x86_64.tar.gz.sha256
 tar -xzf bluelava-sdk-layout-linux-x86_64.tar.gz</code></pre></div>
 <p>On Windows, run <code>sha256sum -c bluelava-sdk-layout-windows-x86_64.zip.sha256</code> in Git Bash. After the check passes, use Extract All in File Explorer. Keep the extracted directories together.</p>
-<p><a href="getting-started.html">Open an example in Designer</a> or follow the <a href="getting-started.html#install-prerequisites">source build guide</a>.</p>
+<p><a href="getting-started.html#designer">Open your first project in Designer</a></p>
 <h2 id="previous-releases">Previous releases</h2>
 <ul>
 <li><strong>0.26.1211</strong> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1211/bluelava-source.tar.gz">Source archive</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1211/bluelava-source.tar.gz.sha256">SHA-256</a> · <a href="https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1211">Release notes</a> · <a href="changelog.html#0261211">Changelog</a></li>
