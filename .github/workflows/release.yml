@@ -63,7 +63,7 @@ jobs:
         run: |
           curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-windows-x86_64.zip -o sulfur.zip
           echo 'c1d25852479a91afce115dd0e74a54129898181341f26b5d669f47c07384ce61  sulfur.zip' | sha256sum -c
-          unzip -q sulfur.zip '*/share/sulfur/licenses/*' -d external/notices
+          python -m zipfile -e sulfur.zip external/notices
       - name: Build release targets
         run: ${{ matrix.bazel }} build --config=release //...
       - name: Check native module DLL
