@@ -493,6 +493,14 @@ enum UiTextHint : uint
     hiddenText = 1U << 5,
 }
 
+/// A colored range of a text field's text: `length` bytes starting at byte `offset`.
+struct UiTextRange
+{
+    size_t offset;
+    size_t length;
+    UiColor color;
+}
+
 struct UiTextFieldConfig
 {
     bool multiline;
@@ -1474,6 +1482,23 @@ double scrollWheelDelta(double wheelValue, bool naturalScrolling)
     return directed * 28;
 }
 
+/// Wheel value for a Sulfur control that scrolls its own viewport by the value it receives: a text
+/// field, a list or tree collection, or a table. Each adds the value, times its line or item
+/// extent, to its scroll offset, so the raw Sulfur value would move it against the panes. The
+/// returned value moves it the same way as a pane scrolled by `scrollWheelDelta`.
+double controlWheelValue(double wheelValue, bool naturalScrolling)
+{
+    return naturalScrolling ? wheelValue : -wheelValue;
+}
+
+/// Where a provider laid out a control, in the window's logical coordinates. Applications that place
+/// other surfaces, such as a graphics pane, over a control use it to follow the layout.
+interface UiControlGeometry
+{
+    UiStatus controlBounds(UiControlHandle control, out double x, out double y, out double width,
+        out double height);
+}
+
 /// Library-neutral UI capability. A provider builds described controls with its own toolkit,
 /// which owns layout, drawing, focus and input dispatch, and reports user changes to listeners.
 interface UiCapability
@@ -1525,6 +1550,10 @@ interface UiCapability
     // Text field operations
     UiStatus setTextSelection(UiControlHandle control, size_t anchor, size_t caret);
     UiStatus getTextSelection(UiControlHandle control, out size_t anchor, out size_t caret);
+    /// Replaces a text field's colored ranges as a whole; an empty list clears them. Where ranges
+    /// overlap, the later one wins. Text outside every range keeps the style's text color. Edits shift
+    /// and trim the ranges, so a caller that tokenizes the text sets them again after `textChanged`.
+    UiStatus setTextRanges(UiControlHandle control, const UiTextRange[] ranges);
 
     // Dropdown operations
     UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] items);

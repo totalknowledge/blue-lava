@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.filesystem_browser;
+module bluelava.designer.filesystem_browser;
 
 import bluelava.sulfur.native;
 import core.stdc.errno : EAGAIN, EINTR, errno;
@@ -703,7 +703,7 @@ final class DirectoryReadSession
         {
             try
             {
-                stderr.writeln("bluelava-builder: directory listing: ", error.msg);
+                stderr.writeln("bluelava-designer: directory listing: ", error.msg);
             }
             catch (Exception)
             {

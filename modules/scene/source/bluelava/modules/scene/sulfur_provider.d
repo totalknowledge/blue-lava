@@ -1278,8 +1278,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         bool shared_ = child.native_scene !is null;
         playing.child = child;
         playing.definitions = new uint[](shared_ ? sulfur_scene_definition_slots(child) : child.node_count);
-        foreach (uint index, ref definition; playing.definitions)
-            definition = mapping.definition + index;
+        foreach (size_t index, ref definition; playing.definitions)
+            definition = mapping.definition + cast(uint) index;
         playing.occurrences = new uint[](child.node_count);
         playing.occurrences[] = uint.max;
         uint[uint] lastOccurrence;
@@ -3390,7 +3390,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 private string findSceneScriptWorker()
 {
     enum worker = "sulfur-embed-javascript-worker";
-    enum sdk = "+local_repository+sulfur_sdk";
+    enum sdk = "+sulfur_release_repository+sulfur_sdk";
     string executable = thisExePath();
     string executableDirectory = dirName(executable);
     string runfiles = environment.get("RUNFILES_DIR", null);

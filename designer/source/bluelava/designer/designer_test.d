@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.builder_test;
+module bluelava.designer.designer_test;
 
-import bluelava.builder.build_command;
-import bluelava.builder.build_process : BuildProcess;
-import bluelava.builder.builder;
-import bluelava.builder.filesystem_browser;
-import bluelava.builder.options;
-import bluelava.builder.pages;
-import bluelava.builder.projects;
-import bluelava.builder.script_languages;
+import bluelava.designer.build_command;
+import bluelava.designer.build_process : BuildProcess;
+import bluelava.designer.designer;
+import bluelava.designer.filesystem_browser;
+import bluelava.designer.interface_designer;
+import bluelava.designer.options;
+import bluelava.designer.pages;
+import bluelava.designer.projects;
+import bluelava.designer.script_languages;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
 version (Posix) import core.sys.posix.unistd : geteuid;
 version (Posix) import std.file : symlink;
-import std.algorithm.searching : canFind;
-import std.conv : octal;
+import std.algorithm.searching : canFind, startsWith;
+import std.conv : octal, to;
 import std.datetime : DateTime, SysTime, UTC;
 import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse, setAttributes,
     tempDir, write;
@@ -29,7 +30,7 @@ import std.typecons : BlackHole;
 private string scratchDirectory(string name)
 {
     string root = environment.get("TEST_TMPDIR", tempDir());
-    string directory = buildPath(root, "builder-test-" ~ name);
+    string directory = buildPath(root, "designer-test-" ~ name);
     mkdirRecurse(directory);
     return directory;
 }
@@ -37,38 +38,40 @@ private string scratchDirectory(string name)
 // Options
 unittest
 {
-    BuilderOptions options;
+    DesignerOptions options;
     string error;
-    assert(parseBuilderOptions([], options, error));
+    assert(parseDesignerOptions([], options, error));
     assert(options.projectPath.length == 0);
     assert(options.width == 1152 && options.height == 768 && options.frames == 0);
+    assert(!options.sizeGiven);
 
-    assert(parseBuilderOptions(["examples/chess", "--cli", "/opt/bluelavacli", "--resources", "res",
+    assert(parseDesignerOptions(["examples/chess", "--cli", "/opt/bluelavacli", "--resources", "res",
         "--width", "800", "--height", "600", "--frames", "3"], options, error));
     assert(options.projectPath == "examples/chess");
     assert(options.cliExecutable == "/opt/bluelavacli");
     assert(options.resourceRoot == "res");
     assert(options.width == 800 && options.height == 600 && options.frames == 3);
+    assert(options.sizeGiven);
 
-    assert(parseBuilderOptions(["--project", "game"], options, error));
+    assert(parseDesignerOptions(["--project", "game"], options, error));
     assert(options.projectPath == "game");
 
-    assert(parseBuilderOptions(["--help", "--bogus"], options, error));
+    assert(parseDesignerOptions(["--help", "--bogus"], options, error));
     assert(options.showHelp);
 
-    assert(!parseBuilderOptions(["one", "two"], options, error));
+    assert(!parseDesignerOptions(["one", "two"], options, error));
     assert(error.canFind("extra positional"));
-    assert(!parseBuilderOptions(["one", "--project", "two"], options, error));
+    assert(!parseDesignerOptions(["one", "--project", "two"], options, error));
     assert(error.canFind("more than once"));
-    assert(!parseBuilderOptions(["--bogus"], options, error));
+    assert(!parseDesignerOptions(["--bogus"], options, error));
     assert(error.canFind("unknown option"));
-    assert(!parseBuilderOptions(["--cli"], options, error));
+    assert(!parseDesignerOptions(["--cli"], options, error));
     assert(error.canFind("requires a value"));
-    assert(!parseBuilderOptions(["--width", "0"], options, error));
+    assert(!parseDesignerOptions(["--width", "0"], options, error));
     assert(error.canFind("--width"));
-    assert(!parseBuilderOptions(["--height", "tall"], options, error));
+    assert(!parseDesignerOptions(["--height", "tall"], options, error));
     assert(error.canFind("--height"));
-    assert(!parseBuilderOptions(["--frames", "-1"], options, error));
+    assert(!parseDesignerOptions(["--frames", "-1"], options, error));
     assert(error.canFind("--frames"));
 }
 
@@ -77,7 +80,7 @@ unittest
 {
     string directory = scratchDirectory("locate");
     scope (exit) rmdirRecurse(directory);
-    string runfiles = buildPath(directory, "bluelava-builder.runfiles");
+    string runfiles = buildPath(directory, "bluelava-designer.runfiles");
     mkdirRecurse(buildPath(runfiles, "_main", "cli"));
     string runfilesCli = buildPath(runfiles, "_main", "cli", cliExecutableName);
     write(runfilesCli, "");
@@ -100,14 +103,14 @@ unittest
 
     string installed = buildPath(directory, "install");
     mkdirRecurse(buildPath(installed, "bin"));
-    mkdirRecurse(buildPath(installed, "builder"));
+    mkdirRecurse(buildPath(installed, "designer"));
     write(buildPath(installed, "bin", cliExecutableName), "");
     search.runfilesRoots = null;
-    search.executablePath = buildPath(installed, "builder", "bluelava-builder");
+    search.executablePath = buildPath(installed, "designer", "bluelava-designer");
     assert(findCliExecutable(search, path, error));
     assert(path == buildNormalizedPath(installed, "bin", cliExecutableName));
 
-    search.executablePath = buildPath(directory, "nowhere", "bluelava-builder");
+    search.executablePath = buildPath(directory, "nowhere", "bluelava-designer");
     assert(!findCliExecutable(search, path, error));
     assert(error.canFind("--cli"));
 
@@ -169,6 +172,34 @@ unittest
     assert(scrollWheelDelta(-3, true) == -84);
     assert(scrollWheelDelta(3, false) == -84);
     assert(scrollWheelDelta(3, true) == 84);
+    foreach (wheel; [-3.0, 3.0])
+    {
+        foreach (natural; [false, true])
+        {
+            assert(controlWheelValue(wheel, natural) * 28 == scrollWheelDelta(wheel, natural));
+        }
+    }
+
+    // The Domain Modeler's Hierarchy is a Sulfur tree collection, which adds the wheel value it
+    // receives times its item extent to its scroll offset (collection.c, collection_input). Wayland
+    // reports a wheel-down as a positive axis and Sulfur negates it, so a wheel-down arrives as a
+    // negative value. With traditional scrolling it must move the offset toward later items, never
+    // back, and in every mode the tree must move the same way as the panes around it.
+    enum double treeItemExtent = 24;
+    enum double wheelDown = -1;
+    double hierarchyOffsetChange(double wheel, bool natural)
+    {
+        return controlWheelValue(wheel, natural) * treeItemExtent;
+    }
+    assert(hierarchyOffsetChange(wheelDown, false) > 0);
+    assert(hierarchyOffsetChange(-wheelDown, false) < 0);
+    foreach (natural; [false, true])
+    {
+        foreach (wheel; [wheelDown, -wheelDown])
+        {
+            assert((hierarchyOffsetChange(wheel, natural) > 0) == (scrollWheelDelta(wheel, natural) > 0));
+        }
+    }
 
     string[] arguments;
     string error;
@@ -202,7 +233,7 @@ unittest
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
     assert(!projects.naturalScrolling());
     auto ui = new FakeUi();
-    auto controller = new BuilderController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
     assert(!ui.naturalScrolling);
 
@@ -214,6 +245,18 @@ unittest
     assert(projects.naturalScrolling() && ui.naturalScrolling);
     auto restored = new ProjectCatalog(buildPath(root, "settings.json"), root);
     assert(restored.naturalScrolling());
+
+    uint windowWidth;
+    uint windowHeight;
+    bool windowMaximized;
+    assert(!restored.windowGeometry(windowWidth, windowHeight, windowMaximized));
+    restored.setWindowGeometry(1400, 900, true);
+    restored.setWindowGeometry(0, 900, false);
+    restored.setWindowGeometry(maximumWindowExtent + 1, 900, false);
+    auto reopened = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(reopened.windowGeometry(windowWidth, windowHeight, windowMaximized));
+    assert(windowWidth == 1400 && windowHeight == 900 && windowMaximized);
+    assert(reopened.naturalScrolling());
 
     string created;
     string error;
@@ -353,7 +396,7 @@ private const(UiControlDescription)* findDescription(const ref UiControlDescript
 // The window's interface
 unittest
 {
-    UiControlDescription root = builderInterface();
+    UiControlDescription root = designerInterface();
     UiFailure failure;
     assert(validateUiDescription(root, failure) == UiStatus.success, failure.describe());
 
@@ -401,15 +444,16 @@ unittest
     assert(findDescription(root, projectPackageIdentifier).kind == UiControlKind.dropdown);
     assert(findDescription(root, projectPackageIdentifier).dropdownItems.length == 3);
     assert(findDescription(root, projectIconBrowseIdentifier).text == "Browse");
-    assert(findDescription(root, "builder.project.heading") is null);
+    assert(findDescription(root, "designer.project.heading") is null);
     assert(findDescription(root, outputBrowseIdentifier).text == "Browse");
     assert(findDescription(root, naturalScrollingIdentifier).text == "Natural scrolling");
     assert(findDescription(root, naturalScrollingIdentifier).value == 0);
-    assert(findDescription(root, "builder.designer.inspector.title").text == "UI options");
+    assert(findDescription(root, "designer.ui.inspector.title").text == "Property Inspector");
     foreach (identifier; [pagesIdentifier, projectsPageIdentifier, designerPageIdentifier,
-        scenePageIdentifier, scriptPageIdentifier, scriptLanguageIdentifier, scriptEditorIdentifier,
+        modelerPageIdentifier, scriptPageIdentifier, scriptEditorIdentifier, scriptTrustTabsIdentifier,
+        scriptTrustGameTabIdentifier, scriptTrustModTabIdentifier, scriptTrustEmbeddedTabIdentifier,
         scriptListIdentifier, scriptPolicyIdentifier, designerSelectionIdentifier, designerUiRootIdentifier,
-        sceneSelectionIdentifier, scriptGameControl(scriptRuntimeWasm), scriptGameControl(scriptRuntimeJavaScript),
+        modelerSelectionIdentifier, scriptGameControl(scriptRuntimeWasm), scriptGameControl(scriptRuntimeJavaScript),
         scriptGameControl(scriptRuntimePython), scriptGameControl(scriptRuntimeJava),
         scriptGameControl(scriptRuntimeWasm, "compile"), scriptModAccessIdentifier,
         scriptEmbeddedEnabledIdentifier])
@@ -419,8 +463,14 @@ unittest
     assert(!descriptionContains(root, "Trust project scripts"));
     assert(!descriptionContains(root, "Force full recook"));
     assert(!descriptionContains(root, "moved"));
-    auto language = findDescription(root, scriptLanguageIdentifier);
-    assert(language.dropdownItems.length == scriptLanguages().length);
+    assert(findDescription(root, "designer.script.language") is null);
+    assert(findDescription(root, "designer.script.files.title") is null);
+    assert(!descriptionContains(root, "src/build.sh"));
+    auto tiers = findDescription(root, scriptTrustTabsIdentifier);
+    assert(tiers.kind == UiControlKind.tabs && tiers.children.length == 3);
+    assert(tiers.children[0].text == "Project / Game" && tiers.children[1].text == "Mods" &&
+        tiers.children[2].text == "Embedded / X3D");
+    assert(findDescription(root, "designer.script.trust").placement.width.value > 280);
     assert(findDescription(root, scriptEditorIdentifier).textField.multiline);
 
     auto created = findDescription(root, newDialogIdentifier);
@@ -448,8 +498,11 @@ private class FakeUi : BlackHole!UiCapability
     bool[string] enabled;
     bool[string] modals;
     bool naturalScrolling;
+    string chosenTab;
+    UiTextRange[][string] textRanges;
     UiCollectionItem[ulong] items;
     ulong[] itemOrder;
+    ulong[][string] itemsByControl;
     ulong[] selected;
 
     private ulong nextHandle = 1;
@@ -503,25 +556,87 @@ private class FakeUi : BlackHole!UiCapability
         return UiStatus.success;
     }
 
+    override UiStatus setTextRanges(UiControlHandle control, const UiTextRange[] ranges)
+    {
+        textRanges[nameOf(control)] = ranges.dup;
+        return UiStatus.success;
+    }
+
+    override UiStatus selectTab(UiControlHandle, UiControlHandle childPane)
+    {
+        chosenTab = nameOf(childPane);
+        return UiStatus.success;
+    }
+
     override UiStatus setEnabled(UiControlHandle control, bool isEnabled)
     {
         enabled[nameOf(control)] = isEnabled;
         return UiStatus.success;
     }
 
-    override UiStatus insertCollectionItem(UiControlHandle, const UiCollectionItem item)
+    override UiStatus insertCollectionItem(UiControlHandle control, const UiCollectionItem item)
     {
         items[item.id] = cast(UiCollectionItem) item;
         if (!itemOrder.canFind(item.id))
         {
             itemOrder ~= item.id;
+            itemsByControl[nameOf(control)] ~= item.id;
         }
         return UiStatus.success;
     }
 
-    override UiStatus removeCollectionItem(UiControlHandle, ulong itemId)
+    string[][string] dropdownLabels;
+    ulong[string] dropdownChoice;
+
+    override UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] entries)
+    {
+        string[] labels;
+        foreach (entry; entries)
+        {
+            labels ~= entry.label;
+        }
+        dropdownLabels[nameOf(control)] = labels;
+        return UiStatus.success;
+    }
+
+    override UiStatus selectDropdownItem(UiControlHandle control, ulong itemId)
+    {
+        dropdownChoice[nameOf(control)] = itemId;
+        return UiStatus.success;
+    }
+
+    ulong[string] chosenItem;
+
+    override UiStatus selectCollectionItem(UiControlHandle control, ulong itemId, bool isSelected)
+    {
+        if (isSelected)
+        {
+            chosenItem[nameOf(control)] = itemId;
+        }
+        return UiStatus.success;
+    }
+
+    override UiStatus updateCollectionItem(UiControlHandle control, const UiCollectionItem item)
+    {
+        items[item.id] = cast(UiCollectionItem) item;
+        return UiStatus.success;
+    }
+
+    override UiStatus removeCollectionItem(UiControlHandle control, ulong itemId)
     {
         items.remove(itemId);
+        if (auto listed = nameOf(control) in itemsByControl)
+        {
+            ulong[] remaining;
+            foreach (id; *listed)
+            {
+                if (id != itemId)
+                {
+                    remaining ~= id;
+                }
+            }
+            *listed = remaining;
+        }
         ulong[] kept;
         foreach (id; itemOrder)
         {
@@ -615,7 +730,7 @@ unittest
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
     auto ui = new FakeUi();
     auto runner = new FakeRunner();
-    auto controller = new BuilderController(ui, runner, "/bin/bluelavacli", projects);
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli", projects);
     controller.startup(null);
 
     controller.onUiEvent(menuEvent(buildBuildItem));
@@ -784,9 +899,9 @@ unittest
     scope (exit) rmdirRecurse(root);
     string sdk = buildPath(root, "sdk");
     mkdirRecurse(buildPath(sdk, "nested", "down"));
-    mkdirRecurse(buildPath(sdk, "builder"));
+    mkdirRecurse(buildPath(sdk, "designer"));
     mkdirRecurse(buildPath(sdk, "cli"));
-    write(buildPath(sdk, "builder", "BUILD.bazel"), "");
+    write(buildPath(sdk, "designer", "BUILD.bazel"), "");
     write(buildPath(sdk, "cli", "BUILD.bazel"), "");
     write(buildPath(sdk, "MODULE.bazel"), "module(\n    name = \"blue-lava\",\n)\n");
     assert(findBlueLavaRoot([buildPath(sdk, "nested", "down")]) == sdk);
@@ -805,7 +920,15 @@ unittest
             environment["XDG_CONFIG_HOME"] = previousConfig;
         }
     }
-    assert(defaultBuilderSettingsPath() == buildPath(root, "blue-lava", "builder.json"));
+    assert(defaultDesignerSettingsPath() == buildPath(root, "blue-lava", "designer.json"));
+    // Settings saved under the Builder's old name carry over once, and never overwrite new ones.
+    mkdirRecurse(buildPath(root, "legacy"));
+    write(buildPath(root, "legacy", "builder.json"), `{"old": true}`);
+    adoptBuilderSettings(buildPath(root, "legacy", "designer.json"));
+    assert(readText(buildPath(root, "legacy", "designer.json")) == `{"old": true}`);
+    write(buildPath(root, "legacy", "builder.json"), `{"older": true}`);
+    adoptBuilderSettings(buildPath(root, "legacy", "designer.json"));
+    assert(readText(buildPath(root, "legacy", "designer.json")) == `{"old": true}`);
 
     string settings = buildPath(root, "settings.json");
     write(settings, "{");
@@ -913,7 +1036,7 @@ unittest
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
     auto ui = new FakeUi();
     auto runner = new FakeRunner();
-    auto controller = new BuilderController(ui, runner, "/bin/bluelavacli", projects);
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli", projects);
     controller.startup(null);
     assert(ui.texts[projectsDirectoryIdentifier].canFind(buildPath(root, "projects")));
     assert(ui.texts[openProjectIdentifier] == noOpenProject);
@@ -926,7 +1049,7 @@ unittest
     assert(!ui.modals[newDialogIdentifier]);
     string created = buildPath(root, "projects", "harbor");
     assert(isFile(buildPath(created, "project", "game", "manifest.json")));
-    assert(ui.itemOrder.length == 1);
+    assert(ui.itemsByControl[projectListIdentifier].length == 1);
     assert(ui.texts[statusIdentifier].canFind("Created harbor"));
     assert(projects.openProjectPath().length == 0);
 
@@ -939,6 +1062,15 @@ unittest
     assert(projects.openProjectPath() == created);
     assert(ui.texts[openProjectIdentifier].canFind("Harbor"));
     assert(ui.items[ui.itemOrder[0]].text.canFind("(open)"));
+    ulong[] composed = ui.itemsByControl[modelerHierarchyIdentifier];
+    assert(composed.length != 0 && ui.items[composed[0]].text == "Manifest: Harbor");
+    UiEvent modelerSelection;
+    modelerSelection.kind = UiEventKind.collectionSelectionChanged;
+    modelerSelection.controlIdentifier = modelerHierarchyIdentifier;
+    modelerSelection.itemId = composed[0];
+    controller.onUiEvent(modelerSelection);
+    assert(ui.texts[modelerSelectionIdentifier] == "Manifest: Harbor");
+    assert(ui.texts[modelerDetailsIdentifier].canFind("Identifier: harbor"));
 
     controller.onUiEvent(menuEvent(buildBuildItem));
     assert(runner.started.length >= 3 && runner.started[2] == created);
@@ -951,7 +1083,7 @@ unittest
     ui.texts[addPathIdentifier] = outside;
     controller.onUiEvent(dialogEvent(addDialogIdentifier));
     assert(projects.isListed(outside));
-    assert(ui.itemOrder.length == 2);
+    assert(ui.itemsByControl[projectListIdentifier].length == 2);
 
     string otherRoot = buildPath(root, "elsewhere");
     controller.onUiEvent(projectMenuEvent(projectDirectoryItem));
@@ -1031,7 +1163,7 @@ unittest
     writeBareProject(commandLine, "cli", "From CLI");
     auto ui2 = new FakeUi();
     auto catalog = new ProjectCatalog(buildPath(root, "settings.json"), root);
-    auto controller2 = new BuilderController(ui2, new FakeRunner(), "/bin/bluelavacli", catalog);
+    auto controller2 = new DesignerController(ui2, new FakeRunner(), "/bin/bluelavacli", catalog);
     controller2.startup(commandLine);
     assert(catalog.openProjectPath() == commandLine);
     assert(catalog.isListed(commandLine));
@@ -1053,6 +1185,18 @@ unittest
     assert(languageForPath("ai.py", python) && python.embedAdapter == "python" && !python.compilesToWasm);
     ScriptSyntax webassembly;
     assert(languageById("webassembly", webassembly) && webassembly.embedAdapter == "webassembly");
+    ScriptSyntax shell;
+    assert(languageForPath("project/game/script/src/build.sh", shell) && shell.id == "shell");
+    ScriptSyntax x3d;
+    assert(languageForPath("scene/Room.X3D", x3d) && x3d.id == "x3d");
+    ScriptSyntax java;
+    assert(languageForPath("Rules.java", java) && java.id == "java");
+    ScriptSyntax unknown;
+    assert(!languageForPath("notes.txt", unknown));
+    assert(scriptLanguageSummary(typescript, false) == "Language: TypeScript. Line comment: //.");
+    assert(scriptLanguageSummary(typescript, true).canFind(scriptBuildScript));
+    assert(!scriptLanguageSummary(python, true).canFind(scriptBuildScript));
+    assert(scriptLanguageSummary(x3d, false).canFind("<!-- -->"));
 
     ScriptSyntax dlanguage;
     assert(languageById("d", dlanguage));
@@ -1062,7 +1206,7 @@ unittest
     bool sawString;
     foreach (token; tokens)
     {
-        if (token.kind == ScriptToken.Kind.keyword && token.text == "void")
+        if (token.kind == ScriptToken.Kind.keyword && token.text == "return")
         {
             sawKeyword = true;
         }
@@ -1076,6 +1220,23 @@ unittest
         }
     }
     assert(sawKeyword && sawComment && sawString);
+    ScriptToken[] typed = tokenize(dlanguage, "int count = 42; Vector3 v;");
+    assert(typed[0].kind == ScriptToken.Kind.typeName && typed[0].text == "int");
+    bool sawNumber;
+    bool sawUserType;
+    size_t covered;
+    foreach (token; typed)
+    {
+        sawNumber |= token.kind == ScriptToken.Kind.number && token.text == "42";
+        sawUserType |= token.kind == ScriptToken.Kind.typeName && token.text == "Vector3";
+        covered += token.text.length;
+    }
+    assert(sawNumber && sawUserType && covered == "int count = 42; Vector3 v;".length);
+    ScriptToken[] shellTokens = tokenize(shell, "PATH=1");
+    assert(shellTokens[0].kind == ScriptToken.Kind.other);
+    UiColor keywordColor;
+    assert(scriptTokenColor(ScriptToken.Kind.keyword, keywordColor));
+    assert(!scriptTokenColor(ScriptToken.Kind.other, keywordColor));
 
     string root = scratchDirectory("scripts");
     string project = buildPath(root, "demo");
@@ -1115,31 +1276,57 @@ unittest
 
     auto ui = new FakeUi();
     auto catalog = new ProjectCatalog(buildPath(root, "settings.json"), root);
-    auto controller = new BuilderController(ui, new FakeRunner(), "/bin/bluelavacli", catalog);
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", catalog);
     controller.startup(project);
-    assert(ui.texts[scriptBuildIdentifier].canFind(scriptBuildScript));
-    assert(ui.texts[scriptDetailsIdentifier].canFind("WebAssembly"));
-    assert(ui.texts[scriptEditorIdentifier].canFind("void start()"));
+    assert(scriptDetailsIdentifier !in ui.texts);
+    assert(scriptEditorIdentifier !in ui.texts);
     assert(ui.texts[scriptPolicyIdentifier].canFind("sandboxed"));
 
     ulong scriptId;
+    ulong sceneId;
     foreach (id, item; ui.items)
     {
         if (item.text.canFind("start.d"))
         {
             scriptId = id;
         }
+        if (item.text.canFind("room.x3d"))
+        {
+            sceneId = id;
+        }
     }
-    assert(scriptId != 0);
+    assert(scriptId != 0 && sceneId != 0);
     UiEvent opened;
     opened.kind = UiEventKind.collectionActivated;
     opened.controlIdentifier = scriptListIdentifier;
     opened.itemId = scriptId;
     controller.onUiEvent(opened);
     assert(ui.texts[scriptEditorIdentifier].canFind("module start"));
+    auto highlighted = ui.textRanges[scriptEditorIdentifier];
+    assert(highlighted.length != 0);
+    assert(highlighted[0].offset == 0 && highlighted[0].length == "module".length);
+    ui.texts[scriptEditorIdentifier] = "// edited\n";
+    UiEvent edited;
+    edited.kind = UiEventKind.textChanged;
+    edited.controlIdentifier = scriptEditorIdentifier;
+    controller.onUiEvent(edited);
+    assert(ui.textRanges[scriptEditorIdentifier].length == 1 &&
+        ui.textRanges[scriptEditorIdentifier][0].length == "// edited".length);
+    assert(ui.texts[scriptDetailsIdentifier].canFind("Language: D."));
+    assert(ui.texts[scriptDetailsIdentifier].canFind(scriptBuildScript));
+    assert(ui.chosenTab == scriptTrustGameTabIdentifier);
+    assert(ui.texts[scriptTrustContextIdentifier].canFind("WASM"));
 
-    controller.onUiEvent(buttonEvent("builder.designer.tool.button"));
-    assert(ui.texts[designerSelectionIdentifier].canFind("button"));
+    opened.itemId = sceneId;
+    controller.onUiEvent(opened);
+    assert(ui.texts[scriptDetailsIdentifier].canFind("Language: X3D."));
+    assert(ui.chosenTab == scriptTrustEmbeddedTabIdentifier);
+    assert(ui.texts[scriptTrustContextIdentifier].canFind("Embedded / X3D"));
+
+    // Without an interface file the palette only explains what is missing.
+    controller.onUiEvent(buttonEvent(designerToolPrefix ~ "button"));
+    assert(controller.openInterface() is null);
+    assert(ui.texts[designerCanvasStatusIdentifier].canFind("New"));
 
     ui.texts[scriptModIdIdentifier] = "mod.example";
     controller.onUiEvent(buttonEvent(scriptModAllowIdentifier));
@@ -1165,7 +1352,7 @@ unittest
     disableEmbedded.value = 0;
     controller.onUiEvent(disableEmbedded);
     assert(ui.texts[scriptPolicyIdentifier].canFind("--no-scripts is on"));
-    assert(ui.texts[designerUiRootIdentifier].canFind("project/game/ui"));
+    assert(ui.texts[designerUiRootIdentifier] == "No interface files in ui/ yet.");
 }
 
 private string[] browseFileNames(FakeUi ui)
@@ -1396,7 +1583,7 @@ unittest
 
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
     auto ui = new FakeUi();
-    auto controller = new BuilderController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
 
     ui.texts[newLocationIdentifier] = "";
@@ -1577,4 +1764,645 @@ unittest
         }
     }
     assert(found);
+}
+
+unittest
+{
+    string root = scratchDirectory("composition");
+    string project = buildPath(root, "forest");
+    writeBareProject(project, "forest", "Forest");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{
+        "identifier": "forest", "title": "Forest", "version": "1.0.0",
+        "requiredCapabilities": ["bluelava.audio"],
+        "startupDomains": [{"identifier": "world", "name": "Forest", "stepMode": "fixed"},
+                           {"identifier": "empty", "name": "Empty"}],
+        "startupInstances": [{"domainIdentifier": "world", "prefabIdentifier": "grove"},
+                             {"domainIdentifier": "empty", "prefabIdentifier": "missing"}]
+    }`);
+    write(buildPath(game, "prefab", "grove.json"), `{
+        "identifier": "grove", "displayName": "Grove",
+        "entities": [{"localId": "player", "name": "Player", "scripts": ["@script:controller"],
+            "components": [
+                {"typeIdentifier": "bluelava.scene.instance", "properties": {"scene": "content://@scene:player.glb"}},
+                {"typeIdentifier": "bluelava.scene.transform", "properties": {"translationX": 2, "translationY": 1.5}}],
+            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]
+    }`);
+
+    ProjectComposition composition = readProjectComposition(project);
+    string[] labels;
+    size_t[] parents;
+    foreach (node; composition.nodes)
+    {
+        labels ~= compositionLabel(node);
+        parents ~= node.parent;
+    }
+    assert(labels == ["Manifest: Forest", "Domain: Forest", "Prefab: Grove", "Player", "scene.instance",
+        "scene.transform", "Script: @script:controller", "Domain: Empty", "Prefab: missing"], labels.to!string);
+    assert(parents == [size_t.max, 0, 1, 2, 3, 3, 3, 0, 7]);
+    assert(composition.nodes[0].details.canFind("Required capabilities: bluelava.audio"));
+    assert(composition.nodes[3].hasTransform && composition.nodes[3].translation == [2.0, 1.5, 0.0]);
+    assert(composition.nodes[3].rotation == [0.0, 0.0, 0.0, 1.0] && composition.nodes[3].scale == [1.0, 1.0, 1.0]);
+    assert(composition.nodes[3].prefabPath == buildPath(game, "prefab", "grove.json") && composition.nodes[3].localId == "player");
+    assert(compositionDomain(composition, 5) == 1 && compositionEntity(composition, 5) == 3);
+    assert(composition.nodes[3].details.canFind("bluelava.scene.host → world"));
+    assert(composition.nodes[4].details == ["scene: content://@scene:player.glb"]);
+    assert(composition.problems == ["Prefab 'missing' was not found."]);
+
+    ProjectComposition empty = readProjectComposition(buildPath(root, "absent"));
+    assert(empty.nodes.length == 0 && empty.problems.length == 1);
+}
+
+// The Domain Modeler writes Property Inspector edits, duplicates, deletions and additions back to
+// the prefab file the entity comes from, keeping the file's other content and order.
+unittest
+{
+    import std.json : JSONValue, parseJSON;
+    import std.math : isClose;
+
+    string root = scratchDirectory("modeler-edit");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "meadow");
+    writeBareProject(project, "meadow", "Meadow");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "scene", "models"));
+    write(buildPath(game, "scene", "models", "rock.glb"), "glTF");
+    write(buildPath(game, "manifest.json"), `{"identifier": "meadow", "title": "Meadow",
+        "startupDomains": [{"identifier": "field", "name": "Field"}],
+        "startupInstances": [{"domainIdentifier": "field", "prefabIdentifier": "meadow"}]}`);
+    string prefabPath = buildPath(game, "prefab", "meadow.json");
+    write(prefabPath, `{"identifier": "meadow", "displayName": "Meadow", "entities": [
+        {"localId": "world", "name": "World", "components": [
+            {"typeIdentifier": "bluelava.scene.instance", "properties": {"scene": "content://@scene:world.x3d"}}]},
+        {"localId": "rock", "name": "Rock", "scripts": ["@script:rock"], "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:models/rock.glb"}},
+            {"typeIdentifier": "bluelava.scene.transform", "properties": {"authority": "gameplay", "translationX": 1}}],
+         "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]}`);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+
+    ulong rowNamed(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                return id;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    void selectRow(ulong id)
+    {
+        UiEvent selection;
+        selection.kind = UiEventKind.collectionSelectionChanged;
+        selection.controlIdentifier = modelerHierarchyIdentifier;
+        selection.itemId = id;
+        controller.onUiEvent(selection);
+    }
+    JSONValue[] entities()
+    {
+        return parseJSON(readText(prefabPath))["entities"].array;
+    }
+
+    ulong rock = rowNamed("Rock");
+    selectRow(rock);
+    assert(ui.texts[modelerEntityIdentifier] == "Rock");
+    assert(ui.texts[modelerXIdentifier] == "1" && ui.texts[modelerYIdentifier] == "0");
+    assert(ui.texts[modelerRotationYIdentifier] == "0" && ui.texts[modelerScaleXIdentifier] == "1");
+
+    ui.texts[modelerEntityIdentifier] = "Boulder";
+    ui.texts[modelerYIdentifier] = "2.5";
+    ui.texts[modelerRotationYIdentifier] = "90";
+    UiEvent left;
+    left.kind = UiEventKind.focusLost;
+    left.controlIdentifier = modelerRotationYIdentifier;
+    controller.onUiEvent(left);
+    JSONValue saved = entities()[1];
+    assert(saved["localId"].str == "rock" && saved["name"].str == "Boulder");
+    assert(saved["scripts"].array[0].str == "@script:rock");
+    JSONValue properties = saved["components"].array[1]["properties"];
+    assert(properties["authority"].str == "gameplay");
+    assert(properties["translationX"].integer == 1 && isClose(properties["translationY"].floating, 2.5));
+    assert(isClose(properties["rotationY"].floating, 0.7071067811865476));
+    assert(isClose(properties["rotationW"].floating, 0.7071067811865476));
+    assert(("scaleX" in properties.object) is null);
+    assert(entities()[0]["name"].str == "World");
+    assert(ui.items[rock].text == "Boulder");
+    assert(ui.texts[modelerRotationYIdentifier] == "90");
+    assert(readText(prefabPath).canFind(`"identifier": "meadow"`));
+    assert(readText(prefabPath).canFind(`"scene":"content://@scene:models/rock.glb"`));
+    assert(readText(prefabPath).canFind(`"translationX":1,"translationY":2.5,`), readText(prefabPath));
+
+    ui.texts[modelerXIdentifier] = "east";
+    controller.onUiEvent(left);
+    assert(ui.texts[modelerXIdentifier] == "1");
+    assert(ui.texts[statusIdentifier].canFind("must be numbers"));
+
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assert(entities().length == 3);
+    assert(entities()[2]["localId"].str == "rock-2" && entities()[2]["name"].str == "Boulder copy");
+    assert(entities()[2]["relationships"].array[0]["targetLocalId"].str == "world");
+    assert(ui.texts[modelerEntityIdentifier] == "Boulder copy");
+
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(entities().length == 2 && entities()[1]["localId"].str == "rock");
+
+    // "+ Add" opens one dialog: pick a kind, adjust its name and position, confirm.
+    selectRow(rowNamed("Boulder"));
+    void chooseKind(ulong kind)
+    {
+        UiEvent choice;
+        choice.kind = UiEventKind.collectionSelectionChanged;
+        choice.controlIdentifier = modelerAddKindsIdentifier;
+        choice.itemId = 900_000 + kind;
+        controller.onUiEvent(choice);
+    }
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    assert(ui.modals[modelerAddDialogIdentifier]);
+    assert(ui.texts[modelerAddNameIdentifier] == "Entity");
+    assert(ui.texts[modelerAddXIdentifier] == "2" && ui.texts[modelerAddYIdentifier] == "2.5");
+    assert(!ui.enabled[modelerAddFileIdentifier]);
+    string[] kindRows;
+    foreach (id; ui.itemsByControl[modelerAddKindsIdentifier])
+    {
+        kindRows ~= ui.items[id].text;
+    }
+    assert(kindRows.canFind("Box") && kindRows.canFind("Directional Light") && kindRows.canFind("meadow"));
+    chooseKind(modelerAddBox);
+    assert(ui.texts[modelerAddNameIdentifier] == "Box");
+    ui.texts[modelerAddYIdentifier] = "0";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!ui.modals[modelerAddDialogIdentifier]);
+    assert(entities().length == 3);
+    JSONValue box = entities()[2];
+    assert(box["localId"].str == "box" && box["name"].str == "Box");
+    assert(box["components"].array[0]["properties"]["scene"].str == "content://@scene:designer/box.x3d");
+    assert(box["components"].array[1]["properties"]["translationX"].integer == 2);
+    assert(("translationY" in box["components"].array[1]["properties"].object) is null);
+    assert(box["relationships"].array[0]["targetLocalId"].str == "world");
+    assert(readText(buildPath(game, "scene", "designer", "box.x3d")).canFind("<Box"));
+    assert(ui.texts[modelerEntityIdentifier] == "Box");
+
+    // A typed name survives choosing another kind; a bad position keeps the dialog open.
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    ui.texts[modelerAddNameIdentifier] = "Sun";
+    chooseKind(modelerAddDirectionalLight);
+    assert(ui.texts[modelerAddNameIdentifier] == "Sun");
+    ui.texts[modelerAddZIdentifier] = "north";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(ui.modals[modelerAddDialogIdentifier]);
+    assert(ui.texts[modelerAddErrorIdentifier].canFind("must be numbers"));
+    UiEvent cancelled;
+    cancelled.kind = UiEventKind.modalClosed;
+    cancelled.controlIdentifier = modelerAddDialogIdentifier;
+    ui.modals[modelerAddDialogIdentifier] = false;
+    controller.onUiEvent(cancelled);
+    assert(entities().length == 3);
+
+    // "Mesh / 3D Asset" takes a model file; Browse starts in the scene folder, and a model already
+    // there is mounted where it is.
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    chooseKind(modelerAddAssetFile);
+    assert(ui.enabled[modelerAddFileIdentifier] && ui.enabled[modelerAddBrowseIdentifier]);
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(ui.texts[modelerAddErrorIdentifier] == "Choose a model file.");
+    controller.onUiEvent(buttonEvent(modelerAddBrowseIdentifier));
+    assert(ui.modals[browseDialogIdentifier]);
+    assert(ui.texts[browsePathIdentifier] == buildPath(game, "scene"));
+    controller.onUiEvent(browseListEvent(UiEventKind.collectionActivated, browseRow(ui, "models")));
+    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "rock.glb")));
+    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
+    assert(!ui.modals[browseDialogIdentifier] && ui.modals[modelerAddDialogIdentifier]);
+    assert(ui.texts[modelerAddFileIdentifier] == buildPath(game, "scene", "models", "rock.glb"));
+    ui.texts[modelerAddNameIdentifier] = "Rock";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!ui.modals[modelerAddDialogIdentifier]);
+    assert(entities().length == 4 && entities()[3]["name"].str == "Rock");
+    assert(entities()[3]["components"].array[0]["properties"]["scene"].str == "content://@scene:models/rock.glb");
+
+    // A model from outside the project is copied into scene/models, with the files a glTF names.
+    string outside = buildPath(root, "downloads");
+    mkdirRecurse(outside);
+    write(buildPath(outside, "crate.gltf"), `{"buffers": [{"uri": "crate.bin"}], "images": [{"uri": "https://x/y.png"}]}`);
+    write(buildPath(outside, "crate.bin"), "data");
+    write(buildPath(outside, "rock.glb"), "another rock");
+    ProjectComposition composition = readProjectComposition(project);
+    assert(importSceneAsset(composition, buildPath(outside, "crate.gltf"), error) == "@scene:models/crate.gltf", error);
+    assert(readText(buildPath(game, "scene", "models", "crate.bin")) == "data");
+    assert(importSceneAsset(composition, buildPath(outside, "rock.glb"), error) == "@scene:models/rock-2.glb", error);
+    assert(readText(buildPath(game, "scene", "models", "rock.glb")) == "glTF");
+    assert(importSceneAsset(composition, buildPath(outside, "rock.glb"), error) == "@scene:models/rock-2.glb", error);
+    assert(importSceneAsset(composition, buildPath(outside, "missing.obj"), error) is null && error.length != 0);
+}
+
+// The Add dialog groups what can be added and lists the project's prefabs under "Prefab".
+unittest
+{
+    UiCollectionItem[] items = modelerAddKinds(["crate", "tree"]);
+    string[] groups;
+    string[][ulong] children;
+    foreach (item; items)
+    {
+        if (item.parentId == 0)
+        {
+            groups ~= item.text;
+            assert(item.value == 0);
+        }
+        else
+        {
+            children[item.parentId] ~= item.text;
+        }
+    }
+    assert(groups == ["Entity", "Shape / Primitive", "Light", "Mesh / 3D Asset", "Prefab"], groups.to!string);
+    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera"]);
+    assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
+    assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
+    assert(children[modelerAddPrefabGroup] == ["crate", "tree"]);
+    UiCollectionItem[] none = modelerAddKinds(null);
+    assert(none[$ - 1].parentId == modelerAddPrefabGroup && none[$ - 1].value == 0);
+    assert(modelerAddDefaultName(modelerAddPointLight) == "Point Light");
+    assert(modelerAddDefaultName(modelerAddShapeGroup) is null);
+    assert(modelerAssetExtensions == [".glb", ".gltf", ".x3d", ".obj", ".fbx"]);
+}
+
+// Euler angles in the Property Inspector round-trip through the stored quaternion.
+unittest
+{
+    import bluelava.designer.modeling : eulerDegreesToQuaternion, formatNumber, quaternionToEulerDegrees;
+    import std.math : isClose;
+
+    double[3] angles = [30, -45, 120];
+    double[3] back = quaternionToEulerDegrees(eulerDegreesToQuaternion(angles));
+    foreach (axis; 0 .. 3)
+    {
+        assert(isClose(back[axis], angles[axis], 1e-9), back.to!string);
+    }
+    assert(formatNumber(2.50) == "2.5" && formatNumber(-0.00001) == "0" && formatNumber(3) == "3");
+}
+
+// The Domain Modeler's tool buttons sit at the bottom of the Property Inspector, below its fields and
+// details, and nothing sits under the viewport.
+unittest
+{
+    UiControlDescription root = designerInterface();
+    const(UiControlDescription)* inspector = findDescription(root, "designer.modeler.inspector");
+    assert(inspector !is null);
+    string[] order;
+    foreach (child; inspector.children)
+    {
+        order ~= child.identifier;
+    }
+    assert(order[$ - 4 .. $] == [modelerDetailsIdentifier, "designer.modeler.inspector.spacer",
+        "designer.modeler.tools", "designer.modeler.actions"], order.to!string);
+    const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
+    assert(viewport.children.length == 1 && viewport.children[0].identifier == modelerSurfaceIdentifier);
+}
+
+// The UI Designer's model of an interface file: edits keep every other member and its place.
+unittest
+{
+    string root = scratchDirectory("interface-model");
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    string original = `{
+  "identifier": "menu",
+  "scaling": {
+    "referenceWidth": 1280,
+    "referenceHeight": 720,
+    "mode": "height"
+  },
+  "root": {
+    "kind": "column",
+    "identifier": "root",
+    "padding": 20,
+    "gap": 10,
+    "placement": {
+      "width": {
+        "mode": "percent",
+        "value": 100
+      },
+      "height": {
+        "mode": "percent",
+        "value": 100
+      }
+    },
+    "children": [
+      {
+        "kind": "label",
+        "identifier": "title",
+        "text": "Café / Menu",
+        "style": {
+          "states": [
+            {
+              "state": "normal",
+              "fontSize": 26,
+              "text": "#ffcc00"
+            }
+          ]
+        },
+        "placement": {
+          "horizontal": "center"
+        }
+      },
+      {
+        "kind": "row",
+        "identifier": "buttons",
+        "gap": 8,
+        "placement": {
+          "width": 400,
+          "height": 40.5
+        },
+        "children": [
+          {
+            "kind": "button",
+            "identifier": "play",
+            "text": "Play",
+            "placement": {
+              "width": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "identifier": "quit",
+            "text": "Quit",
+            "visible": false
+          }
+        ]
+      }
+    ]
+  },
+  "bindings": [
+    {
+      "controlIdentifier": "play",
+      "targetKind": "configuration",
+      "settingIdentifier": "game.mode",
+      "direction": "toControl"
+    }
+  ]
+}
+`;
+    string path = buildPath(game, "ui", "menu.json");
+    write(path, original);
+    string error;
+    InterfaceDocument document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    // Written back untouched, the file is the same text.
+    assert(document.source() == original, document.source());
+    assert(projectInterfaceFiles(game) == ["ui/menu.json"]);
+    string[] labels;
+    foreach (node; document.nodes)
+    {
+        labels ~= interfaceNodeLabel(node);
+    }
+    assert(labels == ["Column: root", "Label: title", "Row: buttons", "Button: play", "Button: quit (hidden)"], labels.to!string);
+    assert(document.binding(3) == "setting:game.mode");
+
+    // The palette inserts into the selected container, after a selected control, or into the root.
+    size_t added = document.insert(2, "checkbox", error);
+    assert(added == 5 && document.nodes[added].parent == 2 && document.nodes[added].identifier == "checkbox", error);
+    added = document.insert(1, "button", error);
+    assert(document.nodes[added].parent == 0 && document.nodes[added].path == [1], document.nodes[added].path.to!string);
+    assert(document.nodes[added].identifier == "button");
+    size_t field = document.insert(size_t.max, "textField", error);
+    assert(document.nodes[field].kind == "textField" && document.text(field) == "Text");
+    assert(document.insert(0, "slider", error) == size_t.max && error.length != 0);
+
+    // Text, identifier and binding edits.
+    size_t play = document.findIdentifier("play");
+    assert(document.setIdentifier(play, "start", error) && document.binding(play) == "setting:game.mode");
+    assert(!document.setIdentifier(play, "title", error) && error.canFind("already"));
+    document.setText(play, "Start");
+    document.setText(field, "Your name");
+    assert(document.text(field) == "Your name");
+    assert(document.setBinding(play, "bluelava.game.score:points", error));
+    assert(document.binding(play) == "bluelava.game.score:points");
+    assert(!document.setBinding(play, "nonsense", error));
+    assert(document.setBinding(field, "script:onName", error) && document.binding(field) == "script:onName");
+
+    // Duplicate, move and delete.
+    size_t copy = document.duplicate(document.findIdentifier("buttons"), error);
+    assert(document.nodes[copy].identifier == "buttons-copy", error);
+    assert(document.findIdentifier("start-copy") != size_t.max && document.findIdentifier("quit-copy") != size_t.max);
+    size_t moved = document.move(document.findIdentifier("title"), 1, error);
+    assert(document.nodes[moved].path == [1], error);
+    assert(document.move(document.findIdentifier("checkbox"), 1, error) == document.findIdentifier("checkbox") &&
+        error.canFind("last"));
+    size_t into = document.moveInto(document.findIdentifier("title"), document.findIdentifier("buttons-copy"), error);
+    assert(document.nodes[into].identifier == "title" &&
+        document.nodes[document.nodes[into].parent].identifier == "buttons-copy", error);
+    error = null;
+    assert(document.moveInto(document.findIdentifier("buttons-copy"), document.findIdentifier("start-copy"), error) ==
+        document.findIdentifier("buttons-copy") && error.length != 0);
+    size_t after = document.remove(document.findIdentifier("start"), error);
+    assert(document.findIdentifier("start") == size_t.max && document.nodes[after].identifier == "quit", error);
+    assert(document.remove(0, error) == size_t.max);
+    assert(document.binding(document.findIdentifier("checkbox")) is null);
+
+    assert(document.save(error), error);
+    string saved = readText(path);
+    JSONValue parsed = parseJSON(saved);
+    assert(saved.canFind(`"text": "Café / Menu"`), saved);
+    assert(saved.canFind(`"height": 40.5`) && saved.canFind(`"referenceWidth": 1280,`));
+    // Removing the bound control removed its binding; the text field's binding remains.
+    assert(parsed["bindings"].array.length == 1 && parsed["bindings"][0]["controlIdentifier"].str == "text-field");
+    assert(parsed["root"]["children"][0]["kind"].str == "button");
+    assert(parsed["root"]["children"][3]["textField"]["placeholder"].str == "Your name");
+    // Members the Designer never touched keep their order.
+    assert(saved.indexOf(`"identifier": "menu"`) < saved.indexOf(`"scaling"`) &&
+        saved.indexOf(`"scaling"`) < saved.indexOf(`"root"`) && saved.indexOf(`"root"`) < saved.indexOf(`"bindings"`));
+
+    InterfaceDocument created = InterfaceDocument.create(game, "Main Menu", error);
+    assert(created !is null && created.path == buildPath(game, "ui", "main-menu.json"), error);
+    assert(created.nodes.length == 1 && created.nodes[0].container);
+    assert(InterfaceDocument.create(game, "main-menu", error) is null && error.canFind("exists"));
+    assert(InterfaceDocument.create(game, "../evil", error) is null);
+    assert(projectInterfaceFiles(game) == ["ui/main-menu.json", "ui/menu.json"]);
+}
+
+// The preview lays rows and columns out the way the UI module stacks them.
+unittest
+{
+    string root = scratchDirectory("interface-layout");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "hud.json");
+    write(path, `{"scaling": {"referenceWidth": 1000, "referenceHeight": 500},
+        "root": {"kind": "row", "identifier": "root", "padding": 10, "gap": 20,
+          "placement": {"width": {"mode": "percent", "value": 100}, "height": {"mode": "percent", "value": 100}},
+          "children": [
+            {"kind": "button", "identifier": "a", "text": "A", "placement": {"width": 100, "height": 40}},
+            {"kind": "pane", "identifier": "gap", "placement": {"width": {"mode": "fill", "value": 1}, "height": 1}},
+            {"kind": "column", "identifier": "side", "visible": false, "placement": {"width": 200},
+              "children": [{"kind": "label", "identifier": "hint", "text": "Hint"}]},
+            {"kind": "label", "identifier": "b", "text": "B", "placement": {"width": 50, "height": 30,
+              "vertical": "center"}}]}}`);
+    string error;
+    InterfaceDocument document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    double measure(string text, double size, string font)
+    {
+        return text.length * 10.0;
+    }
+    PreviewBox[] boxes = layoutInterface(document, 0, &measure);
+    size_t a = document.findIdentifier("a"), gap = document.findIdentifier("gap");
+    size_t side = document.findIdentifier("side"), b = document.findIdentifier("b");
+    assert(boxes[0].width == 1000 && boxes[0].height == 500);
+    assert(boxes[a].x == 10 && boxes[a].y == 10 && boxes[a].width == 100 && boxes[a].height == 40);
+    // The hidden column takes no space, so the fill pane takes what the button and label leave.
+    assert(!boxes[side].shown && boxes[gap].width == 980 - 100 - 50 - 40, boxes[gap].width.to!string);
+    assert(boxes[b].x == 1000 - 10 - 50 && boxes[b].y == 10 + (480 - 30) / 2.0);
+    assert(previewHit(boxes, 50, 30) == a && previewHit(boxes, 500, 250) == 0);
+
+    // Selecting inside the hidden column shows it, and it takes its place again.
+    size_t hint = document.findIdentifier("hint");
+    boxes = layoutInterface(document, hint, &measure);
+    assert(boxes[side].shown && boxes[side].revealed && boxes[hint].shown && boxes[side].width == 200);
+    assert(boxes[hint].width == 40 && boxes[hint].x == boxes[side].x);
+    assert(previewHit(boxes, boxes[hint].x + 1, boxes[hint].y + 1) == hint);
+
+    // Skins, fonts and images resolve the way the game's content references do.
+    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == "/p/game/asset/ui-skins.svg");
+    assert(contentPath("/p/game", "content://@font:a.ttf") == "/p/game/font/a.ttf");
+    assert(contentPath("/p/game", "content://@asset:../secret") is null);
+    assert(contentPath("/p/game", "https://example.com/a.svg") is null);
+    string skinned = buildPath(root, "ui", "skinned.json");
+    mkdirRecurse(buildPath(root, "ui"));
+    write(skinned, `{"root": {"kind": "column", "identifier": "root", "children": [
+        {"kind": "button", "identifier": "go", "text": "Go",
+         "style": {"states": [{"state": "normal", "font": "content://@font:a.ttf", "fontSize": 20,
+           "textShadow": {"color": "#00000080", "offsetY": 2}}]},
+         "skins": [
+           {"resource": "content://@asset:s.svg", "elementId": "normal", "sizing": "nineSlice",
+            "nineSlice": {"left": 18, "right": 18, "top": 14, "bottom": 16}},
+           {"resource": "content://@asset:s.svg", "elementId": "hovered", "appearance": "hovered"},
+           {"resource": "content://@asset:s.svg", "elementId": "focus", "layer": "focus"}]},
+        {"kind": "label", "identifier": "logo", "image": "content://@asset:logo.png"}]}}`);
+    InterfaceDocument skinnedDocument = InterfaceDocument.load(skinned, error);
+    assert(skinnedDocument !is null && skinnedDocument.sourceRoot() == root, error);
+    boxes = layoutInterface(skinnedDocument, 0, &measure);
+    PreviewBox go = boxes[skinnedDocument.findIdentifier("go")];
+    assert(go.skins.length == 1 && go.skins[0].elementId == "normal" && go.skins[0].sizing == "nineSlice");
+    assert(go.skins[0].nineSlice == [18.0, 14, 18, 16]);
+    assert(go.font == "content://@font:a.ttf" && go.hasTextShadow && go.shadowY == 2 && go.shadowColor[3] > 0.49);
+    PreviewBox logo = boxes[skinnedDocument.findIdentifier("logo")];
+    assert(logo.image && logo.iconResource == "content://@asset:logo.png");
+}
+
+// The UI Designer page: file switcher, palette, Property Inspector write-back and New.
+unittest
+{
+    string root = scratchDirectory("ui-designer");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    string hud = buildPath(game, "ui", "hud.json");
+    write(hud, "{\n  \"identifier\": \"hud\",\n  \"root\": {\n    \"kind\": \"column\",\n" ~
+        "    \"identifier\": \"root\",\n    \"children\": []\n  }\n}\n");
+    write(buildPath(game, "ui", "pause.json"), `{"identifier": "pause", "root": {"kind": "row", "identifier": "bar"}}`);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+
+    assert(ui.dropdownLabels[designerFileIdentifier] == ["ui/hud.json", "ui/pause.json"]);
+    assert(ui.dropdownChoice[designerFileIdentifier] == 1);
+    assert(ui.texts[designerUiRootIdentifier] == "File: ui/hud.json");
+    assert(controller.openInterface().nodes.length == 1);
+    assert(ui.texts[designerSelectionIdentifier] == "Column (root)");
+
+    // A palette button adds to the root and selects the new control.
+    controller.onUiEvent(buttonEvent(designerToolPrefix ~ "row"));
+    controller.onUiEvent(buttonEvent(designerToolPrefix ~ "label"));
+    InterfaceDocument document = controller.openInterface();
+    assert(document.nodes.length == 3 && document.nodes[2].parent == 1, document.nodes.to!string);
+    assert(ui.texts[designerIdentifierField] == "label" && ui.texts[designerTextField] == "Label");
+    assert(ui.chosenItem[designerTreeIdentifier] == 500_000 + 3);
+    assert(parseJSON(readText(hud))["root"]["children"][0]["children"][0]["kind"].str == "label");
+
+    // Typing in Text previews at once; the file changes on Enter.
+    ui.texts[designerTextField] = "Score";
+    UiEvent typed;
+    typed.kind = UiEventKind.textChanged;
+    typed.controlIdentifier = designerTextField;
+    controller.onUiEvent(typed);
+    assert(document.text(2) == "Score" && !readText(hud).canFind("Score"));
+    ui.texts[designerIdentifierField] = "score";
+    ui.texts[designerBindingField] = "bluelava.game.stats:score";
+    controller.onUiEvent(buttonEvent(designerBindingField));
+    string saved = readText(hud);
+    assert(saved.canFind(`"text": "Score"`) && saved.canFind(`"identifier": "score"`), saved);
+    assert(parseJSON(saved)["bindings"][0]["componentType"].str == "bluelava.game.stats");
+    assert(saved.startsWith("{\n  \"identifier\": \"hud\",\n  \"root\": {"), saved);
+    assert(ui.items[500_000 + 3].text == "Label: score");
+
+    // A refused identifier is explained and the file keeps the old one.
+    ui.texts[designerIdentifierField] = "root";
+    UiEvent left;
+    left.kind = UiEventKind.focusLost;
+    left.controlIdentifier = designerIdentifierField;
+    controller.onUiEvent(left);
+    assert(ui.texts[designerProblemIdentifier].canFind("already") && ui.texts[designerIdentifierField] == "score");
+
+    // Duplicate, move and delete through the Property Inspector's buttons.
+    controller.onUiEvent(buttonEvent(designerDuplicateIdentifier));
+    assert(controller.openInterface().nodes.length == 4 && ui.texts[designerIdentifierField] == "score-copy");
+    controller.onUiEvent(buttonEvent(designerMoveUpIdentifier));
+    assert(controller.openInterface().nodes[2].identifier == "score-copy");
+    controller.onUiEvent(buttonEvent(designerDeleteIdentifier));
+    assert(controller.openInterface().findIdentifier("score-copy") == size_t.max);
+    assert(!readText(hud).canFind("score-copy"));
+
+    // Choosing a tree row selects it; switching files opens the other one.
+    UiEvent chosen;
+    chosen.kind = UiEventKind.collectionSelectionChanged;
+    chosen.controlIdentifier = designerTreeIdentifier;
+    chosen.itemId = 500_000 + 2;
+    controller.onUiEvent(chosen);
+    assert(ui.texts[designerSelectionIdentifier] == "Row");
+    UiEvent switched;
+    switched.kind = UiEventKind.dropdownSelectionChanged;
+    switched.controlIdentifier = designerFileIdentifier;
+    switched.itemId = 2;
+    controller.onUiEvent(switched);
+    assert(ui.texts[designerUiRootIdentifier] == "File: ui/pause.json");
+    assert(controller.openInterface().nodes[0].identifier == "bar");
+
+    // New asks for a name and opens the file it writes.
+    controller.onUiEvent(buttonEvent(designerNewIdentifier));
+    assert(ui.modals[designerNewDialogIdentifier]);
+    ui.texts[designerNewNameIdentifier] = "pause";
+    controller.onUiEvent(dialogEvent(designerNewDialogIdentifier));
+    assert(ui.modals[designerNewDialogIdentifier] && ui.texts[designerNewErrorIdentifier].canFind("exists"));
+    ui.texts[designerNewNameIdentifier] = "inventory";
+    controller.onUiEvent(dialogEvent(designerNewDialogIdentifier));
+    assert(!ui.modals[designerNewDialogIdentifier]);
+    assert(exists(buildPath(game, "ui", "inventory.json")));
+    assert(ui.dropdownLabels[designerFileIdentifier] == ["ui/hud.json", "ui/inventory.json", "ui/pause.json"]);
+    assert(ui.texts[designerUiRootIdentifier] == "File: ui/inventory.json");
+
+    // The page: a compact palette and inspector, and the canvas between them takes the rest.
+    UiControlDescription interfaceRoot = designerInterface();
+    assert(findDescription(interfaceRoot, "designer.ui.palette").placement.width.value <= 216);
+    assert(findDescription(interfaceRoot, "designer.ui.inspector").placement.width.value == 252);
+    assert(findDescription(interfaceRoot, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
+    assert(findDescription(interfaceRoot, designerCanvasIdentifier).placement.height.mode == UiSizeMode.fill);
+    // The canvas is drawn into a label of the interface, so dropdown lists open over it.
+    const(UiControlDescription)* canvasImage = findDescription(interfaceRoot, designerCanvasImageIdentifier);
+    assert(canvasImage.kind == UiControlKind.label && canvasImage.placement.absolute && !canvasImage.acceptsInput);
 }

@@ -119,7 +119,8 @@ private enum uint controllerDirectionalDown = 545;
 /// Complete Sulfur UI provider implementing `UiCapability` over all Sulfur UI controls, panes,
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
-    SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess
+    SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
+    UiControlGeometry
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -768,6 +769,34 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return UiStatus.unsupportedOperation;
     }
 
+    UiStatus controlBounds(UiControlHandle control, out double x, out double y, out double width,
+        out double height)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (found.nativeControl() !is null)
+        {
+            sulfur_ui_rect bounds;
+            auto status = sulfur_ui_control_get_bounds(found.nativeControl(), &bounds);
+            x = bounds.x;
+            y = bounds.y;
+            width = bounds.width;
+            height = bounds.height;
+            return result(status);
+        }
+        if (found.pane is null)
+            return UiStatus.unsupportedOperation;
+        sulfur_layout_rect outer;
+        sulfur_layout_rect content;
+        auto status = sulfur_pane_get_layout_bounds(found.pane, &outer, &content);
+        x = outer.x;
+        y = outer.y;
+        width = outer.width;
+        height = outer.height;
+        return result(status);
+    }
+
     UiStatus setSelected(UiControlHandle control, bool selected)
     {
         SulfurControl* found = control.value in controls;
@@ -1081,6 +1110,21 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found is null || found.textField is null)
             return UiStatus.controlNotFound;
         return result(sulfur_ui_text_field_set_selection(found.textField, anchor, caret));
+    }
+
+    UiStatus setTextRanges(UiControlHandle control, const UiTextRange[] ranges)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_text_range[] native = new sulfur_ui_text_range[](ranges.length);
+        foreach (index, range; ranges)
+        {
+            native[index].offset = range.offset;
+            native[index].length = range.length;
+            native[index].color = toNativeColor(range.color);
+        }
+        return result(sulfur_ui_text_field_set_ranges(found.textField, native.ptr, native.length));
     }
 
     UiStatus getTextSelection(UiControlHandle control, out size_t anchor, out size_t caret)
@@ -3220,6 +3264,34 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return sulfur_ui_focus_next(ui, previous) == SULFUR_STATUS_SUCCESS;
     }
 
+    /// True when the control under the pointer scrolls a detached viewport of its own, which pane
+    /// scrolling does not reach: a text field, a list or tree collection, or a table.
+    private bool scrollsOwnViewportAt(double x, double y)
+    {
+        if (ui is null)
+            return false;
+        sulfur_ui_control* hit;
+        if (sulfur_ui_hit_test(ui, x, y, &hit) != SULFUR_STATUS_SUCCESS || hit is null)
+            return false;
+        sulfur_ui_accessibility info;
+        if (sulfur_ui_control_get_accessibility(hit, &info) != SULFUR_STATUS_SUCCESS)
+            return false;
+        switch (info.role)
+        {
+            case SULFUR_UI_ROLE_TEXT_FIELD:
+            case SULFUR_UI_ROLE_LIST:
+            case SULFUR_UI_ROLE_LIST_ITEM:
+            case SULFUR_UI_ROLE_TREE:
+            case SULFUR_UI_ROLE_TREE_ITEM:
+            case SULFUR_UI_ROLE_TABLE:
+            case SULFUR_UI_ROLE_ROW:
+            case SULFUR_UI_ROLE_CELL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static extern(C) sulfur_event_flow handleUiInput(const(void)* payload, void* user)
     {
         try
@@ -3233,6 +3305,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             double delta = scrollWheelDelta(event.value, self.naturalScroll);
             if (delta == 0)
                 return SULFUR_EVENT_CONTINUE;
+            if (self.scrollsOwnViewportAt(event.x, event.y))
+            {
+                // Sulfur text fields, collections and tables add the raw value to their offset,
+                // which is the opposite of the pane sign above.
+                sulfur_input_event ownScroll = *event;
+                ownScroll.value = controlWheelValue(event.value, self.naturalScroll);
+                bool ownHandled;
+                cast(void) sulfur_ui_handle_input(self.ui, &ownScroll, &ownHandled);
+                return SULFUR_EVENT_STOP;
+            }
             double dx = event.control_index == 1 ? delta : 0;
             double dy = event.control_index == 1 ? 0 : delta;
             bool handled;

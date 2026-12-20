@@ -335,6 +335,12 @@ private class FakeUi : UiCapability
         return g !is null ? g.selected.dup : null;
     }
 
+    UiStatus setTextRanges(UiControlHandle c, const UiTextRange[] ranges)
+    {
+        if ((c.value in controls) is null) return UiStatus.controlNotFound;
+        return UiStatus.success;
+    }
+
     UiStatus setTextSelection(UiControlHandle c, size_t a, size_t b)
     {
         if ((c.value in controls) is null) return UiStatus.controlNotFound;
