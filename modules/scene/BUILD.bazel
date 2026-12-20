@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -60,7 +61,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 d_library(
@@ -117,5 +118,5 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_graphics_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

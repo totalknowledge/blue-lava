@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Bryan Patrick Coleman
 
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary")
 
 # Measures replication passes on the authority and update application on replicas, over an
@@ -14,5 +15,5 @@ d_binary(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

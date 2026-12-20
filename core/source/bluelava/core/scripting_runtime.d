@@ -200,137 +200,149 @@ final class ScriptRuntime
         return SULFUR_STATUS_SUCCESS;
     }
 
-    private sulfur_status openWorker(string worker, ScriptFunction[] permitted,
-        ref sulfur_embed_diagnostic diagnostic)
+    version (Windows)
     {
-        sulfur_sandbox_diagnostic launch;
-        import std.process : environment;
-        string runtimeLibraries = environment.get("SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY", null);
-        sulfur_status status = sulfur_sandbox_create_with_runtime(worker.toStringz,
-            runtimeLibraries.length == 0 ? null : runtimeLibraries.toStringz,
-            &executionPolicy.policy, &sandbox, &launch);
-        if (status != SULFUR_STATUS_SUCCESS)
+        private sulfur_status openWorker(string worker, ScriptFunction[] permitted,
+            ref sulfur_embed_diagnostic diagnostic)
         {
-            workerDiagnostic(launch, diagnostic);
-            return status;
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Sandbox workers are unavailable on Windows");
+            return SULFUR_STATUS_UNSUPPORTED;
         }
-        sulfur_sandbox_state state;
-        status = waitWorker(SULFUR_SANDBOX_STARTING, state);
-        if (status != SULFUR_STATUS_SUCCESS)
+    }
+    else
+    {
+        private sulfur_status openWorker(string worker, ScriptFunction[] permitted,
+            ref sulfur_embed_diagnostic diagnostic)
         {
-            workerFailure(status, "wait for the worker to start", diagnostic);
-            return status;
-        }
-        if (state != SULFUR_SANDBOX_IDLE)
-        {
-            workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
-            return SULFUR_STATUS_INITIALIZATION_FAILED;
-        }
-        status = sulfur_embed_sandbox_broker_create(&executionPolicy.policy, &broker);
-        if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_sandbox_set_broker(sandbox, &sulfur_embed_sandbox_broker_handle, broker);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            workerFailure(status, "configure the binding broker", diagnostic);
-            return status;
-        }
-
-        foreach (function_; permitted)
-        {
-            ScriptSignature* types = function_.signature is null ? function_.portableSignature : function_.signature;
-            if (types is null)
-                continue;
-
-            sulfur_embed_binding binding;
-            binding.space = scriptBindingSpace.ptr;
-            binding.name = function_.name.toStringz;
-            binding.kind = SULFUR_EMBED_BIND_FUNCTION;
-            __traits(getMember, binding.as, "function").call = function_.call;
-            __traits(getMember, binding.as, "function").user = function_.user;
-            sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
-                types.parameters.length, types.result, types.optionalCount);
-            status = sulfur_embed_sandbox_broker_add_typed(broker, &binding, &signature);
+            sulfur_sandbox_diagnostic launch;
+            import std.process : environment;
+            string runtimeLibraries = environment.get("SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY", null);
+            sulfur_status status = sulfur_sandbox_create_with_runtime(worker.toStringz,
+                runtimeLibraries.length == 0 ? null : runtimeLibraries.toStringz,
+                &executionPolicy.policy, &sandbox, &launch);
             if (status != SULFUR_STATUS_SUCCESS)
             {
-                workerFailure(status, "authorize binding '" ~ function_.name ~ "'", diagnostic);
+                workerDiagnostic(launch, diagnostic);
+                return status;
+            }
+            sulfur_sandbox_state state;
+            status = waitWorker(SULFUR_SANDBOX_STARTING, state);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "wait for the worker to start", diagnostic);
+                return status;
+            }
+            if (state != SULFUR_SANDBOX_IDLE)
+            {
+                workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+                return SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+            status = sulfur_embed_sandbox_broker_create(&executionPolicy.policy, &broker);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_sandbox_set_broker(sandbox, &sulfur_embed_sandbox_broker_handle, broker);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "configure the binding broker", diagnostic);
                 return status;
             }
 
-            sulfur_embed_request request;
-            request.operation = SULFUR_EMBED_REGISTER_TYPED_BINDING;
-            request.as.typed_binding.binding = &binding;
-            request.as.typed_binding.signature = &signature;
-            status = execute(request, null, diagnostic);
-            if (status != SULFUR_STATUS_SUCCESS)
+            foreach (function_; permitted)
             {
-                if (diagnostic.message[0] == 0)
+                ScriptSignature* types = function_.signature is null ? function_.portableSignature : function_.signature;
+                if (types is null)
+                    continue;
+
+                sulfur_embed_binding binding;
+                binding.space = scriptBindingSpace.ptr;
+                binding.name = function_.name.toStringz;
+                binding.kind = SULFUR_EMBED_BIND_FUNCTION;
+                __traits(getMember, binding.as, "function").call = function_.call;
+                __traits(getMember, binding.as, "function").user = function_.user;
+                sulfur_embed_signature signature = sulfur_embed_signature(types.parameters.ptr,
+                    types.parameters.length, types.result, types.optionalCount);
+                status = sulfur_embed_sandbox_broker_add_typed(broker, &binding, &signature);
+                if (status != SULFUR_STATUS_SUCCESS)
                 {
-                    workerFailure(status, "register binding '" ~ function_.name ~ "'", diagnostic);
+                    workerFailure(status, "authorize binding '" ~ function_.name ~ "'", diagnostic);
+                    return status;
                 }
-                return status;
+
+                sulfur_embed_request request;
+                request.operation = SULFUR_EMBED_REGISTER_TYPED_BINDING;
+                request.as.typed_binding.binding = &binding;
+                request.as.typed_binding.signature = &signature;
+                status = execute(request, null, diagnostic);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    if (diagnostic.message[0] == 0)
+                    {
+                        workerFailure(status, "register binding '" ~ function_.name ~ "'", diagnostic);
+                    }
+                    return status;
+                }
+                boundFunctions ~= function_;
             }
-            boundFunctions ~= function_;
-        }
-        return SULFUR_STATUS_SUCCESS;
-    }
-
-    private void workerFailure(sulfur_status status, string action,
-        ref sulfur_embed_diagnostic diagnostic)
-    {
-        auto failure = sulfur_sandbox_last_diagnostic(sandbox);
-        if (failure.failure != SULFUR_SANDBOX_OK)
-        {
-            workerDiagnostic(failure, diagnostic);
-            return;
-        }
-        setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME,
-            "unable to " ~ action ~ ": " ~ sulfur_status_string(status).fromStringz.idup);
-    }
-
-    private sulfur_status waitWorker(sulfur_sandbox_state busy, out sulfur_sandbox_state state)
-    {
-        state = sulfur_sandbox_poll(sandbox);
-        if (state != busy)
-        {
             return SULFUR_STATUS_SUCCESS;
         }
 
-        sulfur_event_context* events;
-        sulfur_status status = sulfur_event_context_create(null, &events);
-        if (status != SULFUR_STATUS_SUCCESS)
+        private void workerFailure(sulfur_status status, string action,
+            ref sulfur_embed_diagnostic diagnostic)
         {
-            return status;
-        }
-        scope (exit) sulfur_event_context_destroy(events);
-        sulfur_event_loop* loop;
-        status = sulfur_event_loop_create(events, null, &loop);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            return status;
-        }
-        scope (exit) sulfur_event_loop_destroy(loop);
-
-        status = sulfur_sandbox_attach(sandbox, loop, &workerReady, &state);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            return status;
-        }
-        scope (exit) cast(void) sulfur_sandbox_detach(sandbox);
-        while (state == busy && status == SULFUR_STATUS_SUCCESS)
-        {
-            status = sulfur_event_loop_wait_timeout(loop, 10_000_000);
-            if (state == busy && status == SULFUR_STATUS_SUCCESS)
+            auto failure = sulfur_sandbox_last_diagnostic(sandbox);
+            if (failure.failure != SULFUR_SANDBOX_OK)
             {
-                state = sulfur_sandbox_poll(sandbox);
+                workerDiagnostic(failure, diagnostic);
+                return;
             }
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME,
+                "unable to " ~ action ~ ": " ~ sulfur_status_string(status).fromStringz.idup);
         }
-        return status;
-    }
 
-    private static extern(C) void workerReady(sulfur_sandbox* sandbox,
-        sulfur_sandbox_state state, void* user) nothrow
-    {
-        *cast(sulfur_sandbox_state*) user = state;
+        private sulfur_status waitWorker(sulfur_sandbox_state busy, out sulfur_sandbox_state state)
+        {
+            state = sulfur_sandbox_poll(sandbox);
+            if (state != busy)
+            {
+                return SULFUR_STATUS_SUCCESS;
+            }
+
+            sulfur_event_context* events;
+            sulfur_status status = sulfur_event_context_create(null, &events);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return status;
+            }
+            scope (exit) sulfur_event_context_destroy(events);
+            sulfur_event_loop* loop;
+            status = sulfur_event_loop_create(events, null, &loop);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return status;
+            }
+            scope (exit) sulfur_event_loop_destroy(loop);
+
+            status = sulfur_sandbox_attach(sandbox, loop, &workerReady, &state);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return status;
+            }
+            scope (exit) cast(void) sulfur_sandbox_detach(sandbox);
+            while (state == busy && status == SULFUR_STATUS_SUCCESS)
+            {
+                status = sulfur_event_loop_wait_timeout(loop, 10_000_000);
+                if (state == busy && status == SULFUR_STATUS_SUCCESS)
+                {
+                    state = sulfur_sandbox_poll(sandbox);
+                }
+            }
+            return status;
+        }
+
+        private static extern(C) void workerReady(sulfur_sandbox* sandbox,
+            sulfur_sandbox_state state, void* user) nothrow
+        {
+            *cast(sulfur_sandbox_state*) user = state;
+        }
     }
 
     package sulfur_status execute(ref sulfur_embed_request request, sulfur_embed_value* result,
@@ -347,39 +359,47 @@ final class ScriptRuntime
             return status;
         }
 
-        if (requestingWorker)
+        version (Windows)
         {
-            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "sandbox request is already running");
-            return SULFUR_STATUS_RESOURCE_BUSY;
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Sandbox workers are unavailable on Windows");
+            return SULFUR_STATUS_UNSUPPORTED;
         }
-        requestingWorker = true;
-        scope (exit) requestingWorker = false;
-        sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &request);
-        if (status != SULFUR_STATUS_SUCCESS)
+        else
         {
-            workerFailure(status, "submit the worker request", diagnostic);
-            return status;
+            if (requestingWorker)
+            {
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "sandbox request is already running");
+                return SULFUR_STATUS_RESOURCE_BUSY;
+            }
+            requestingWorker = true;
+            scope (exit) requestingWorker = false;
+            sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &request);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "submit the worker request", diagnostic);
+                return status;
+            }
+            sulfur_sandbox_state state;
+            status = waitWorker(SULFUR_SANDBOX_PENDING, state);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "wait for the worker reply", diagnostic);
+                return status;
+            }
+            if (state != SULFUR_SANDBOX_REPLY)
+            {
+                workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+                return SULFUR_STATUS_COMPUTE_FAILED;
+            }
+            sulfur_status operation;
+            status = sulfur_embed_sandbox_take_execution(sandbox, &operation, result, &diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "read the worker reply", diagnostic);
+                return status;
+            }
+            return operation;
         }
-        sulfur_sandbox_state state;
-        status = waitWorker(SULFUR_SANDBOX_PENDING, state);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            workerFailure(status, "wait for the worker reply", diagnostic);
-            return status;
-        }
-        if (state != SULFUR_SANDBOX_REPLY)
-        {
-            workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
-            return SULFUR_STATUS_COMPUTE_FAILED;
-        }
-        sulfur_status operation;
-        status = sulfur_embed_sandbox_take_execution(sandbox, &operation, result, &diagnostic);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            workerFailure(status, "read the worker reply", diagnostic);
-            return status;
-        }
-        return operation;
     }
 
     /// Sets the loader that fills the context of each parallel script system. Without one,
@@ -480,10 +500,13 @@ final class ScriptRuntime
             system.release();
         }
         systems = null;
-        if (sandbox !is null)
+        version (Posix)
         {
-            sulfur_sandbox_destroy(sandbox);
-            sandbox = null;
+            if (sandbox !is null)
+            {
+                sulfur_sandbox_destroy(sandbox);
+                sandbox = null;
+            }
         }
         if (broker !is null)
         {
@@ -1255,11 +1278,14 @@ private bool supportsSignature(sulfur_embed_binding_capabilities capabilities, c
     return true;
 }
 
-private void workerDiagnostic(sulfur_sandbox_diagnostic failure, ref sulfur_embed_diagnostic diagnostic)
+version (Posix)
 {
-    char[512] message;
-    sulfur_sandbox_format_diagnostic(&failure, message.ptr, message.length);
-    setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, message.ptr.fromStringz.idup);
+    private void workerDiagnostic(sulfur_sandbox_diagnostic failure, ref sulfur_embed_diagnostic diagnostic)
+    {
+        char[512] message;
+        sulfur_sandbox_format_diagnostic(&failure, message.ptr, message.length);
+        setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, message.ptr.fromStringz.idup);
+    }
 }
 
 package string scriptWorkerPath(string adapter)
@@ -1987,11 +2013,22 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         if (script.definition.compiled)
         {
             const bytes = script.program.bytes();
-            char["artifact.sha256.".length + 65] approval;
-            status = sulfur_embed_sandbox_artifact_policy_name(bytes.ptr, bytes.length, approval.ptr);
-            if (status != SULFUR_STATUS_SUCCESS)
-                return fail(script, "authorize artifact", describeScriptFailure(status, null));
-            config.approvedArtifact = approval.ptr.fromStringz.idup;
+            version (Windows)
+            {
+                import std.digest : LetterCase, toHexString;
+                import std.digest.sha : sha256Of;
+                if (!bytes.length)
+                    return fail(script, "authorize artifact", "empty compiled artifact");
+                config.approvedArtifact = "artifact.sha256." ~ sha256Of(bytes).toHexString!(LetterCase.lower).idup;
+            }
+            else
+            {
+                char["artifact.sha256.".length + 65] approval;
+                status = sulfur_embed_sandbox_artifact_policy_name(bytes.ptr, bytes.length, approval.ptr);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return fail(script, "authorize artifact", describeScriptFailure(status, null));
+                config.approvedArtifact = approval.ptr.fromStringz.idup;
+            }
         }
 
         string worker;

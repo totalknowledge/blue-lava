@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -97,5 +98,5 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -77,11 +78,11 @@ d_binary(
         "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],
         "//conditions:default": [],
     }),
-    linkopts = [
+    linkopts = elf_linkopts([
         "-Wl,-rpath,$ORIGIN/lib",
         "-Wl,-rpath,$ORIGIN/../lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
-    ],
+    ]),
 )
 
 d_test(
@@ -99,5 +100,5 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

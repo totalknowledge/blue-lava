@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Bryan Patrick Coleman
+
+load("//tools:platform.bzl", "elf_linkopts")
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The Designer runs the development CLI as a child process, so its runfiles carry the CLI and
+# everything the CLI packages into a bundle.
+DESIGNER_RUNTIME_DATA = [
+    "//cli:bluelavacli",
+    "//resources:builtin",
+    "@sulfur_sdk//:sulfur_ui_runfiles",
+    "@sulfur_sdk//:sulfur_window_runfiles",
+    "@sulfur_sdk//:sulfur_graphics_runfiles",
+    "@sulfur_sdk//:sulfur_embed_workers",
+    "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+]
+
+DESIGNER_LINKOPTS = elf_linkopts([
+    "-Wl,-rpath,$ORIGIN/lib",
+    "-Wl,-rpath,$ORIGIN/../lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+])
+
+d_library(
+    name = "designer",
+    srcs = [
+        "source/bluelava/designer/build_command.d",
+        "source/bluelava/designer/build_process.d",
+        "source/bluelava/designer/designer.d",
+        "source/bluelava/designer/filesystem_browser.d",
+        "source/bluelava/designer/interface_designer.d",
+        "source/bluelava/designer/json_text.d",
+        "source/bluelava/designer/modeling.d",
+        "source/bluelava/designer/options.d",
+        "source/bluelava/designer/pages.d",
+        "source/bluelava/designer/projects.d",
+        "source/bluelava/designer/script_languages.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/input:input_api",
+        "//modules/ui:ui_api",
+    ],
+)
+
+# The Domain Modeler's live viewport: one domain of the open project presented through the Sulfur
+# scene presentation provider, with the editor camera, picking and gizmos.
+d_library(
+    name = "designer_viewport",
+    srcs = [
+        "source/bluelava/designer/interface_canvas.d",
+        "source/bluelava/designer/viewport.d",
+    ],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//core:bluelava_core",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/graphics:graphics_api",
+        "//modules/graphics:graphics_sulfur",
+        "//modules/input:input_sulfur",
+        "//modules/scene:scene_api",
+        "//modules/scene:scene_entity_api",
+        "//modules/scene:scene_presentation_api",
+        "//modules/scene:scene_presentation_sulfur",
+        "//modules/scene:scene_sulfur",
+        "//modules/ui:ui_api",
+        "@sulfur_sdk//:sulfur_window",
+    ],
+)
+
+d_binary(
+    name = "bluelava-designer",
+    srcs = ["source/bluelava/designer/main.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        ":designer_viewport",
+        "//core:bluelava_core",
+        "//modules/graphics:graphics_sulfur",
+        "//modules/scene:scene_presentation_sulfur",
+        "//modules/scene:scene_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+        "//modules/input:input_api",
+        "//modules/input:input_sulfur",
+        "//modules/ui:ui_api",
+        "//modules/ui:ui_sulfur",
+        "//modules/window:window_api",
+        "//modules/window:window_sulfur",
+    ],
+    data = DESIGNER_RUNTIME_DATA,
+    linkopts = DESIGNER_LINKOPTS,
+)
+
+d_test(
+    name = "designer_test",
+    srcs = ["source/bluelava/designer/designer_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//modules/ui:ui_api",
+        "@sulfur_sdk//:sulfur_network",
+    ],
+    data = ["@sulfur_sdk//:sulfur_network_runfiles"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+)

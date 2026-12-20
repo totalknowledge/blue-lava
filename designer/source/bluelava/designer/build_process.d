@@ -1,17 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.build_process;
+module bluelava.designer.build_process;
 
-import bluelava.builder.builder : BuildRunner;
+import bluelava.designer.designer : BuildRunner;
 import bluelava.sulfur.native;
 import core.stdc.errno : EAGAIN, EINTR, errno;
-import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
-import core.sys.posix.signal : SIGKILL;
-import core.sys.posix.unistd : close, read;
+version (Windows)
+{
+    import core.sys.windows.windows : PeekNamedPipe, ReadFile, DWORD;
+}
+else
+{
+    import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
+    import core.sys.posix.signal : SIGKILL;
+    import core.sys.posix.unistd : close, read;
+}
 import std.conv : to;
 import std.process : Pid, kill, pipe, Pipe, spawnProcess, tryWait, wait;
 import std.stdio : File, stderr;
+
+version (Windows)
+{
+    private enum nullDevice = "NUL";
+}
+else
+{
+    private enum nullDevice = "/dev/null";
+}
 
 private enum systemCallPidfdOpen = 434;
 
@@ -65,7 +81,7 @@ final class BuildProcess : BuildRunner
         try
         {
             output = pipe();
-            process = spawnProcess(arguments, File("/dev/null"), output.writeEnd, output.writeEnd);
+            process = spawnProcess(arguments, File(nullDevice), output.writeEnd, output.writeEnd);
         }
         catch (Exception ex)
         {
@@ -79,40 +95,54 @@ final class BuildProcess : BuildRunner
         exited = false;
         exitStatus = 0;
 
-        int descriptor = outputReader.fileno;
-        int flags = fcntl(descriptor, F_GETFL);
-        if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+        version (Windows)
         {
-            error = "unable to read the build output without blocking.";
-            abandon();
-            return false;
+            if (sulfur_event_loop_every(loop, 16_000_000, &pollBuild, cast(void*) this,
+                &outputSource) != SULFUR_STATUS_SUCCESS)
+            {
+                error = "unable to monitor the build process.";
+                abandon();
+                return false;
+            }
+            outputWatched = true;
         }
-        sulfur_status status = sulfur_event_loop_add_source(loop, descriptor, SULFUR_EVENT_READABLE,
-            null, &outputReady, null, cast(void*) this, &outputSource);
-        if (status != SULFUR_STATUS_SUCCESS)
+        else
         {
-            error = "unable to watch the build output: " ~ sulfur_status_string(status).to!string ~ ".";
-            abandon();
-            return false;
-        }
-        outputWatched = true;
+            int descriptor = outputReader.fileno;
+            int flags = fcntl(descriptor, F_GETFL);
+            if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+            {
+                error = "unable to read the build output without blocking.";
+                abandon();
+                return false;
+            }
+            sulfur_status status = sulfur_event_loop_add_source(loop, descriptor, SULFUR_EVENT_READABLE,
+                null, &outputReady, null, cast(void*) this, &outputSource);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                error = "unable to watch the build output: " ~ sulfur_status_string(status).to!string ~ ".";
+                abandon();
+                return false;
+            }
+            outputWatched = true;
 
-        exitDescriptor = cast(int) syscall(systemCallPidfdOpen, process.processID, 0);
-        if (exitDescriptor < 0)
-        {
-            error = "unable to watch the build process for its exit.";
-            abandon();
-            return false;
+            exitDescriptor = cast(int) syscall(systemCallPidfdOpen, process.processID, 0);
+            if (exitDescriptor < 0)
+            {
+                error = "unable to watch the build process for its exit.";
+                abandon();
+                return false;
+            }
+            status = sulfur_event_loop_add_source(loop, exitDescriptor, SULFUR_EVENT_READABLE,
+                null, &exitReady, null, cast(void*) this, &exitSource);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                error = "unable to watch the build process: " ~ sulfur_status_string(status).to!string ~ ".";
+                abandon();
+                return false;
+            }
+            exitWatched = true;
         }
-        status = sulfur_event_loop_add_source(loop, exitDescriptor, SULFUR_EVENT_READABLE,
-            null, &exitReady, null, cast(void*) this, &exitSource);
-        if (status != SULFUR_STATUS_SUCCESS)
-        {
-            error = "unable to watch the build process: " ~ sulfur_status_string(status).to!string ~ ".";
-            abandon();
-            return false;
-        }
-        exitWatched = true;
         return true;
     }
 
@@ -129,7 +159,14 @@ final class BuildProcess : BuildRunner
     {
         try
         {
-            kill(process, SIGKILL);
+            version (Windows)
+            {
+                kill(process, 1);
+            }
+            else
+            {
+                kill(process, SIGKILL);
+            }
         }
         catch (Exception)
         {
@@ -148,10 +185,13 @@ final class BuildProcess : BuildRunner
 
     private void releaseOutput()
     {
-        if (outputWatched)
+        version (Posix)
+        {
+            if (outputWatched)
         {
             cast(void) sulfur_event_loop_remove_source(loop, outputSource);
             outputWatched = false;
+        }
         }
         if (outputReader.isOpen)
         {
@@ -162,15 +202,26 @@ final class BuildProcess : BuildRunner
 
     private void releaseExitWatch()
     {
+        version (Windows)
+        {
+            if (outputWatched && (outputClosed || !exited))
+            {
+                cast(void) sulfur_event_loop_cancel_timer(loop, outputSource);
+                outputWatched = false;
+            }
+        }
         if (exitWatched)
         {
             cast(void) sulfur_event_loop_remove_source(loop, exitSource);
             exitWatched = false;
         }
-        if (exitDescriptor >= 0)
+        version (Posix)
+        {
+            if (exitDescriptor >= 0)
         {
             cast(void) close(exitDescriptor);
             exitDescriptor = -1;
+        }
         }
     }
 
@@ -179,7 +230,30 @@ final class BuildProcess : BuildRunner
         char[4096] buffer;
         while (!outputClosed)
         {
-            auto count = read(outputReader.fileno, buffer.ptr, buffer.length);
+            version (Windows)
+            {
+                DWORD available, received;
+                if (!PeekNamedPipe(outputReader.windowsHandle, null, 0, null, &available, null))
+                {
+                    releaseOutput();
+                    return;
+                }
+                if (!available)
+                {
+                    return;
+                }
+                if (!ReadFile(outputReader.windowsHandle, buffer.ptr,
+                    available < buffer.length ? available : cast(DWORD) buffer.length, &received, null))
+                {
+                    releaseOutput();
+                    return;
+                }
+                auto count = cast(int) received;
+            }
+            else
+            {
+                auto count = read(outputReader.fileno, buffer.ptr, buffer.length);
+            }
             if (count > 0)
             {
                 onOutput(buffer[0 .. count]);
@@ -198,7 +272,7 @@ final class BuildProcess : BuildRunner
             }
             else
             {
-                onOutput("bluelava-builder: reading the build output failed.\n");
+                onOutput("bluelava-designer: reading the build output failed.\n");
                 releaseOutput();
             }
         }
@@ -224,6 +298,31 @@ final class BuildProcess : BuildRunner
         }
         process = null;
         onFinished(exitStatus);
+    }
+
+    version (Windows)
+    {
+        private static extern (C) void pollBuild(void* user)
+        {
+            auto self = cast(BuildProcess) user;
+            try
+            {
+                self.drainOutput();
+                if (!self.exited)
+                {
+                    self.collectExit();
+                }
+                if (self.exited && self.outputClosed)
+                {
+                    self.releaseExitWatch();
+                    self.finishWhenDone();
+                }
+            }
+            catch (Exception ex)
+            {
+                reportCallbackFailure(ex);
+            }
+        }
     }
 
     private static extern (C) sulfur_status outputReady(void* user, uint readiness)
@@ -260,7 +359,7 @@ final class BuildProcess : BuildRunner
     {
         try
         {
-            stderr.writeln("bluelava-builder: build process: ", ex.msg);
+            stderr.writeln("bluelava-designer: build process: ", ex.msg);
         }
         catch (Exception)
         {

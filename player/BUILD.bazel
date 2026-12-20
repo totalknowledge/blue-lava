@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -77,10 +78,12 @@ CORE_RUNFILES = [
     "@sulfur_sdk//:sulfur_format_audio_runfiles",
     "@sulfur_sdk//:sulfur_format_video_runfiles",
     "@sulfur_sdk//:sulfur_graphics_video_runfiles",
-    "@sulfur_sdk//:sulfur_audio_pipewire_runfiles",
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
-]
+] + select({
+    "@platforms//os:windows": [],
+    "//conditions:default": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
+})
 
 HEADLESS_RUNFILES = CORE_RUNFILES + ["@sulfur_sdk//:sulfur_graphics_runfiles"]
 
@@ -90,12 +93,12 @@ PLAYER_RUNFILES = CORE_RUNFILES + [
     "//resources:builtin",
 ]
 
-PLAYER_LINKOPTS = [
+PLAYER_LINKOPTS = elf_linkopts([
     "-Wl,-rpath,$ORIGIN/lib",
     "-Wl,-rpath,$ORIGIN/../lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-]
+])
 
 NETWORK_DEPS = select({
     "//modules/network:with_webtransport": ["//modules/network:network_webtransport"],
@@ -142,8 +145,8 @@ d_binary(
 # Development Player builds: link `//cooking:bluelava_cooking` for `--project` just-in-time cooking.
 # Production binaries (`bluelava-player` and `bluelava-player-headless`) never depend on `//cooking`.
 DEV_COOKING_TOOLS = [
-    "@vulkan_sdk_tools//:bin/glslc",
-    "@vulkan_sdk_tools//:bin/spirv-val",
+    "//tools:glslc",
+    "//tools:spirv-val",
 ]
 
 d_library(
@@ -188,7 +191,7 @@ d_test(
     versions = NETWORK_VERSIONS,
     deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + [
-        "//:native_module_test.so",
+        "//:native_module_test",
         "//modules/math:scale_offset_spirv",
         "//modules/shader:tint_spirv",
     ] + NETWORK_RUNFILES,

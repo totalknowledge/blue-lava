@@ -1,3 +1,4 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -101,8 +102,8 @@ d_test(
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     ],
-    linkopts = [
+    linkopts = elf_linkopts([
         "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
-    ],
+    ]),
 )

@@ -5,7 +5,12 @@ external/sulfur/VERSION changes) it asks GitHub for the latest Sulfur release. A
 is newer than external/sulfur/VERSION is downloaded, checked against its published SHA-256 and
 installed with tools/acquire-sulfur.sh. An SDK of the same or a newer version, such as one built
 locally and acquired from ../sulfur/dist, is kept.
+
+Windows has no release archive: there an SDK staged in external/sulfur is used as it is, and
+otherwise @sulfur_sdk is built from the Sulfur source module, as tools/sdks.bzl does.
 """
+
+load("//tools:sdks.bzl", "windows_sulfur")
 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _ARCHIVE_NAME = "sulfur-linux-x86_64.tar.gz"
@@ -70,6 +75,12 @@ def _install_release(rctx, release, release_version, sdk_path, installed_subsyst
 
 def _sulfur_release_repository_impl(rctx):
     sdk_path = rctx.workspace_root.get_child("external").get_child("sulfur")
+    if "windows" in rctx.os.name:
+        if sdk_path.get_child("BUILD.bazel").exists:
+            rctx.symlink(sdk_path, ".")
+        else:
+            windows_sulfur(rctx)
+        return
     if sdk_path.exists:
         sdk_path = sdk_path.realpath
     installed_version_file = sdk_path.get_child("VERSION")

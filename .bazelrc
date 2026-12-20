@@ -1,5 +1,14 @@
 build --enable_bzlmod
-build --repo_env=CC=clang
+build --enable_platform_specific_config
+build:linux --repo_env=CC=clang
+build:windows --extra_execution_platforms=//:windows_clang_cl
+build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
+build:windows --features=compiler_param_file
+build:windows --action_env=PATH
+build:windows --action_env=INCLUDE
+build:windows --action_env=LIB
+build:windows --action_env=TEMP
+build:windows --action_env=TMP
 build --color=yes
 
 test --test_output=errors
@@ -9,9 +18,19 @@ build:debug --copt=-g
 build:debug --copt=-O0
 
 build:release --compilation_mode=opt
-build:release --copt=-O3
 build:release --copt=-DNDEBUG
 
 test:debug --compilation_mode=dbg
 
 test:release --compilation_mode=opt
+
+
+build:windows --features=-default_c_std
+build:windows --per_file_copt=external/.*sulfur_libwebp/.*_sse41.c$@/clang:-msse4.1
+build:windows --per_file_copt=external/.*sulfur_libwebp/.*_avx2.c$@/clang:-mavx2
+build:windows --conlyopt=/clang:-std=c23
+build:windows --repo_env=BAZEL_WIN32_WINNT=/D_WIN32_WINNT=0x0A00
+build:windows --copt=/DUNICODE
+build:windows --copt=/D_UNICODE
+build:windows --copt=/D_CRT_SECURE_NO_WARNINGS
+build:windows --copt=/D_CRT_NONSTDC_NO_WARNINGS

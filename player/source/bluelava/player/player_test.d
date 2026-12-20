@@ -3,6 +3,15 @@
 
 module bluelava.player.player_test;
 
+version (Windows)
+{
+    private enum nativeFixtureName = "native_module_test.dll";
+}
+else
+{
+    private enum nativeFixtureName = "native_module_test.so";
+}
+
 import bluelava.core.context;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.scene.api : sceneCapability;
@@ -524,8 +533,8 @@ private string nativeTestModulePath()
     const(char)* workspace = getenv("TEST_WORKSPACE");
     if (sourceDirectory !is null && workspace !is null)
         return buildPath(sourceDirectory.fromStringz.idup, workspace.fromStringz.idup,
-            "native_module_test.so");
-    return "bazel-bin/native_module_test.so";
+            nativeFixtureName);
+    return "bazel-bin/" ~ nativeFixtureName;
 }
 
 // P09: native modules load from the filesystem or from the game database, and failures stop the Player.
@@ -1783,6 +1792,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
     UiControlHandle groupSelectedControl(UiSelectionGroupHandle g) { auto p = g.value in groupSelected; return p ? *p : UiControlHandle.init; }
     UiControlHandle[] groupSelectedControls(UiSelectionGroupHandle g) { auto s = groupSelectedControl(g); return s.isValid() ? [s] : null; }
 
+    UiStatus setTextRanges(UiControlHandle h, const UiTextRange[]) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
     UiStatus setTextSelection(UiControlHandle h, size_t a, size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.selAnchor = a; c.selCaret = b; return UiStatus.success; }
     UiStatus getTextSelection(UiControlHandle h, out size_t a, out size_t b) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; a = c.selAnchor; b = c.selCaret; return UiStatus.success; }
 

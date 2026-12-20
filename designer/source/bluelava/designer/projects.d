@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.projects;
+module bluelava.designer.projects;
 
-import std.algorithm.searching : canFind;
+import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.conv : to;
 import std.algorithm.sorting : sort;
-import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse,
-    readLink, readText, rename, rmdirRecurse, symlink, write, SpanMode;
-import std.json : JSONException, JSONType, JSONValue, parseJSON;
+import std.array : join, replace;
+import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, read,
+    readText, rename, rmdirRecurse, write, SpanMode;
+version (Posix) import std.file : readLink, symlink;
+import bluelava.designer.json_text : compactJson, member, setMember;
+import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
-    expandTilde, isAbsolute, pathSplitter;
+    expandTilde, isAbsolute, pathSplitter, relativePath, stripExtension;
 import std.process : environment;
 import std.string : icmp, strip;
 import std.uni : isWhite, toLower;
 
-/// One project the Builder can show, open, move, or delete.
+/// Largest window width or height the settings accept, matching the engine's window settings.
+enum uint maximumWindowExtent = 16_384;
+
+/// One project the Designer can show, open, move, or delete.
 struct ProjectRecord
 {
     string path;
@@ -26,7 +33,7 @@ struct ProjectRecord
     bool open;
 }
 
-/// The Builder's saved project list: the projects directory, projects added from other
+/// The Designer's saved project list: the projects directory, projects added from other
 /// locations, and the project that Build bundle uses.
 final class ProjectCatalog
 {
@@ -38,6 +45,9 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private uint windowWidth;
+    private uint windowHeight;
+    private bool windowMaximized;
     /// Mod and embedded-script authorization, keyed by project path. This is a user preference.
     private JSONValue userScriptTrust;
 
@@ -82,6 +92,36 @@ final class ProjectCatalog
             return;
         }
         naturalScroll = enabled;
+        saveSettings();
+    }
+
+    /// The Designer window's last restored size and whether it was maximized. False until a size is saved.
+    bool windowGeometry(out uint width, out uint height, out bool maximized) const
+    {
+        if (windowWidth == 0 || windowHeight == 0)
+        {
+            return false;
+        }
+        width = windowWidth;
+        height = windowHeight;
+        maximized = windowMaximized;
+        return true;
+    }
+
+    /// Remembers the Designer window's restored size and maximized state. A zero size is ignored.
+    void setWindowGeometry(uint width, uint height, bool maximized)
+    {
+        if (width == 0 || height == 0 || width > maximumWindowExtent || height > maximumWindowExtent)
+        {
+            return;
+        }
+        if (width == windowWidth && height == windowHeight && maximized == windowMaximized)
+        {
+            return;
+        }
+        windowWidth = width;
+        windowHeight = height;
+        windowMaximized = maximized;
         saveSettings();
     }
 
@@ -706,7 +746,7 @@ final class ProjectCatalog
         }
         catch (Exception ex)
         {
-            loadFailure = "The Builder settings could not be read: " ~ ex.msg;
+            loadFailure = "The Designer settings could not be read: " ~ ex.msg;
             return;
         }
         JSONValue root;
@@ -716,12 +756,12 @@ final class ProjectCatalog
         }
         catch (JSONException ex)
         {
-            loadFailure = "The Builder settings are not valid JSON: " ~ ex.msg;
+            loadFailure = "The Designer settings are not valid JSON: " ~ ex.msg;
             return;
         }
         if (root.type != JSONType.object)
         {
-            loadFailure = "The Builder settings are not valid JSON.";
+            loadFailure = "The Designer settings are not valid JSON.";
             return;
         }
         if (auto directory = "projectsDirectory" in root)
@@ -770,6 +810,21 @@ final class ProjectCatalog
                 naturalScroll = false;
             }
         }
+        if (auto window = "window" in root)
+        {
+            if (window.type == JSONType.object)
+            {
+                uint width = windowExtent(*window, "width");
+                uint height = windowExtent(*window, "height");
+                if (width != 0 && height != 0)
+                {
+                    windowWidth = width;
+                    windowHeight = height;
+                    auto maximized = "maximized" in *window;
+                    windowMaximized = maximized !is null && maximized.type == JSONType.true_;
+                }
+            }
+        }
         if (auto trust = "scriptTrust" in root)
         {
             if (trust.type == JSONType.object)
@@ -781,6 +836,29 @@ final class ProjectCatalog
         {
             externalProjects ~= openPath;
         }
+    }
+
+    private static uint windowExtent(const JSONValue window, string key)
+    {
+        auto value = key in window;
+        if (value is null)
+        {
+            return 0;
+        }
+        long extent;
+        if (value.type == JSONType.integer)
+        {
+            extent = value.integer;
+        }
+        else if (value.type == JSONType.uinteger && value.uinteger <= maximumWindowExtent)
+        {
+            extent = cast(long) value.uinteger;
+        }
+        if (extent <= 0 || extent > maximumWindowExtent)
+        {
+            return 0;
+        }
+        return cast(uint) extent;
     }
 
     private void saveSettings()
@@ -813,6 +891,14 @@ final class ProjectCatalog
                 root["openProject"] = JSONValue(openPath);
             }
             root["naturalScrolling"] = JSONValue(naturalScroll);
+            if (windowWidth != 0 && windowHeight != 0)
+            {
+                JSONValue window = JSONValue(string[string].init);
+                window["width"] = JSONValue(windowWidth);
+                window["height"] = JSONValue(windowHeight);
+                window["maximized"] = JSONValue(windowMaximized);
+                root["window"] = window;
+            }
             if (userScriptTrust.type == JSONType.object)
             {
                 root["scriptTrust"] = userScriptTrust;
@@ -873,6 +959,834 @@ final class ProjectCatalog
             return false;
         }
     }
+}
+
+/// What one row of the Domain Modeler's hierarchy stands for.
+enum CompositionNodeKind
+{
+    manifest,
+    domain,
+    prefab,
+    entity,
+    component,
+    script,
+}
+
+/// One row of the loaded project's composition: Manifest, Domain, Prefab, Entity, Component or
+/// Script. `parent` indexes the containing row in `ProjectComposition.nodes`; the manifest has none.
+/// Rows inside a prefab name the prefab's file, and entity rows the entity's local identifier, so
+/// edits can be written back.
+struct CompositionNode
+{
+    CompositionNodeKind kind;
+    size_t parent = size_t.max;
+    string name;
+    string[] details;
+    string domainIdentifier;
+    string prefabIdentifier;
+    string prefabPath;
+    string localId;
+    bool hasTransform;
+    double[3] translation = [0, 0, 0];
+    double[4] rotation = [0, 0, 0, 1];
+    double[3] scale = [1, 1, 1];
+}
+
+/// The loaded project as the Domain Modeler shows it, and anything that could not be read.
+struct ProjectComposition
+{
+    string manifestPath;
+    string sourceRoot;
+    CompositionNode[] nodes;
+    string[] problems;
+}
+
+/// The Domain Modeler's hierarchy text for `node`. Entities show their name alone, components their
+/// type without the `bluelava.` prefix.
+string compositionLabel(const CompositionNode node)
+{
+    final switch (node.kind)
+    {
+        case CompositionNodeKind.manifest: return "Manifest: " ~ node.name;
+        case CompositionNodeKind.domain: return "Domain: " ~ node.name;
+        case CompositionNodeKind.prefab: return "Prefab: " ~ node.name;
+        case CompositionNodeKind.entity: return node.name;
+        case CompositionNodeKind.component:
+            return node.name.length > 9 && node.name[0 .. 9] == "bluelava." ? node.name[9 .. $] : node.name;
+        case CompositionNodeKind.script: return "Script: " ~ node.name;
+    }
+}
+
+/// Reads the project's manifest and the prefabs its startup instances place in each domain.
+ProjectComposition readProjectComposition(string projectRoot)
+{
+    ProjectComposition composition;
+    string manifestPath = manifestFile(projectRoot);
+    composition.manifestPath = manifestPath;
+    composition.sourceRoot = dirName(manifestPath);
+    if (!exists(manifestPath))
+    {
+        composition.problems ~= "No manifest at " ~ manifestPath ~ ".";
+        return composition;
+    }
+    JSONValue manifest;
+    string error;
+    if (!readJsonObject(manifestPath, manifest, error))
+    {
+        composition.problems ~= "Could not read " ~ manifestPath ~ ": " ~ error;
+        return composition;
+    }
+
+    CompositionNode root = {
+        kind: CompositionNodeKind.manifest,
+        name: jsonText(manifest, "title", jsonText(manifest, "identifier", baseName(projectRoot))),
+    };
+    root.details ~= "Identifier: " ~ jsonText(manifest, "identifier", "");
+    root.details ~= "Version: " ~ jsonText(manifest, "version", "");
+    string[] capabilities = jsonTexts(manifest, "requiredCapabilities");
+    if (capabilities.length != 0)
+    {
+        root.details ~= "Required capabilities: " ~ capabilities.join(", ");
+    }
+    composition.nodes ~= root;
+
+    string[string] prefabPaths;
+    JSONValue[string] prefabs = readPrefabs(buildPath(composition.sourceRoot, "prefab"), prefabPaths,
+        composition.problems);
+    JSONValue[] instances = jsonObjects(manifest, "startupInstances");
+    foreach (JSONValue domainValue; jsonObjects(manifest, "startupDomains"))
+    {
+        string domainIdentifier = jsonText(domainValue, "identifier", "");
+        CompositionNode domain = {
+            kind: CompositionNodeKind.domain,
+            parent: 0,
+            name: jsonText(domainValue, "name", domainIdentifier),
+            domainIdentifier: domainIdentifier,
+        };
+        domain.details ~= "Identifier: " ~ domainIdentifier;
+        domain.details ~= "Step mode: " ~ jsonText(domainValue, "stepMode", "default");
+        string description = jsonText(domainValue, "description", "");
+        if (description.length != 0)
+        {
+            domain.details ~= description;
+        }
+        size_t domainIndex = composition.nodes.length;
+        composition.nodes ~= domain;
+        foreach (JSONValue instance; instances)
+        {
+            if (jsonText(instance, "domainIdentifier", "") == domainIdentifier)
+            {
+                string identifier = jsonText(instance, "prefabIdentifier", "");
+                addPrefab(composition, domainIndex, identifier, identifier in prefabs,
+                    prefabPaths.get(identifier, null));
+            }
+        }
+    }
+    return composition;
+}
+
+/// The prefab files of the project's prefab folder by identifier.
+string[string] projectPrefabFiles(const ProjectComposition composition)
+{
+    string[string] paths;
+    string[] ignored;
+    readPrefabs(buildPath(composition.sourceRoot, "prefab"), paths, ignored);
+    return paths;
+}
+
+/// Index of the domain row containing `index`, or `size_t.max`.
+size_t compositionDomain(const ProjectComposition composition, size_t index)
+{
+    while (index < composition.nodes.length)
+    {
+        if (composition.nodes[index].kind == CompositionNodeKind.domain)
+        {
+            return index;
+        }
+        index = composition.nodes[index].parent;
+    }
+    return size_t.max;
+}
+
+/// Index of the entity row containing `index` (the row itself for an entity), or `size_t.max`.
+size_t compositionEntity(const ProjectComposition composition, size_t index)
+{
+    while (index < composition.nodes.length)
+    {
+        CompositionNodeKind kind = composition.nodes[index].kind;
+        if (kind == CompositionNodeKind.entity)
+        {
+            return index;
+        }
+        if (kind != CompositionNodeKind.component && kind != CompositionNodeKind.script)
+        {
+            return size_t.max;
+        }
+        index = composition.nodes[index].parent;
+    }
+    return size_t.max;
+}
+
+private void addPrefab(ref ProjectComposition composition, size_t domainIndex, string identifier,
+    JSONValue* found, string path)
+{
+    CompositionNode prefab = {
+        kind: CompositionNodeKind.prefab,
+        parent: domainIndex,
+        name: identifier,
+        domainIdentifier: composition.nodes[domainIndex].domainIdentifier,
+        prefabIdentifier: identifier,
+        prefabPath: path,
+    };
+    prefab.details ~= "Identifier: " ~ identifier;
+    if (found is null)
+    {
+        prefab.details ~= "No prefab with this identifier in the project's prefab folder.";
+        composition.problems ~= "Prefab '" ~ identifier ~ "' was not found.";
+        composition.nodes ~= prefab;
+        return;
+    }
+    prefab.name = jsonText(*found, "displayName", identifier);
+    string description = jsonText(*found, "description", "");
+    if (description.length != 0)
+    {
+        prefab.details ~= description;
+    }
+    size_t prefabIndex = composition.nodes.length;
+    composition.nodes ~= prefab;
+    foreach (JSONValue entityValue; jsonObjects(*found, "entities"))
+    {
+        string localId = jsonText(entityValue, "localId", "root");
+        CompositionNode entity = {
+            kind: CompositionNodeKind.entity,
+            parent: prefabIndex,
+            name: jsonText(entityValue, "name", localId),
+            domainIdentifier: prefab.domainIdentifier,
+            prefabIdentifier: identifier,
+            prefabPath: path,
+            localId: localId,
+        };
+        entity.details ~= "Local identifier: " ~ localId;
+        foreach (JSONValue relationship; jsonObjects(entityValue, "relationships"))
+        {
+            entity.details ~= jsonText(relationship, "name", "") ~ " → " ~ jsonText(relationship, "targetLocalId", "");
+        }
+        size_t entityIndex = composition.nodes.length;
+        composition.nodes ~= entity;
+        foreach (JSONValue componentValue; jsonObjects(entityValue, "components"))
+        {
+            CompositionNode component = {
+                kind: CompositionNodeKind.component,
+                parent: entityIndex,
+                name: jsonText(componentValue, "typeIdentifier", ""),
+                domainIdentifier: prefab.domainIdentifier,
+                prefabIdentifier: identifier,
+                prefabPath: path,
+                localId: localId,
+            };
+            if (auto properties = "properties" in componentValue)
+            {
+                if (properties.type == JSONType.object)
+                {
+                    foreach (key; properties.object.keys.sort)
+                    {
+                        component.details ~= key ~ ": " ~ propertyText(properties.object[key]);
+                    }
+                    if (component.name == transformComponentType)
+                    {
+                        CompositionNode* owner = &composition.nodes[entityIndex];
+                        owner.hasTransform = true;
+                        foreach (axis, key; translationKeys)
+                        {
+                            owner.translation[axis] = numberValue(*properties, key, 0);
+                        }
+                        foreach (axis, key; rotationKeys)
+                        {
+                            owner.rotation[axis] = numberValue(*properties, key, axis == 3 ? 1 : 0);
+                        }
+                        foreach (axis, key; scaleKeys)
+                        {
+                            owner.scale[axis] = numberValue(*properties, key, 1);
+                        }
+                    }
+                }
+            }
+            composition.nodes ~= component;
+        }
+        foreach (string script; jsonTexts(entityValue, "scripts"))
+        {
+            CompositionNode scriptNode = {
+                kind: CompositionNodeKind.script,
+                parent: entityIndex,
+                name: script,
+                domainIdentifier: prefab.domainIdentifier,
+                prefabIdentifier: identifier,
+                prefabPath: path,
+                localId: localId,
+            };
+            composition.nodes ~= scriptNode;
+        }
+    }
+}
+
+/// Component type of an entity's transform, which the Domain Modeler edits.
+enum transformComponentType = "bluelava.scene.transform";
+/// Relationship from an entity placed in a scene to the entity holding that scene.
+enum sceneHostRelationshipName = "bluelava.scene.host";
+private immutable string[3] translationKeys = ["translationX", "translationY", "translationZ"];
+private immutable string[4] rotationKeys = ["rotationX", "rotationY", "rotationZ", "rotationW"];
+private immutable string[3] scaleKeys = ["scaleX", "scaleY", "scaleZ"];
+
+/// A change to one entity of a prefab. Only the parts marked present are written.
+struct EntityEdit
+{
+    bool rename;
+    string name;
+    bool transform;
+    double[3] translation = [0, 0, 0];
+    double[4] rotation = [0, 0, 0, 1];
+    double[3] scale = [1, 1, 1];
+}
+
+/// Writes `edit` to the entity with `localId` in the prefab file at `prefabPath`. A transform edit
+/// updates the entity's transform component, or adds one with gameplay authority.
+bool writeEntityEdit(string prefabPath, string localId, const EntityEdit edit, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    if (entity is null)
+    {
+        error = "No entity '" ~ localId ~ "' in " ~ prefabPath ~ ".";
+        return false;
+    }
+    if (edit.rename)
+    {
+        (*entity)["name"] = JSONValue(edit.name);
+    }
+    if (edit.transform)
+    {
+        JSONValue* properties = transformProperties(*entity);
+        foreach (axis, key; translationKeys)
+        {
+            setNumber(*properties, key, edit.translation[axis], 0);
+        }
+        foreach (axis, key; rotationKeys)
+        {
+            setNumber(*properties, key, edit.rotation[axis], axis == 3 ? 1 : 0);
+        }
+        foreach (axis, key; scaleKeys)
+        {
+            setNumber(*properties, key, edit.scale[axis], 1);
+        }
+    }
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Appends `entity` (a prefab entity object) to the prefab at `prefabPath`, giving it a local
+/// identifier unused in that prefab, based on `localIdBase`.
+bool appendEntity(string prefabPath, JSONValue entity, string localIdBase, out string localId, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    localId = unusedLocalId(prefab, localIdBase);
+    setMember(entity, "localId", JSONValue(localId));
+    JSONValue* entities = member(prefab, "entities");
+    if (entities is null || entities.type != JSONType.array)
+    {
+        setMember(prefab, "entities", JSONValue(JSONValue[].init));
+        entities = member(prefab, "entities");
+    }
+    entities.array ~= entity;
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Copies the entity with `localId` in the prefab at `prefabPath` as a new entity after it, named
+/// with " copy", keeping its components, scripts and relationships.
+bool duplicateEntity(string prefabPath, string localId, out string copyLocalId, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entities = member(prefab, "entities");
+    if (entities is null || entities.type != JSONType.array)
+    {
+        error = "No entities in " ~ prefabPath ~ ".";
+        return false;
+    }
+    foreach (index, ref JSONValue entity; entities.array)
+    {
+        if (entity.type == JSONType.object && jsonText(entity, "localId", "root") == localId)
+        {
+            JSONValue copy = parseJSON(entity.toString(), JSONOptions.preserveObjectOrder);
+            copyLocalId = unusedLocalId(prefab, localId);
+            setMember(copy, "localId", JSONValue(copyLocalId));
+            setMember(copy, "name", JSONValue(jsonText(entity, "name", localId) ~ " copy"));
+            entities.array = entities.array[0 .. index + 1] ~ copy ~ entities.array[index + 1 .. $];
+            return writeOrderedPrefab(prefabPath, prefab, error);
+        }
+    }
+    error = "No entity '" ~ localId ~ "' in " ~ prefabPath ~ ".";
+    return false;
+}
+
+/// Removes the entity with `localId` from the prefab at `prefabPath`, and the relationships other
+/// entities of the prefab have to it.
+bool removeEntity(string prefabPath, string localId, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entities = member(prefab, "entities");
+    if (entities is null || entities.type != JSONType.array)
+    {
+        error = "No entities in " ~ prefabPath ~ ".";
+        return false;
+    }
+    JSONValue[] kept;
+    bool removed;
+    foreach (JSONValue entity; entities.array)
+    {
+        if (entity.type == JSONType.object && jsonText(entity, "localId", "root") == localId)
+        {
+            removed = true;
+            continue;
+        }
+        if (auto relationships = member(entity, "relationships"))
+        {
+            if (relationships.type == JSONType.array)
+            {
+                JSONValue[] remaining;
+                foreach (JSONValue relationship; relationships.array)
+                {
+                    if (relationship.type != JSONType.object ||
+                        jsonText(relationship, "targetLocalId", "") != localId)
+                    {
+                        remaining ~= relationship;
+                    }
+                }
+                relationships.array = remaining;
+            }
+        }
+        kept ~= entity;
+    }
+    if (!removed)
+    {
+        error = "No entity '" ~ localId ~ "' in " ~ prefabPath ~ ".";
+        return false;
+    }
+    entities.array = kept;
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Places the prefab `prefabIdentifier` in the domain `domainIdentifier` at startup, by adding a
+/// startup instance to the manifest at `manifestPath`.
+bool appendStartupInstance(string manifestPath, string domainIdentifier, string prefabIdentifier,
+    out string error)
+{
+    JSONValue manifest;
+    try
+    {
+        manifest = parseJSON(readText(manifestPath), JSONOptions.preserveObjectOrder);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    if (manifest.type != JSONType.object)
+    {
+        error = "Expected a JSON object in " ~ manifestPath ~ ".";
+        return false;
+    }
+    JSONValue instance = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(instance, "domainIdentifier", JSONValue(domainIdentifier));
+    setMember(instance, "prefabIdentifier", JSONValue(prefabIdentifier));
+    JSONValue* instances = member(manifest, "startupInstances");
+    if (instances is null || instances.type != JSONType.array)
+    {
+        setMember(manifest, "startupInstances", JSONValue(JSONValue[].init));
+        instances = member(manifest, "startupInstances");
+    }
+    instances.array ~= instance;
+    try
+    {
+        write(manifestPath, manifest.toPrettyString() ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
+/// A new prefab entity object named `name`, with the given components in order, a transform with
+/// gameplay authority at `translation`, and, when `hostLocalId` is given, a scene host relationship.
+JSONValue newEntity(string name, JSONValue[] components, double[3] translation, string hostLocalId)
+{
+    JSONValue entity = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(entity, "localId", JSONValue(""));
+    setMember(entity, "name", JSONValue(name));
+    JSONValue transform = parseJSON(`{"typeIdentifier":"` ~ transformComponentType ~
+        `","properties":{"authority":"gameplay"}}`, JSONOptions.preserveObjectOrder);
+    foreach (axis, key; translationKeys)
+    {
+        setNumber(*member(transform, "properties"), key, translation[axis], 0);
+    }
+    setMember(entity, "components", JSONValue(components ~ transform));
+    if (hostLocalId.length != 0)
+    {
+        setMember(entity, "relationships", parseJSON(`[{"name":"` ~ sceneHostRelationshipName ~
+            `","targetLocalId":"` ~ hostLocalId ~ `"}]`, JSONOptions.preserveObjectOrder));
+    }
+    return entity;
+}
+
+/// A component object of type `typeIdentifier` with one string property.
+JSONValue newComponent(string typeIdentifier, string property, string value)
+{
+    JSONValue component = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(component, "typeIdentifier", JSONValue(typeIdentifier));
+    JSONValue properties = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(properties, property, JSONValue(value));
+    setMember(component, "properties", properties);
+    return component;
+}
+
+/// Writes `text` to `relativePath` beneath the project's source root unless the file exists, and
+/// returns the file's path.
+string ensureSourceFile(const ProjectComposition composition, string relativePath, string text, out string error)
+{
+    string path = buildPath(composition.sourceRoot, relativePath);
+    try
+    {
+        if (!exists(path))
+        {
+            mkdirRecurse(dirName(path));
+            write(path, text);
+        }
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+    return path;
+}
+
+/// The folder under scene/ where the Domain Modeler writes its built-in primitives.
+enum string designerSceneDirectory = "designer";
+
+/// The folder under scene/ where the Domain Modeler copies model files chosen from outside the project.
+enum string importedSceneDirectory = "models";
+
+/// The `@scene:` path of the model file at `path`. A file already beneath the project's scene
+/// folder is used where it is. Any other file is copied into scene/models, under a new name when
+/// a different file already has its name; a glTF file brings the files its buffers and images
+/// name by relative URI.
+string importSceneAsset(const ProjectComposition composition, string path, out string error)
+{
+    try
+    {
+        string sceneRoot = buildNormalizedPath(absolutePath(buildPath(composition.sourceRoot, "scene")));
+        string source = buildNormalizedPath(absolutePath(path));
+        if (!exists(source) || !isFile(source))
+        {
+            error = "There is no file at " ~ path ~ ".";
+            return null;
+        }
+        string relative = relativePath(source, sceneRoot);
+        if (!relative.startsWith(".."))
+        {
+            return "@scene:" ~ relative.replace("\\", "/");
+        }
+        string folder = buildPath(sceneRoot, importedSceneDirectory);
+        mkdirRecurse(folder);
+        string name = baseName(source);
+        string stem = name.stripExtension;
+        string extension = name[stem.length .. $];
+        string target = buildPath(folder, name);
+        for (size_t suffix = 2; exists(target) && read(target) != read(source); ++suffix)
+        {
+            target = buildPath(folder, stem ~ "-" ~ suffix.to!string ~ extension);
+        }
+        if (!exists(target))
+        {
+            copy(source, target);
+            if (extension.toLower() == ".gltf")
+            {
+                copyGltfResources(source, dirName(target));
+            }
+        }
+        return "@scene:" ~ importedSceneDirectory ~ "/" ~ baseName(target);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+}
+
+/// Copies the files a glTF document's buffers and images name by relative URI next to its copy.
+private void copyGltfResources(string gltf, string targetFolder)
+{
+    JSONValue document = parseJSON(readText(gltf));
+    foreach (key; ["buffers", "images"])
+    {
+        auto list = key in document;
+        if (list is null || list.type != JSONType.array)
+        {
+            continue;
+        }
+        foreach (entry; list.array)
+        {
+            auto uri = entry.type == JSONType.object ? "uri" in entry : null;
+            if (uri is null || uri.type != JSONType.string || uri.str.canFind(":") || uri.str.startsWith("/") ||
+                uri.str.canFind(".."))
+            {
+                continue;
+            }
+            string from = buildPath(dirName(gltf), uri.str);
+            string to = buildPath(targetFolder, uri.str);
+            if (exists(from) && isFile(from) && !exists(to))
+            {
+                mkdirRecurse(dirName(to));
+                copy(from, to);
+            }
+        }
+    }
+}
+
+private bool readOrderedPrefab(string path, out JSONValue prefab, out string error)
+{
+    try
+    {
+        prefab = parseJSON(readText(path), JSONOptions.preserveObjectOrder);
+    }
+    catch (Exception ex)
+    {
+        error = "Could not read " ~ path ~ ": " ~ ex.msg;
+        return false;
+    }
+    if (prefab.type != JSONType.object)
+    {
+        error = "Expected a JSON object in " ~ path ~ ".";
+        return false;
+    }
+    return true;
+}
+
+/// Writes a prefab in the layout the project's prefabs use: one member per line, and one entity
+/// per line inside `entities`.
+private bool writeOrderedPrefab(string path, JSONValue prefab, out string error)
+{
+    string text = "{\n";
+    auto members = prefab.orderedObject;
+    foreach (index, member; members)
+    {
+        text ~= "  " ~ compactJson(JSONValue(member.key)) ~ ": ";
+        if (member.key == "entities" && member.value.type == JSONType.array)
+        {
+            text ~= "[\n";
+            foreach (entityIndex, entity; member.value.array)
+            {
+                text ~= "    " ~ compactJson(entity) ~ (entityIndex + 1 < member.value.array.length ? ",\n" : "\n");
+            }
+            text ~= "  ]";
+        }
+        else
+        {
+            text ~= compactJson(member.value);
+        }
+        text ~= index + 1 < members.length ? ",\n" : "\n";
+    }
+    text ~= "}\n";
+    try
+    {
+        write(path, text);
+    }
+    catch (Exception ex)
+    {
+        error = "Could not write " ~ path ~ ": " ~ ex.msg;
+        return false;
+    }
+    return true;
+}
+
+private JSONValue* findEntity(ref JSONValue prefab, string localId)
+{
+    JSONValue* entities = member(prefab, "entities");
+    if (entities is null || entities.type != JSONType.array)
+    {
+        return null;
+    }
+    foreach (ref JSONValue entity; entities.array)
+    {
+        if (entity.type == JSONType.object && jsonText(entity, "localId", "root") == localId)
+        {
+            return &entity;
+        }
+    }
+    return null;
+}
+
+private JSONValue* transformProperties(ref JSONValue entity)
+{
+    JSONValue* components = member(entity, "components");
+    if (components is null || components.type != JSONType.array)
+    {
+        setMember(entity, "components", JSONValue(JSONValue[].init));
+        components = member(entity, "components");
+    }
+    foreach (ref JSONValue component; components.array)
+    {
+        if (component.type == JSONType.object && jsonText(component, "typeIdentifier", "") == transformComponentType)
+        {
+            JSONValue* properties = member(component, "properties");
+            if (properties is null || properties.type != JSONType.object)
+            {
+                setMember(component, "properties", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+                properties = member(component, "properties");
+            }
+            return properties;
+        }
+    }
+    components.array ~= parseJSON(`{"typeIdentifier":"` ~ transformComponentType ~
+        `","properties":{"authority":"gameplay"}}`, JSONOptions.preserveObjectOrder);
+    return member(components.array[$ - 1], "properties");
+}
+
+/// Sets a number property, leaving it out when it equals `fallback` and is not already written.
+private void setNumber(ref JSONValue properties, string key, double value, double fallback)
+{
+    auto existing = member(properties, key);
+    if (existing is null && value == fallback)
+    {
+        return;
+    }
+    import std.math : rint;
+    JSONValue number = value == rint(value) && value > -1e15 && value < 1e15
+        ? JSONValue(cast(long) value) : JSONValue(value);
+    setMember(properties, key, number);
+}
+
+private string unusedLocalId(JSONValue prefab, string base)
+{
+    bool[string] used;
+    if (auto entities = member(prefab, "entities"))
+    {
+        if (entities.type == JSONType.array)
+        {
+            foreach (JSONValue entity; entities.array)
+            {
+                if (entity.type == JSONType.object)
+                {
+                    used[jsonText(entity, "localId", "root")] = true;
+                }
+            }
+        }
+    }
+    string stem = base.length == 0 ? "entity" : base;
+    if ((stem in used) is null)
+    {
+        return stem;
+    }
+    foreach (number; 2 .. 100_000)
+    {
+        string candidate = stem ~ "-" ~ number.to!string;
+        if ((candidate in used) is null)
+        {
+            return candidate;
+        }
+    }
+    return stem ~ "-" ~ used.length.to!string;
+}
+
+private JSONValue[string] readPrefabs(string directory, out string[string] paths, ref string[] problems)
+{
+    JSONValue[string] prefabs;
+    if (!exists(directory) || !isDir(directory))
+    {
+        return prefabs;
+    }
+    string[] files;
+    foreach (DirEntry entry; dirEntries(directory, "*.json", SpanMode.shallow))
+    {
+        if (entry.isFile)
+        {
+            files ~= entry.name;
+        }
+    }
+    foreach (string path; files.sort)
+    {
+        JSONValue prefab;
+        string error;
+        if (!readJsonObject(path, prefab, error))
+        {
+            problems ~= "Could not read " ~ path ~ ": " ~ error;
+            continue;
+        }
+        string identifier = jsonText(prefab, "identifier", baseName(path, ".json"));
+        prefabs[identifier] = prefab;
+        paths[identifier] = path;
+    }
+    return prefabs;
+}
+
+private JSONValue[] jsonObjects(JSONValue root, string key)
+{
+    JSONValue[] values;
+    auto found = key in root;
+    if (found is null || found.type != JSONType.array)
+    {
+        return values;
+    }
+    foreach (JSONValue item; found.array)
+    {
+        if (item.type == JSONType.object)
+        {
+            values ~= item;
+        }
+    }
+    return values;
+}
+
+private string propertyText(JSONValue value)
+{
+    return value.type == JSONType.string ? value.str : value.toString();
+}
+
+private double numberValue(JSONValue root, string key, double fallback)
+{
+    auto value = key in root;
+    if (value is null)
+    {
+        return fallback;
+    }
+    if (value.type == JSONType.float_)
+    {
+        return value.floating;
+    }
+    if (value.type == JSONType.integer)
+    {
+        return value.integer;
+    }
+    if (value.type == JSONType.uinteger)
+    {
+        return value.uinteger;
+    }
+    return fallback;
 }
 
 /// Editable project and manifest fields shown on the Projects page.
@@ -1095,7 +2009,7 @@ bool writeScriptPolicy(string projectRoot, ProjectScriptPolicy policy, out strin
 }
 
 /// The settings file under `$XDG_CONFIG_HOME/blue-lava` or `~/.config/blue-lava`.
-string defaultBuilderSettingsPath()
+string defaultDesignerSettingsPath()
 {
     string configHome = environment.get("XDG_CONFIG_HOME", null);
     if (configHome.length == 0)
@@ -1107,7 +2021,24 @@ string defaultBuilderSettingsPath()
         }
         configHome = buildPath(home, ".config");
     }
-    return buildPath(configHome, "blue-lava", "builder.json");
+    return buildPath(configHome, "blue-lava", "designer.json");
+}
+
+/// Copies the settings the Designer saved when it was still called the Builder to `path`, the
+/// first time the Designer runs without settings of its own.
+void adoptBuilderSettings(string path)
+{
+    if (path.length == 0 || exists(path))
+        return;
+    string legacy = buildPath(dirName(path), "builder.json");
+    try
+    {
+        if (exists(legacy) && isFile(legacy))
+            copy(legacy, path);
+    }
+    catch (Exception)
+    {
+    }
 }
 
 /// Walks upward from each start until it finds a Blue Lava checkout.
@@ -1160,7 +2091,7 @@ private bool isBlueLavaRoot(string directory)
 {
     string moduleFile = buildPath(directory, "MODULE.bazel");
     if (!exists(moduleFile) || !isFile(moduleFile) ||
-        !exists(buildPath(directory, "builder", "BUILD.bazel")) ||
+        !exists(buildPath(directory, "designer", "BUILD.bazel")) ||
         !exists(buildPath(directory, "cli", "BUILD.bazel")))
     {
         return false;
@@ -1576,7 +2507,15 @@ private bool copyChildren(string source, string destination, const string[] excl
             string target = buildPath(destination, name);
             if (entry.isSymlink)
             {
-                symlink(readLink(entry.name), target);
+                version (Windows)
+                {
+                    error = "Cannot preserve a Windows reparse point while copying " ~ entry.name;
+                    return false;
+                }
+                else
+                {
+                    symlink(readLink(entry.name), target);
+                }
                 continue;
             }
             if (entry.isDir)

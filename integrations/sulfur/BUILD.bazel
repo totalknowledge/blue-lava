@@ -1,6 +1,13 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+# DMD delegates ImportC preprocessing to MSVC on Windows. Sulfur uses C11 atomics.
+SULFUR_IMPORTC_FLAGS = select({
+    "@platforms//os:windows": ["-P/std:c11", "-P/experimental:c11atomics"],
+    "//conditions:default": [],
+})
 
 d_library(
     name = "bluelava_sulfur",
@@ -9,6 +16,7 @@ d_library(
         "source/bluelava/sulfur/native/package.d",
         "source/bluelava/sulfur/native/sulfur_bindings.c",
     ],
+    dopts = SULFUR_IMPORTC_FLAGS,
     imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_headers"],
 )
@@ -19,8 +27,9 @@ d_test(
         "source/bluelava/sulfur/native/package.d",
         "source/bluelava/sulfur/native/sulfur_bindings.c",
     ],
+    dopts = SULFUR_IMPORTC_FLAGS,
     imports = ["source", "source/bluelava/sulfur/native"],
     deps = ["@sulfur_sdk//:sulfur_network"],
     data = ["@sulfur_sdk//:sulfur_network_runfiles"],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

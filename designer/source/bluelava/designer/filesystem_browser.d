@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.filesystem_browser;
+module bluelava.designer.filesystem_browser;
 
 import bluelava.sulfur.native;
 import core.stdc.errno : EAGAIN, EINTR, errno;
 import core.sync.mutex : Mutex;
-import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
-import core.sys.posix.unistd : read, write;
+version (Posix) import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
+version (Posix) import core.sys.posix.unistd : read, write;
 import core.thread : Thread;
 import std.algorithm.sorting : sort;
 import std.array : appender;
@@ -535,23 +535,31 @@ final class DirectoryReadSession
         {
             return;
         }
-        Pipe channel = pipe();
-        readFile = channel.readEnd;
-        writeFile = channel.writeEnd;
-        int descriptor = readFile.fileno;
-        int flags = fcntl(descriptor, F_GETFL);
-        if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+        version (Windows)
         {
-            closeFiles();
-            return;
+            watched = sulfur_event_loop_every(loop, 16_000_000, &pollListing,
+                cast(void*) this, &source) == SULFUR_STATUS_SUCCESS;
         }
-        if (sulfur_event_loop_add_source(loop, descriptor, SULFUR_EVENT_READABLE, null, &listingReady,
-            null, cast(void*) this, &source) != SULFUR_STATUS_SUCCESS)
+        else
         {
-            closeFiles();
-            return;
+            Pipe channel = pipe();
+            readFile = channel.readEnd;
+            writeFile = channel.writeEnd;
+            int descriptor = readFile.fileno;
+            int flags = fcntl(descriptor, F_GETFL);
+            if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+            {
+                closeFiles();
+                return;
+            }
+            if (sulfur_event_loop_add_source(loop, descriptor, SULFUR_EVENT_READABLE, null, &listingReady,
+                null, cast(void*) this, &source) != SULFUR_STATUS_SUCCESS)
+            {
+                closeFiles();
+                return;
+            }
+            watched = true;
         }
-        watched = true;
     }
 
     void request(BrowseRead read)
@@ -594,7 +602,14 @@ final class DirectoryReadSession
         }
         if (watched && loop !is null)
         {
-            cast(void) sulfur_event_loop_remove_source(loop, source);
+            version (Windows)
+            {
+                cast(void) sulfur_event_loop_cancel_timer(loop, source);
+            }
+            else
+            {
+                cast(void) sulfur_event_loop_remove_source(loop, source);
+            }
             watched = false;
         }
         closeFiles();
@@ -620,36 +635,42 @@ final class DirectoryReadSession
         }
         synchronized (mutex)
         {
-            if (closed || !writeFile.isOpen)
+            if (closed)
             {
                 return;
             }
             inbox ~= read;
         }
-        byte[1] mark = 1;
-        if (write(writeFile.fileno, mark.ptr, 1) < 0)
+        version (Posix)
         {
-            return;
+            byte[1] mark = 1;
+            if (write(writeFile.fileno, mark.ptr, 1) < 0)
+            {
+                return;
+            }
         }
     }
 
     private void drain()
     {
-        if (readFile.isOpen)
+        version (Posix)
         {
-            byte[64] buffer;
-            while (true)
+            if (readFile.isOpen)
             {
-                auto count = read(readFile.fileno, buffer.ptr, buffer.length);
-                if (count > 0)
+                byte[64] buffer;
+                while (true)
                 {
-                    continue;
+                    auto count = read(readFile.fileno, buffer.ptr, buffer.length);
+                    if (count > 0)
+                    {
+                        continue;
+                    }
+                    if (count < 0 && errno == EINTR)
+                    {
+                        continue;
+                    }
+                    break;
                 }
-                if (count < 0 && errno == EINTR)
-                {
-                    continue;
-                }
-                break;
             }
         }
         BrowseRead[] ready;
@@ -667,6 +688,11 @@ final class DirectoryReadSession
         }
     }
 
+    private static extern (C) void pollListing(void* user)
+    {
+        cast(void) listingReady(user, 0);
+    }
+
     private static extern (C) sulfur_status listingReady(void* user, uint readiness)
     {
         try
@@ -677,7 +703,7 @@ final class DirectoryReadSession
         {
             try
             {
-                stderr.writeln("bluelava-builder: directory listing: ", error.msg);
+                stderr.writeln("bluelava-designer: directory listing: ", error.msg);
             }
             catch (Exception)
             {

@@ -1,57 +1,60 @@
+load("//tools:platform.bzl", "elf_linkopts")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+CORE_SRCS = [
+    "source/bluelava/core/package.d",
+    "source/bluelava/core/context.d",
+    "source/bluelava/core/modules.d",
+    "source/bluelava/core/types.d",
+    "source/bluelava/core/type_registry.d",
+    "source/bluelava/core/domain_types.d",
+    "source/bluelava/core/domain.d",
+    "source/bluelava/core/entity_model.d",
+    "source/bluelava/core/entity.d",
+    "source/bluelava/core/component_pool.d",
+    "source/bluelava/core/component_query.d",
+    "source/bluelava/core/component.d",
+    "source/bluelava/core/system_scheduler.d",
+    "source/bluelava/core/system.d",
+    "source/bluelava/core/prefab_model.d",
+    "source/bluelava/core/prefab.d",
+    "source/bluelava/core/persistence_model.d",
+    "source/bluelava/core/persistence_storage.d",
+    "source/bluelava/core/persistence_participant.d",
+    "source/bluelava/core/persistence_core_participants.d",
+    "source/bluelava/core/persistence.d",
+    "source/bluelava/core/session.d",
+    "source/bluelava/core/authentication.d",
+    "source/bluelava/core/participant.d",
+    "source/bluelava/core/membership.d",
+    "source/bluelava/core/entity_control.d",
+    "source/bluelava/core/command.d",
+    "source/bluelava/core/network_identity.d",
+    "source/bluelava/core/interest.d",
+    "source/bluelava/core/content_package.d",
+    "source/bluelava/core/shader_model.d",
+    "source/bluelava/core/domain_manager.d",
+    "source/bluelava/core/resource.d",
+    "source/bluelava/core/resource_cache.d",
+    "source/bluelava/core/builtin_resource.d",
+    "source/bluelava/core/manifest.d",
+    "source/bluelava/core/configuration.d",
+    "source/bluelava/core/module_descriptors.d",
+    "source/bluelava/core/module_registry.d",
+    "source/bluelava/core/native_host.d",
+    "source/bluelava/core/native_modules.d",
+    "source/bluelava/core/trust.d",
+    "source/bluelava/core/content_verification.d",
+    "source/bluelava/core/scripting.d",
+    "source/bluelava/core/serialization.d",
+    "include/bluelava_bindings.c",
+]
+
 d_library(
     name = "bluelava_core",
-    srcs = [
-        "source/bluelava/core/package.d",
-        "source/bluelava/core/context.d",
-        "source/bluelava/core/modules.d",
-        "source/bluelava/core/types.d",
-        "source/bluelava/core/type_registry.d",
-        "source/bluelava/core/domain_types.d",
-        "source/bluelava/core/domain.d",
-        "source/bluelava/core/entity_model.d",
-        "source/bluelava/core/entity.d",
-        "source/bluelava/core/component_pool.d",
-        "source/bluelava/core/component_query.d",
-        "source/bluelava/core/component.d",
-        "source/bluelava/core/system_scheduler.d",
-        "source/bluelava/core/system.d",
-        "source/bluelava/core/prefab_model.d",
-        "source/bluelava/core/prefab.d",
-        "source/bluelava/core/persistence_model.d",
-        "source/bluelava/core/persistence_storage.d",
-        "source/bluelava/core/persistence_participant.d",
-        "source/bluelava/core/persistence_core_participants.d",
-        "source/bluelava/core/persistence.d",
-        "source/bluelava/core/session.d",
-        "source/bluelava/core/authentication.d",
-        "source/bluelava/core/participant.d",
-        "source/bluelava/core/membership.d",
-        "source/bluelava/core/entity_control.d",
-        "source/bluelava/core/command.d",
-        "source/bluelava/core/network_identity.d",
-        "source/bluelava/core/interest.d",
-        "source/bluelava/core/content_package.d",
-        "source/bluelava/core/shader_model.d",
-        "source/bluelava/core/domain_manager.d",
-        "source/bluelava/core/resource.d",
-        "source/bluelava/core/resource_cache.d",
-        "source/bluelava/core/builtin_resource.d",
-        "source/bluelava/core/manifest.d",
-        "source/bluelava/core/configuration.d",
-        "source/bluelava/core/module_descriptors.d",
-        "source/bluelava/core/module_registry.d",
-        "source/bluelava/core/native_host.d",
-        "source/bluelava/core/native_modules.d",
-        "source/bluelava/core/trust.d",
-        "source/bluelava/core/content_verification.d",
-        "source/bluelava/core/scripting.d",
-        "source/bluelava/core/serialization.d",
-        "include/bluelava_bindings.c",
-    ],
+    srcs = CORE_SRCS,
     imports = ["source", "include"],
     deps = [
         "//integrations/sulfur:bluelava_sulfur",
@@ -147,9 +150,9 @@ d_test(
     data = [
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
-        "//:native_module_test.so",
+        "//:native_module_test",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 # Shared application communication protocol. Payloads use Sulfur Embed's portable value encoding,
@@ -181,7 +184,7 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 # Scripting through Sulfur Embed. Sulfur finds the language runtime the application installs or
@@ -225,7 +228,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 # Resource surface of the script API.
@@ -268,5 +271,17 @@ d_test(
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],
-    linkopts = ["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+)
+
+# Compile the entire Core against the public headers before linking the native SDKs.
+d_library(
+    name = "core_compile_check",
+    srcs = CORE_SRCS,
+    imports = ["source", "include"],
+    tags = ["manual"],
+    deps = [
+        "//:bluelava_module_headers",
+        "//integrations/sulfur:bluelava_sulfur",
+    ],
 )

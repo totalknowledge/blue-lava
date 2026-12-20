@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-module bluelava.builder.options;
+module bluelava.designer.options;
 
 import std.conv : ConvException, to;
 
-enum builderUsage = `Usage: bluelava-builder [project] [options]
+enum designerUsage = `Usage: bluelava-designer [project] [options]
 
 Opens the Blue Lava Designer window. The project list reads <blue-lava>/projects
 unless a different projects directory has been saved. A project path on the
@@ -16,23 +16,25 @@ Options:
   --project PATH                Project to open when the window starts.
   --cli PATH                    Use an explicit bluelavacli executable.
   --resources PATH              Override the built-in resources directory.
-  --width PIXELS                Initial window width (default 1152).
-  --height PIXELS               Initial window height (default 768).
+  --width PIXELS                Initial window width (default: the last saved size, or 1152).
+  --height PIXELS               Initial window height (default: the last saved size, or 768).
   --frames N                    Stop after N runtime ticks.
   --help, -h                    Show this help.`;
 
-struct BuilderOptions
+struct DesignerOptions
 {
     string projectPath;
     string cliExecutable;
     string resourceRoot;
     uint width = 1152;
     uint height = 768;
+    /// True when `--width` or `--height` was given, which overrides the saved window size.
+    bool sizeGiven;
     ulong frames;
     bool showHelp;
 }
 
-bool parseBuilderOptions(const string[] arguments, out BuilderOptions options, out string error)
+bool parseDesignerOptions(const string[] arguments, out DesignerOptions options, out string error)
 {
     bool hasProject;
     for (size_t index = 0; index < arguments.length; ++index)
@@ -89,6 +91,7 @@ bool parseBuilderOptions(const string[] arguments, out BuilderOptions options, o
                     error = "--width requires a positive whole number.";
                     return false;
                 }
+                options.sizeGiven = true;
                 break;
             case "--height":
                 if (!parsePositive(value, options.height))
@@ -96,6 +99,7 @@ bool parseBuilderOptions(const string[] arguments, out BuilderOptions options, o
                     error = "--height requires a positive whole number.";
                     return false;
                 }
+                options.sizeGiven = true;
                 break;
             default:
                 if (!parsePositive(value, options.frames))
