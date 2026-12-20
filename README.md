@@ -7,43 +7,71 @@
 [![Documentation](https://img.shields.io/badge/docs-Blue%20Lava-267dff)](https://totalknowledge.github.io/blue-lava/)
 [![Development status: pre-release](https://img.shields.io/badge/status-pre--release-586577)](https://totalknowledge.github.io/blue-lava/roadmap.html)
 
-[**Download 0.26.1219**](https://totalknowledge.github.io/blue-lava/downloads.html) · [Linux SDK layout](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz) · [Windows SDK layout](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip) · [Release notes and checksums](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219)
+Blue Lava is an open-source D engine for games, scientific simulations, and interactive applications. Build a world in Designer, run it in a native window, or step through it one tick at a time on a headless machine.
 
-Blue Lava is a modular engine for games, scientific simulations, visualization, and interactive applications. Build a 2D interface, a 3D game, or a headless simulation around the same D engine core. Each application selects the capabilities it needs, and each simulation domain can run on its own clock.
+[Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
 
-[Website](https://totalknowledge.github.io/blue-lava/) · [Downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
+## Download the complete suite · 0.26.1219
 
-## What you can build with today
+**Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games.
 
-- **Independent simulations.** Use fixed, variable, or manual domain updates with entities, typed components, ordered gameplay systems, and reusable prefabs. Use Sulfur Math for numerical work and simulation algorithms.
-- **Native and offscreen experiences.** Compose scene assets, bind them to entities, and present them through Sulfur’s Vulkan renderer. Use native windows, input, UI, and Graphics shaders as needed.
-- **Video and cutscenes.** Play Wardrobe video resources, coordinate cinematic timelines, and capture offscreen Graphics targets. [Video and cutscenes](https://totalknowledge.github.io/blue-lava/video-and-cutscenes.html)
-- **Data-driven games.** Load game manifests, configuration, prefabs, and binary resources from Wardrobe with the generic Player. Keep mutable simulation state in memory.
-- **Extensible runtimes.** Select a provider by capability, embed scripts through configurable bindings, and load authorized native modules through a versioned C interface.
+| Windows x86-64 | Linux x86-64 |
+| --- | --- |
+| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip) · ZIP · 73 MB | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz) · tar.gz · 44 MB |
 
-## Try the Designer
+[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219)
 
-Extract the **SDK layout** for Linux or Windows x86-64 into a writable folder. From that folder, open [Causal Horizon](examples/causal-horizon/) in Designer or launch it with the CLI. Use Bash or Git Bash.
+## What you can build today
+
+<p align="center">
+  <a href="examples/platformer/"><img src="website/assets/platformer-gameplay.png" width="52%" alt="A purple robot lines up a jump between floating platforms in Kenney’s 3D Platformer"></a>
+  <a href="https://totalknowledge.github.io/blue-lava/showcase.html#scene-study"><img src="website/assets/scene-study.webp" width="44%" alt="Three illuminated shapes rendered offscreen by Blue Lava"></a>
+</p>
+
+### Games you can take apart
+
+**[Causal Horizon](examples/causal-horizon/) · 2D arcade shooter.** Fire past a collapsing star and watch your shot curve back toward a rock. Every rock the star swallows makes its pull stronger. Try doubling `wellBaseMass` from 36 to 72 in [field.js](examples/causal-horizon/project/game/script/field.js), then see if you can still make the same shot.
+
+**[Kenney’s 3D Platformer](examples/platformer/) · Movement and level design.** Double-jump between floating islands, break bricks from below, and ride a falling platform. Change `jumpStrength` in [player.js](examples/platformer/project/game/script/player.js) and see which gaps you can clear in one jump. The [camera script](examples/platformer/project/game/script/view.js) shows how to orbit the level while you play.
+
+**[Classic Chess](examples/classic-chess/) · Turn-based strategy.** Pick up a piece with the mouse or type its square. The [rules](examples/classic-chess/project/game/script/rules.js) decide which moves are legal. The [computer opponent](examples/classic-chess/project/game/script/ai.js) searches a copy of the board over several updates, so you can rotate the view while it thinks. Save a position and return to it later.
+
+### Simulations and visualizations
+
+Turn the gravity experiment into an orbit visualizer. Use [Blue Lava Math](https://totalknowledge.github.io/blue-lava/api/math.html) to calculate trajectories on a fixed clock while the camera moves at the display rate. Pause the simulation near a close encounter and [advance one step at a time](https://totalknowledge.github.io/blue-lava/getting-started.html#embed-a-headless-domain) to see where the paths diverge.
+
+Render a scene [offscreen](https://totalknowledge.github.io/blue-lava/showcase.html#offscreen-scene-presentation), switch cameras, and read back the pixels for a visual test. You can also [record the output](https://totalknowledge.github.io/blue-lava/video-and-cutscenes.html#presentation-and-recording) or play a video on a surface inside the scene.
+
+### Shared worlds
+
+Run the simulation on a [dedicated Server](https://totalknowledge.github.io/blue-lava/engine-internals.html#dedicated-server). On Linux, connect players over WebTransport and use Server Admin to inspect participants, pause one domain, adjust its time scale, or restore a saved session.
+
+## Open, edit, and ship your first game
+
+Extract the complete suite into a writable folder. In Bash or Git Bash, run this command from that folder to open Causal Horizon in Designer.
 
 ```bash
 ./bin/bluelava-designer examples/causal-horizon
+```
+
+In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
+
+Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.
+
+```bash
 ./bin/bluelavacli run examples/causal-horizon
 ./bin/bluelavacli build examples/causal-horizon
 ```
 
-In the Domain Modeler, select a component, edit a property in the inspector, and use **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view. The UI Designer has a canvas for arranging controls. Run, build or clean the open project from the Build menu.
-
-In **Causal Horizon**, gravity bends your shots around a collapsing star. Fire with Space and use Shift to push rocks away. The SDK also includes [Classic Chess](examples/classic-chess/) and the [3D Platformer](examples/platformer/).
+Share the entire `examples/causal-horizon/bundle/` folder. It contains the game executable, runtime libraries, cooked content, and license notices. Players can launch the game without installing Designer, Bazel, or a compiler.
 
 ## Architecture
 
-**Core** owns the engine context, domain lifecycles, gameplay state, capability selection, and resource coordination. **Player** loads game content and activates the requested providers. Optional providers are reusable by other applications and can be replaced behind capability interfaces.
+**Core** owns the engine context, domain lifecycles, gameplay state, capability selection, and resource coordination. **Player** loads game content and activates the requested providers. Choose providers for the capabilities your application needs. Extend the runtime with embedded scripts or authorized native modules through the [versioned C interface](include/bluelava/module.h).
 
 [Sulfur](https://github.com/totalknowledge/sulfur) supplies the native runtime, Math, Graphics, and language infrastructure. [Wardrobe](https://github.com/totalknowledge/wardrobe) supplies structured storage and binary resources. Read the [architecture guide](https://totalknowledge.github.io/blue-lava/architecture.html) and [design decisions](ARCHITECTURE.md).
 
-## Choose a package
-
-The [downloads page](https://totalknowledge.github.io/blue-lava/downloads.html) lists the complete SDK layout, standalone SDK libraries and headers, Designer, CLI, Player, Server, Server Admin, source and SHA-256 checksums. See the [package map](project.md) for the contents of each archive. To ship a game, distribute the `bundle/` produced by the CLI or Designer.
+## Platform support
 
 Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux and Win32 on Windows, with Vulkan on both. WebTransport, remote Server Admin sessions and script sandbox workers are available on Linux only in this release.
 
