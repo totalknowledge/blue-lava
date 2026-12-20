@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 d_library(
     name = "audio_api",
@@ -42,7 +46,10 @@ d_test(
     srcs = ["source/bluelava/modules/audio/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [":audio_sulfur"],
-    data = ["@sulfur_sdk//:sulfur_format_audio_runfiles"],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_format_audio_runfiles",
+    ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
 )
 

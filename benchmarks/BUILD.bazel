@@ -2,7 +2,10 @@
 # Copyright (c) 2026 Bryan Patrick Coleman
 
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary")
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
 
 # Measures replication passes on the authority and update application on replicas, over an
 # in-process loopback. Run with `bazel run --config=release //benchmarks:replication_benchmark`.
@@ -11,6 +14,7 @@ d_binary(
     srcs = ["replication_benchmark.d"],
     deps = ["//core:bluelava_replication"],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_embed_runfiles",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",

@@ -1,0 +1,12 @@
+--- a/d/private/sdk/BUILD.dmd.bazel
++++ b/d/private/sdk/BUILD.dmd.bazel
+@@ -115,6 +115,7 @@
+         "@platforms//os:windows": [
+             "/LIBPATH:{D_COMPILER_ROOT}/windows/lib64",
+             "/NODEFAULTLIB:libcmt",
+             "/DEFAULTLIB:legacy_stdio_definitions.lib",
++            "/DEFAULTLIB:ucrt.lib",
+         ],
+     }),
+     rdmd_tool = ":rdmd",
+ )

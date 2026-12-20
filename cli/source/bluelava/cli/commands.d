@@ -8,7 +8,7 @@ import bluelava.cli.runtime_locator;
 import bluelava.cooking;
 import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
-import std.algorithm.searching : canFind, startsWith;
+import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.conv : to;
 import std.file : exists, isDir, isFile, readText, rmdirRecurse;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
@@ -452,6 +452,13 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     }
 
     writeln("Built redistributable bundle at ", bundleOutputDir);
+    version (Windows)
+    {
+        if (!exeName.toLower.endsWith(".exe"))
+        {
+            exeName ~= ".exe";
+        }
+    }
     writeln("  Executable: ", buildPath(bundleOutputDir, exeName),
         options.headless ? " (headless)" : " (windowed)");
     writeln("  Packages:   ", cookRep.packages.length);

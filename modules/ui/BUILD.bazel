@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 d_library(
     name = "ui_api",
@@ -66,6 +70,7 @@ d_test(
         "//modules/input:input_sulfur_headless",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_embed_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
     ],

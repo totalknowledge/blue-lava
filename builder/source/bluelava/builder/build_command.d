@@ -3,9 +3,10 @@
 
 module bluelava.builder.build_command;
 
-import std.file : exists, isFile;
+import std.algorithm.searching : endsWith;
+import std.file : exists, getcwd, isFile, readText;
 import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
-import std.string : strip;
+import std.string : indexOf, lineSplitter, strip;
 
 enum cliExecutableName = "bluelavacli";
 
@@ -20,44 +21,138 @@ struct BundleBuildRequest
 }
 
 /// Where to look for `bluelavacli`: an explicit path, the Bazel runfiles of this executable,
-/// and the directories an installed or `bazel-bin` layout puts it in.
+/// the Windows runfiles manifest, and the directories an installed or `bazel-bin` layout puts it in.
 struct CliSearch
 {
     string explicitPath;
     string executablePath;
     string[] runfilesRoots;
+    string[] runfilesManifests;
+}
+
+/// Bazel names Windows executables with a `.exe` suffix. Linux keeps the bare name.
+string[] cliExecutableFileNames()
+{
+    version (Windows)
+    {
+        return [cliExecutableName, cliExecutableName ~ ".exe"];
+    }
+    else
+    {
+        return [cliExecutableName];
+    }
+}
+
+private bool takeExistingFile(string candidate, out string path)
+{
+    if (candidate.length != 0 && exists(candidate) && isFile(candidate))
+    {
+        path = absolutePath(candidate);
+        return true;
+    }
+    return false;
+}
+
+private bool findManifestFile(string manifest, string runfilesPath, out string path)
+{
+    try
+    {
+        if (!exists(manifest) || !isFile(manifest))
+        {
+            return false;
+        }
+        foreach (line; readText(manifest).lineSplitter)
+        {
+            ptrdiff_t separator = line.indexOf(' ');
+            if (separator <= 0 || line[0 .. separator] != runfilesPath)
+            {
+                continue;
+            }
+            string target = line[separator + 1 .. $].strip;
+            if (takeExistingFile(target, path))
+            {
+                return true;
+            }
+        }
+    }
+    catch (Exception)
+    {
+    }
+    return false;
 }
 
 bool findCliExecutable(const CliSearch search, out string path, out string error)
 {
     if (search.explicitPath.length != 0)
     {
-        if (!exists(search.explicitPath) || !isFile(search.explicitPath))
+        if (takeExistingFile(search.explicitPath, path))
         {
-            error = "the CLI executable '" ~ search.explicitPath ~ "' does not exist.";
-            return false;
+            return true;
         }
-        path = absolutePath(search.explicitPath);
-        return true;
+        version (Windows)
+        {
+            if (!search.explicitPath.endsWith(".exe") && takeExistingFile(search.explicitPath ~ ".exe", path))
+            {
+                return true;
+            }
+        }
+        error = "the CLI executable '" ~ search.explicitPath ~ "' does not exist.";
+        return false;
     }
     string[] candidates;
     foreach (root; search.runfilesRoots)
     {
-        candidates ~= buildPath(root, "_main", "cli", cliExecutableName);
+        foreach (name; cliExecutableFileNames())
+        {
+            candidates ~= buildPath(root, "_main", "cli", name);
+        }
     }
     if (search.executablePath.length != 0)
     {
         string directory = dirName(search.executablePath);
-        candidates ~= buildPath(directory, cliExecutableName);
-        candidates ~= buildNormalizedPath(directory, "..", "cli", cliExecutableName);
-        candidates ~= buildNormalizedPath(directory, "..", "bin", cliExecutableName);
+        foreach (name; cliExecutableFileNames())
+        {
+            candidates ~= buildPath(directory, name);
+            candidates ~= buildNormalizedPath(directory, "..", "cli", name);
+            candidates ~= buildNormalizedPath(directory, "..", "bin", name);
+        }
+    }
+    try
+    {
+        string directory = getcwd();
+        foreach (_; 0 .. 6)
+        {
+            foreach (name; cliExecutableFileNames())
+            {
+                candidates ~= buildNormalizedPath(directory, "bazel-bin", "cli", name);
+                candidates ~= buildNormalizedPath(directory, "cli", name);
+            }
+            string parent = dirName(directory);
+            if (parent == directory)
+            {
+                break;
+            }
+            directory = parent;
+        }
+    }
+    catch (Exception)
+    {
     }
     foreach (candidate; candidates)
     {
-        if (exists(candidate) && isFile(candidate))
+        if (takeExistingFile(candidate, path))
         {
-            path = absolutePath(candidate);
             return true;
+        }
+    }
+    foreach (manifest; search.runfilesManifests)
+    {
+        foreach (name; cliExecutableFileNames())
+        {
+            if (findManifestFile(manifest, "_main/cli/" ~ name, path))
+            {
+                return true;
+            }
         }
     }
     error = "unable to locate '" ~ cliExecutableName ~ "'. Build //cli:bluelavacli or pass --cli PATH.";

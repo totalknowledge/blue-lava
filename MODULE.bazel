@@ -11,6 +11,7 @@ single_version_override(
     patches = [
         "//tools:rules_d-providers.patch",
         "//tools:rules_d-importc-compile.patch",
+        "//tools:rules_d-windows-ucrt.patch",
     ],
 )
 bazel_dep(name = "rules_cc", version = "0.2.28")
@@ -35,7 +36,7 @@ bazel_dep(name = "sulfur", version = "0.26.1219")
 git_override(
     module_name = "sulfur",
     remote = "https://github.com/totalknowledge/sulfur.git",
-    commit = "c7341e5b0bb1085fc58447be8c9f576cfac10c42",
+    commit = "113d3db07fea0e716b2754030732ece635840982",
     patches = ["//tools:sulfur-windows.patch"],
     patch_strip = 1,
 )

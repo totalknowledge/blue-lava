@@ -2,11 +2,15 @@
 # Copyright (c) 2026 Bryan Patrick Coleman
 
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 CLI_RUNTIME_DATA = [
+    ":windows_runtime_dlls",
     "//:runtime_licenses",
     "//player:bluelava-player",
     "//admin:bluelava-admin",

@@ -6,7 +6,7 @@ module bluelava.cli.runtime_locator;
 import bluelava.cooking.cooker : BundleAssetEntry;
 import bluelava.core.builtin_resource : builtinResourceRootEnvironment;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
-import std.algorithm.searching : canFind, startsWith;
+import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : appender, join, split;
 import std.digest : LetterCase, toHexString;
@@ -16,7 +16,7 @@ import std.conv : to;
 import std.file : dirEntries, exists, isDir, isFile, read, readText, SpanMode, thisExePath;
 import std.path : dirSeparator, absolutePath, baseName, buildNormalizedPath, buildPath, dirName, relativePath;
 import std.process : environment;
-import std.string : fromStringz, strip, toStringz;
+import std.string : fromStringz, indexOf, lineSplitter, replace, strip, toLower, toStringz;
 import core.stdc.stdlib : free;
 version (Posix)
 {
@@ -147,12 +147,177 @@ bool readElfNeededLibraries(string elfPath, out string[] needed, out string erro
     return true;
 }
 
+private bool readAsciiZ(const(ubyte)[] bytes, size_t start, out string text)
+{
+    if (start >= bytes.length)
+    {
+        return false;
+    }
+    size_t end = start;
+    while (end < bytes.length && bytes[end] != 0)
+    {
+        ++end;
+    }
+    if (end >= bytes.length)
+    {
+        return false;
+    }
+    text = (cast(const(char)[]) bytes[start .. end]).idup;
+    return text.length != 0;
+}
+
+/// Reads imported DLL names from a PE32 or PE32+ image.
+bool readPeImportedLibraries(string pePath, out string[] needed, out string error)
+{
+    needed = null;
+    ubyte[] bytes;
+    try
+    {
+        bytes = cast(ubyte[]) read(pePath);
+    }
+    catch (Exception ex)
+    {
+        error = "Unable to read PE file '" ~ pePath ~ "': " ~ ex.msg;
+        return false;
+    }
+
+    if (bytes.length < 64 || bytes[0] != 'M' || bytes[1] != 'Z')
+    {
+        error = "File '" ~ pePath ~ "' is not a valid PE binary";
+        return false;
+    }
+    uint peOffset = readU32LE(bytes, 0x3C);
+    if (peOffset + 24 > bytes.length || bytes[peOffset] != 'P' || bytes[peOffset + 1] != 'E' ||
+        bytes[peOffset + 2] != 0 || bytes[peOffset + 3] != 0)
+    {
+        error = "File '" ~ pePath ~ "' is not a valid PE binary";
+        return false;
+    }
+
+    ushort sectionCount = readU16LE(bytes, peOffset + 6);
+    ushort optionalSize = readU16LE(bytes, peOffset + 20);
+    size_t optionalOffset = peOffset + 24;
+    if (optionalOffset + optionalSize > bytes.length || optionalSize < 2)
+    {
+        error = "Truncated PE optional header in '" ~ pePath ~ "'";
+        return false;
+    }
+    ushort magic = readU16LE(bytes, optionalOffset);
+    size_t directoryOffset;
+    if (magic == 0x20B)
+    {
+        directoryOffset = 112;
+    }
+    else if (magic == 0x10B)
+    {
+        directoryOffset = 96;
+    }
+    else
+    {
+        error = "Unsupported PE format in '" ~ pePath ~ "'";
+        return false;
+    }
+    if (directoryOffset + 16 > optionalSize)
+    {
+        error = "PE image '" ~ pePath ~ "' has no import directory";
+        return false;
+    }
+    uint importRva = readU32LE(bytes, optionalOffset + directoryOffset + 8);
+    uint importSize = readU32LE(bytes, optionalOffset + directoryOffset + 12);
+    if (importRva == 0 || importSize < 20)
+    {
+        error = null;
+        return true;
+    }
+
+    size_t sectionOffset = optionalOffset + optionalSize;
+    if (sectionOffset + cast(size_t) sectionCount * 40 > bytes.length)
+    {
+        error = "Truncated PE section table in '" ~ pePath ~ "'";
+        return false;
+    }
+
+    size_t rvaToOffset(uint rva, out bool found)
+    {
+        found = false;
+        for (ushort index = 0; index < sectionCount; ++index)
+        {
+            size_t section = sectionOffset + cast(size_t) index * 40;
+            uint virtualSize = readU32LE(bytes, section + 8);
+            uint virtualAddress = readU32LE(bytes, section + 12);
+            uint rawSize = readU32LE(bytes, section + 16);
+            uint rawPointer = readU32LE(bytes, section + 20);
+            uint span = virtualSize > rawSize ? virtualSize : rawSize;
+            if (rva >= virtualAddress && rva - virtualAddress < span)
+            {
+                size_t offset = cast(size_t) rawPointer + (rva - virtualAddress);
+                if (offset < bytes.length)
+                {
+                    found = true;
+                    return offset;
+                }
+            }
+        }
+        return 0;
+    }
+
+    bool mapped;
+    size_t importOffset = rvaToOffset(importRva, mapped);
+    if (!mapped)
+    {
+        error = "PE import directory in '" ~ pePath ~ "' is outside the image";
+        return false;
+    }
+
+    for (size_t descriptor = importOffset; descriptor + 20 <= bytes.length; descriptor += 20)
+    {
+        uint nameRva = readU32LE(bytes, descriptor + 12);
+        uint firstThunk = readU32LE(bytes, descriptor + 16);
+        if (nameRva == 0 && firstThunk == 0 && readU32LE(bytes, descriptor) == 0)
+        {
+            break;
+        }
+        if (nameRva == 0)
+        {
+            continue;
+        }
+        bool nameMapped;
+        size_t nameOffset = rvaToOffset(nameRva, nameMapped);
+        string dllName;
+        if (!nameMapped || !readAsciiZ(bytes, nameOffset, dllName))
+        {
+            error = "Truncated PE import name in '" ~ pePath ~ "'";
+            return false;
+        }
+        if (!needed.canFind(dllName))
+        {
+            needed ~= dllName;
+        }
+    }
+
+    error = null;
+    return true;
+}
+
+bool readNeededLibraries(string binaryPath, out string[] needed, out string error)
+{
+    version (Windows)
+    {
+        return readPeImportedLibraries(binaryPath, needed, error);
+    }
+    else
+    {
+        return readElfNeededLibraries(binaryPath, needed, error);
+    }
+}
+
 /// Locates Blue Lava Player executables, redistributable shared libraries, embed workers,
 /// built-in resources, shader tools, and license notices from Bazel runfiles or installed layouts.
 struct CliRuntimeLocator
 {
     string executablePath;
     string[] runfilesRoots;
+    string[] runfilesManifests;
 
     static CliRuntimeLocator fromProcess()
     {
@@ -170,6 +335,11 @@ struct CliRuntimeLocator
         {
             loc.runfilesRoots ~= envRunfiles;
         }
+        string envManifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+        if (envManifest.length != 0 && exists(envManifest) && isFile(envManifest))
+        {
+            loc.runfilesManifests ~= envManifest;
+        }
         if (loc.executablePath.length != 0)
         {
             string adjacent = loc.executablePath ~ ".runfiles";
@@ -177,8 +347,60 @@ struct CliRuntimeLocator
             {
                 loc.runfilesRoots ~= adjacent;
             }
+            foreach (manifest; [loc.executablePath ~ ".runfiles_manifest",
+                loc.executablePath ~ ".runfiles/MANIFEST"])
+            {
+                if (exists(manifest) && isFile(manifest) && !loc.runfilesManifests.canFind(manifest))
+                {
+                    loc.runfilesManifests ~= manifest;
+                }
+            }
         }
         return loc;
+    }
+
+    private string[] executableFileNames(string baseName) const
+    {
+        version (Windows)
+        {
+            return [baseName, baseName ~ ".exe"];
+        }
+        else
+        {
+            return [baseName];
+        }
+    }
+
+    private bool findManifestPath(string runfilesPath, out string path) const
+    {
+        foreach (manifest; runfilesManifests)
+        {
+            try
+            {
+                if (!exists(manifest) || !isFile(manifest))
+                {
+                    continue;
+                }
+                foreach (line; readText(manifest).lineSplitter)
+                {
+                    ptrdiff_t separator = line.indexOf(' ');
+                    if (separator <= 0 || line[0 .. separator] != runfilesPath)
+                    {
+                        continue;
+                    }
+                    string target = line[separator + 1 .. $].strip;
+                    if (target.length != 0 && exists(target) && isFile(target))
+                    {
+                        path = absolutePath(target);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+        return false;
     }
 
     private string[] candidateMainRoots() const
@@ -292,23 +514,40 @@ struct CliRuntimeLocator
         string[] candidates;
         foreach (rf; runfilesRoots)
         {
-            candidates ~= buildPath(rf, "_main", "player", binaryName);
+            foreach (name; executableFileNames(binaryName))
+            {
+                candidates ~= buildPath(rf, "_main", "player", name);
+            }
         }
         if (executablePath.length != 0)
         {
             string exeDir = dirName(executablePath);
-            candidates ~= buildPath(exeDir, binaryName);
-            candidates ~= buildNormalizedPath(exeDir, "..", "player", binaryName);
-            candidates ~= buildNormalizedPath(exeDir, "..", "bin", binaryName);
+            foreach (name; executableFileNames(binaryName))
+            {
+                candidates ~= buildPath(exeDir, name);
+                candidates ~= buildNormalizedPath(exeDir, "..", "player", name);
+                candidates ~= buildNormalizedPath(exeDir, "..", "bin", name);
+            }
         }
-        candidates ~= buildPath("player", binaryName);
-        candidates ~= buildPath("bazel-bin", "player", binaryName);
+        foreach (name; executableFileNames(binaryName))
+        {
+            candidates ~= buildPath("player", name);
+            candidates ~= buildPath("bazel-bin", "player", name);
+        }
 
         foreach (cand; candidates)
         {
             if (exists(cand) && isFile(cand))
             {
                 path = absolutePath(cand);
+                error = null;
+                return true;
+            }
+        }
+        foreach (name; executableFileNames(binaryName))
+        {
+            if (findManifestPath("_main/player/" ~ name, path))
+            {
                 error = null;
                 return true;
             }
@@ -326,22 +565,38 @@ struct CliRuntimeLocator
         string[] candidates;
         foreach (rf; runfilesRoots)
         {
-            candidates ~= buildPath(rf, "_main", "admin", "bluelava-admin");
+            foreach (name; executableFileNames("bluelava-admin"))
+            {
+                candidates ~= buildPath(rf, "_main", "admin", name);
+            }
         }
         if (executablePath.length != 0)
         {
             string exeDir = dirName(executablePath);
-            candidates ~= buildPath(exeDir, "bluelava-admin");
-            candidates ~= buildNormalizedPath(exeDir, "..", "admin", "bluelava-admin");
-            candidates ~= buildNormalizedPath(exeDir, "..", "bin", "bluelava-admin");
+            foreach (name; executableFileNames("bluelava-admin"))
+            {
+                candidates ~= buildPath(exeDir, name);
+                candidates ~= buildNormalizedPath(exeDir, "..", "admin", name);
+                candidates ~= buildNormalizedPath(exeDir, "..", "bin", name);
+            }
         }
-        candidates ~= buildPath("admin", "bluelava-admin");
-        candidates ~= buildPath("bazel-bin", "admin", "bluelava-admin");
+        foreach (name; executableFileNames("bluelava-admin"))
+        {
+            candidates ~= buildPath("admin", name);
+            candidates ~= buildPath("bazel-bin", "admin", name);
+        }
         foreach (cand; candidates)
         {
             if (exists(cand) && isFile(cand))
             {
                 path = absolutePath(cand);
+                return true;
+            }
+        }
+        foreach (name; executableFileNames("bluelava-admin"))
+        {
+            if (findManifestPath("_main/admin/" ~ name, path))
+            {
                 return true;
             }
         }
@@ -401,6 +656,11 @@ struct CliRuntimeLocator
         if (exists("resources") && isDir("resources"))
         {
             path = absolutePath("resources");
+            error = null;
+            return true;
+        }
+        if (findManifestResourcesDir(path))
+        {
             error = null;
             return true;
         }
@@ -471,9 +731,157 @@ struct CliRuntimeLocator
         return null;
     }
 
+    private string resolveRuntimeLibrary(string soname, const string[] libDirs) const
+    {
+        string found = resolveSharedLibrary(soname, libDirs);
+        if (found !is null)
+        {
+            return found;
+        }
+        version (Windows)
+        {
+            string wanted = baseName(soname).toLower;
+            foreach (manifest; runfilesManifests)
+            {
+                try
+                {
+                    if (!exists(manifest) || !isFile(manifest))
+                    {
+                        continue;
+                    }
+                    foreach (line; readText(manifest).lineSplitter)
+                    {
+                        ptrdiff_t separator = line.indexOf(' ');
+                        if (separator <= 0)
+                        {
+                            continue;
+                        }
+                        string target = line[separator + 1 .. $].strip;
+                        if (baseName(target).toLower == wanted && exists(target) && isFile(target))
+                        {
+                            return absolutePath(target);
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        return null;
+    }
+
     private static bool isBundledRuntimeLibrary(string soname)
     {
         return soname.startsWith("libsulfur-") || soname.startsWith("libwardrobe-");
+    }
+
+    private bool shouldBundleRuntimeLibrary(string soname, const string[] libDirs, string playerExePath) const
+    {
+        version (Windows)
+        {
+            return resolveRuntimeLibrary(soname, libDirs) !is null;
+        }
+        else
+        {
+            return isBundledRuntimeLibrary(soname);
+        }
+    }
+
+    private bool findManifestResourcesDir(out string path) const
+    {
+        enum prefix = "_main/resources/";
+        foreach (manifest; runfilesManifests)
+        {
+            try
+            {
+                if (!exists(manifest) || !isFile(manifest))
+                {
+                    continue;
+                }
+                foreach (line; readText(manifest).lineSplitter)
+                {
+                    ptrdiff_t separator = line.indexOf(' ');
+                    if (separator <= 0 || !line.startsWith(prefix))
+                    {
+                        continue;
+                    }
+                    string relative = line[prefix.length .. separator].replace("\\", "/");
+                    string target = line[separator + 1 .. $].strip.replace("\\", "/");
+                    if (relative.length == 0 || target.length <= relative.length)
+                    {
+                        continue;
+                    }
+                    if (!target.toLower.endsWith("/" ~ relative.toLower) && target.toLower != relative.toLower)
+                    {
+                        continue;
+                    }
+                    string directory = target[0 .. $ - relative.length];
+                    if (directory.endsWith("/"))
+                    {
+                        directory = directory[0 .. $ - 1];
+                    }
+                    if (directory.length != 0 && exists(directory) && isDir(directory))
+                    {
+                        path = absolutePath(directory);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+        return false;
+    }
+
+    private bool appendWindowsLibraryNotice(string libraryPath, ref BundleAssetEntry[] licenseFiles,
+        ref string generatedNotices) const
+    {
+        string[] candidates = [
+            buildPath(dirName(libraryPath), "LICENSE"),
+            buildPath(dirName(libraryPath), "COPYING.txt"),
+            buildPath(dirName(dirName(libraryPath)), "LICENSE"),
+            buildPath(dirName(dirName(libraryPath)), "COPYING.txt"),
+        ];
+        string wardrobeLicense;
+        if (findManifestPath("+local_repository+wardrobe_sdk/LICENSE", wardrobeLicense))
+        {
+            candidates ~= wardrobeLicense;
+        }
+        string libraryName = baseName(libraryPath).toLower;
+        foreach (candidate; candidates)
+        {
+            if (candidate.length == 0 || !exists(candidate) || !isFile(candidate))
+            {
+                continue;
+            }
+            if (libraryName == "wardrobe_c.dll" && baseName(candidate).toLower != "license")
+            {
+                continue;
+            }
+            if (libraryName == "libcurl-x64.dll" && baseName(candidate).toLower != "copying.txt")
+            {
+                continue;
+            }
+            string destination = libraryName == "libcurl-x64.dll" ? "curl-COPYING.txt" : "WARDROBE-LICENSE.txt";
+            bool already;
+            foreach (entry; licenseFiles)
+            {
+                if (entry.relativeDestination == destination)
+                {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already)
+            {
+                licenseFiles ~= BundleAssetEntry(candidate, destination, false);
+            }
+            generatedNotices ~= "\n" ~ baseName(libraryPath) ~ ": see licenses/" ~ destination ~ "\n";
+            return true;
+        }
+        return false;
     }
 
     /// Collects the exact redistributable shared library closure, required embed workers,
@@ -489,8 +897,16 @@ struct CliRuntimeLocator
         licenseFiles = null;
 
         string[] libDirs = candidateLibraryDirs();
+        version (Windows)
+        {
+            string playerDir = dirName(playerExePath);
+            if (playerDir.length != 0 && exists(playerDir) && isDir(playerDir) && !libDirs.canFind(playerDir))
+            {
+                libDirs ~= playerDir;
+            }
+        }
         string[] initialNeeded;
-        if (!readElfNeededLibraries(playerExePath, initialNeeded, error))
+        if (!readNeededLibraries(playerExePath, initialNeeded, error))
         {
             return false;
         }
@@ -499,7 +915,7 @@ struct CliRuntimeLocator
         bool[string] visited;
         foreach (soname; initialNeeded)
         {
-            if (isBundledRuntimeLibrary(soname) && (soname in visited) is null)
+            if (shouldBundleRuntimeLibrary(soname, libDirs, playerExePath) && (soname in visited) is null)
             {
                 visited[soname] = true;
                 queue ~= soname;
@@ -512,7 +928,7 @@ struct CliRuntimeLocator
             string soname = queue[0];
             queue = queue[1 .. $];
 
-            string libPath = resolveSharedLibrary(soname, libDirs);
+            string libPath = resolveRuntimeLibrary(soname, libDirs);
             if (libPath is null)
             {
                 error = "Required redistributable runtime library '" ~ soname ~
@@ -523,11 +939,11 @@ struct CliRuntimeLocator
 
             string[] deps;
             string depErr;
-            if (readElfNeededLibraries(libPath, deps, depErr))
+            if (readNeededLibraries(libPath, deps, depErr))
             {
                 foreach (dep; deps)
                 {
-                    if (isBundledRuntimeLibrary(dep) && (dep in visited) is null)
+                    if (shouldBundleRuntimeLibrary(dep, libDirs, playerExePath) && (dep in visited) is null)
                     {
                         visited[dep] = true;
                         queue ~= dep;
@@ -587,6 +1003,15 @@ struct CliRuntimeLocator
                 break;
             }
         }
+        if (!foundMit)
+        {
+            string mitPath;
+            if (findManifestPath("_main/LICENSES/MIT.txt", mitPath))
+            {
+                licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
+                foundMit = true;
+            }
+        }
 
         // Include project-level license or notice files when present.
         if (projectRoot.length != 0)
@@ -626,9 +1051,20 @@ struct CliRuntimeLocator
                 string path = buildPath(baseName(artifactDir), baseName(entry.sourcePath));
                 if (!exists(manifest))
                 {
-                    error = "Missing redistribution notices for '" ~ entry.sourcePath ~ "'. " ~
-                        "Acquire a current SDK containing " ~ redistributionNoticeManifest ~ ".";
-                    return false;
+                    version (Windows)
+                    {
+                        if (!appendWindowsLibraryNotice(entry.sourcePath, licenseFiles, generatedNotices))
+                        {
+                            generatedNotices ~= "\nBundled runtime library: " ~ baseName(entry.sourcePath) ~ "\n";
+                        }
+                        continue;
+                    }
+                    else
+                    {
+                        error = "Missing redistribution notices for '" ~ entry.sourcePath ~ "'. " ~
+                            "Acquire a current SDK containing " ~ redistributionNoticeManifest ~ ".";
+                        return false;
+                    }
                 }
                 if (!notices.addArtifact(manifest, path, entry.sourcePath, error))
                 {
