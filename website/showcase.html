@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Play Classic Chess and Kenney’s Starter Kit: 3D Platformer port in Blue Lava, and explore engine demonstrations.">
+<meta name="description" content="Play Causal Horizon, Classic Chess and the 3D Platformer in Blue Lava, and explore engine demonstrations.">
 <meta name="color-scheme" content="dark">
 <title>Projects and showcase | Blue Lava</title>
 <link rel="icon" href="assets/icon.png">
@@ -19,14 +19,19 @@
   </div>
 </header>
 <main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Community</p><h1 id="projects-and-showcase">Projects and showcase</h1>
-<p>Play Classic Chess and Kenney’s Starter Kit: 3D Platformer port with the Blue Lava CLI. The engine demonstrations below show how individual features work.</p>
+<p>Play Causal Horizon, Classic Chess and the 3D Platformer with the Blue Lava CLI. The engine demonstrations below show how individual features work.</p>
+<h2 id="causal-horizon">Causal Horizon</h2>
+<p>Fly through a field of rocks orbiting a collapsing star called the Well. Its gravity bends your shots and pulls debris inward. A rock swallowed by the Well makes it heavier, so aim around the star and split the rocks before they fall in.</p>
+<p>Turn with A and D, thrust with W, hold Space to fire and press Left Shift for a pulse that pushes rocks away. The project uses an orthographic camera, flat X3D shapes and a JavaScript simulation.</p>
+<div class="codehilite"><pre><code>./bin/bluelavacli run examples/causal-horizon</code></pre></div>
+<p><a href="getting-started.html#designer">Open the project in Designer</a> · <a href="https://github.com/totalknowledge/blue-lava/tree/v0.26.1219/examples/causal-horizon">Game source and controller bindings</a></p>
 <h2 id="classic-chess">Classic Chess</h2>
 <p>Play White or Black against a computer opponent with adjustable difficulty. Click a piece to lift it, then click a legal square on the 3D board. The game supports castling and en passant, promotes pawns to queens, and displays check, checkmate, and stalemate.</p>
 <figure class="showcase-capture">
   <a href="assets/classic-chess.png" aria-label="View the Classic Chess menu screenshot at full size"><img src="assets/classic-chess.png" width="1440" height="900" alt="Classic Chess main menu with New Game highlighted." loading="lazy"></a>
   <figcaption>Classic Chess’s native menu in Blue Lava.</figcaption>
 </figure>
-<p>JavaScript implements the rules and opponent. Blue Lava handles the 3D presentation, input, native menus, and session saves. Set up a save store to resume your position later. <a href="getting-started.html#run-classic-chess">Run and package Classic Chess</a> · <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/classic-chess">Controls and asset credits</a></p>
+<p>JavaScript implements the rules and opponent. Blue Lava handles the 3D presentation, input, native menus, and session saves. The Player opens the game’s default save store automatically. <a href="getting-started.html#run-classic-chess">Run and package Classic Chess</a> · <a href="https://github.com/totalknowledge/blue-lava/tree/main/examples/classic-chess">Controls and asset credits</a></p>
 <h2 id="starter-kit-3d-platformer">Starter Kit: 3D Platformer</h2>
 <p>We ported Kenney’s Godot starter kit to Blue Lava using the original models, sprites, and sounds. Double-jump between floating platforms, collect coins, break bricks from below, and use the orbiting camera to line up the next jump. <a href="https://github.com/KenneyNL/Starter-Kit-3D-Platformer">Kenney’s original Starter Kit: 3D Platformer</a></p>
 <figure class="showcase-capture">
@@ -69,6 +74,7 @@ Graphics-owned compute shader into the same storage buffer. Pixel readback verif
 <p>If you build something with Blue Lava, open a <a href="https://github.com/totalknowledge/blue-lava/issues">GitHub issue</a> or submit a pull request for this page. Include the project name, an implementation or project URL, the Blue Lava capabilities it uses, and licensed imagery if available.</p></article><aside class="page-toc" aria-label="On this page"><div class="toc">
 <ul>
 <li><a href="#projects-and-showcase">Projects and showcase</a><ul>
+<li><a href="#causal-horizon">Causal Horizon</a></li>
 <li><a href="#classic-chess">Classic Chess</a></li>
 <li><a href="#starter-kit-3d-platformer">Starter Kit: 3D Platformer</a></li>
 <li><a href="#scene-study">Scene study</a></li>

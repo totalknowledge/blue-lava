@@ -1,0 +1,45 @@
+# Blue Lava 0.26.1219
+
+Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete SDK layout](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219) includes the tools, runtime, libraries and three editable examples.
+
+## What changed
+
+- Native Windows builds join Linux for both the runtime and authoring tools.
+- Designer adds property editing, undo and redo, a 2D–3D view slider and fixes for the UI canvas.
+- Causal Horizon joins Classic Chess and the 3D Platformer as an editable example.
+- Server Admin offers commands, an interactive prompt and a graphical console on Linux.
+- Player supplies per-game default saves. The examples include input and menu fixes.
+
+## Try the release
+
+Extract the SDK layout into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command.
+
+```bash
+./bin/bluelava-designer examples/causal-horizon
+./bin/bluelavacli run examples/causal-horizon
+./bin/bluelavacli build examples/causal-horizon
+```
+
+Open the Domain Modeler to inspect a scene, change a component property and undo the edit. The 2D–3D slider changes the view. The interface canvas edits UI layouts. The Build menu calls the CLI for run, build and clean operations.
+
+Causal Horizon uses an orthographic camera and JavaScript to simulate gravity around a collapsing star. Classic Chess and the 3D Platformer show two approaches to 3D scenes, menus and input. A production build writes a game to the example’s `bundle/` directory. Distribute the whole bundle with its notices.
+
+## Package map
+
+| Download | Contents |
+| --- | --- |
+| SDK layout | All packages below and the editable projects in `examples/` |
+| SDK | D imports in `import/`, static libraries in `lib/bluelava/` and the native module ABI in `include/bluelava/module.h` |
+| Designer | Graphical editor and CLI toolchain |
+| CLI | Cooking, shader tools, development and production Players, and Server Admin |
+| Player | Windowed and headless production Players |
+| Server | Dedicated headless runtime |
+| Server Admin | `bluelava-admin` for commands, interactive sessions and the graphical console |
+
+Executables live in `bin/`. Windows loads DLLs there. Linux uses `lib/` for shared libraries and `libexec/` for script workers. Keep `share/bluelava/`, the notice files and the license directories with the executables. The standalone SDK targets native development with matching Sulfur and Wardrobe headers and libraries. Use the source archive for the Bazel workspace and dependency definitions.
+
+Linux packages target glibc 2.43. Windowed Linux applications use Wayland and Vulkan. Windows uses native Win32 and Vulkan. The WebTransport provider and script sandbox workers are Linux-only in this release. Run remote Server Admin sessions on Linux. Windows builds include the administration commands but cannot establish WebTransport sessions.
+
+## Release checks
+
+The release workflow builds both platforms, checks the tag against the Bazel module version, extracts each archive and exercises the executables away from the checkout. It validates the examples and builds a production Causal Horizon bundle. Pull requests and manual runs produce workflow artifacts. A version tag publishes the verified packages, source and SHA-256 checksums to GitHub Releases.

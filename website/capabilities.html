@@ -50,7 +50,7 @@
 </tr>
 <tr>
 <td>Windowing, input, and UI</td>
-<td>Native Linux windows and input, UI controls, and bindings to component properties. Games can also run without a window.</td>
+<td>Native Wayland and Win32 windows and input, UI controls, and bindings to component properties. Games can also run without a window.</td>
 </tr>
 <tr>
 <td>Audio and video</td>
@@ -58,7 +58,7 @@
 </tr>
 <tr>
 <td>Embedded scripting</td>
-<td>Configurable engine bindings through Sulfur Embed. Document scripts use Sulfur’s sandbox and per-origin Blue Lava permissions.</td>
+<td>Configurable engine bindings through Sulfur Embed. Document scripts require Sulfur’s sandbox workers, available on Linux, and per-origin permissions.</td>
 </tr>
 <tr>
 <td>Resources and persistence</td>
@@ -69,12 +69,16 @@
 <td>Stable capability names, explicit provider selection, dependency checks, and authorized loading of native modules through a versioned C interface.</td>
 </tr>
 <tr>
+<td><a href="getting-started.html#designer">Designer</a></td>
+<td>Project management, a live domain viewport, component editing, UI layout, undo and redo, and CLI-backed builds.</td>
+</tr>
+<tr>
 <td>Headless and standalone execution</td>
 <td>Embed Core, run the headless Player, or deploy the optional dedicated Server for authoritative gameplay or simulation. Offscreen presentation is available with Vulkan. The ordinary Player can run a local game independently.</td>
 </tr>
 <tr>
 <td>Networking and multiplayer</td>
-<td>Optional Sulfur WebTransport supports multiple clients, verified TLS, reliable streams, and datagrams. Game session orchestration and replication are planned. <a href="engine-internals.html#webtransport">WebTransport setup</a></td>
+<td>On Linux x86-64, Sulfur WebTransport supports multiple clients, verified TLS, reliable streams and datagrams. Server Admin uses a separate administration endpoint. <a href="engine-internals.html#webtransport">WebTransport setup</a></td>
 </tr>
 </tbody>
 </table>

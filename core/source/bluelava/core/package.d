@@ -3,6 +3,9 @@
 
 module bluelava.core;
 
+import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+import std.conv : to;
+
 public import bluelava.core.context;
 public import bluelava.core.modules;
 public import bluelava.core.types;
@@ -33,14 +36,15 @@ public import bluelava.core.serialization;
 /// Blue Lava library package version information.
 struct BlueLavaCoreVersion
 {
-    enum major = 0;
-    enum minor = 26;
-    enum patch = 1211;
+    enum major = BlueLavaEngineVersion.major;
+    enum minor = BlueLavaEngineVersion.minor;
+    enum patch = BlueLavaEngineVersion.patch;
 
     /// Returns the public core package version.
     static string toString()
     {
-        return "0.26.1211";
+        enum text = major.to!string ~ "." ~ minor.to!string ~ "." ~ patch.to!string;
+        return text;
     }
 }
 
@@ -52,5 +56,5 @@ string coreVersion()
 
 unittest
 {
-    assert(coreVersion() == "0.26.1211");
+    assert(coreVersion() == "0.26.1219");
 }

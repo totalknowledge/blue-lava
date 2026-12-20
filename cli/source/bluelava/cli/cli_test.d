@@ -431,12 +431,13 @@ unittest
     string manifest = buildPath(work, "redistribution-notices.json");
     write(path, "test artifact");
     write(buildPath(work, "license-a.txt"), "Shared license text\n");
-    write(buildPath(work, "license-b.txt"), "Shared license text\n");
+    mkdirRecurse(buildPath(work, "notices"));
+    write(buildPath(work, "notices", "license-b.txt"), "Shared license text\n");
     write(buildPath(work, "unused.txt"), "Unused dependency\n");
     write(buildPath(work, "source-terms.txt"), "Keep this notice as a separate file.\n");
     string digest = sha256Of(cast(const(ubyte)[]) "test artifact").toHexString!(LetterCase.lower).idup;
     write(manifest, `{"format":1,"artifacts":{"binary":{"sha256":"` ~ digest ~
-        `","notices":[{"component":"A","path":"license-a.txt"},{"component":"B","path":"license-b.txt"},` ~
+        `","notices":[{"component":"A","path":"license-a.txt"},{"component":"B","path":"notices/license-b.txt"},` ~
         `{"component":"Source terms","path":"source-terms.txt","separate":"SOURCE-TERMS.txt"}]},` ~
         `"unused":{"sha256":"` ~ digest ~ `","notices":[{"component":"Unused","path":"unused.txt"}]}}}`);
 

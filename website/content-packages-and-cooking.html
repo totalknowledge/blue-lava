@@ -84,7 +84,7 @@ for the CLI hook and toolchain examples.</li>
 <li>Each Wardrobe database directory stays intact as a single content package finalized with <code>wardrobe_close_checked</code> for immediate shared <code>WARDROBE_READ_ONLY</code> opens.</li>
 </ul>
 <h2 id="shared-cooking-library-cookingbluelava_cooking">Shared Cooking Library (<code>//cooking:bluelava_cooking</code>)</h2>
-<p><code>bluelava.cooking</code> is an MIT-licensed library reusable by Development Player, Builder, Designer, and CI without duplicating logic:</p>
+<p><code>bluelava.cooking</code> provides shared cooking operations for the development Player, CLI and Designer builds.</p>
 <ul>
 <li><strong><code>project_model.d</code></strong>: Loads <code>project.json</code> and discovers multi-package or standalone source layouts.</li>
 <li><strong><code>source_parser.d</code></strong>: Parses editable JSON source definitions into Core's authoritative <code>GameManifest</code>, <code>ConfigurationLayer</code>, <code>DomainConfig</code>, <code>Prefab</code>, <code>ScriptDefinition</code>, <code>ShaderDefinition</code>, <code>InputDefinitionDocument</code>, <code>UiDefinition</code>, <code>CutsceneDefinition</code>, and structured BSON records, reusing Core and module validators.</li>

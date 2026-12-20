@@ -108,6 +108,7 @@ if ! file "$source_payload/lib/libwardrobe-client.a" | grep -q 'current ar archi
     echo "Error: Wardrobe static archive is invalid." >&2
     exit 1
 fi
+exports=$(nm -D --defined-only "$source_payload/lib/libwardrobe-client.so" | awk '{print $3}')
 for required_symbol in \
     wardrobe_open \
     wardrobe_execute_bson \
@@ -121,7 +122,7 @@ for required_symbol in \
     wardrobe_rollback_transaction \
     wardrobe_close_checked \
     wardrobe_free_bytes; do
-    if ! nm -D "$source_payload/lib/libwardrobe-client.so" | grep -q "$required_symbol"; then
+    if ! grep -Fxq "$required_symbol" <<< "$exports"; then
         echo "Error: Wardrobe shared library does not export $required_symbol." >&2
         exit 1
     fi
@@ -148,6 +149,26 @@ else
     static=lib/libwardrobe-client.a
     interface=''
     system_libs='["-lc", "-lm", "-lrt", "-lpthread", "-lgcc_s", "-lutil", "-ldl"]'
+    if [[ ! -f "$staging_root/redistribution-notices.json" ]]; then
+        python3 - "$staging_root" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+notices = [{"component": "Wardrobe", "path": "LICENSE"}]
+for path in sorted((root / "licenses").rglob("*")):
+    if path.is_file():
+        notices.append({"component": path.parent.name, "path": path.relative_to(root).as_posix()})
+if len(notices) == 1:
+    raise SystemExit("Wardrobe package is missing dependency licenses")
+artifacts = {}
+for name in ("lib/libwardrobe-client.so", "lib/libwardrobe-client.a"):
+    artifacts[name] = {"sha256": hashlib.sha256((root / name).read_bytes()).hexdigest(), "notices": notices}
+(root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": artifacts}))
+PY
+    fi
 fi
 
 cat > "$staging_root/BUILD.bazel" <<EOF

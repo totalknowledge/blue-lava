@@ -38,7 +38,7 @@ CLI_RUNTIME_DATA = [
     "@wardrobe_sdk//:wardrobe_shared_runfiles",
     "@wardrobe_sdk//:redistribution_notices",
 ] + select({
-    "@platforms//os:windows": [],
+    "@platforms//os:windows": ["@sulfur//:bluelava_shader_runtime"],
     "//conditions:default": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
 }) + select({
     "//modules/network:with_webtransport": ["@sulfur_sdk//:sulfur_network_webtransport_runfiles"],

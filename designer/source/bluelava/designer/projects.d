@@ -2229,6 +2229,11 @@ bool isProjectDirectory(string directory)
 
 private bool isBlueLavaRoot(string directory)
 {
+    string installed = buildPath(directory, "share", "bluelava", "VERSION");
+    if (exists(installed) && isFile(installed))
+    {
+        return true;
+    }
     string moduleFile = buildPath(directory, "MODULE.bazel");
     if (!exists(moduleFile) || !isFile(moduleFile) ||
         !exists(buildPath(directory, "designer", "BUILD.bazel")) ||
