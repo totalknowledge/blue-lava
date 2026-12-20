@@ -1,0 +1,236 @@
+{
+  "identifier": "causal-horizon",
+  "contexts": [
+    {
+      "identifier": "gameplay",
+      "displayName": "Gameplay",
+      "activeByDefault": true,
+      "globalContext": true
+    },
+    {
+      "identifier": "menus",
+      "displayName": "Menus",
+      "activeByDefault": true
+    }
+  ],
+  "actions": [
+    {
+      "identifier": "turn_left",
+      "displayName": "Turn left",
+      "valueKind": "scalar",
+      "contextIdentifier": "gameplay"
+    },
+    {
+      "identifier": "turn_right",
+      "displayName": "Turn right",
+      "valueKind": "scalar",
+      "contextIdentifier": "gameplay"
+    },
+    {
+      "identifier": "thrust",
+      "displayName": "Thrust",
+      "valueKind": "scalar",
+      "contextIdentifier": "gameplay"
+    },
+    {
+      "identifier": "fire",
+      "displayName": "Fire",
+      "valueKind": "digital",
+      "contextIdentifier": "gameplay"
+    },
+    {
+      "identifier": "pulse",
+      "displayName": "Pulse",
+      "valueKind": "digital",
+      "contextIdentifier": "gameplay"
+    },
+    {
+      "identifier": "pause",
+      "displayName": "Pause or resume",
+      "valueKind": "digital",
+      "contextIdentifier": "menus",
+      "globalAction": true
+    }
+  ],
+  "bindings": [
+    {
+      "identifier": "turn_left-key",
+      "action": "turn_left",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.a"
+      }
+    },
+    {
+      "identifier": "turn_left-arrow",
+      "action": "turn_left",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.left"
+      }
+    },
+    {
+      "identifier": "turn_left-pad",
+      "action": "turn_left",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "absoluteAxis",
+        "control": "controller.left_x"
+      },
+      "deadZone": 0.2,
+      "invert": true
+    },
+    {
+      "identifier": "turn_right-key",
+      "action": "turn_right",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.d"
+      }
+    },
+    {
+      "identifier": "turn_right-arrow",
+      "action": "turn_right",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.right"
+      }
+    },
+    {
+      "identifier": "turn_right-pad",
+      "action": "turn_right",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "absoluteAxis",
+        "control": "controller.left_x"
+      },
+      "deadZone": 0.2
+    },
+    {
+      "identifier": "thrust-key",
+      "action": "thrust",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.w"
+      }
+    },
+    {
+      "identifier": "thrust-arrow",
+      "action": "thrust",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.up"
+      }
+    },
+    {
+      "identifier": "thrust-pad",
+      "action": "thrust",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "trigger",
+        "control": "controller.right_trigger"
+      }
+    },
+    {
+      "identifier": "fire-key",
+      "action": "fire",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.space"
+      }
+    },
+    {
+      "identifier": "fire-pad",
+      "action": "fire",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.south"
+      }
+    },
+    {
+      "identifier": "pulse-key",
+      "action": "pulse",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.left_shift"
+      }
+    },
+    {
+      "identifier": "pulse-alt",
+      "action": "pulse",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.e"
+      }
+    },
+    {
+      "identifier": "pulse-pad",
+      "action": "pulse",
+      "context": "gameplay",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.west"
+      }
+    },
+    {
+      "identifier": "pause-key",
+      "action": "pause",
+      "context": "menus",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "keyboard",
+        "controlKind": "key",
+        "control": "key.escape"
+      }
+    },
+    {
+      "identifier": "pause-pad",
+      "action": "pause",
+      "context": "menus",
+      "kind": "control",
+      "primary": {
+        "deviceClass": "controller",
+        "controlKind": "button",
+        "control": "controller.start"
+      }
+    }
+  ]
+}

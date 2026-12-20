@@ -266,6 +266,8 @@ private int runDesigner(const DesignerOptions options)
     scope (exit) controller.stopDirectoryWatch();
     controller.attachBrowserKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
     scope (exit) controller.detachBrowserKeys();
+    controller.attachEditKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
+    scope (exit) controller.detachEditKeys();
     ui.addEventListener(controller);
     scope (exit) ui.removeEventListener(controller);
     controller.startup(options.projectPath);

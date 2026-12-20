@@ -341,7 +341,8 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         float frameWidth = cast(float) (reference[0] * s), frameHeight = cast(float) (reference[1] * s);
         import std.conv : to;
         text(target, fileLabel() ~ " · " ~ reference[0].to!string ~ " × " ~ reference[1].to!string ~
-            (showHidden ? " · showing hidden controls" : " · hidden controls show when selected"), frameX, frameY - captionHeight - 2, frameWidth, captionHeight, 12,
+            (showHidden ? " · showing hidden controls" : boxes.length != 0 && boxes[0].allRevealed ?
+            " · everything starts hidden, so all controls show" : " · hidden controls show when selected"), frameX, frameY - captionHeight - 2, frameWidth, captionHeight, 12,
             rgba(0.55f, 0.58f, 0.65f, 1), false);
         // The target screen: a dark backdrop with a soft border.
         cast(void) sulfur_graphics_fill_rect(target, frameX - 1, frameY - 1, frameWidth + 2, frameHeight + 2,

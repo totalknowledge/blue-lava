@@ -45,6 +45,7 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private double modelerView = 1;
     private uint windowWidth;
     private uint windowHeight;
     private bool windowMaximized;
@@ -83,6 +84,29 @@ final class ProjectCatalog
     bool naturalScrolling() const
     {
         return naturalScroll;
+    }
+
+    /// How 2D or 3D the Domain Modeler's view is, from 0 (2D) to 1 (3D). 3D is the default.
+    double modelerDimension() const
+    {
+        return modelerView;
+    }
+
+    void setModelerDimension(double dimension)
+    {
+        import std.math : isFinite;
+
+        if (!isFinite(dimension))
+        {
+            return;
+        }
+        dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
+        if (dimension == modelerView)
+        {
+            return;
+        }
+        modelerView = dimension;
+        saveSettings();
     }
 
     void setNaturalScrolling(bool enabled)
@@ -799,6 +823,17 @@ final class ProjectCatalog
                 openPath = normalizeUserPath(open.str, error);
             }
         }
+        if (auto view = "modelerDimension" in root)
+        {
+            import std.math : isFinite;
+
+            double dimension = view.type == JSONType.float_ ? view.floating :
+                view.type == JSONType.integer ? view.integer : double.nan;
+            if (isFinite(dimension) && dimension >= 0 && dimension <= 1)
+            {
+                modelerView = dimension;
+            }
+        }
         if (auto scrolling = "naturalScrolling" in root)
         {
             if (scrolling.type == JSONType.true_)
@@ -891,6 +926,7 @@ final class ProjectCatalog
                 root["openProject"] = JSONValue(openPath);
             }
             root["naturalScrolling"] = JSONValue(naturalScroll);
+            root["modelerDimension"] = JSONValue(modelerView);
             if (windowWidth != 0 && windowHeight != 0)
             {
                 JSONValue window = JSONValue(string[string].init);
@@ -987,6 +1023,9 @@ struct CompositionNode
     string prefabPath;
     string localId;
     bool hasTransform;
+    /// For a component: its place in the entity's `components`, and its `properties` object.
+    size_t componentIndex = size_t.max;
+    JSONValue properties;
     double[3] translation = [0, 0, 0];
     double[4] rotation = [0, 0, 0, 1];
     double[3] scale = [1, 1, 1];
@@ -1173,6 +1212,7 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
         }
         size_t entityIndex = composition.nodes.length;
         composition.nodes ~= entity;
+        size_t componentIndex;
         foreach (JSONValue componentValue; jsonObjects(entityValue, "components"))
         {
             CompositionNode component = {
@@ -1183,9 +1223,11 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
                 prefabIdentifier: identifier,
                 prefabPath: path,
                 localId: localId,
+                componentIndex: componentIndex++,
             };
             if (auto properties = "properties" in componentValue)
             {
+                component.properties = *properties;
                 if (properties.type == JSONType.object)
                 {
                     foreach (key; properties.object.keys.sort)
@@ -1284,6 +1326,104 @@ bool writeEntityEdit(string prefabPath, string localId, const EntityEdit edit, o
         }
     }
     return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// How the Property Inspector edits one component property.
+enum PropertyEditor
+{
+    /// `true` or `false`: a checkbox.
+    checkbox,
+    /// A number: a numeric field.
+    number,
+    /// A string, such as a resource path: a text field.
+    text,
+    /// An array of two to four numbers, such as a vector or a color: one field for each.
+    vector,
+    /// Anything else, such as an object or a longer list: its JSON in one text field.
+    json,
+}
+
+/// The editor for a property holding `value`.
+PropertyEditor propertyEditor(const JSONValue value)
+{
+    switch (value.type)
+    {
+        case JSONType.true_:
+        case JSONType.false_:
+            return PropertyEditor.checkbox;
+        case JSONType.integer:
+        case JSONType.uinteger:
+        case JSONType.float_:
+            return PropertyEditor.number;
+        case JSONType.string:
+            return PropertyEditor.text;
+        case JSONType.array:
+            if (value.array.length < 2 || value.array.length > 4)
+            {
+                return PropertyEditor.json;
+            }
+            foreach (element; value.array)
+            {
+                if (element.type != JSONType.integer && element.type != JSONType.uinteger &&
+                    element.type != JSONType.float_)
+                {
+                    return PropertyEditor.json;
+                }
+            }
+            return PropertyEditor.vector;
+        default:
+            return PropertyEditor.json;
+    }
+}
+
+/// A number as a property value: whole numbers stay integers, like the project's files write them.
+JSONValue propertyNumber(double value)
+{
+    import std.math : rint;
+
+    return value == rint(value) && value > -1e15 && value < 1e15 ? JSONValue(cast(long) value) : JSONValue(value);
+}
+
+/// Sets property `key` of component `componentIndex` of the entity with `localId` in the prefab at
+/// `prefabPath` to `value`, keeping every other member and its place.
+bool writeComponentProperty(string prefabPath, string localId, size_t componentIndex, string key,
+    JSONValue value, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    JSONValue* components = entity is null ? null : member(*entity, "components");
+    if (components is null || components.type != JSONType.array)
+    {
+        error = "No entity '" ~ localId ~ "' with components in " ~ prefabPath ~ ".";
+        return false;
+    }
+    // Indexes count component objects only, as the composition reads them.
+    size_t seen;
+    foreach (ref JSONValue component; components.array)
+    {
+        if (component.type != JSONType.object)
+        {
+            continue;
+        }
+        if (seen++ != componentIndex)
+        {
+            continue;
+        }
+        JSONValue* properties = member(component, "properties");
+        if (properties is null || properties.type != JSONType.object)
+        {
+            setMember(component, "properties", JSONValue(string[string].init));
+            properties = member(component, "properties");
+        }
+        setMember(*properties, key, value);
+        return writeOrderedPrefab(prefabPath, prefab, error);
+    }
+    error = "The entity '" ~ localId ~ "' has no component " ~ (componentIndex + 1).to!string ~ ".";
+    return false;
 }
 
 /// Appends `entity` (a prefab entity object) to the prefab at `prefabPath`, giving it a local

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="Causal Horizon ship: a split-tail dart that points along +Y."/>
+    <meta name="license" content="MIT, Copyright (c) 2026 Bryan Patrick Coleman"/>
+  </head>
+  <Scene>
+    <Transform translation="0 0 0.0"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0742 0.8070 1.0000"/></Appearance><TriangleSet2D solid="false" vertices="0.0000 -0.0500 0.0000 0.8060 0.5460 -0.5980 0.0000 -0.0500 0.5460 -0.5980 0.1820 -0.3640 0.0000 -0.0500 0.1820 -0.3640 0.0000 -0.4680 0.0000 -0.0500 0.0000 -0.4680 -0.1820 -0.3640 0.0000 -0.0500 -0.1820 -0.3640 -0.5460 -0.5980 0.0000 -0.0500 -0.5460 -0.5980 0.0000 0.8060"/></Shape></Transform>
+    <Transform translation="0 0 0.01"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0018 0.0144 0.0273"/></Appearance><TriangleSet2D solid="false" vertices="0.0000 -0.0600 0.0000 0.4697 0.3385 -0.4008 0.0000 -0.0600 0.3385 -0.4008 0.1128 -0.2557 0.0000 -0.0600 0.1128 -0.2557 0.0000 -0.3202 0.0000 -0.0600 0.0000 -0.3202 -0.1128 -0.2557 0.0000 -0.0600 -0.1128 -0.2557 -0.3385 -0.4008 0.0000 -0.0600 -0.3385 -0.4008 0.0000 0.4697"/></Shape></Transform>
+    <Transform translation="0 0.16 0.02"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.8148 0.9647 1.0000"/></Appearance><Disk2D outerRadius="0.11"/></Shape></Transform>
+  </Scene>
+</X3D>

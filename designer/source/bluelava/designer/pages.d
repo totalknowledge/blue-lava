@@ -6,6 +6,8 @@ module bluelava.designer.pages;
 import bluelava.designer.interface_designer : kindLabel, paletteKinds;
 import bluelava.designer.script_languages : ScriptToken;
 import std.uni : toLower;
+import bluelava.designer.projects : PropertyEditor;
+import std.json : JSONType, JSONValue;
 import bluelava.modules.ui.api;
 
 enum pagesIdentifier = "designer.pages";
@@ -52,6 +54,10 @@ enum modelerSelectionIdentifier = "designer.modeler.selection";
 enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
 enum modelerViewportIdentifier = "designer.modeler.viewport-label";
 enum modelerDetailsIdentifier = "designer.modeler.details";
+/// The column the selected component's property editors are created in.
+enum modelerPropertiesIdentifier = "designer.modeler.properties";
+/// Prefix of the property editors' identifiers: `<prefix><index>`, or `<prefix><index>.<element>`.
+enum modelerPropertyPrefix = "designer.modeler.property.";
 enum modelerEntityIdentifier = "designer.modeler.entity";
 enum modelerXIdentifier = "designer.modeler.x";
 enum modelerYIdentifier = "designer.modeler.y";
@@ -80,6 +86,9 @@ enum modelerMoveToolIdentifier = "designer.modeler.tool.move";
 enum modelerRotateToolIdentifier = "designer.modeler.tool.rotate";
 enum modelerScaleToolIdentifier = "designer.modeler.tool.scale";
 enum modelerFrameIdentifier = "designer.modeler.frame";
+/// The Domain Modeler's view slider, from 0 (2D) to 100 (3D).
+enum modelerDimensionIdentifier = "designer.modeler.dimension";
+enum modelerDimensionLabelIdentifier = "designer.modeler.dimension.label";
 enum modelerDuplicateIdentifier = "designer.modeler.duplicate";
 enum modelerDeleteIdentifier = "designer.modeler.delete";
 enum ulong modelerAddEmpty = 1;
@@ -288,6 +297,10 @@ private UiControlDescription designerPage()
         accessibilityName: "Interface preview",
         hasAcceptsInput: true,
         acceptsInput: false,
+        // A Sulfur label shows only its text unless told otherwise, so without this the image
+        // handed to it is never drawn.
+        hasContentLayout: true,
+        contentLayout: UiContentLayout.imageOnly,
     };
     canvasImage.placement.absolute = true;
     canvasImage.placement.width = UiSize(UiSizeMode.percent, 100);
@@ -433,6 +446,12 @@ private UiControlDescription modelerPage()
     smallText(selection);
     UiControlDescription details = wrappedLabel(modelerDetailsIdentifier, "");
     smallText(details);
+    UiControlDescription properties = {
+        kind: UiControlKind.column,
+        identifier: modelerPropertiesIdentifier,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
     UiControlDescription tools = {
         kind: UiControlKind.row,
         identifier: "designer.modeler.tools",
@@ -445,6 +464,38 @@ private UiControlDescription modelerPage()
             modelerButton(modelerScaleToolIdentifier, "Scale", "Scale tool (R)"),
         ],
     };
+    // How 2D or 3D the viewport is: flat and front-on at 2D, a little depth and tilt at Mostly 2D,
+    // a perspective view kept above the ground at Mostly 3D, and free orbiting at 3D.
+    UiControlDescription dimension = {
+        kind: UiControlKind.slider,
+        identifier: modelerDimensionIdentifier,
+        accessibilityName: "View from 2D to 3D",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        minimum: 0,
+        maximum: 100,
+        value: 100,
+        tickCount: 4,
+    };
+    dimension.keyboardIncrement = 100.0 / 3;
+    dimension.pageIncrement = 100.0 / 3;
+    dimension.wheelIncrement = 100.0 / 3;
+    UiControlDescription flatEnd = {kind: UiControlKind.label, text: "2D"};
+    smallText(flatEnd);
+    UiControlDescription deepEnd = {kind: UiControlKind.label, text: "3D"};
+    smallText(deepEnd);
+    UiControlDescription dimensionLabel = {
+        kind: UiControlKind.label,
+        identifier: modelerDimensionLabelIdentifier,
+        text: modelerDimensionName(1),
+        minWidth: 64,
+        maxWidth: 64,
+    };
+    smallText(dimensionLabel);
+    UiControlDescription dimensionRow = inspectorRow("View", [flatEnd, dimension, deepEnd]);
+    dimensionRow.identifier = "designer.modeler.dimension.row";
+    dimensionRow.gap = 6;
+    UiControlDescription dimensionNameRow = inspectorRow("", [dimensionLabel]);
+    dimensionNameRow.identifier = "designer.modeler.dimension.stage";
     UiControlDescription actions = {
         kind: UiControlKind.row,
         identifier: "designer.modeler.actions",
@@ -471,7 +522,10 @@ private UiControlDescription modelerPage()
             modelerRotationZIdentifier]),
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
         details,
+        properties,
         inspectorSpacer,
+        dimensionRow,
+        dimensionNameRow,
         tools,
         actions,
     ], 252);
@@ -479,6 +533,101 @@ private UiControlDescription modelerPage()
     inspector.gap = 4;
     hierarchyColumn.padding = 8;
     return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector]);
+}
+
+/// The Property Inspector's editor for component property `key` holding `value`, as a column of
+/// the property's name and its inputs. Number fields show whole numbers without a fraction.
+UiControlDescription componentPropertyEditor(size_t index, string key, const JSONValue value, PropertyEditor kind)
+{
+    import bluelava.designer.json_text : compactJson;
+    import std.conv : to;
+
+    string identifier(size_t element = size_t.max)
+    {
+        return modelerPropertyPrefix ~ index.to!string ~ (element == size_t.max ? "" : "." ~ element.to!string);
+    }
+    UiControlDescription field(string id, string text, string name)
+    {
+        UiControlDescription input = {
+            kind: UiControlKind.textField,
+            identifier: id,
+            text: text,
+            accessibilityName: name,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            minWidth: 40,
+        };
+        compactField(input);
+        return input;
+    }
+    string number(const JSONValue element)
+    {
+        return element.type == JSONType.float_ ? formatPropertyNumber(element.floating) : compactJson(element);
+    }
+    UiControlDescription column = {
+        kind: UiControlKind.column,
+        identifier: identifier() ~ ".row",
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    if (kind == PropertyEditor.checkbox)
+    {
+        UiControlDescription box = {
+            kind: UiControlKind.checkbox,
+            identifier: identifier(),
+            text: key,
+            value: value.type == JSONType.true_ ? 1 : 0,
+        };
+        smallText(box);
+        column.children = [box];
+        return column;
+    }
+    UiControlDescription name = {kind: UiControlKind.label, text: key};
+    smallText(name);
+    UiControlDescription inputs = {
+        kind: UiControlKind.row,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    final switch (kind)
+    {
+        case PropertyEditor.checkbox:
+            break;
+        case PropertyEditor.number:
+            inputs.children = [field(identifier(), number(value), key)];
+            break;
+        case PropertyEditor.text:
+            inputs.children = [field(identifier(), value.str, key)];
+            break;
+        case PropertyEditor.vector:
+            foreach (element, part; value.array)
+            {
+                inputs.children ~= field(identifier(element), number(part), key ~ " " ~ (element + 1).to!string);
+            }
+            break;
+        case PropertyEditor.json:
+            inputs.children = [field(identifier(), compactJson(value), key)];
+            break;
+    }
+    column.children = [name, inputs];
+    return column;
+}
+
+/// A number for a property field: at most six decimals, without trailing zeros.
+string formatPropertyNumber(double value)
+{
+    import std.format : format;
+    import std.string : stripRight;
+
+    string text = format("%.6f", value).stripRight("0");
+    return text.length != 0 && text[$ - 1] == '.' ? text[0 .. $ - 1] : text;
+}
+
+/// The name of the Domain Modeler view stage nearest `dimension`, from 0 (2D) to 1 (3D).
+string modelerDimensionName(double dimension)
+{
+    static immutable string[4] names = ["2D", "Mostly 2D", "Mostly 3D", "3D"];
+    long stage = cast(long) (dimension * 3 + 0.5);
+    return names[stage < 0 ? 0 : stage > 3 ? 3 : stage];
 }
 
 /// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, a model

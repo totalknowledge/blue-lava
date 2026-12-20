@@ -4,6 +4,7 @@
 module bluelava.designer.designer;
 
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
+import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
 import bluelava.designer.filesystem_browser;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
@@ -12,6 +13,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset, projectPrefabFiles, removeEntity,
+    PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
@@ -24,7 +26,7 @@ import std.algorithm.sorting : sort;
 import std.array : replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText;
-import std.json : JSONValue;
+import std.json : JSONType, JSONValue;
 import std.path : baseName, buildPath, extension, stripExtension;
 import std.string : indexOf, strip, toLower;
 
@@ -90,6 +92,9 @@ enum browseCancelIdentifier = "designer.dialog.browse.cancel";
 enum ulong browseFilterAllItem = 1;
 private enum browserContextIdentifier = "designer.browser";
 private enum browserParentAction = "designer.browser.parent";
+private enum editContextIdentifier = "designer.edit";
+private enum undoAction = "designer.edit.undo";
+private enum redoAction = "designer.edit.redo";
 enum aboutDialogIdentifier = "designer.dialog.about";
 enum aboutNameIdentifier = "designer.dialog.about.name";
 enum aboutVersionIdentifier = "designer.dialog.about.version";
@@ -869,6 +874,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool uiShowHidden;
     private GizmoTool activeTool;
     private string shownPage;
+    private InputCapability editInput;
+    /// Undo and redo: one history for the Domain Modeler's project, one for each interface file.
+    private EditHistory[string] histories;
+    /// The Property Inspector's component property editors, in the order of `propertyKeys`.
+    private UiControlHandle[] propertyRows;
+    private string[] propertyKeys;
+    private PropertyEditor[] propertyKinds;
+    private size_t[] propertyWidths;
     private bool[string] openModals;
     private string[] addPrefabs;
     private enum ulong addKindIdBase = 900_000;
@@ -931,6 +944,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             viewport.setListener(this);
             viewport.setTool(activeTool);
             viewport.setNaturalScrolling(projects.naturalScrolling());
+            viewport.setDimension(projects.modelerDimension());
             updateViewportVisibility();
         }
     }
@@ -954,6 +968,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         installModuleBar();
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
+        showModelerDimension(projects.modelerDimension(), true);
         if (!opened)
         {
             showStatus(openError);
@@ -1034,6 +1049,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else if (event.itemId == buildCleanItem)
             {
                 startDesignerCommand(DesignerCommand.clean);
+            }
+            return;
+        }
+        if ((event.kind == UiEventKind.sliderValueChanged || event.kind == UiEventKind.sliderPreviewChanged) &&
+            event.controlIdentifier == modelerDimensionIdentifier)
+        {
+            if (!showingDimension)
+            {
+                double dimension = event.value / 100;
+                dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
+                showModelerDimension(dimension, false);
+                projects.setModelerDimension(dimension);
             }
             return;
         }
@@ -1982,8 +2009,103 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         browseInput = null;
     }
 
+    /// Ctrl+Z undoes the latest edit of the page shown, and Ctrl+Y or Ctrl+Shift+Z redoes it. In a
+    /// text field the keys stay the field's own.
+    void attachEditKeys(InputCapability input)
+    {
+        if (input is null)
+        {
+            return;
+        }
+        InputFailure failure;
+        InputContextDefinition context;
+        context.identifier = editContextIdentifier;
+        context.displayName = "Designer editing";
+        context.priority = 250;
+        context.consumesMatchedInputs = true;
+        context.activeByDefault = true;
+        context.globalContext = true;
+        InputStatus status = input.registerContext(context, failure);
+        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+        {
+            return;
+        }
+        foreach (identifier, name; [undoAction: "Undo", redoAction: "Redo"])
+        {
+            InputActionDefinition action;
+            action.identifier = identifier;
+            action.displayName = name;
+            action.contextIdentifier = editContextIdentifier;
+            action.globalAction = true;
+            action.consumeInput = true;
+            action.allowDuringTextInput = false;
+            status = input.registerAction(action, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
+        struct Key
+        {
+            string identifier;
+            string action;
+            string control;
+            uint required;
+            uint forbidden;
+        }
+        enum uint control = 1U << 1, shift = 1U << 0;
+        foreach (key; [
+            Key("designer.edit.undo.ctrl-z", undoAction, "key.z", control, shift),
+            Key("designer.edit.redo.ctrl-y", redoAction, "key.y", control, shift),
+            Key("designer.edit.redo.ctrl-shift-z", redoAction, "key.z", control | shift, 0),
+        ])
+        {
+            InputBindingDefinition binding;
+            binding.identifier = key.identifier;
+            binding.action = key.action;
+            binding.context = editContextIdentifier;
+            binding.primary.deviceClass = InputDeviceClassification.keyboard;
+            binding.primary.controlKind = InputControlKind.key;
+            binding.primary.control = key.control;
+            binding.requiredModifiers = key.required;
+            binding.forbiddenModifiers = key.forbidden;
+            status = input.registerBinding(binding, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
+        cast(void) input.activateContext(editContextIdentifier);
+        editInput = input;
+        if (!browseKeysReady)
+        {
+            input.addListener(this);
+        }
+    }
+
+    void detachEditKeys()
+    {
+        if (editInput !is null && !browseKeysReady)
+        {
+            editInput.removeListener(this);
+        }
+        editInput = null;
+    }
+
     void onInputAction(const InputActionState state)
     {
+        if (state.phase == InputActionPhase.pressed && (state.action == undoAction || state.action == redoAction))
+        {
+            if (state.action == undoAction)
+            {
+                undo();
+            }
+            else
+            {
+                redo();
+            }
+            return;
+        }
         if (!browseKeysReady || !browseOpen || state.action != browserParentAction ||
             state.phase != InputActionPhase.pressed)
         {
@@ -2589,7 +2711,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     /// Reads the project's composition again and selects the row of `kind` with `prefabPath` and
     /// `localId`, or the row selected before when that is gone.
-    private void reloadComposition(string prefabPath, string localId, CompositionNodeKind kind)
+    private void reloadComposition(string prefabPath, string localId, CompositionNodeKind kind,
+        size_t componentIndex = size_t.max)
     {
         CompositionNode previous;
         bool hadSelection = selectedNode < composition.nodes.length;
@@ -2602,6 +2725,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             prefabPath = previous.prefabPath;
             localId = previous.localId;
             kind = previous.kind;
+            componentIndex = previous.componentIndex;
         }
         string projectPath = projects.openProjectPath();
         UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
@@ -2639,6 +2763,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             foreach (index, node; composition.nodes)
             {
                 if (node.kind == kind && node.prefabPath == prefabPath && node.localId == localId &&
+                    (kind != CompositionNodeKind.component || componentIndex == size_t.max ||
+                        node.componentIndex == componentIndex) &&
                     (!hadSelection || kind != CompositionNodeKind.domain ||
                         node.domainIdentifier == previous.domainIdentifier))
                 {
@@ -2791,6 +2917,312 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
         showTransformFields(entity.length != 0, transform);
+        showComponentProperties(details);
+    }
+
+    // --- Component properties ---
+
+    /// The identifier of the editor field for property `index`, and for its element `element` of
+    /// a vector.
+    static string propertyFieldIdentifier(size_t index, size_t element = size_t.max)
+    {
+        return modelerPropertyPrefix ~ index.to!string ~ (element == size_t.max ? "" : "." ~ element.to!string);
+    }
+
+    /// Replaces the component's read-only details with an editor for each of its properties: a
+    /// checkbox, a number, a text, a field for each number of a vector or color, or the JSON of
+    /// anything larger. The transform is edited with Position, Rotation and Scale instead.
+    private void showComponentProperties(string details)
+    {
+        foreach (row; propertyRows)
+        {
+            cast(void) ui.destroyControl(row);
+        }
+        propertyRows = null;
+        propertyKeys = null;
+        propertyKinds = null;
+        propertyWidths = null;
+        cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), true);
+        if (selectedNode >= composition.nodes.length)
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[selectedNode];
+        if (node.kind != CompositionNodeKind.component || node.prefabPath.length == 0)
+        {
+            return;
+        }
+        if (node.name == transformComponentType)
+        {
+            setField(modelerDetailsIdentifier, "Edit the transform with Position, Rotation and Scale.");
+            return;
+        }
+        if (node.properties.type != JSONType.object || node.properties.object.length == 0)
+        {
+            setField(modelerDetailsIdentifier, "This component has no properties.");
+            return;
+        }
+        setField(modelerDetailsIdentifier, "");
+        UiControlHandle parent = ui.findControl(modelerPropertiesIdentifier);
+        foreach (key; node.properties.object.keys.sort)
+        {
+            JSONValue value = node.properties.object[key];
+            PropertyEditor kind = propertyEditor(value);
+            size_t index = propertyKeys.length;
+            UiControlHandle row;
+            UiFailure failure;
+            if (ui.createControl(parent, componentPropertyEditor(index, key, value, kind), row, failure) !=
+                UiStatus.success)
+            {
+                setField(modelerDetailsIdentifier, details);
+                continue;
+            }
+            propertyRows ~= row;
+            propertyKeys ~= key;
+            propertyKinds ~= kind;
+            propertyWidths ~= kind == PropertyEditor.vector ? value.array.length : 1;
+        }
+        // The editors stand in for the details; an empty details label would leave a blank box.
+        cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), propertyRows.length == 0);
+    }
+
+    /// The index of the property whose editor `identifier` names, or `size_t.max`.
+    private size_t propertyIndex(string identifier)
+    {
+        import std.algorithm.searching : startsWith;
+
+        if (!identifier.startsWith(modelerPropertyPrefix))
+        {
+            return size_t.max;
+        }
+        string rest = identifier[modelerPropertyPrefix.length .. $];
+        ptrdiff_t dot = rest.indexOf('.');
+        try
+        {
+            size_t index = (dot < 0 ? rest : rest[0 .. dot]).to!size_t;
+            return index < propertyKeys.length ? index : size_t.max;
+        }
+        catch (Exception)
+        {
+            return size_t.max;
+        }
+    }
+
+    /// Writes property `index` of the selected component from its editor, through the undo history,
+    /// and shows the result in the viewport. A value that cannot be read is put back.
+    private void commitComponentProperty(size_t index, double checkboxValue = double.nan)
+    {
+        import std.json : JSONException, parseJSON;
+        import std.math : isNaN;
+
+        if (index >= propertyKeys.length || selectedNode >= composition.nodes.length)
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[selectedNode];
+        string key = propertyKeys[index];
+        JSONValue current = node.properties.type == JSONType.object && (key in node.properties.object) ?
+            node.properties.object[key] : JSONValue(null);
+        JSONValue value;
+        string problem;
+        final switch (propertyKinds[index])
+        {
+            case PropertyEditor.checkbox:
+                double checked = checkboxValue;
+                if (isNaN(checked))
+                {
+                    cast(void) ui.value(ui.findControl(propertyFieldIdentifier(index)), checked);
+                }
+                value = JSONValue(checked != 0);
+                break;
+            case PropertyEditor.number:
+                double number;
+                if (!readNumber(propertyFieldIdentifier(index), number))
+                {
+                    problem = key ~ " must be a number.";
+                    break;
+                }
+                value = propertyNumber(number);
+                break;
+            case PropertyEditor.text:
+                value = JSONValue(fieldText(propertyFieldIdentifier(index)));
+                break;
+            case PropertyEditor.vector:
+                JSONValue[] numbers;
+                foreach (element; 0 .. propertyWidths[index])
+                {
+                    double number;
+                    if (!readNumber(propertyFieldIdentifier(index, element), number))
+                    {
+                        problem = key ~ " must be numbers.";
+                        break;
+                    }
+                    numbers ~= propertyNumber(number);
+                }
+                value = JSONValue(numbers);
+                break;
+            case PropertyEditor.json:
+                try
+                {
+                    value = parseJSON(fieldText(propertyFieldIdentifier(index)));
+                }
+                catch (JSONException)
+                {
+                    problem = key ~ " must be valid JSON.";
+                }
+                break;
+        }
+        if (problem.length != 0)
+        {
+            showStatus(problem);
+            showInspector();
+            return;
+        }
+        if (value == current)
+        {
+            return;
+        }
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, key, value, error))
+        {
+            showStatus(error);
+            showInspector();
+            return;
+        }
+        recordModeler("Edit " ~ key, before);
+        showStatus("Saved " ~ key ~ " in " ~ baseName(node.prefabPath) ~ ".");
+        // The viewport presents the prefab files again, so a changed mount or scene shows at once.
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
+    }
+
+    private bool readNumber(string identifier, out double value)
+    {
+        string text = fieldText(identifier).strip;
+        if (text.length == 0)
+        {
+            return false;
+        }
+        try
+        {
+            value = text.to!double;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    // --- Undo and redo ---
+
+    private EditHistory history(string key)
+    {
+        if (auto found = key in histories)
+        {
+            return *found;
+        }
+        auto created = new EditHistory();
+        histories[key] = created;
+        return created;
+    }
+
+    /// The files a Domain Modeler edit can change: the manifest and every prefab file.
+    private FileState[] modelerSnapshot()
+    {
+        string[] paths = [composition.manifestPath];
+        foreach (node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.prefab)
+            {
+                paths ~= node.prefabPath;
+            }
+        }
+        return captureFiles(paths);
+    }
+
+    private string modelerHistoryKey()
+    {
+        return "modeler:" ~ composition.manifestPath;
+    }
+
+    private void recordModeler(string label, const FileState[] before)
+    {
+        if (composition.manifestPath.length != 0)
+        {
+            cast(void) history(modelerHistoryKey()).record(label, before);
+        }
+    }
+
+    /// The history the page shown undoes, or null.
+    private EditHistory pageHistory()
+    {
+        if (shownPage == modelerPageIdentifier && composition.manifestPath.length != 0)
+        {
+            return history(modelerHistoryKey());
+        }
+        if (shownPage == designerPageIdentifier && uiDocument !is null)
+        {
+            return history("ui:" ~ uiDocument.path);
+        }
+        return null;
+    }
+
+    /// Undoes the latest edit of the page shown: its files are written back as they were, and the
+    /// page shows them again. False when there was nothing to undo.
+    bool undo()
+    {
+        return step(true);
+    }
+
+    /// Redoes the latest undone edit of the page shown.
+    bool redo()
+    {
+        return step(false);
+    }
+
+    private bool step(bool backward)
+    {
+        // A field being typed in keeps Ctrl+Z for itself, and the Modeler's fields write when they
+        // lose focus; the UI Designer's are written here, so the undo starts from what is shown.
+        if (shownPage == designerPageIdentifier)
+        {
+            commitInterfaceFields();
+        }
+        EditHistory edits = pageHistory();
+        string label;
+        string error;
+        if (edits is null || !(backward ? edits.undo(label, error) : edits.redo(label, error)))
+        {
+            showStatus(error.length != 0 ? error : backward ? "Nothing to undo." : "Nothing to redo.");
+            return false;
+        }
+        if (shownPage == modelerPageIdentifier)
+        {
+            reloadComposition(null, null, CompositionNodeKind.manifest);
+        }
+        else
+        {
+            reloadInterface();
+        }
+        showStatus((backward ? "Undid " : "Redid ") ~ label ~ ".");
+        return true;
+    }
+
+    /// Reads the open interface file again after undo or redo, keeping the selected row.
+    private void reloadInterface()
+    {
+        string loadError;
+        InterfaceDocument loaded = InterfaceDocument.load(uiDocument.path, loadError);
+        if (loaded is null)
+        {
+            showStatus(loadError);
+            return;
+        }
+        size_t keep = uiSelected;
+        uiDocument = loaded;
+        uiDirty = false;
+        showInterface(keep < loaded.nodes.length ? keep : loaded.nodes.length == 0 ? size_t.max : 0);
     }
 
     private void showTransformFields(bool shown, EntityTransform transform)
@@ -2886,12 +3318,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         string error;
+        FileState[] before = modelerSnapshot();
         if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
         {
             showStatus(error);
             showInspector();
             return;
         }
+        recordModeler(edit.rename ? "Rename " ~ node.name : "Edit the transform of " ~ node.name, before);
         if (edit.rename)
         {
             node.name = name;
@@ -2975,6 +3409,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             isInspectorField(event.controlIdentifier))
         {
             saveInspector();
+            return true;
+        }
+        size_t property = propertyIndex(event.controlIdentifier);
+        if (property != size_t.max)
+        {
+            if (applyingFields)
+            {
+                return true;
+            }
+            if (event.kind == UiEventKind.checkboxChanged)
+            {
+                commitComponentProperty(property, event.value);
+            }
+            else if ((event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+                propertyKinds[property] != PropertyEditor.checkbox)
+            {
+                commitComponentProperty(property);
+            }
             return true;
         }
         if (event.kind != UiEventKind.activated)
@@ -3166,12 +3618,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             }
             string placeError;
+            FileState[] before = modelerSnapshot();
             if (!appendStartupInstance(composition.manifestPath, composition.nodes[domain].domainIdentifier,
                 addPrefabs[index], placeError))
             {
                 failDialog(modelerAddErrorIdentifier, placeError);
                 return;
             }
+            recordModeler("Place " ~ addPrefabs[index], before);
             closeDialog(modelerAddDialogIdentifier);
             showStatus("Placed prefab " ~ addPrefabs[index] ~ " in " ~ composition.nodes[domain].name ~ ".");
             reloadComposition(projectPrefabFiles(composition).get(addPrefabs[index], null), null,
@@ -3251,11 +3705,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         string localId;
         string base = name.toLower.replace(" ", "-");
+        FileState[] before = modelerSnapshot();
         if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
             localId, error))
         {
             return false;
         }
+        recordModeler("Add " ~ name, before);
         showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
         reloadComposition(composition.nodes[prefab].prefabPath, localId, CompositionNodeKind.entity);
         return true;
@@ -3272,11 +3728,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         CompositionNode node = composition.nodes[entity];
         string copy;
         string error;
+        FileState[] before = modelerSnapshot();
         if (!duplicateEntity(node.prefabPath, node.localId, copy, error))
         {
             showStatus(error);
             return;
         }
+        recordModeler("Duplicate " ~ node.name, before);
         showStatus("Duplicated " ~ node.name ~ ".");
         reloadComposition(node.prefabPath, copy, CompositionNodeKind.entity);
     }
@@ -3291,11 +3749,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         CompositionNode node = composition.nodes[entity];
         string error;
+        FileState[] before = modelerSnapshot();
         if (!removeEntity(node.prefabPath, node.localId, error))
         {
             showStatus(error);
             return;
         }
+        recordModeler("Delete " ~ node.name, before);
         showStatus("Deleted " ~ node.name ~ ".");
         selectedNode = size_t.max;
         reloadComposition(node.prefabPath, null, CompositionNodeKind.prefab);
@@ -3628,15 +4088,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void saveInterface()
+    private void saveInterface(string label = null)
     {
         if (uiDocument is null || !uiDirty)
         {
             return;
         }
         string error;
+        FileState before = FileState.capture(uiDocument.path);
         if (uiDocument.save(error))
         {
+            cast(void) history("ui:" ~ uiDocument.path).record(label.length != 0 ? label :
+                "Edit " ~ relativeInterfacePath(uiDocument.path), [before]);
             uiDirty = false;
             showStatus("Saved " ~ relativeInterfacePath(uiDocument.path) ~ ".");
         }
@@ -3670,7 +4133,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         uiDirty = true;
-        saveInterface();
+        saveInterface(done.length != 0 && done[$ - 1] == '.' ? done[0 .. $ - 1] : done);
         showInterface(row);
         if (error.length == 0 && done.length != 0)
         {
@@ -3827,11 +4290,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         edit.rotation = transform.rotation;
         edit.scale = transform.scale;
         string error;
+        // A drag writes once, when it ends, so the whole drag is one undo step.
+        FileState[] before = modelerSnapshot();
         if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
         {
             showStatus(error);
             return;
         }
+        recordModeler("Move " ~ node.name, before);
         showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
     }
 
@@ -4280,6 +4746,25 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (!wrote)
         {
             showStatus(error);
+        }
+    }
+
+    private bool showingDimension;
+
+    /// Shows the Domain Modeler's view at `dimension`, from 0 (2D) to 1 (3D): the stage name,
+    /// the viewport, and, when `moveSlider`, the slider.
+    private void showModelerDimension(double dimension, bool moveSlider)
+    {
+        showingDimension = true;
+        scope (exit) showingDimension = false;
+        if (moveSlider)
+        {
+            cast(void) ui.setValue(ui.findControl(modelerDimensionIdentifier), dimension * 100);
+        }
+        cast(void) ui.setText(ui.findControl(modelerDimensionLabelIdentifier), modelerDimensionName(dimension));
+        if (viewport !is null)
+        {
+            viewport.setDimension(dimension);
         }
     }
 

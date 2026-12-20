@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="An empty anchor that places a spark emitter."/>
+  </head>
+  <Scene>
+    <Group/>
+  </Scene>
+</X3D>

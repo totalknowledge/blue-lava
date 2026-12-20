@@ -1,0 +1,19 @@
+{
+  "scopeLevel": "gameDeveloper",
+  "sourceIdentifier": "causal-horizon-defaults",
+  "entries": {
+    "scripting.language.javascript": true,
+    "scripting.api.audio": true,
+    "scripting.api.component": true,
+    "scripting.api.cutscene": true,
+    "scripting.api.domain": true,
+    "scripting.api.entity": true,
+    "scripting.api.event": true,
+    "scripting.api.input": true,
+    "scripting.api.scene": true,
+    "scripting.api.session": true,
+    "scripting.api.ui": true,
+    "window.width": 1280,
+    "window.height": 720
+  }
+}

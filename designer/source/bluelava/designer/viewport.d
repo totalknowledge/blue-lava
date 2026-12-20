@@ -201,7 +201,11 @@ final class SulfurDomainViewport : DomainViewport
     private double distance = 10;
     private double yaw = 0.7;
     private double pitch = -0.45;
-    private double fieldOfView = 0.8;
+    /// The editor camera's field of view at 3D: that of Sulfur's default viewpoint.
+    private double fieldOfView = PI / 4;
+    /// How 2D or 3D the view is, from 0 (2D) to 1 (3D). Toward 2D the view narrows to a flat,
+    /// front-on look at the XY plane and the camera may turn less, while the framed size stays put.
+    private double dimension = 1;
     private double sceneRadius = 10;
     /// The project and domain the camera was last framed for; reloading the same domain keeps the camera.
     private string loadedKey;
@@ -268,6 +272,15 @@ final class SulfurDomainViewport : DomainViewport
     void setNaturalScrolling(bool natural)
     {
         naturalScrolling = natural;
+    }
+
+    void setDimension(double dimension)
+    {
+        if (!isFinite(dimension))
+            return;
+        this.dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
+        constrainOrbit();
+        applyCamera();
     }
 
     void setTool(GizmoTool tool)
@@ -696,8 +709,44 @@ final class SulfurDomainViewport : DomainViewport
     /// view to the smaller side of the viewport.
     private double tanHalfVertical()
     {
-        double tangent = tan(fieldOfView / 2);
+        double tangent = tan(viewAngle() / 2);
         return aspect() < 1 ? tangent / aspect() : tangent;
+    }
+
+    /// The camera's vertical field of view: the editor's at 3D, narrowing to nearly parallel at 2D.
+    private double viewAngle()
+    {
+        return 0.01 + (fieldOfView - 0.01) * dimension * dimension;
+    }
+
+    /// How far the camera is from its target. `distance` is the distance at the full field of
+    /// view; a narrower view backs the camera off so the target keeps its size on screen.
+    private double cameraDistance()
+    {
+        return distance * tan(fieldOfView / 2) / tan(viewAngle() / 2);
+    }
+
+    /// True when the view is at its 2D stage: flat, front-on, and editing only in the XY plane.
+    private bool flat()
+    {
+        return dimension < 1.0 / 6;
+    }
+
+    /// Keeps the camera within the turn the view allows: none at 2D, a little at Mostly 2D, and
+    /// all the way round at 3D.
+    private void constrainOrbit()
+    {
+        double freedom = dimension * dimension;
+        double pitchLimit = 1.55 * freedom;
+        pitch = pitch < -pitchLimit ? -pitchLimit : pitch > pitchLimit ? pitchLimit : pitch;
+        if (dimension >= 1)
+            return;
+        while (yaw > PI)
+            yaw -= 2 * PI;
+        while (yaw < -PI)
+            yaw += 2 * PI;
+        double yawLimit = PI * freedom;
+        yaw = yaw < -yawLimit ? -yawLimit : yaw > yawLimit ? yawLimit : yaw;
     }
 
     private double frameDistance(double radius)
@@ -711,8 +760,9 @@ final class SulfurDomainViewport : DomainViewport
         right = [cos(yaw), 0, -sin(yaw)];
         back = [sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)];
         up = cross(back, right);
+        double away = cameraDistance();
         foreach (axis; 0 .. 3)
-            origin[axis] = target[axis] + back[axis] * distance;
+            origin[axis] = target[axis] + back[axis] * away;
     }
 
     private void applyCamera()
@@ -730,11 +780,17 @@ final class SulfurDomainViewport : DomainViewport
         double[4] pitchTurn = [sin(pitch / 2), 0, 0, cos(pitch / 2)];
         double[4] orientation = multiply(yawTurn, pitchTurn);
         pose.orientation = sulfur_quatd(orientation[0], orientation[1], orientation[2], orientation[3]);
-        pose.vertical_fov = cast(float) fieldOfView;
+        // The field of view belongs to the camera's definition; a pose cannot change it.
+        uint definition;
+        if (sulfur_scene_get_occurrence_definition(sulfur_scene_instance_get_asset(instance), viewpoint, &definition) ==
+            SULFUR_STATUS_SUCCESS)
+            cast(void) sulfur_scene_instance_set_definition_camera_fov(instance, definition, cast(float) viewAngle());
+        pose.vertical_fov = cast(float) viewAngle();
         pose.orthographic = false;
         pose.aspect = ratio;
-        pose.near_plane = cast(float)(distance * 0.002 > 0.01 ? distance * 0.002 : 0.01);
-        pose.far_plane = cast(float)(distance * 20 + sceneRadius * 20);
+        double away = cameraDistance();
+        pose.near_plane = cast(float)(away * 0.002 > 0.01 ? away * 0.002 : 0.01);
+        pose.far_plane = cast(float)(away * 20 + sceneRadius * 20);
         cast(void) sulfur_scene_instance_set_camera_pose(instance, viewpoint, ratio, &pose);
         if (sceneSurface.isValid())
             cast(void) graphics.invalidate(sceneSurface);
@@ -931,7 +987,7 @@ final class SulfurDomainViewport : DomainViewport
                 lastX = pressX = event.x;
                 lastY = pressY = event.y;
                 if (event.control_index == middleButton || (event.control_index == leftButton && alt))
-                    drag = shift ? Drag.pan : Drag.orbit;
+                    drag = shift || flat() ? Drag.pan : Drag.orbit;
                 else if (event.control_index == leftButton)
                 {
                     gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
@@ -945,7 +1001,7 @@ final class SulfurDomainViewport : DomainViewport
                         drag = Drag.pick;
                 }
                 else if (event.control_index == rightButton)
-                    drag = Drag.orbit;
+                    drag = flat() ? Drag.pan : Drag.orbit;
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
                 if (drag == Drag.none)
@@ -959,14 +1015,15 @@ final class SulfurDomainViewport : DomainViewport
                 {
                     yaw -= dx * 0.008;
                     pitch -= dy * 0.008;
-                    pitch = pitch < -1.55 ? -1.55 : pitch > 1.55 ? 1.55 : pitch;
+                    constrainOrbit();
                     applyCamera();
                 }
                 else if (drag == Drag.pan)
                 {
                     double[3] origin, right, up, back;
                     cameraBasis(origin, right, up, back);
-                    double perPixel = 2 * distance * tanHalfVertical() / (bounds.height == 0 ? 1 : bounds.height);
+                    double perPixel = 2 * cameraDistance() * tanHalfVertical() /
+                        (bounds.height == 0 ? 1 : bounds.height);
                     foreach (axis; 0 .. 3)
                         target[axis] += (-dx * right[axis] + dy * up[axis]) * perPixel;
                     applyCamera();
@@ -1100,6 +1157,8 @@ final class SulfurDomainViewport : DomainViewport
         int axisFound = -1;
         foreach (int axis; 0 .. 3)
         {
+            if (!axisEditable(axis))
+                continue;
             double[2][] polyline = handlePolyline(origin, axis);
             foreach (index; 1 .. polyline.length)
             {
@@ -1112,6 +1171,15 @@ final class SulfurDomainViewport : DomainViewport
             }
         }
         return axisFound;
+    }
+
+    /// False for the handles a 2D view leaves out: depth for Move and Scale, and turning out of
+    /// the XY plane for Rotate.
+    private bool axisEditable(int axis)
+    {
+        if (!flat())
+            return true;
+        return tool == GizmoTool.rotate ? axis == 2 : axis != 2;
     }
 
     /// The handle of `axis` on screen: a line for Move and Scale, a ring for Rotate.
@@ -1252,6 +1320,7 @@ final class SulfurDomainViewport : DomainViewport
         drawSelection(target);
     }
 
+    /// The ground grid (XZ) toward 3D, and the XY plane toward 2D, with the world axes.
     private void drawGrid(sulfur_graphics_target* target)
     {
         double step = 1;
@@ -1259,24 +1328,39 @@ final class SulfurDomainViewport : DomainViewport
             step *= 10;
         int count = 30;
         double extent = step * count;
-        double centerX = cast(long)(this.target[0] / step) * step;
-        double centerZ = cast(long)(this.target[2] / step) * step;
+        // The grid's two axes: X and Z on the ground, or X and Y facing the 2D camera.
+        int across = 0, along = dimension < 0.5 ? 1 : 2, normal = dimension < 0.5 ? 2 : 1;
+        double centerA = cast(long)(this.target[across] / step) * step;
+        double centerB = cast(long)(this.target[along] / step) * step;
         auto minor = sulfur_graphics_color(0.55f, 0.58f, 0.65f, 0.16f);
         auto major = sulfur_graphics_color(0.6f, 0.63f, 0.7f, 0.32f);
+        double[3] point(double a, double b, double n = 0)
+        {
+            double[3] result = 0;
+            result[across] = a;
+            result[along] = b;
+            result[normal] = n;
+            return result;
+        }
         foreach (index; -count .. count + 1)
         {
-            double x = centerX + index * step;
-            double z = centerZ + index * step;
-            bool xMajor = cast(long)(x / step) % 10 == 0;
-            bool zMajor = cast(long)(z / step) % 10 == 0;
-            if (abs(x) > step / 2)
-                line(target, [x, 0, centerZ - extent], [x, 0, centerZ + extent], 1, xMajor ? major : minor);
-            if (abs(z) > step / 2)
-                line(target, [centerX - extent, 0, z], [centerX + extent, 0, z], 1, zMajor ? major : minor);
+            double a = centerA + index * step;
+            double b = centerB + index * step;
+            bool aMajor = cast(long)(a / step) % 10 == 0;
+            bool bMajor = cast(long)(b / step) % 10 == 0;
+            if (abs(a) > step / 2)
+                line(target, point(a, centerB - extent), point(a, centerB + extent), 1, aMajor ? major : minor);
+            if (abs(b) > step / 2)
+                line(target, point(centerA - extent, b), point(centerA + extent, b), 1, bMajor ? major : minor);
         }
-        line(target, [centerX - extent, 0, 0], [centerX + extent, 0, 0], 2, sulfur_graphics_color(0.9f, 0.3f, 0.3f, 0.85f));
-        line(target, [0, 0, centerZ - extent], [0, 0, centerZ + extent], 2, sulfur_graphics_color(0.3f, 0.5f, 0.95f, 0.85f));
-        line(target, [0, 0, 0], [0, step * 3, 0], 2, sulfur_graphics_color(0.4f, 0.85f, 0.4f, 0.85f));
+        static immutable float[3][3] colors = [[0.9f, 0.3f, 0.3f], [0.4f, 0.85f, 0.4f], [0.3f, 0.5f, 0.95f]];
+        line(target, point(centerA - extent, 0), point(centerA + extent, 0), 2,
+            sulfur_graphics_color(colors[across][0], colors[across][1], colors[across][2], 0.85f));
+        line(target, point(0, centerB - extent), point(0, centerB + extent), 2,
+            sulfur_graphics_color(colors[along][0], colors[along][1], colors[along][2], 0.85f));
+        if (!flat())
+            line(target, point(0, 0), point(0, 0, step * 3), 2,
+                sulfur_graphics_color(colors[normal][0], colors[normal][1], colors[normal][2], 0.85f));
     }
 
     private void drawSelection(sulfur_graphics_target* target)
@@ -1307,6 +1391,8 @@ final class SulfurDomainViewport : DomainViewport
         static immutable float[3][3] colors = [[0.95f, 0.3f, 0.3f], [0.35f, 0.9f, 0.35f], [0.3f, 0.55f, 1]];
         foreach (int axis; 0 .. 3)
         {
+            if (!axisEditable(axis))
+                continue;
             bool active = drag == Drag.gizmo && gizmoAxis == axis;
             auto color = active ? sulfur_graphics_color(1, 0.9f, 0.2f, 1) :
                 sulfur_graphics_color(colors[axis][0], colors[axis][1], colors[axis][2], 1);
