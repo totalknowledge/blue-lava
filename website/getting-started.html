@@ -20,11 +20,23 @@
 </header>
 <main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="getting-started">Getting started</h1>
 <h2 id="download">Download</h2>
-<p>The current source release is <strong>0.26.1211</strong>. <a href="downloads.html">Download the archive</a>, or clone the repository as shown below. See the <a href="changelog.html">changelog</a> for what this release includes.</p>
-<h2 id="install-prerequisites">Install prerequisites</h2>
-<p>Blue Lava currently targets Linux x86-64. Install Git, Bazel 9.3.3 or Bazelisk, Clang, Python 3, pkg-config, binutils, and standard archive utilities. Bazel’s D rules acquire the pinned LDC 1.43.0 toolchain. A native window also needs a Wayland session and a working Vulkan driver. Offscreen graphics needs Vulkan but can run without Wayland.</p>
-<h2 id="acquire-the-sdks">Acquire the SDKs</h2>
-<p>Clone Blue Lava and make packaged modular Sulfur and Wardrobe client SDKs available. With conventionally named sibling checkouts, the setup scripts read <code>../sulfur/dist/</code> and <code>../wardrobe/dist/</code>.</p>
+<p><a href="downloads.html">Download the 0.26.1219 SDK layout</a> for Linux or Windows x86-64. Verify the checksum and extract the archive into a writable folder. You can use the included tools without installing Bazel or a compiler.</p>
+<h2 id="designer">Open an example in Designer</h2>
+<p>From the extracted folder, run the following command in Bash or Git Bash. On Windows you can also launch <code>bin/bluelava-designer.exe</code> and open the example directory.</p>
+<div class="codehilite"><pre><code>./bin/bluelava-designer examples/causal-horizon</code></pre></div>
+<p>Use the Domain Modeler to select a component in the hierarchy. Edit a property in the Property Inspector. Press <kbd>Ctrl+Z</kbd> to undo the edit and <kbd>Ctrl+Y</kbd> to redo it. Move the 2D–3D slider to change the view. The UI Designer keeps a separate edit history for each interface file.</p>
+<p>Choose Run from the Build menu to play, or use these commands to run and package <a href="showcase.html#causal-horizon">Causal Horizon</a>. Close the game before building.</p>
+<div class="codehilite"><pre><code>./bin/bluelavacli run examples/causal-horizon
+./bin/bluelavacli build examples/causal-horizon</code></pre></div>
+<p>The production game is in <code>examples/causal-horizon/bundle/</code>. Keep the executable, libraries, content and licenses together. See the <a href="cli.html">CLI guide</a> for build options.</p>
+<h2 id="install-prerequisites">Build from source</h2>
+<p>Both builds use Bazel 9.3.3 and the pinned LDC 1.43.0 compiler.</p>
+<h3 id="windows">Windows x86-64</h3>
+<p>Install Git for Windows, Bazelisk, Visual Studio C++ Build Tools with the Windows SDK, LLVM, Python 3 and the Rust MSVC toolchain. From a checkout in Git Bash run <code>bazelisk build --config=release //...</code>. Bazel builds native dependencies when no SDKs are staged. Launch <code>bazel-bin/designer/bluelava-designer.exe</code> with its adjacent DLLs. WebTransport and script sandbox workers are Linux-only.</p>
+<h3 id="linux">Linux x86-64</h3>
+<p>Install Git, Bazel 9.3.3 or Bazelisk, Clang, Python 3, pkg-config, binutils, and standard archive utilities. The published Linux libraries need glibc 2.43. A native window also needs a Wayland session and a working Vulkan driver. Offscreen graphics needs Vulkan but can run without Wayland.</p>
+<h2 id="acquire-the-sdks">Acquire the Linux SDKs</h2>
+<p>Clone Blue Lava and make packaged modular Sulfur and Wardrobe client SDKs available. With conventionally named sibling checkouts, the setup scripts read <code>../sulfur/dist/</code> and <code>../wardrobe/target/dist/</code>.</p>
 <div class="codehilite"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/totalknowledge/blue-lava.git
 <span class="nb">cd</span><span class="w"> </span>blue-lava
 ./tools/acquire-sulfur.sh
@@ -91,8 +103,10 @@ bazel<span class="w"> </span>run<span class="w"> </span>//player:bluelava-player
 <ul>
 <li><a href="#getting-started">Getting started</a><ul>
 <li><a href="#download">Download</a></li>
-<li><a href="#install-prerequisites">Install prerequisites</a></li>
-<li><a href="#acquire-the-sdks">Acquire the SDKs</a></li>
+<li><a href="#designer">Open an example in Designer</a></li>
+<li><a href="#install-prerequisites">Build from source</a>
+<ul><li><a href="#windows">Windows x86-64</a></li><li><a href="#linux">Linux x86-64</a></li></ul></li>
+<li><a href="#acquire-the-sdks">Acquire the Linux SDKs</a></li>
 <li><a href="#build-and-test">Build and test</a></li>
 <li><a href="#launch-the-player">Launch the Player</a></li>
 <li><a href="#run-classic-chess">Run Classic Chess</a></li>

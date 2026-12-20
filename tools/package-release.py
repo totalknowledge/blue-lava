@@ -33,7 +33,10 @@ def copy(source, destination):
 
 def digest(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+        return checksum.hexdigest()
 
 
 def checksum(archive):
@@ -49,8 +52,10 @@ def sdk(root):
     for source in tracked_files("include", "application", "core", "modules", "integrations"):
         if source.parts[0] == "include":
             copy(source, root / source)
-        elif "source" in source.parts and source.suffix in (".d", ".c") and not source.stem.endswith("_test") and source.stem != "testing":
-            copy(source, root / "import" / Path(*source.parts[source.parts.index("source") + 1:]))
+        elif "source" in source.parts and source.suffix in (".d", ".c"):
+            if not source.stem.endswith("_test") and source.stem != "testing":
+                relative = Path(*source.parts[source.parts.index("source") + 1:])
+                copy(source, root / "import" / relative)
     for folder in ("application", "core", "modules", "integrations"):
         libraries = list((BUILD / folder).rglob("*.lib" if WINDOWS else "*.a"))
         if not libraries:
@@ -69,32 +74,37 @@ def runfiles(binary):
 
 
 def linux_runtime(root, binaries):
-    sources = {}
+    artifacts = {}
+    for name, path in runfiles(BUILD / CLI[0]):
+        if name.endswith("/redistribution-notices.json"):
+            origin = path.resolve().parent
+            for relative, record in json.loads(path.read_text())["artifacts"].items():
+                artifacts[relative] = origin, record
+
+    required = set()
     for binary in binaries:
         for name, path in runfiles(binary):
             if name.endswith((".so.0", "/libwardrobe-client.so", "/sulfur-embed-javascript-worker",
                               "/sulfur-embed-webassembly-worker")):
-                sources[path.name] = path
-        for name in re.findall(r'NEEDED.*?\[(lib(?:sulfur-|wardrobe-).*?)\]',
-                               subprocess.check_output(["readelf", "-d", binary], text=True)):
-            if name not in sources:
-                sources[name] = linux_sdks["wardrobe" if name.startswith("libwardrobe") else "sulfur"] / "lib" / name
+                required.add(f"{path.parent.name}/{path.name}")
+        dynamic = subprocess.check_output(["readelf", "-d", binary], text=True)
+        for name in re.findall(r"NEEDED.*?\[(lib(?:sulfur-|wardrobe-).*?)\]", dynamic):
+            required.add("lib/" + name)
 
-    artifacts = {}
-    for path in sources.values():
-        origin = path.parent.parent
-        relative = path.relative_to(origin).as_posix()
-        record = inventories[origin][relative]
+    selected = {}
+    for relative in sorted(required):
+        origin, record = artifacts[relative]
+        path = origin / relative
         if digest(path) != record["sha256"]:
             raise RuntimeError(f"SDK checksum mismatch for {path}")
         copy(path, root / relative)
         for notice in record["notices"]:
             source = origin / notice["path"]
-            if not source.resolve().is_relative_to(origin.resolve()):
+            if not source.resolve().is_relative_to(origin):
                 raise ValueError(f"Invalid notice path {source}")
             copy(source, root / notice["path"])
-        artifacts[relative] = record
-    (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": artifacts}))
+        selected[relative] = record
+    (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": selected}))
 
 
 def windows_runtime(root, binaries):
@@ -130,9 +140,9 @@ def stage(root, package, programs):
             copy(path, root / "share/bluelava" / path)
     if CLI[0] in programs:
         copy("LICENSES/GPL-3.0-or-later.txt", root / "LICENSES/GPL-3.0-or-later.txt")
-        for name, source in runfiles(BUILD / (CLI[0] + EXE)):
-            if source.name in ("glslc" + EXE, "spirv-val" + EXE) or (
-                    WINDOWS and "vulkan_tools" in name and name.endswith(".dll")):
+        for _, source in runfiles(BUILD / (CLI[0] + EXE)):
+            if source.name in ("glslc" + EXE, "spirv-val" + EXE,
+                               "SPIRV-Tools.dll", "SPIRV-Tools-opt.dll", "shaderc.dll"):
                 copy(source, root / "bin" / source.name)
     binaries = [BUILD / (program + EXE) for program in programs]
     for binary in binaries:
@@ -198,9 +208,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if not WINDOWS:
-        linux_sdks = {name.split("/")[0].split("+")[-1].removesuffix("_sdk"): path.parent
-                      for name, path in runfiles(BUILD / CLI[0]) if name.endswith("/redistribution-notices.json")}
-        inventories = {path: json.loads((path / "redistribution-notices.json").read_text())["artifacts"]
-                       for path in linux_sdks.values()}
     main()

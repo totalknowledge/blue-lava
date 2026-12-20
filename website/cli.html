@@ -19,8 +19,9 @@
   </div>
 </header>
 <main id="content"><div class="wrap document has-toc"><article class="prose"><p class="section-label">Documentation</p><h1 id="blue-lava-cli-bluelavacli">Blue Lava CLI (<code>bluelavacli</code>)</h1>
-<p><code>bluelavacli</code> is the command-line development and build tool for Blue Lava projects. It is the command-line interface for Builder functionality and delegates directly to the shared MIT-licensed cooking library (<code>//cooking:bluelava_cooking</code>) and the Blue Lava Player runtimes without duplicating cooking or runtime logic.</p>
+<p><code>bluelavacli</code> is the command-line development and build tool for Blue Lava projects. Designer runs this same executable for its Build menu. The CLI delegates to the cooking library (<code>//cooking:bluelava_cooking</code>) and Player runtimes.</p>
 <p><code>bluelavacli</code> is licensed under <strong>GPL-3.0-or-later</strong>. Production bundles assembled by <code>bluelavacli build</code> ship only the <strong>MIT-licensed</strong> production Player, required runtime libraries, cooked Wardrobe databases, built-in resources, and applicable license notices—never <code>bluelavacli</code>, the cooking library, shader compilers, or editable project source files.</p>
+<p>The <a href="downloads.html">CLI download</a> includes the Players, shader tools and Server Admin. Extract it and run <code>./bin/bluelavacli version</code> in Bash or Git Bash. Add its <code>bin</code> directory to your path to use the shorter commands below.</p>
 <h2 id="building-and-running-bluelavacli">Building and Running <code>bluelavacli</code></h2>
 <div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>//cli:bluelavacli
 bazel<span class="w"> </span>run<span class="w"> </span>//cli:bluelavacli<span class="w"> </span>--<span class="w"> </span><span class="nb">help</span>

@@ -73,7 +73,12 @@ jobs:
         if: runner.os == 'Linux'
         run: bazel test --config=release //core:bluelava_core_test //designer:designer_test //cli:cli_test
       - name: Package and verify extracted archives
-        run: ${{ matrix.python }} tools/package-release.py
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          fi
+          ${{ matrix.python }} tools/package-release.py
       - uses: actions/upload-artifact@v4
         with:
           name: bluelava-${{ runner.os }}
@@ -99,5 +104,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c *.sha256
+          tar -xOf bluelava-source.tar.gz "bluelava-${GITHUB_REF_NAME#v}/project.md" > "$RUNNER_TEMP/release.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "${GITHUB_REF_NAME#v}" --generate-notes *.tar.gz *.zip *.sha256
+            --title "${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release.md" *.tar.gz *.zip *.sha256

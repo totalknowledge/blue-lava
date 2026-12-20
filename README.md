@@ -7,7 +7,7 @@
 [![Documentation](https://img.shields.io/badge/docs-Blue%20Lava-267dff)](https://totalknowledge.github.io/blue-lava/)
 [![Development status: pre-release](https://img.shields.io/badge/status-pre--release-586577)](https://totalknowledge.github.io/blue-lava/roadmap.html)
 
-[**Download 0.26.1211**](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
+[**Download 0.26.1219**](https://totalknowledge.github.io/blue-lava/downloads.html) · [Linux SDK layout](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-linux-x86_64.tar.gz) · [Windows SDK layout](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1219/bluelava-sdk-layout-windows-x86_64.zip) · [Release notes and checksums](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219)
 
 Blue Lava is a modular engine for games, scientific simulations, visualization, and interactive applications. Build a 2D interface, a 3D game, or a headless simulation around the same D engine core. Each application selects the capabilities it needs, and each simulation domain can run on its own clock.
 
@@ -21,7 +21,19 @@ Blue Lava is a modular engine for games, scientific simulations, visualization, 
 - **Data-driven games.** Load game manifests, configuration, prefabs, and binary resources from Wardrobe with the generic Player. Keep mutable simulation state in memory.
 - **Extensible runtimes.** Select a provider by capability, embed scripts through configurable bindings, and load authorized native modules through a versioned C interface.
 
-Development is pre-release. The repository has a reusable Core, windowed and headless Players, and an optional dedicated Server for authoritative game logic and scientific simulations. The graphical Designer, Builder, Patcher, and high-level multiplayer workflows are planned. See the [capability status](https://totalknowledge.github.io/blue-lava/capabilities.html) and [roadmap](https://totalknowledge.github.io/blue-lava/roadmap.html).
+## Try the Designer
+
+Extract the **SDK layout** for Linux or Windows x86-64 into a writable folder. From that folder, open [Causal Horizon](examples/causal-horizon/) in Designer or launch it with the CLI. Use Bash or Git Bash.
+
+```bash
+./bin/bluelava-designer examples/causal-horizon
+./bin/bluelavacli run examples/causal-horizon
+./bin/bluelavacli build examples/causal-horizon
+```
+
+In the Domain Modeler, select a component, edit a property in the inspector, and use **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view. The UI Designer has a canvas for arranging controls. Run, build or clean the open project from the Build menu.
+
+In **Causal Horizon**, gravity bends your shots around a collapsing star. Fire with Space and use Shift to push rocks away. The SDK also includes [Classic Chess](examples/classic-chess/) and the [3D Platformer](examples/platformer/).
 
 ## Architecture
 
@@ -29,13 +41,19 @@ Development is pre-release. The repository has a reusable Core, windowed and hea
 
 [Sulfur](https://github.com/totalknowledge/sulfur) supplies the native runtime, Math, Graphics, and language infrastructure. [Wardrobe](https://github.com/totalknowledge/wardrobe) supplies structured storage and binary resources. Read the [architecture guide](https://totalknowledge.github.io/blue-lava/architecture.html) and [design decisions](ARCHITECTURE.md).
 
-## Download
+## Choose a package
 
-The current source release is **0.26.1211** for Linux x86-64. Download [`bluelava-source.tar.gz`](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz) and its [SHA-256 checksum](https://github.com/totalknowledge/blue-lava/releases/latest/download/bluelava-source.tar.gz.sha256), then check the archive with `sha256sum -c`. [Release downloads](https://totalknowledge.github.io/blue-lava/downloads.html)
+The [downloads page](https://totalknowledge.github.io/blue-lava/downloads.html) lists the complete SDK layout, standalone SDK libraries and headers, Designer, CLI, Player, Server, Server Admin, source and SHA-256 checksums. See the [package map](project.md) for the contents of each archive. To ship a game, distribute the `bundle/` produced by the CLI or Designer.
+
+Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux and Win32 on Windows, with Vulkan on both. WebTransport, remote Server Admin sessions and script sandbox workers are available on Linux only in this release.
 
 ## Build from source
 
-Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The first build in each Bazel server also downloads the latest official [Sulfur release](https://github.com/totalknowledge/sulfur/releases) into `external/sulfur` when it is newer than the SDK there. The setup commands use sibling checkout locations by default. You can start from the release archive or from a git clone.
+Use Bazel 9.3.3 or Bazelisk. Bazel selects LDC 1.43.0.
+
+**Windows x86-64** requires Git for Windows, Visual Studio C++ Build Tools, the Windows SDK, LLVM, Python 3 and Rust with the MSVC target. Run `bazelisk build --config=release //...` in the checkout. Bazel builds Sulfur and Wardrobe from the pinned sources when no local SDKs are staged.
+
+**Linux x86-64** requires Clang, Python 3, pkg-config and binutils. These commands assume the packaged SDKs are in `../sulfur/dist` and `../wardrobe/target/dist`. The first build in each Bazel server checks for a newer compatible Sulfur release.
 
 ```bash
 git clone https://github.com/totalknowledge/blue-lava.git

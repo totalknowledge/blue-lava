@@ -2,6 +2,14 @@
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete SDK layout](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219) includes the tools, runtime, libraries and three editable examples.
 
+## What changed
+
+- Native Windows builds join Linux for both the runtime and authoring tools.
+- Designer adds property editing, undo and redo, a 2D–3D view slider and fixes for the UI canvas.
+- Causal Horizon joins Classic Chess and the 3D Platformer as an editable example.
+- Server Admin offers commands, an interactive prompt and a graphical console on Linux.
+- Player supplies per-game default saves. The examples include input and menu fixes.
+
 ## Try the release
 
 Extract the SDK layout into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command.

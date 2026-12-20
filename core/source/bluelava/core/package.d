@@ -43,7 +43,8 @@ struct BlueLavaCoreVersion
     /// Returns the public core package version.
     static string toString()
     {
-        return major.to!string ~ "." ~ minor.to!string ~ "." ~ patch.to!string;
+        enum text = major.to!string ~ "." ~ minor.to!string ~ "." ~ patch.to!string;
+        return text;
     }
 }
 
