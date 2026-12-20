@@ -33,7 +33,8 @@ filegroup(name = "wardrobe_shared_runfiles", srcs = ["lib/wardrobe_c.dll"])
 filegroup(name = "redistribution_notices", srcs = ["LICENSE"])
 """)
 
-def _windows_sulfur(ctx):
+def windows_sulfur(ctx):
+    """Builds @sulfur_sdk from the Sulfur source module on Windows, where no release SDK is staged."""
     ctx.file("BUILD.bazel", """
 package(default_visibility = ["//visibility:public"])
 components = ["core","compute","math","physics","scene","video","video_playback","video_vulkan","image","format_image","format_svg","format_model","format_opus","format_audio","format_video","format_scene","format_x3d","graphics","graphics_svg","graphics_video","pane","window","ui","audio","scene_physics","scene_audio","network","network_webtransport","network_webtransport_audio","embed","embed_javascript","embed_python","embed_webassembly","embed_java"]
@@ -55,7 +56,7 @@ def _resolve(ctx):
     elif ctx.attr.path == "external/wardrobe":
         _windows_wardrobe(ctx)
     else:
-        _windows_sulfur(ctx)
+        windows_sulfur(ctx)
 
 local_repository = repository_rule(
     implementation = _resolve,

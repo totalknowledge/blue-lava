@@ -21,7 +21,7 @@ CONTENT_TEST_DEPS = [
 ]
 
 CONTENT_TEST_LINKOPTS = elf_linkopts([
-    "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+    "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
     "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
 ])
 
@@ -117,7 +117,7 @@ d_test(
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
     ],
     linkopts = elf_linkopts([
-        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
     ]),
 )

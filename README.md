@@ -35,7 +35,7 @@ The current source release is **0.26.1211** for Linux x86-64. Download [`bluelav
 
 ## Build from source
 
-Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The setup commands use sibling checkout locations by default. You can start from the release archive or from a git clone.
+Use Linux x86-64, Bazel 9.3.3 (or Bazelisk), Clang, Python 3, and pkg-config. Bazel selects the pinned LDC 1.43.0 toolchain. Acquire packaged Sulfur and Wardrobe SDKs before building. The first build in each Bazel server also downloads the latest official [Sulfur release](https://github.com/totalknowledge/sulfur/releases) into `external/sulfur` when it is newer than the SDK there. The setup commands use sibling checkout locations by default. You can start from the release archive or from a git clone.
 
 ```bash
 git clone https://github.com/totalknowledge/blue-lava.git

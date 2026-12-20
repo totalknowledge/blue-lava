@@ -61,7 +61,7 @@ d_test(
         "//tools:spirv-val",
     ],
     linkopts = elf_linkopts([
-        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
     ]),
 )

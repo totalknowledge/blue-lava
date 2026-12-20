@@ -42,7 +42,7 @@ d_test(
     imports = ["source"],
     deps = [":physics_sulfur"],
     data = ["@sulfur_sdk//:sulfur_physics_runfiles"],
-    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 d_test(
@@ -59,7 +59,7 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_physics_runfiles",
     ],
-    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+local_repository+sulfur_sdk/lib"]),
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 d_library(
