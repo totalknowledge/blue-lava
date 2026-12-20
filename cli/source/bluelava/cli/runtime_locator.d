@@ -1157,7 +1157,7 @@ package struct RuntimeNotices
                 error = "Invalid redistribution notice entry in '" ~ manifest ~ "'.";
                 return false;
             }
-            string path = canonicalNoticePath(buildPath(root, relative));
+            string path = canonicalNoticePath(buildPath(root, parts.join(dirSeparator)));
             if (!path.startsWith(root ~ dirSeparator))
             {
                 error = "Redistribution notice '" ~ relative ~ "' resolves outside its SDK or content directory.";

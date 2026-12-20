@@ -185,8 +185,11 @@ def verify(root, package, programs):
             run("bluelavacli", "validate", "examples/" + example)
         run("bluelavacli", "build", "examples/causal-horizon")
         bundle = root / "examples/causal-horizon/bundle"
-        if not list(bundle.rglob("bundle.json")) or not list(bundle.rglob("BLUE-LAVA-MIT.txt")):
-            raise RuntimeError("Incomplete production bundle")
+        for required in ("bundle.json", "licenses/BLUE-LAVA-MIT.txt", "licenses/THIRD-PARTY-NOTICES.txt"):
+            if not (bundle / required).is_file():
+                raise RuntimeError(f"Missing production bundle file {required}")
+        subprocess.run([bundle / ("causal-horizon" + EXE), "--help"], cwd=bundle,
+                       stdout=subprocess.PIPE, check=True, timeout=30)
         for tool in ("bluelavacli", "bluelava-designer", "glslc", "spirv-val"):
             if list(bundle.rglob(tool + EXE)):
                 raise RuntimeError(f"Development tool in production bundle: {tool}")
