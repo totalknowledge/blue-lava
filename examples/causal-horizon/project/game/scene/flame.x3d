@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="Causal Horizon thrust flame, drawn behind the ship."/>
+    <meta name="license" content="MIT, Copyright (c) 2026 Bryan Patrick Coleman"/>
+  </head>
+  <Scene>
+    <Transform translation="0 0 0.0"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="1.0000 0.3231 0.0467"/></Appearance><TriangleSet2D solid="false" vertices="0.0000 -0.6500 0.1700 -0.4400 0.0000 -1.2500 0.0000 -0.6500 0.0000 -1.2500 -0.1700 -0.4400 0.0000 -0.6500 -0.1700 -0.4400 0.1700 -0.4400"/></Shape></Transform>
+    <Transform translation="0 0 0.01"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="1.0000 0.8796 0.3916"/></Appearance><TriangleSet2D solid="false" vertices="0.0000 -0.5800 0.0800 -0.4600 0.0000 -0.9200 0.0000 -0.5800 0.0000 -0.9200 -0.0800 -0.4600 0.0000 -0.5800 -0.0800 -0.4600 0.0800 -0.4600"/></Shape></Transform>
+  </Scene>
+</X3D>

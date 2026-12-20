@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="Causal Horizon's collapsing star: a dark core of unit radius with a hot rim and faint halos."/>
+    <meta name="license" content="MIT, Copyright (c) 2026 Bryan Patrick Coleman"/>
+  </head>
+  <Scene>
+    <Transform translation="0 0 0.02"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0000 0.0000 0.0000"/></Appearance><Disk2D outerRadius="1"/></Shape></Transform>
+    <Transform translation="0 0 0.02"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="1.0000 0.4508 0.0630"/></Appearance><Disk2D innerRadius="1" outerRadius="1.14"/></Shape></Transform>
+    <Transform translation="0 0 0.01"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.5395 0.0529 0.0037"/></Appearance><Disk2D innerRadius="1.14" outerRadius="1.3"/></Shape></Transform>
+    <Transform translation="0 0 -0.5"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.1070 0.0123 0.0030"/></Appearance><Disk2D innerRadius="1.9" outerRadius="1.95"/></Shape></Transform>
+    <Transform translation="0 0 -0.5"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0423 0.0065 0.0024"/></Appearance><Disk2D innerRadius="2.8" outerRadius="2.8499999999999996"/></Shape></Transform>
+    <Transform translation="0 0 -0.5"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0176 0.0052 0.0030"/></Appearance><Disk2D innerRadius="3.9" outerRadius="3.9499999999999997"/></Shape></Transform>
+  </Scene>
+</X3D>

@@ -1,0 +1,827 @@
+{
+  "identifier": "causal-horizon",
+  "scaling": {
+    "referenceWidth": 1280,
+    "referenceHeight": 720,
+    "mode": "height"
+  },
+  "root": {
+    "kind": "row",
+    "identifier": "viewport",
+    "gap": 0,
+    "placement": {
+      "width": {
+        "mode": "percent",
+        "value": 100
+      },
+      "height": {
+        "mode": "percent",
+        "value": 100
+      }
+    },
+    "children": [
+      {
+        "kind": "column",
+        "identifier": "hud",
+        "padding": 28,
+        "gap": 4,
+        "visible": false,
+        "placement": {
+          "absolute": true,
+          "x": 0,
+          "y": 0,
+          "width": {
+            "mode": "percent",
+            "value": 100
+          },
+          "height": {
+            "mode": "percent",
+            "value": 100
+          }
+        },
+        "children": [
+          {
+            "kind": "row",
+            "identifier": "hud-top",
+            "gap": 24,
+            "placement": {
+              "width": {
+                "mode": "percent",
+                "value": 100
+              },
+              "height": 44
+            },
+            "children": [
+              {
+                "kind": "label",
+                "identifier": "score",
+                "text": "0",
+                "style": {
+                  "variant": "flat",
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 36,
+                      "text": "#ffffff",
+                      "textShadow": {
+                        "color": "#00000099",
+                        "offsetX": 0,
+                        "offsetY": 2,
+                        "blur": 0
+                      }
+                    }
+                  ]
+                },
+                "placement": {
+                  "vertical": "center"
+                }
+              },
+              {
+                "kind": "pane",
+                "identifier": "hud-top-gap",
+                "placement": {
+                  "width": {
+                    "mode": "fill",
+                    "value": 1
+                  },
+                  "height": 1
+                }
+              },
+              {
+                "kind": "label",
+                "identifier": "wave",
+                "text": "Wave 1",
+                "style": {
+                  "variant": "flat",
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 26,
+                      "text": "#ffb347",
+                      "textShadow": {
+                        "color": "#00000099",
+                        "offsetX": 0,
+                        "offsetY": 2,
+                        "blur": 0
+                      }
+                    }
+                  ]
+                },
+                "placement": {
+                  "vertical": "center"
+                }
+              },
+              {
+                "kind": "label",
+                "identifier": "lives",
+                "text": "Ships 3",
+                "style": {
+                  "variant": "flat",
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 26,
+                      "text": "#4de8ff",
+                      "textShadow": {
+                        "color": "#00000099",
+                        "offsetX": 0,
+                        "offsetY": 2,
+                        "blur": 0
+                      }
+                    }
+                  ]
+                },
+                "placement": {
+                  "vertical": "center"
+                }
+              }
+            ]
+          },
+          {
+            "kind": "row",
+            "identifier": "hud-second",
+            "gap": 24,
+            "placement": {
+              "width": {
+                "mode": "percent",
+                "value": 100
+              },
+              "height": 32
+            },
+            "children": [
+              {
+                "kind": "label",
+                "identifier": "multiplier",
+                "text": "",
+                "style": {
+                  "variant": "flat",
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 24,
+                      "text": "#ff5d8f",
+                      "textShadow": {
+                        "color": "#00000099",
+                        "offsetX": 0,
+                        "offsetY": 2,
+                        "blur": 0
+                      }
+                    }
+                  ]
+                },
+                "placement": {
+                  "vertical": "center"
+                }
+              },
+              {
+                "kind": "pane",
+                "identifier": "hud-second-gap",
+                "placement": {
+                  "width": {
+                    "mode": "fill",
+                    "value": 1
+                  },
+                  "height": 1
+                }
+              },
+              {
+                "kind": "label",
+                "identifier": "pulse",
+                "text": "Pulse ready",
+                "style": {
+                  "variant": "flat",
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 22,
+                      "text": "#7df9ff",
+                      "textShadow": {
+                        "color": "#00000099",
+                        "offsetX": 0,
+                        "offsetY": 2,
+                        "blur": 0
+                      }
+                    }
+                  ]
+                },
+                "placement": {
+                  "vertical": "center"
+                }
+              }
+            ]
+          },
+          {
+            "kind": "pane",
+            "identifier": "hud-middle",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "banner",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 44,
+                  "text": "#ffe866",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "banner-detail",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "pane",
+            "identifier": "hud-bottom",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "kind": "pane",
+        "identifier": "left-margin",
+        "placement": {
+          "width": {
+            "mode": "fill",
+            "value": 1
+          },
+          "height": 1
+        }
+      },
+      {
+        "kind": "column",
+        "identifier": "panel",
+        "gap": 12,
+        "visible": false,
+        "placement": {
+          "width": 760,
+          "vertical": "center"
+        },
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "title",
+            "text": "CAUSAL HORIZON",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 64,
+                  "text": "#ffb347",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "tagline",
+            "text": "Every shot falls toward the star.",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#c9cde0",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "paused-label",
+            "text": "Paused",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 36,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "pane",
+            "identifier": "panel-gap",
+            "placement": {
+              "width": 1,
+              "height": 12
+            }
+          },
+          {
+            "kind": "button",
+            "identifier": "resume",
+            "text": "Resume",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ],
+            "visible": false
+          },
+          {
+            "kind": "button",
+            "identifier": "new-game",
+            "text": "New Game",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
+          },
+          {
+            "kind": "button",
+            "identifier": "main-menu",
+            "text": "Main Menu",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ],
+            "visible": false
+          },
+          {
+            "kind": "button",
+            "identifier": "exit",
+            "text": "Exit",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
+          },
+          {
+            "kind": "pane",
+            "identifier": "panel-gap-2",
+            "placement": {
+              "width": 1,
+              "height": 12
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "last-score",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ff5d8f",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "help-move",
+            "text": "Turn A D · Thrust W · Fire Space · Pulse Shift",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 18,
+                  "text": "#8d93b8",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "help-rules",
+            "text": "Rocks the Well swallows make it heavier. Saucers arrive every fifth wave.",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 18,
+                  "text": "#8d93b8",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "pane",
+        "identifier": "right-margin",
+        "placement": {
+          "width": {
+            "mode": "fill",
+            "value": 1
+          },
+          "height": 1
+        }
+      }
+    ]
+  }
+}

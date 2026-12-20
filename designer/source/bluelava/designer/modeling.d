@@ -58,6 +58,8 @@ interface DomainViewport
     void setTool(GizmoTool tool);
     void frameSelection();
     void setNaturalScrolling(bool natural);
+    /// How 2D or 3D the view is, from 0 (2D) to 1 (3D).
+    void setDimension(double dimension);
 }
 
 /// The tool a toolbar button or shortcut letter stands for.

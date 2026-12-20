@@ -3,5 +3,5 @@
   "resource": "game://@script:view.js",
   "language": "javascript",
   "entryPoints": { "initialize": "on_init", "update": "on_update" },
-  "requiredSurfaces": ["component", "domain", "entity", "input", "physics"]
+  "requiredSurfaces": ["component", "domain", "entity", "event", "input", "physics", "session"]
 }

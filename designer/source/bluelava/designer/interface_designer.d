@@ -886,8 +886,12 @@ struct PreviewBox
     double iconWidth = 0;
     double iconHeight = 0;
     bool centered;
-    /// Hidden in the file, shown because the selection is inside it.
+    /// Hidden in the file, shown because the selection is inside it, or because the file hides
+    /// everything it would draw.
     bool revealed;
+    /// On the root's box: the file hides every control that draws, as a game's interface often does
+    /// until its scripts show a menu or HUD, so the preview shows them all.
+    bool allRevealed;
 }
 
 /// One skin of a control at rest: SVG (or image) artwork drawn over part of the control.
@@ -1022,6 +1026,20 @@ private struct PreviewLayout
                 children[document.nodes[row].parent] ~= row;
             }
         }
+        // A file whose every drawn control starts hidden would preview as an empty screen, so then
+        // everything is shown, marked as hidden.
+        if (count != 0 && !drawsAnything())
+        {
+            foreach (row; 0 .. count)
+            {
+                if (!visible[row])
+                {
+                    visible[row] = true;
+                    boxes[row].revealed = true;
+                }
+            }
+            boxes[0].allRevealed = true;
+        }
         // The selection and every control around it are shown even when the file hides them.
         for (size_t at = selected; at < count; at = document.nodes[at].parent)
         {
@@ -1041,6 +1059,28 @@ private struct PreviewLayout
         arrange(0, placements[0].absolute ? placements[0].x : 0, placements[0].absolute ? placements[0].y : 0,
             width, height, true);
         return boxes;
+    }
+
+    /// True when some control other than a row, column or pane is shown with all its parents.
+    private bool drawsAnything()
+    {
+        foreach (row, node; document.nodes)
+        {
+            if (["row", "column", "pane", "tabs"].canFind(node.kind))
+            {
+                continue;
+            }
+            bool shown = true;
+            for (size_t at = row; at != size_t.max && shown; at = document.nodes[at].parent)
+            {
+                shown = visible[at];
+            }
+            if (shown)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void describe(size_t row, ref JSONValue control)

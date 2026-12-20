@@ -12,12 +12,14 @@ import bluelava.designer.options;
 import bluelava.designer.pages;
 import bluelava.designer.projects;
 import bluelava.designer.script_languages;
+import bluelava.modules.input.api : InputActionPhase, InputActionState;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
 version (Posix) import core.sys.posix.unistd : geteuid;
 version (Posix) import std.file : symlink;
 import std.algorithm.searching : canFind, startsWith;
 import std.conv : octal, to;
+import std.math : abs;
 import std.datetime : DateTime, SysTime, UTC;
 import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse, setAttributes,
     tempDir, write;
@@ -243,8 +245,25 @@ unittest
     scrolling.value = 1;
     controller.onUiEvent(scrolling);
     assert(projects.naturalScrolling() && ui.naturalScrolling);
+    // The Domain Modeler's view slider starts at 3D, names its stage and is remembered.
+    assert(projects.modelerDimension() == 1 && ui.texts[modelerDimensionLabelIdentifier] == "3D");
+    UiEvent view;
+    view.kind = UiEventKind.sliderValueChanged;
+    view.controlIdentifier = modelerDimensionIdentifier;
+    view.value = 100.0 / 3;
+    controller.onUiEvent(view);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 2D");
+    assert(abs(projects.modelerDimension() - 1.0 / 3) < 1e-9);
+    view.value = 0;
+    controller.onUiEvent(view);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "2D" && projects.modelerDimension() == 0);
+    view.value = 70;
+    controller.onUiEvent(view);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 3D");
+    assert(modelerDimensionName(0.1) == "2D" && modelerDimensionName(0.9) == "3D");
     auto restored = new ProjectCatalog(buildPath(root, "settings.json"), root);
     assert(restored.naturalScrolling());
+    assert(abs(restored.modelerDimension() - 0.7) < 1e-9);
 
     uint windowWidth;
     uint windowHeight;
@@ -530,6 +549,53 @@ private class FakeUi : BlackHole!UiCapability
     {
         texts[nameOf(control)] = text;
         return UiStatus.success;
+    }
+
+    /// Controls created at run time, by identifier, with the fields they hold.
+    UiControlDescription[string] created;
+    private string[][ulong] createdNames;
+
+    override UiStatus createControl(UiControlHandle, const UiControlDescription description,
+        out UiControlHandle control, out UiFailure)
+    {
+        string[] namesMade;
+        void add(const UiControlDescription item)
+        {
+            if (item.identifier.length != 0)
+            {
+                created[item.identifier] = cast(UiControlDescription) item;
+                UiControlHandle handle = findControl(item.identifier);
+                if (item.kind == UiControlKind.textField)
+                {
+                    texts[item.identifier] = item.text;
+                }
+                if (item.kind == UiControlKind.checkbox)
+                {
+                    values[item.identifier] = item.value;
+                }
+                namesMade ~= item.identifier;
+                cast(void) handle;
+            }
+            foreach (child; item.children)
+            {
+                add(child);
+            }
+        }
+        add(description);
+        control = findControl(description.identifier.length != 0 ? description.identifier : "created." ~
+            nextHandle.to!string);
+        createdNames[control.value] = namesMade;
+        return UiStatus.success;
+    }
+
+    override bool destroyControl(UiControlHandle control)
+    {
+        foreach (name; createdNames.get(control.value, null))
+        {
+            created.remove(name);
+        }
+        createdNames.remove(control.value);
+        return true;
     }
 
     override UiStatus text(UiControlHandle control, out string text)
@@ -2003,6 +2069,244 @@ unittest
     assert(importSceneAsset(composition, buildPath(outside, "missing.obj"), error) is null && error.length != 0);
 }
 
+// The edit history keeps each file's text before and after an edit, so undo and redo write the
+// files back byte for byte, drop edits that changed nothing, and clear redo on a new edit.
+unittest
+{
+    import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
+
+    string root = scratchDirectory("edit-history");
+    scope (exit) rmdirRecurse(root);
+    string a = buildPath(root, "a.json");
+    string b = buildPath(root, "b.json");
+    write(a, "{\n  \"z\": 1,\n  \"a\": 2\n}\n");
+    auto history = new EditHistory();
+    assert(!history.canUndo && !history.canRedo);
+
+    FileState[] before = captureFiles([a, b, a]);
+    assert(before.length == 2 && before[0].exists && !before[1].exists);
+    write(a, "{\n  \"z\": 5,\n  \"a\": 2\n}\n");
+    write(b, "new");
+    assert(history.record("First", before));
+    assert(!history.record("Nothing", captureFiles([a, b])));
+    assert(history.undoLabel == "First");
+
+    string label;
+    string error;
+    assert(history.undo(label, error) && label == "First", error);
+    assert(readText(a) == "{\n  \"z\": 1,\n  \"a\": 2\n}\n" && !exists(b));
+    assert(history.canRedo && !history.canUndo);
+    assert(history.redo(label, error), error);
+    assert(readText(a) == "{\n  \"z\": 5,\n  \"a\": 2\n}\n" && readText(b) == "new");
+
+    assert(history.undo(label, error));
+    before = captureFiles([a]);
+    write(a, "other");
+    assert(history.record("Second", before));
+    assert(!history.canRedo && !history.redo(label, error) && error == "Nothing to redo.");
+
+    foreach (step; 0 .. EditHistory.limit + 5)
+    {
+        before = captureFiles([a]);
+        write(a, step.to!string);
+        history.record("Step", before);
+    }
+    size_t undone;
+    while (history.undo(label, error))
+    {
+        undone++;
+    }
+    assert(undone == EditHistory.limit);
+}
+
+// The Property Inspector edits a component's own properties with an input of each kind, writes
+// them to the prefab, and Ctrl+Z / Ctrl+Y undo and redo Modeler and UI Designer edits.
+unittest
+{
+    import bluelava.designer.edit_history : EditHistory;
+    import bluelava.designer.projects : PropertyEditor, propertyEditor, writeComponentProperty;
+    import std.json : JSONValue, parseJSON;
+
+    assert(propertyEditor(JSONValue(true)) == PropertyEditor.checkbox);
+    assert(propertyEditor(JSONValue(2.5)) == PropertyEditor.number);
+    assert(propertyEditor(JSONValue("x")) == PropertyEditor.text);
+    assert(propertyEditor(parseJSON("[1, 0.5, 0]")) == PropertyEditor.vector);
+    assert(propertyEditor(parseJSON("[1]")) == PropertyEditor.json);
+    assert(propertyEditor(parseJSON(`{"a": 1}`)) == PropertyEditor.json);
+
+    string root = scratchDirectory("modeler-properties");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "ui"));
+    write(buildPath(game, "manifest.json"), `{"identifier": "harbor", "title": "Harbor",
+        "startupDomains": [{"identifier": "dock", "name": "Dock"}],
+        "startupInstances": [{"domainIdentifier": "dock", "prefabIdentifier": "harbor"}]}`);
+    string prefabPath = buildPath(game, "prefab", "harbor.json");
+    write(prefabPath, `{"identifier": "harbor", "displayName": "Harbor", "entities": [
+        {"localId": "lamp", "name": "Lamp", "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:lamp.x3d"}},
+            {"typeIdentifier": "bluelava.light.point", "properties": {"on": true, "intensity": 2,
+                "color": [1, 0.5, 0], "label": "Dock lamp"}},
+            {"typeIdentifier": "bluelava.scene.transform", "properties": {"translationX": 1}}]}]}`);
+    string hud = buildPath(game, "ui", "hud.json");
+    write(hud, "{\n  \"identifier\": \"hud\",\n  \"root\": {\n    \"kind\": \"column\",\n" ~
+        "    \"identifier\": \"root\",\n    \"children\": []\n  }\n}\n");
+    string original = readText(prefabPath);
+
+    // The writer keeps the other properties and the file's member order.
+    string error;
+    string copyPath = buildPath(root, "copy.json");
+    write(copyPath, original);
+    assert(writeComponentProperty(copyPath, "lamp", 1, "intensity", JSONValue(3), error), error);
+    JSONValue copied = parseJSON(readText(copyPath));
+    assert(copied["entities"].array[0]["components"].array[1]["properties"]["intensity"].integer == 3);
+    assert(copied["entities"].array[0]["components"].array[1]["properties"]["label"].str == "Dock lamp");
+    assert(readText(copyPath).indexOf(`"on":true,"intensity":3,"color":[1,0.5,0],"label":"Dock lamp"`) >= 0,
+        readText(copyPath));
+    assert(!writeComponentProperty(copyPath, "lamp", 9, "x", JSONValue(1), error) && error.length != 0);
+    assert(!writeComponentProperty(copyPath, "nobody", 0, "x", JSONValue(1), error) && error.length != 0);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    UiEvent page;
+    page.kind = UiEventKind.activated;
+    page.controlIdentifier = moduleModelerIdentifier;
+    controller.onUiEvent(page);
+
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    JSONValue lightProperties()
+    {
+        return parseJSON(readText(prefabPath))["entities"].array[0]["components"].array[1]["properties"];
+    }
+    string field(size_t index, size_t element = size_t.max)
+    {
+        return DesignerController.propertyFieldIdentifier(index, element);
+    }
+    void commit(string identifier)
+    {
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.controlIdentifier = identifier;
+        controller.onUiEvent(left);
+    }
+
+    // Properties show sorted by name: color, intensity, label, on.
+    selectRow("light.point");
+    assert(ui.created[field(0, 0)].kind == UiControlKind.textField);
+    assert(ui.texts[field(0, 0)] == "1" && ui.texts[field(0, 1)] == "0.5" && ui.texts[field(0, 2)] == "0");
+    assert(field(0, 3) !in ui.created);
+    assert(ui.texts[field(1)] == "2" && ui.texts[field(2)] == "Dock lamp");
+    assert(ui.created[field(3)].kind == UiControlKind.checkbox && ui.values[field(3)] == 1);
+    assert(ui.texts[modelerDetailsIdentifier] == "");
+
+    ui.texts[field(1)] = "4.5";
+    commit(field(1));
+    assert(lightProperties()["intensity"].floating == 4.5);
+    assert(lightProperties()["label"].str == "Dock lamp");
+    string afterIntensity = readText(prefabPath);
+
+    // The component stays selected and its editors show the saved value.
+    assert(ui.texts[field(1)] == "4.5");
+    ui.texts[field(0, 1)] = "0.25";
+    commit(field(0, 1));
+    assert(lightProperties()["color"].array[1].floating == 0.25);
+    UiEvent toggled;
+    toggled.kind = UiEventKind.checkboxChanged;
+    toggled.controlIdentifier = field(3);
+    toggled.value = 0;
+    controller.onUiEvent(toggled);
+    assert(lightProperties()["on"].type == JSONType.false_);
+    ui.texts[field(2)] = "Pier lamp";
+    commit(field(2));
+    assert(lightProperties()["label"].str == "Pier lamp");
+
+    // A bad number is put back and writes nothing; an unchanged field records no step.
+    string saved = readText(prefabPath);
+    ui.texts[field(1)] = "bright";
+    commit(field(1));
+    assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
+    assert(ui.texts[statusIdentifier].canFind("must be a number"));
+    commit(field(1));
+
+    // Each commit is one undo step, back to the file as it was byte for byte.
+    assert(controller.undo() && lightProperties()["label"].str == "Dock lamp");
+    assert(ui.texts[statusIdentifier] == "Undid Edit label.");
+    assert(ui.texts[field(2)] == "Dock lamp");
+    assert(controller.undo() && lightProperties()["on"].type == JSONType.true_);
+    assert(ui.values[field(3)] == 1);
+    assert(controller.undo() && readText(prefabPath) == afterIntensity);
+    assert(controller.undo() && readText(prefabPath) == original);
+    assert(ui.texts[field(1)] == "2");
+    assert(!controller.undo() && ui.texts[statusIdentifier] == "Nothing to undo.");
+    assert(controller.redo() && readText(prefabPath) == afterIntensity);
+    assert(controller.redo() && lightProperties()["color"].array[1].floating == 0.25);
+
+    // Ctrl+Z and Ctrl+Y arrive as input actions; entity edits are undone the same way.
+    InputActionState pressed;
+    pressed.phase = InputActionPhase.pressed;
+    pressed.action = "designer.edit.undo";
+    controller.onInputAction(pressed);
+    assert(readText(prefabPath) == afterIntensity);
+    pressed.action = "designer.edit.redo";
+    controller.onInputAction(pressed);
+    assert(lightProperties()["color"].array[1].floating == 0.25);
+
+    selectRow("Lamp");
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assert(parseJSON(readText(prefabPath))["entities"].array.length == 2);
+    assert(controller.undo() && parseJSON(readText(prefabPath))["entities"].array.length == 1);
+    assert(controller.redo() && parseJSON(readText(prefabPath))["entities"].array.length == 2);
+    selectRow("Lamp copy");
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(parseJSON(readText(prefabPath))["entities"].array.length == 1);
+    assert(controller.undo() && parseJSON(readText(prefabPath))["entities"].array.length == 2);
+
+    // The transform component points at Position, Rotation and Scale instead.
+    selectRow("scene.transform");
+    assert(ui.texts[modelerDetailsIdentifier].canFind("Position"));
+    assert(field(0) !in ui.created && field(0, 0) !in ui.created);
+
+    // The UI Designer has a history for each interface file.
+    page.controlIdentifier = moduleDesignerIdentifier;
+    controller.onUiEvent(page);
+    string hudOriginal = readText(hud);
+    controller.onUiEvent(buttonEvent(designerToolPrefix ~ "label"));
+    assert(controller.openInterface().nodes.length == 2);
+    ui.texts[designerTextField] = "Score";
+    UiEvent left;
+    left.kind = UiEventKind.focusLost;
+    left.controlIdentifier = designerTextField;
+    controller.onUiEvent(left);
+    assert(readText(hud).canFind("Score"));
+    assert(controller.undo() && !readText(hud).canFind("Score"));
+    assert(controller.openInterface().nodes.length == 2 && ui.texts[designerTextField] == "Label");
+    assert(controller.undo() && readText(hud) == hudOriginal);
+    assert(controller.openInterface().nodes.length == 1);
+    assert(controller.redo() && controller.openInterface().nodes.length == 2);
+    assert(controller.redo() && readText(hud).canFind("Score"));
+}
+
 // The Add dialog groups what can be added and lists the project's prefabs under "Prefab".
 unittest
 {
@@ -2048,8 +2352,8 @@ unittest
     assert(formatNumber(2.50) == "2.5" && formatNumber(-0.00001) == "0" && formatNumber(3) == "3");
 }
 
-// The Domain Modeler's tool buttons sit at the bottom of the Property Inspector, below its fields and
-// details, and nothing sits under the viewport.
+// The Domain Modeler's view slider and tool buttons sit at the bottom of the Property Inspector, below
+// its fields and details, and nothing sits under the viewport.
 unittest
 {
     UiControlDescription root = designerInterface();
@@ -2060,8 +2364,10 @@ unittest
     {
         order ~= child.identifier;
     }
-    assert(order[$ - 4 .. $] == [modelerDetailsIdentifier, "designer.modeler.inspector.spacer",
-        "designer.modeler.tools", "designer.modeler.actions"], order.to!string);
+    assert(order[$ - 7 .. $] == [modelerDetailsIdentifier, modelerPropertiesIdentifier,
+        "designer.modeler.inspector.spacer",
+        "designer.modeler.dimension.row", "designer.modeler.dimension.stage", "designer.modeler.tools",
+        "designer.modeler.actions"], order.to!string);
     const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
     assert(viewport.children.length == 1 && viewport.children[0].identifier == modelerSurfaceIdentifier);
 }
@@ -2270,6 +2576,30 @@ unittest
     assert(boxes[side].shown && boxes[side].revealed && boxes[hint].shown && boxes[side].width == 200);
     assert(boxes[hint].width == 40 && boxes[hint].x == boxes[side].x);
     assert(previewHit(boxes, boxes[hint].x + 1, boxes[hint].y + 1) == hint);
+    assert(!boxes[0].allRevealed);
+
+    // A file whose drawn controls all start hidden, like a game's menu and HUD before its scripts
+    // run, previews every control instead of an empty screen.
+    string menus = buildPath(root, "menus.json");
+    write(menus, `{"root": {"kind": "row", "identifier": "viewport", "children": [
+        {"kind": "column", "identifier": "hud", "visible": false, "children": [
+            {"kind": "label", "identifier": "score", "text": "0"}]},
+        {"kind": "pane", "identifier": "margin"},
+        {"kind": "column", "identifier": "panel", "visible": false, "children": [
+            {"kind": "button", "identifier": "play", "text": "Play"},
+            {"kind": "button", "identifier": "quit", "text": "Quit", "visible": false}]}]}}`);
+    InterfaceDocument hidden = InterfaceDocument.load(menus, error);
+    assert(hidden !is null, error);
+    boxes = layoutInterface(hidden, 0, &measure);
+    assert(boxes[0].allRevealed);
+    foreach (name; ["hud", "score", "panel", "play", "quit"])
+    {
+        size_t row = hidden.findIdentifier(name);
+        // Only what the file itself hides is marked hidden.
+        assert(boxes[row].shown && boxes[row].width > 0, name);
+        assert(boxes[row].revealed == ["hud", "panel", "quit"].canFind(name), name);
+    }
+    assert(boxes[hidden.findIdentifier("margin")].shown && !boxes[hidden.findIdentifier("margin")].revealed);
 
     // Skins, fonts and images resolve the way the game's content references do.
     assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == "/p/game/asset/ui-skins.svg");
@@ -2403,6 +2733,11 @@ unittest
     assert(findDescription(interfaceRoot, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
     assert(findDescription(interfaceRoot, designerCanvasIdentifier).placement.height.mode == UiSizeMode.fill);
     // The canvas is drawn into a label of the interface, so dropdown lists open over it.
+    const(UiControlDescription)* viewSlider = findDescription(interfaceRoot, modelerDimensionIdentifier);
+    assert(viewSlider.kind == UiControlKind.slider && viewSlider.minimum == 0 && viewSlider.maximum == 100 &&
+        viewSlider.tickCount == 4);
     const(UiControlDescription)* canvasImage = findDescription(interfaceRoot, designerCanvasImageIdentifier);
     assert(canvasImage.kind == UiControlKind.label && canvasImage.placement.absolute && !canvasImage.acceptsInput);
+    // Sulfur labels draw only their text by default; the canvas label must draw its image.
+    assert(canvasImage.hasContentLayout && canvasImage.contentLayout == UiContentLayout.imageOnly);
 }

@@ -1,0 +1,70 @@
+{
+  "identifier": "causal-horizon",
+  "title": "Causal Horizon",
+  "description": "A 2D arcade shooter in a rock field that circles a collapsing star.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "author": "Bryan Patrick Coleman",
+  "icon": "content://@asset:icon.png",
+  "packageKind": "game",
+  "supportedEnvironments": [
+    "client"
+  ],
+  "startupDomains": [
+    {
+      "identifier": "menu",
+      "name": "Menus",
+      "stepMode": "fixed",
+      "description": "The drifting rock field behind the main menu.",
+      "fixedDeltaNanoseconds": 16666667
+    },
+    {
+      "identifier": "field",
+      "name": "Field",
+      "stepMode": "fixed",
+      "description": "The playfield: the Well, the ship, its shots and the rocks.",
+      "fixedDeltaNanoseconds": 16666667
+    }
+  ],
+  "startupInstances": [
+    {
+      "domainIdentifier": "menu",
+      "prefabIdentifier": "backdrop"
+    },
+    {
+      "domainIdentifier": "field",
+      "prefabIdentifier": "field"
+    }
+  ],
+  "requiredCapabilities": [
+    "bluelava.window",
+    "bluelava.input",
+    "bluelava.ui",
+    "bluelava.scene.presentation",
+    "bluelava.audio",
+    "bluelava.cutscene"
+  ],
+  "startupInterfaces": [
+    {
+      "interfaceIdentifier": "content://@ui:causal-horizon",
+      "instanceIdentifier": "causal-horizon",
+      "visible": true
+    }
+  ],
+  "inputDefinitions": [
+    "content://@input:causal-horizon"
+  ],
+  "scripts": [
+    "@script:game"
+  ],
+  "session": {
+    "menuDomains": [
+      "menu"
+    ],
+    "gameplayDomains": [
+      "field"
+    ],
+    "startInMainMenu": true,
+    "allowScriptSessionControl": true
+  }
+}

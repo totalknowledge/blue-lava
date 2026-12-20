@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="Causal Horizon pulse: an expanding shockwave ring of unit radius."/>
+    <meta name="license" content="MIT, Copyright (c) 2026 Bryan Patrick Coleman"/>
+  </head>
+  <Scene>
+    <Transform translation="0 0 0.0"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.2051 0.9473 1.0000"/></Appearance><Disk2D innerRadius="0.9" outerRadius="1"/></Shape></Transform>
+    <Transform translation="0 0 -0.01"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="0.0232 0.2747 0.3916"/></Appearance><Disk2D innerRadius="0.8" outerRadius="0.86"/></Shape></Transform>
+  </Scene>
+</X3D>

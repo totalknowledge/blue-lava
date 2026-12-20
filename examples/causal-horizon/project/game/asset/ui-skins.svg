@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="50" viewBox="0 0 320 50">
+ <defs>
+  <linearGradient id="normal-fill" x2="0%" y2="100%"><stop stop-color="#241b46"/><stop offset="1" stop-color="#130d2a"/></linearGradient>
+  <linearGradient id="hovered-fill" x2="0%" y2="100%"><stop stop-color="#33276a"/><stop offset="1" stop-color="#1d1440"/></linearGradient>
+  <linearGradient id="pressed-fill" x2="0%" y2="100%"><stop stop-color="#130d2a"/><stop offset="1" stop-color="#241b46"/></linearGradient>
+  <linearGradient id="disabled-fill" x2="0%" y2="100%"><stop stop-color="#1a1730"/><stop offset="1" stop-color="#121022"/></linearGradient>
+  <linearGradient id="primary-normal-fill" x2="0%" y2="100%"><stop stop-color="#c2410c"/><stop offset="1" stop-color="#7a2306"/></linearGradient>
+  <linearGradient id="primary-hovered-fill" x2="0%" y2="100%"><stop stop-color="#e2581c"/><stop offset="1" stop-color="#98300a"/></linearGradient>
+  <linearGradient id="primary-pressed-fill" x2="0%" y2="100%"><stop stop-color="#7a2306"/><stop offset="1" stop-color="#c2410c"/></linearGradient>
+  <linearGradient id="primary-disabled-fill" x2="0%" y2="100%"><stop stop-color="#4a2a1e"/><stop offset="1" stop-color="#2c1912"/></linearGradient>
+ </defs>
+  <g id="normal">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#normal-fill)" stroke="#5b4d9e" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="hovered">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#hovered-fill)" stroke="#8d7ce0" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="pressed">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#pressed-fill)" stroke="#8d7ce0" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="disabled">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#disabled-fill)" stroke="#34304f" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="primary-normal">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#primary-normal-fill)" stroke="#ffb347" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="primary-hovered">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#primary-hovered-fill)" stroke="#ffd27a" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="primary-pressed">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#primary-pressed-fill)" stroke="#ffd27a" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <g id="primary-disabled">
+    <rect x="2" y="2" width="316" height="46" rx="10" fill="url(#primary-disabled-fill)" stroke="#6b4636" stroke-width="2"/>
+    <path d="M14 7h292" stroke="#ffffff" stroke-opacity=".18"/>
+  </g>
+  <rect id="focus" x="1" y="1" width="318" height="48" rx="12" fill="none" stroke="#7df9ff" stroke-width="3"/>
+</svg>

@@ -34,11 +34,11 @@ Both flags also work with the packaged Player.
 | --- | --- | --- |
 | Move | W A S D | Left stick |
 | Jump, double jump | Space | B (east button) |
-| Orbit the camera | Arrow keys | Right stick |
-| Zoom | Numpad + and − | Right and left triggers |
+| Orbit the camera | Arrow keys, or drag with the right mouse button held | Right stick |
+| Zoom | Numpad + and −, or the mouse wheel | Right and left triggers |
 | Pause menu | Escape | Start |
 
-These bindings are the ones in the original `project.godot`. The menus work with the mouse, the keyboard (the Up and Down arrows or Tab to move, Enter to choose) and the controller.
+The keyboard and controller bindings are the ones in the original `project.godot`. The mouse wheel and right-button drag are Blue Lava additions. The menus work with the mouse, the keyboard (the Up and Down arrows or Tab to move, Enter to choose) and the controller.
 
 - **Pause** overlays the paused level. Escape or **Resume** returns to the game.
 - **Save Game** and **Load Game** keep one save. A save holds the following:

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head>
+    <meta name="description" content="Causal Horizon shot: a small bright bolt."/>
+    <meta name="license" content="MIT, Copyright (c) 2026 Bryan Patrick Coleman"/>
+  </head>
+  <Scene>
+    <Transform translation="0 0 0.0"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="1.0000 0.8070 0.1329"/></Appearance><Disk2D outerRadius="0.17"/></Shape></Transform>
+    <Transform translation="0 0 0.01"><Shape><Appearance><Material diffuseColor="0 0 0" specularColor="0 0 0" emissiveColor="1.0000 1.0000 1.0000"/></Appearance><Disk2D outerRadius="0.08"/></Shape></Transform>
+  </Scene>
+</X3D>

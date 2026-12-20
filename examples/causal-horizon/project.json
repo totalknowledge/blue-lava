@@ -1,0 +1,9 @@
+{
+  "projectIdentifier": "causal-horizon",
+  "displayName": "Causal Horizon",
+  "sourceRoot": "project",
+  "buildRoot": "build",
+  "bundleRoot": "bundle",
+  "gameDatabaseName": "causal-horizon",
+  "developmentTrustEnabled": true
+}
