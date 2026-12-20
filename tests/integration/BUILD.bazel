@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 filegroup(
     name = "frontier_package_fixture",
@@ -48,6 +52,7 @@ d_test(
     }),
     deps = CONTENT_TEST_DEPS,
     data = [
+        ":windows_runtime_dlls",
         "//:native_module_test",
         "//tests/integration:frontier_package_fixture",
         "//player:bluelava-player-dev-headless",
@@ -73,6 +78,7 @@ d_test(
     }),
     deps = CONTENT_TEST_DEPS,
     data = [
+        ":windows_runtime_dlls",
         "//player:bluelava-player-headless",
         "//server:bluelava-server",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
@@ -93,6 +99,7 @@ d_test(
         "//modules/network:network_testing",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",
@@ -112,6 +119,7 @@ d_test(
         "//integrations/wardrobe:bluelava_wardrobe",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
         "@wardrobe_sdk//:wardrobe_shared_runfiles",

@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 # Library-neutral: parameter blocks, statuses and failures over Core's shader definitions.
 d_library(
@@ -112,6 +116,9 @@ d_library(
     cmd = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
         "$(location tests/" + name + ".frag) -o $@ && " +
         "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
+    cmd_bat = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+        "$(location tests/" + name + ".frag) -o $@ && " +
+        "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
 ) for name in ["tint", "swap"]]
 
 [genrule(
@@ -123,6 +130,9 @@ d_library(
         "//tools:spirv-val",
     ],
     cmd = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
+        "-DBOUND_BUFFER $(location tests/" + name + ".frag) -o $@ && " +
+        "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
+    cmd_bat = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=fragment " +
         "-DBOUND_BUFFER $(location tests/" + name + ".frag) -o $@ && " +
         "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
 ) for name in ["tint", "swap"]]
@@ -140,6 +150,7 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d",
     ],
     data = [
+        ":windows_runtime_dlls",
         ":swap_spirv",
         ":swap_buffer_spirv",
         ":tint_spirv",

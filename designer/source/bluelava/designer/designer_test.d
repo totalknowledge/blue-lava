@@ -113,6 +113,34 @@ unittest
     search.executablePath = buildPath(directory, "nowhere", "bluelava-designer");
     assert(!findCliExecutable(search, path, error));
     assert(error.canFind("--cli"));
+
+    version (Windows)
+    {
+        string windowsRunfiles = buildPath(directory, "windows-builder.runfiles");
+        mkdirRecurse(buildPath(windowsRunfiles, "_main", "cli"));
+        string windowsCli = buildPath(windowsRunfiles, "_main", "cli", cliExecutableName ~ ".exe");
+        write(windowsCli, "");
+        search.explicitPath = null;
+        search.runfilesRoots = [windowsRunfiles];
+        search.runfilesManifests = null;
+        search.executablePath = null;
+        assert(findCliExecutable(search, path, error));
+        assert(path == windowsCli);
+
+        string manifestCli = buildPath(directory, "manifest-cli.exe");
+        write(manifestCli, "");
+        string manifest = buildPath(directory, "bluelava-builder.runfiles_manifest");
+        write(manifest, "_main/cli/" ~ cliExecutableName ~ ".exe " ~ manifestCli ~ "\n");
+        search.runfilesRoots = null;
+        search.runfilesManifests = [manifest];
+        assert(findCliExecutable(search, path, error));
+        assert(path == absolutePath(manifestCli));
+
+        search.explicitPath = buildPath(directory, "manifest-cli");
+        search.runfilesManifests = null;
+        assert(findCliExecutable(search, path, error));
+        assert(path == absolutePath(manifestCli));
+    }
 }
 
 // The command line that repeats `bluelavacli build`

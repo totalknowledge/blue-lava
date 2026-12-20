@@ -33,7 +33,8 @@ import bluelava.modules.window.api : WindowCapability, WindowRequest, windowCapa
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleDescriptor;
 import bluelava.sulfur.native;
 import std.conv : to;
-import std.file : exists, getcwd, isDir, thisExePath;
+import std.algorithm.searching : canFind;
+import std.file : exists, getcwd, isDir, isFile, thisExePath;
 import std.path : dirName;
 import std.process : environment;
 import std.stdio : stderr, writeln;
@@ -91,6 +92,22 @@ private int runDesigner(const DesignerOptions options)
     if (executablePath.length != 0 && exists(executablePath ~ ".runfiles") && isDir(executablePath ~ ".runfiles"))
     {
         search.runfilesRoots ~= executablePath ~ ".runfiles";
+    }
+    string runfilesManifest = environment.get("RUNFILES_MANIFEST_FILE", null);
+    if (runfilesManifest.length != 0 && exists(runfilesManifest) && isFile(runfilesManifest))
+    {
+        search.runfilesManifests ~= runfilesManifest;
+    }
+    if (executablePath.length != 0)
+    {
+        foreach (candidate; [executablePath ~ ".runfiles_manifest", executablePath ~ ".runfiles\\MANIFEST",
+            executablePath ~ ".runfiles/MANIFEST"])
+        {
+            if (exists(candidate) && isFile(candidate) && !search.runfilesManifests.canFind(candidate))
+            {
+                search.runfilesManifests ~= candidate;
+            }
+        }
     }
     string cliExecutable;
     string error;

@@ -2,13 +2,18 @@
 # Copyright (c) 2026 Bryan Patrick Coleman
 
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
+
 # The Designer runs the development CLI as a child process, so its runfiles carry the CLI and
 # everything the CLI packages into a bundle.
 DESIGNER_RUNTIME_DATA = [
+    ":windows_runtime_dlls",
     "//cli:bluelavacli",
     "//resources:builtin",
     "@sulfur_sdk//:sulfur_ui_runfiles",
@@ -105,6 +110,9 @@ d_test(
         "//modules/ui:ui_api",
         "@sulfur_sdk//:sulfur_network",
     ],
-    data = ["@sulfur_sdk//:sulfur_network_runfiles"],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+    ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

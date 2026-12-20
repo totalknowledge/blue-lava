@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 d_library(
     name = "physics_api",
@@ -41,7 +45,10 @@ d_test(
     srcs = ["source/bluelava/modules/physics/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [":physics_sulfur"],
-    data = ["@sulfur_sdk//:sulfur_physics_runfiles"],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_physics_runfiles",
+    ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
@@ -56,6 +63,7 @@ d_test(
         "@sulfur_sdk//:sulfur_format_x3d",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_physics_runfiles",
     ],

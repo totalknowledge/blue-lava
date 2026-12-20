@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 # Player presentation and development hooks. Each executable supplies its own linked providers.
 PLAYER_SRCS = [
@@ -70,6 +74,8 @@ EMBED_ADAPTERS = [
 ]
 
 CORE_RUNFILES = [
+    ":windows_runtime_dlls",
+] + [
     adapter + "_runfiles" for adapter in EMBED_ADAPTERS
 ] + [
     "@sulfur_sdk//:sulfur_embed_workers",

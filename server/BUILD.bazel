@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 config_setting(
     name = "with_offscreen",
@@ -83,6 +87,7 @@ d_test(
         "@sulfur_sdk//:sulfur_embed",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_embed_runfiles",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
@@ -133,6 +138,7 @@ d_binary(
         ":linux_audio": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
         "//conditions:default": [],
     }) + [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_compute_runfiles",
         "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
         "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",

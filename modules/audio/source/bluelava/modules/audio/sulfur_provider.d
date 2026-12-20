@@ -368,6 +368,12 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         auto status = startOutput(audio);
         if (status != SULFUR_STATUS_SUCCESS)
             stderr.writeln(sulfurAudioModuleIdentifier, ": ", fromStringz(sulfur_status_string(status)));
+        version (Windows)
+        {
+            // A machine with no usable output device can still run the game silently.
+            if (status == SULFUR_STATUS_UNSUPPORTED)
+                return true;
+        }
         return status == SULFUR_STATUS_SUCCESS;
     }
 

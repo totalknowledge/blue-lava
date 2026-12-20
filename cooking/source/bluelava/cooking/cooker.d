@@ -911,6 +911,13 @@ final class ContentCooker
             }
             string exeName = options.executableName.length != 0
                 ? options.executableName : baseName(options.playerExecutablePath);
+            version (Windows)
+            {
+                if (!exeName.toLower.endsWith(".exe"))
+                {
+                    exeName ~= ".exe";
+                }
+            }
             if (exeName.indexOf('/') >= 0 || exeName.indexOf('\\') >= 0 || exeName == "." || exeName == "..")
             {
                 error = "Invalid executable name '" ~ exeName ~ "'";
@@ -936,7 +943,11 @@ final class ContentCooker
                 error = "Administration executable not found: '" ~ options.adminExecutablePath ~ "'";
                 return false;
             }
-            string adminDestination = buildPath(stageBundle, "bluelava-admin");
+            version (Windows)
+                string adminName = "bluelava-admin.exe";
+            else
+                string adminName = "bluelava-admin";
+            string adminDestination = buildPath(stageBundle, adminName);
             try
             {
                 copy(options.adminExecutablePath, adminDestination);
@@ -1006,9 +1017,20 @@ final class ContentCooker
             return true;
         }
 
-        if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
+        version (Windows)
         {
-            return false;
+            // The Windows loader searches the executable directory, not a sibling lib folder.
+            if (!copyAssetList(options.runtimeLibraries, stageBundle, "", false, error))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
+            {
+                return false;
+            }
         }
         if (!copyAssetList(options.workerExecutables, stageBundle, "libexec", true, error))
         {

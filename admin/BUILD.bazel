@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 d_library(
     name = "admin_protocol",
@@ -71,6 +75,7 @@ d_binary(
         "//conditions:default": [],
     }),
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_ui_runfiles",
         "@sulfur_sdk//:sulfur_window_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
@@ -96,6 +101,7 @@ d_test(
         "//integrations/sulfur:bluelava_sulfur",
     ],
     data = [
+        ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_embed_runfiles",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",

@@ -1,11 +1,16 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
+
 GRAPHICS_TEST_LINKOPTS = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"])
 
 GRAPHICS_TEST_RUNFILES = [
+    ":windows_runtime_dlls",
     "@sulfur_sdk//:sulfur_network_runfiles",
     "@sulfur_sdk//:sulfur_window_runfiles",
 ]
@@ -58,7 +63,10 @@ d_test(
     srcs = ["source/bluelava/modules/graphics/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [":graphics_sulfur_offscreen"],
-    data = ["@sulfur_sdk//:sulfur_graphics_runfiles"],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
+    ],
     linkopts = GRAPHICS_TEST_LINKOPTS,
 )
 

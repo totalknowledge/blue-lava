@@ -116,7 +116,7 @@ unittest
     assert(!isSafeCleanTarget("/tmp/fake-project/.git", proj, src, reason));
 }
 
-// 3. Unit tests for ELF DT_NEEDED inspection on production headless vs windowed Player executables.
+// 3. Unit tests for runtime library inspection on production headless vs windowed Player executables.
 unittest
 {
     auto loc = CliRuntimeLocator.fromProcess();
@@ -124,25 +124,49 @@ unittest
     assert(loc.findPlayerExecutable(false, true, null, headlessExe, err), err);
     assert(loc.findPlayerExecutable(false, false, null, windowedExe, err), err);
 
-    string[] headlessNeeded;
-    assert(readElfNeededLibraries(headlessExe, headlessNeeded, err), err);
-    assert(headlessNeeded.canFind("libsulfur-core.so.0"));
-    assert(headlessNeeded.canFind("libwardrobe-client.so"));
-    assert(!headlessNeeded.canFind("libsulfur-window.so.0"));
-    assert(!headlessNeeded.canFind("libsulfur-ui.so.0"));
+    version (Windows)
+    {
+        import bluelava.cli.runtime_locator : readPeImportedLibraries;
+        string[] headlessNeeded;
+        assert(readPeImportedLibraries(headlessExe, headlessNeeded, err), err);
+        assert(headlessNeeded.canFind("wardrobe_c.dll"));
+        assert(headlessNeeded.canFind("libcurl-x64.dll"));
 
-    string[] windowedNeeded;
-    assert(readElfNeededLibraries(windowedExe, windowedNeeded, err), err);
-    assert(windowedNeeded.canFind("libsulfur-window.so.0"));
-    assert(windowedNeeded.canFind("libsulfur-ui.so.0"));
-    assert(windowedNeeded.canFind("libwardrobe-client.so"));
+        string[] windowedNeeded;
+        assert(readPeImportedLibraries(windowedExe, windowedNeeded, err), err);
+        assert(windowedNeeded.canFind("wardrobe_c.dll"));
+        assert(windowedNeeded.canFind("libcurl-x64.dll"));
+    }
+    else
+    {
+        string[] headlessNeeded;
+        assert(readElfNeededLibraries(headlessExe, headlessNeeded, err), err);
+        assert(headlessNeeded.canFind("libsulfur-core.so.0"));
+        assert(headlessNeeded.canFind("libwardrobe-client.so"));
+        assert(!headlessNeeded.canFind("libsulfur-window.so.0"));
+        assert(!headlessNeeded.canFind("libsulfur-ui.so.0"));
 
-    // Non-ELF file is cleanly rejected.
-    string tmpText = buildPath(tempDir(), "bluelava-cli-not-elf-" ~ randomUUID().toString() ~ ".txt");
-    write(tmpText, "not an elf binary");
+        string[] windowedNeeded;
+        assert(readElfNeededLibraries(windowedExe, windowedNeeded, err), err);
+        assert(windowedNeeded.canFind("libsulfur-window.so.0"));
+        assert(windowedNeeded.canFind("libsulfur-ui.so.0"));
+        assert(windowedNeeded.canFind("libwardrobe-client.so"));
+    }
+
+    // Non-native file is cleanly rejected.
+    string tmpText = buildPath(tempDir(), "bluelava-cli-not-native-" ~ randomUUID().toString() ~ ".txt");
+    write(tmpText, "not a native binary");
     scope (exit) { if (exists(tmpText)) remove(tmpText); }
     string[] badNeeded;
-    assert(!readElfNeededLibraries(tmpText, badNeeded, err));
+    version (Windows)
+    {
+        import bluelava.cli.runtime_locator : readPeImportedLibraries;
+        assert(!readPeImportedLibraries(tmpText, badNeeded, err));
+    }
+    else
+    {
+        assert(!readElfNeededLibraries(tmpText, badNeeded, err));
+    }
 }
 
 // 4. End-to-end integration test executing the real `bluelavacli` binary across all commands,

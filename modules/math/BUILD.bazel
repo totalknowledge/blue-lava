@@ -1,7 +1,11 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
 
 d_library(
     name = "math_api",
@@ -35,6 +39,9 @@ genrule(
     cmd = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=compute " +
         "$(location tests/scale_offset.comp) -o $@ && " +
         "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
+    cmd_bat = "$(location //tools:glslc) --target-env=vulkan1.0 -fshader-stage=compute " +
+        "$(location tests/scale_offset.comp) -o $@ && " +
+        "$(location //tools:spirv-val) --target-env vulkan1.0 $@",
 )
 
 # Runs workloads wherever Sulfur Compute places them, without a display.
@@ -47,6 +54,7 @@ d_test(
         "//modules/shader:shader_script",
     ],
     data = [
+        ":windows_runtime_dlls",
         ":scale_offset_spirv",
         "@sulfur_sdk//:sulfur_compute_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",

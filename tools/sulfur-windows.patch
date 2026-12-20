@@ -192,3 +192,393 @@ diff --git a/src/window/win32.c b/src/window/win32.c
 +    const win32_window *native = window->native;
 +    return sulfur_graphics_target_get_presentation_info(native->target, info);
 +}
+diff --git a/src/audio/wasapi.c b/src/audio/wasapi.c
+new file mode 100644
+--- /dev/null
++++ b/src/audio/wasapi.c
+@@ -0,0 +1,334 @@
++#ifdef _WIN32
++
++#define COBJMACROS
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <audioclient.h>
++#include <mmdeviceapi.h>
++
++#include "audio_internal.h"
++
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++
++static const GUID wasapi_enumerator_class = {
++    0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
++static const GUID wasapi_enumerator_iid = {
++    0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
++static const GUID wasapi_client_iid = {
++    0x1CB9AD4C, 0xDBFA, 0x4c32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
++static const GUID wasapi_render_iid = {
++    0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
++static const GUID wasapi_float_subtype = {
++    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
++static const GUID wasapi_pcm_subtype = {
++    0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
++
++typedef struct wasapi_stream {
++    sulfur_audio_format format;
++    sulfur_audio_render_fn render;
++    sulfur_audio_stream_lost_fn lost;
++    void *target;
++    HANDLE thread;
++    HANDLE wake;
++    HANDLE stop;
++    atomic_bool running;
++    atomic_bool started;
++    sulfur_status open_status;
++    HANDLE ready;
++} wasapi_stream;
++
++static uint64_t monotonic_ns(void)
++{
++    static LARGE_INTEGER frequency;
++    LARGE_INTEGER counter;
++    if (frequency.QuadPart == 0) {
++        (void)QueryPerformanceFrequency(&frequency);
++    }
++    (void)QueryPerformanceCounter(&counter);
++    if (frequency.QuadPart == 0) {
++        return 0;
++    }
++    return (uint64_t)((counter.QuadPart * 1000000000ULL) / (uint64_t)frequency.QuadPart);
++}
++
++static DWORD channel_mask(uint32_t channels)
++{
++    if (channels == 1U) {
++        return 0x4U;
++    }
++    if (channels == 2U) {
++        return 0x3U;
++    }
++    return 0U;
++}
++
++static bool fill_wave_format(const sulfur_audio_format *format, WAVEFORMATEXTENSIBLE *wave)
++{
++    size_t sample_bytes = 0U;
++    if (format->layout != SULFUR_AUDIO_INTERLEAVED ||
++        sulfur_audio_sample_size(format->sample_type, &sample_bytes) != SULFUR_STATUS_SUCCESS) {
++        return false;
++    }
++    if (format->sample_type != SULFUR_AUDIO_SAMPLE_F32 && format->sample_type != SULFUR_AUDIO_SAMPLE_S16) {
++        return false;
++    }
++    memset(wave, 0, sizeof(*wave));
++    wave->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++    wave->Format.nChannels = (WORD)format->channel_count;
++    wave->Format.nSamplesPerSec = format->sample_rate;
++    wave->Format.wBitsPerSample = (WORD)(sample_bytes * 8U);
++    wave->Format.nBlockAlign = (WORD)(sample_bytes * format->channel_count);
++    wave->Format.nAvgBytesPerSec = wave->Format.nSamplesPerSec * wave->Format.nBlockAlign;
++    wave->Format.cbSize = 22;
++    wave->Samples.wValidBitsPerSample = wave->Format.wBitsPerSample;
++    wave->dwChannelMask = channel_mask(format->channel_count);
++    wave->SubFormat = format->sample_type == SULFUR_AUDIO_SAMPLE_F32 ? wasapi_float_subtype : wasapi_pcm_subtype;
++    return wave->dwChannelMask != 0U || format->channel_count > 2U;
++}
++
++static sulfur_status wasapi_initialize(void *user, void **state)
++{
++    (void)user;
++    *state = NULL;
++    return SULFUR_STATUS_SUCCESS;
++}
++
++static void wasapi_shutdown(void *state)
++{
++    (void)state;
++}
++
++static sulfur_status wasapi_enumerate_devices(void *state, sulfur_audio_device_report_fn report, void *target)
++{
++    sulfur_audio_device_info info;
++    (void)state;
++    memset(&info, 0, sizeof(info));
++    info.id = 1;
++    info.name = "default";
++    info.description = "Windows default playback device";
++    info.directions = SULFUR_AUDIO_DEVICE_PLAYBACK;
++    info.default_directions = SULFUR_AUDIO_DEVICE_PLAYBACK;
++    return report(target, &info);
++}
++
++static DWORD WINAPI wasapi_thread(LPVOID parameter)
++{
++    wasapi_stream *stream = parameter;
++    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    IMMDeviceEnumerator *enumerator = NULL;
++    IMMDevice *device = NULL;
++    IAudioClient *client = NULL;
++    IAudioRenderClient *render = NULL;
++    HANDLE event = NULL;
++    UINT32 buffer_frames = 0;
++    WAVEFORMATEXTENSIBLE wave;
++    sulfur_status status = SULFUR_STATUS_INITIALIZATION_FAILED;
++
++    if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
++        stream->open_status = status;
++        SetEvent(stream->ready);
++        return 0;
++    }
++    if (!fill_wave_format(&stream->format, &wave)) {
++        status = SULFUR_STATUS_UNSUPPORTED;
++        goto ready;
++    }
++    if (FAILED(CoCreateInstance(&wasapi_enumerator_class, NULL, CLSCTX_ALL, &wasapi_enumerator_iid,
++                                (void **)&enumerator)) ||
++        FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) ||
++        FAILED(IMMDevice_Activate(device, &wasapi_client_iid, CLSCTX_ALL, NULL, (void **)&client))) {
++        goto ready;
++    }
++
++    REFERENCE_TIME duration = (REFERENCE_TIME)stream->format.sample_rate == 0 ? 0 :
++        ((REFERENCE_TIME)10000000 * 40) / 1000;
++    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
++                  AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
++    if (FAILED(IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, flags, duration, 0, &wave.Format, NULL)) ||
++        FAILED(IAudioClient_GetBufferSize(client, &buffer_frames)) ||
++        FAILED(IAudioClient_GetService(client, &wasapi_render_iid, (void **)&render))) {
++        goto ready;
++    }
++    event = CreateEventW(NULL, FALSE, FALSE, NULL);
++    if (event == NULL || FAILED(IAudioClient_SetEventHandle(client, event))) {
++        goto ready;
++    }
++
++    status = SULFUR_STATUS_SUCCESS;
++    stream->open_status = status;
++    SetEvent(stream->ready);
++
++    bool client_started = false;
++    while (atomic_load_explicit(&stream->running, memory_order_acquire)) {
++        HANDLE waits[3] = {stream->stop, stream->wake, event};
++        DWORD woke = WaitForMultipleObjects(3, waits, FALSE, 200);
++        if (woke == WAIT_OBJECT_0) {
++            break;
++        }
++        bool want_started = atomic_load_explicit(&stream->started, memory_order_acquire);
++        if (want_started && !client_started) {
++            if (FAILED(IAudioClient_Start(client))) {
++                if (stream->lost != NULL) {
++                    stream->lost(stream->target);
++                }
++                break;
++            }
++            client_started = true;
++        } else if (!want_started && client_started) {
++            (void)IAudioClient_Stop(client);
++            client_started = false;
++            continue;
++        }
++        if (!client_started) {
++            continue;
++        }
++        UINT32 padding = 0;
++        if (FAILED(IAudioClient_GetCurrentPadding(client, &padding))) {
++            if (stream->lost != NULL) {
++                stream->lost(stream->target);
++            }
++            break;
++        }
++        UINT32 available = buffer_frames > padding ? buffer_frames - padding : 0;
++        if (available == 0U) {
++            continue;
++        }
++        BYTE *data = NULL;
++        if (FAILED(IAudioRenderClient_GetBuffer(render, available, &data))) {
++            if (stream->lost != NULL) {
++                stream->lost(stream->target);
++            }
++            break;
++        }
++        sulfur_audio_buffer_view view;
++        memset(&view, 0, sizeof(view));
++        view.format = stream->format;
++        view.frames = available;
++        view.planes[0] = data;
++        stream->render(stream->target, &view, monotonic_ns());
++        (void)IAudioRenderClient_ReleaseBuffer(render, available, 0);
++    }
++
++    if (client != NULL) {
++        (void)IAudioClient_Stop(client);
++    }
++    goto cleanup;
++
++ready:
++    stream->open_status = status;
++    SetEvent(stream->ready);
++cleanup:
++    if (event != NULL) {
++        CloseHandle(event);
++    }
++    if (render != NULL) {
++        IAudioRenderClient_Release(render);
++    }
++    if (client != NULL) {
++        IAudioClient_Release(client);
++    }
++    if (device != NULL) {
++        IMMDevice_Release(device);
++    }
++    if (enumerator != NULL) {
++        IMMDeviceEnumerator_Release(enumerator);
++    }
++    if (SUCCEEDED(com)) {
++        CoUninitialize();
++    }
++    return 0;
++}
++
++static sulfur_status wasapi_open_playback(void *state, const sulfur_audio_playback_desc *desc,
++                                          sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
++                                          void *target, void **result)
++{
++    (void)state;
++    if (desc == NULL || render == NULL || result == NULL) {
++        return SULFUR_STATUS_INVALID_ARGUMENT;
++    }
++    *result = NULL;
++    wasapi_stream *stream = calloc(1, sizeof(*stream));
++    if (stream == NULL) {
++        return SULFUR_STATUS_ALLOCATION_FAILED;
++    }
++    stream->format = desc->format;
++    stream->render = render;
++    stream->lost = lost;
++    stream->target = target;
++    stream->open_status = SULFUR_STATUS_INITIALIZATION_FAILED;
++    atomic_init(&stream->running, true);
++    atomic_init(&stream->started, false);
++    stream->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
++    stream->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
++    stream->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
++    if (stream->wake == NULL || stream->stop == NULL || stream->ready == NULL) {
++        free(stream);
++        return SULFUR_STATUS_ALLOCATION_FAILED;
++    }
++    stream->thread = CreateThread(NULL, 0, wasapi_thread, stream, 0, NULL);
++    if (stream->thread == NULL || WaitForSingleObject(stream->ready, 5000) != WAIT_OBJECT_0 ||
++        stream->open_status != SULFUR_STATUS_SUCCESS) {
++        sulfur_status status = stream->thread == NULL ? SULFUR_STATUS_INITIALIZATION_FAILED : stream->open_status;
++        atomic_store_explicit(&stream->running, false, memory_order_release);
++        SetEvent(stream->stop);
++        if (stream->thread != NULL) {
++            (void)WaitForSingleObject(stream->thread, 2000);
++            CloseHandle(stream->thread);
++        }
++        CloseHandle(stream->wake);
++        CloseHandle(stream->stop);
++        CloseHandle(stream->ready);
++        free(stream);
++        return status;
++    }
++    *result = stream;
++    return SULFUR_STATUS_SUCCESS;
++}
++
++static sulfur_status wasapi_start_stream(void *opaque)
++{
++    wasapi_stream *stream = opaque;
++    atomic_store_explicit(&stream->started, true, memory_order_release);
++    SetEvent(stream->wake);
++    return SULFUR_STATUS_SUCCESS;
++}
++
++static sulfur_status wasapi_stop_stream(void *opaque)
++{
++    wasapi_stream *stream = opaque;
++    atomic_store_explicit(&stream->started, false, memory_order_release);
++    return SULFUR_STATUS_SUCCESS;
++}
++
++static void wasapi_close_stream(void *opaque)
++{
++    wasapi_stream *stream = opaque;
++    atomic_store_explicit(&stream->running, false, memory_order_release);
++    SetEvent(stream->stop);
++    (void)WaitForSingleObject(stream->thread, 2000);
++    CloseHandle(stream->thread);
++    CloseHandle(stream->wake);
++    CloseHandle(stream->stop);
++    CloseHandle(stream->ready);
++    free(stream);
++}
++
++static const sulfur_audio_backend wasapi_backend = {
++    .initialize = wasapi_initialize,
++    .shutdown = wasapi_shutdown,
++    .enumerate_devices = wasapi_enumerate_devices,
++    .open_playback = wasapi_open_playback,
++    .start_stream = wasapi_start_stream,
++    .stop_stream = wasapi_stop_stream,
++    .close_stream = wasapi_close_stream,
++};
++
++const sulfur_audio_backend *sulfur_audio_wasapi_backend(void)
++{
++    return &wasapi_backend;
++}
++
++#endif
+diff --git a/src/audio/audio.c b/src/audio/audio.c
+--- a/src/audio/audio.c
++++ b/src/audio/audio.c
+@@ -12,6 +12,9 @@
+ #define SULFUR_AUDIO_STRINGIFY(n) SULFUR_AUDIO_STRINGIFY_VALUE(n)
+ extern const sulfur_audio_backend *sulfur_audio_pipewire_backend(void) __attribute__((weak));
+ #endif
++#ifdef _WIN32
++extern const sulfur_audio_backend *sulfur_audio_wasapi_backend(void);
++#endif
+ 
+ #define AUDIO_DIRECTIONS (SULFUR_AUDIO_DEVICE_PLAYBACK | SULFUR_AUDIO_DEVICE_CAPTURE)
+ 
+@@ -231,7 +234,11 @@ static sulfur_status initialize_default_backend(sulfur_audio_context *context)
+         return status;
+     }
+ #else
+-    (void)context;
++#ifdef _WIN32
++    return sulfur_audio_backend_initialize(context, sulfur_audio_wasapi_backend());
++ #else
++    (void)context;
++ #endif
+ #endif
+     return SULFUR_STATUS_UNSUPPORTED;
+ }
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -301,8 +301,11 @@ cc_library(
+         "src/audio/sound.c",
+         "src/audio/source.c",
+         "src/audio/synth.c",
+-    ],
++    ] + select({
++        "@platforms//os:windows": ["src/audio/wasapi.c"],
++        "//conditions:default": [],
++    }),
+     hdrs = [
+         "include/sulfur/audio/acoustics.h",
+         "include/sulfur/audio/ambisonics.h",
+@@ -316,7 +319,8 @@ cc_library(
+     ],
+     copts = ["-Wextra", "-Wpedantic", "-Werror"],
+     includes = ["include"],
+     linkopts = _MATH_LINKOPTS + select({
+         "@platforms//os:linux": ["-ldl"],
+-        "//conditions:default": [],
++        "@platforms//os:windows": ["ole32.lib"],
++        "//conditions:default": [],
+     }),
