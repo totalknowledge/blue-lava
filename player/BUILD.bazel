@@ -1,4 +1,4 @@
-load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:platform.bzl", "elf_linkopts", "windows_gui_linkopts")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
@@ -135,7 +135,7 @@ d_binary(
     versions = NETWORK_VERSIONS,
     deps = [":player"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + NETWORK_RUNFILES,
-    linkopts = PLAYER_LINKOPTS,
+    linkopts = PLAYER_LINKOPTS + windows_gui_linkopts(),
 )
 
 d_binary(
@@ -174,7 +174,7 @@ d_binary(
     versions = NETWORK_VERSIONS,
     deps = [":player", ":player_dev_cooking"] + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + DEV_COOKING_TOOLS + NETWORK_RUNFILES,
-    linkopts = PLAYER_LINKOPTS,
+    linkopts = PLAYER_LINKOPTS + windows_gui_linkopts(),
 )
 
 d_binary(

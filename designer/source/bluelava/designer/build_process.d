@@ -17,7 +17,7 @@ else
     import core.sys.posix.unistd : close, read;
 }
 import std.conv : to;
-import std.process : Pid, kill, pipe, Pipe, spawnProcess, tryWait, wait;
+import std.process : Config, Pid, kill, pipe, Pipe, spawnProcess, tryWait, wait;
 import std.stdio : File, stderr;
 
 version (Windows)
@@ -81,7 +81,8 @@ final class BuildProcess : BuildRunner
         try
         {
             output = pipe();
-            process = spawnProcess(arguments, File(nullDevice), output.writeEnd, output.writeEnd);
+            process = spawnProcess(arguments, File(nullDevice), output.writeEnd, output.writeEnd, null,
+                Config.suppressConsole);
         }
         catch (Exception ex)
         {
