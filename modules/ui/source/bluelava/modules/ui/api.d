@@ -661,6 +661,36 @@ struct UiModalActionDescription
     bool closes = true;
 }
 
+enum UiFileSelectorMode { none, file, directory }
+
+/// A filesystem selector owns its dialog contents. On modalClosed the event text
+/// holds a confirmed absolute path, or is empty if the user cancelled.
+struct UiFileSelector
+{
+    UiFileSelectorMode mode;
+    string initialDirectory;
+    const(string)[] extensions; // Dotted file suffixes. An empty list accepts all files.
+
+    bool acceptsFile(scope const(char)[] name) const nothrow @nogc
+    {
+        import std.ascii : toLower;
+        if (mode != UiFileSelectorMode.file)
+            return false;
+        foreach (suffix; extensions)
+        {
+            if (suffix.length == 0 || suffix.length > name.length)
+                continue;
+            auto tail = name[$ - suffix.length .. $];
+            size_t i;
+            while (i < suffix.length && toLower(tail[i]) == toLower(suffix[i]))
+                ++i;
+            if (i == suffix.length)
+                return true;
+        }
+        return extensions.length == 0;
+    }
+}
+
 struct UiModalConfig
 {
     UiModalVariant variant = UiModalVariant.dialog;
@@ -705,6 +735,7 @@ struct UiModalConfig
     string svgSkin;
     UiSkinSizing svgSizing = UiSkinSizing.nineSlice;
     UiInsets svgNineSlice;
+    UiFileSelector fileSelector;
 }
 
 // -----------------------------------------------------------------------------
@@ -1295,6 +1326,11 @@ private UiStatus validateUiControl(const UiControlDescription description, ref b
         return refuse(UiStatus.invalidDescription, "sizes, gap and padding must not be negative");
     if (!isContainer(description.kind) && description.children.length != 0)
         return refuse(UiStatus.invalidDescription, "only container controls have children");
+    if (description.modal.fileSelector.mode != UiFileSelectorMode.none &&
+        (description.kind != UiControlKind.modal || description.children.length != 0 ||
+        description.modalHeader.length != 0 || description.modalBody.length != 0 ||
+        description.modalFooter.length != 0 || description.modalActions.length != 0))
+        return refuse(UiStatus.invalidDescription, "a file selector requires a modal with no custom contents");
     if (description.kind == UiControlKind.slider &&
         (!(description.minimum < description.maximum) || description.step < 0 ||
             description.value < description.minimum || description.value > description.maximum))
@@ -1472,23 +1508,17 @@ interface UiEventListener
     void onUiEvent(const UiEvent event);
 }
 
-/// Delta added to a pane's scroll offset for one wheel event.
-/// `wheelValue` is the Sulfur scroll value. Wayland reports a positive axis for a wheel-down
-/// and Sulfur negates it, so a negative value is a wheel-down.
-/// Traditional scrolling moves the view down for a wheel-down. Natural scrolling follows the wheel.
-double scrollWheelDelta(double wheelValue, bool naturalScrolling)
-{
-    double directed = naturalScrolling ? wheelValue : -wheelValue;
-    return directed * 28;
-}
-
-/// Wheel value for a Sulfur control that scrolls its own viewport by the value it receives: a text
-/// field, a list or tree collection, or a table. Each adds the value, times its line or item
-/// extent, to its scroll offset, so the raw Sulfur value would move it against the panes. The
-/// returned value moves it the same way as a pane scrolled by `scrollWheelDelta`.
+/// Sulfur UI converts a negative wheel-down event to a positive scroll offset.
+/// Only invert the input when the user opts into natural scrolling.
 double controlWheelValue(double wheelValue, bool naturalScrolling)
 {
-    return naturalScrolling ? wheelValue : -wheelValue;
+    return naturalScrolling ? -wheelValue : wheelValue;
+}
+
+/// Direct pane scrolling takes an offset, so apply the same conversion as Sulfur UI.
+double scrollWheelDelta(double wheelValue, bool naturalScrolling)
+{
+    return -controlWheelValue(wheelValue, naturalScrolling) * 28;
 }
 
 /// Where a provider laid out a control, in the window's logical coordinates. Applications that place

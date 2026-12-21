@@ -265,10 +265,6 @@ private int runDesigner(const DesignerOptions options)
     {
         stderr.writeln(applicationName, ": warning: the UI Designer has no live canvas.");
     }
-    controller.watchDirectories(context.eventLoop());
-    scope (exit) controller.stopDirectoryWatch();
-    controller.attachBrowserKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
-    scope (exit) controller.detachBrowserKeys();
     controller.attachEditKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
     scope (exit) controller.detachEditKeys();
     ui.addEventListener(controller);

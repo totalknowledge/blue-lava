@@ -6,6 +6,8 @@ on:
       - '.github/workflows/release.yml'
       - 'tools/package-release.py'
       - 'tools/acquire-*.sh'
+      - 'tools/sdks.bzl'
+      - 'tools/sulfur_release.bzl'
       - 'MODULE.bazel'
   workflow_dispatch:
   push:
@@ -41,7 +43,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install pinned Bazel and SDKs
+      - name: Install pinned Bazel
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -49,20 +51,12 @@ jobs:
           curl -fsSL --retry 3 "https://releases.bazel.build/$version/release/bazel-$version-linux-x86_64" -o /usr/local/bin/bazel
           echo '24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334  /usr/local/bin/bazel' | sha256sum -c
           chmod +x /usr/local/bin/bazel
-          mkdir -p /tmp/sulfur/dist /tmp/wardrobe
-          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz -o /tmp/sulfur.tar.gz
-          echo 'ede7f5c4d978a86e0a4a446b0d2a027ba066ee316dd72023920925cb52468d61  /tmp/sulfur.tar.gz' | sha256sum -c
-          tar -xzf /tmp/sulfur.tar.gz --strip-components=1 -C /tmp/sulfur/dist
-          ./tools/acquire-sulfur.sh --source /tmp/sulfur
-          curl -fsSL --retry 3 https://github.com/totalknowledge/wardrobe/releases/download/v0.26.1211/wardrobe-client_0.26.1211_amd64.tar.gz -o /tmp/wardrobe/wardrobe-client_0.26.1211_amd64.tar.gz
-          echo 'a42b9121ce807ddb54e3d60eca58cc5153270c258c8755aa8755868013ae56db  /tmp/wardrobe/wardrobe-client_0.26.1211_amd64.tar.gz' | sha256sum -c
-          ./tools/acquire-wardrobe.sh --source-dist /tmp/wardrobe
       - name: Collect Windows dependency notices
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-windows-x86_64.zip -o sulfur.zip
-          echo 'c1d25852479a91afce115dd0e74a54129898181341f26b5d669f47c07384ce61  sulfur.zip' | sha256sum -c
+          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1221/sulfur-windows-x86_64.zip -o sulfur.zip
+          echo '7377469ff3a6c339ce2ab9c3f02349971477d39fce9802ed31101ce7147a3089  sulfur.zip' | sha256sum -c
           python -m zipfile -e sulfur.zip external/notices
       - name: Build release targets
         run: ${{ matrix.bazel }} build --config=release //...
@@ -71,7 +65,7 @@ jobs:
         run: python -c "import ctypes, pathlib; print(ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())).bluelava_module_entry)"
       - name: Test release packaging
         if: runner.os == 'Linux'
-        run: bazel test --config=release //core:bluelava_core_test //designer:designer_test //cli:cli_test
+        run: bazel test --config=release //core:bluelava_core_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test
       - name: Package and verify extracted archives
         shell: bash
         run: |

@@ -43,20 +43,38 @@ d_library(
     ],
 )
 
+SULFUR_UI_DEPS = [
+    ":ui_api",
+    ":ui_binding",
+    ":ui_events",
+    "//core:bluelava_core",
+    "//modules/input:input_api",
+    "//modules/input:input_sulfur",
+    "//modules/window:window_sulfur",
+    "@sulfur_sdk//:sulfur_ui",
+]
+
 d_library(
     name = "ui_sulfur",
     srcs = ["source/bluelava/modules/ui/sulfur_provider.d"],
     imports = ["source"],
-    deps = [
-        ":ui_api",
-        ":ui_binding",
-        ":ui_events",
-        "//core:bluelava_core",
-        "//modules/input:input_api",
-        "//modules/input:input_sulfur",
-        "//modules/window:window_sulfur",
-        "@sulfur_sdk//:sulfur_ui",
+    deps = SULFUR_UI_DEPS,
+)
+
+# Exercise Sulfur's real modal event loop without creating a native window.
+d_test(
+    name = "file_selector_test",
+    srcs = ["source/bluelava/modules/ui/sulfur_provider.d"],
+    imports = ["source"],
+    deps = SULFUR_UI_DEPS,
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_ui_runfiles",
+        "@sulfur_sdk//:sulfur_window_runfiles",
+        "@sulfur_sdk//:sulfur_network_runfiles",
+        "@sulfur_sdk//:sulfur_embed_runfiles",
     ],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
 
 # Headless: an in-memory provider stands in for the toolkit.

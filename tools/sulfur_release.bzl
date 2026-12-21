@@ -6,14 +6,16 @@ is newer than external/sulfur/VERSION is downloaded, checked against its publish
 installed with tools/acquire-sulfur.sh. An SDK of the same or a newer version, such as one built
 locally and acquired from ../sulfur/dist, is kept.
 
-Windows has no release archive: there an SDK staged in external/sulfur is used as it is, and
-otherwise @sulfur_sdk is built from the Sulfur source module, as tools/sdks.bzl does.
+On Windows the native build uses the matching tagged Sulfur source module unless
+an SDK is already staged. The Windows release archive supplies the license notices.
 """
 
 load("//tools:sdks.bzl", "windows_sulfur")
 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _ARCHIVE_NAME = "sulfur-linux-x86_64.tar.gz"
+_SELECTOR_RELEASE = "0.26.1221"
+_SELECTOR_SHA256 = "3a276ab58f974a9e37c04ba5eb8e6a979e608e57d13b8bf002530c4931a76fc8"
 
 def _version_numbers(version):
     numbers = []
@@ -35,10 +37,15 @@ def _asset_url(release, name):
 
 def _install_release(rctx, release, release_version, sdk_path, installed_subsystems):
     rctx.report_progress("Downloading Sulfur %s" % release_version)
-    rctx.download(url = _asset_url(release, _ARCHIVE_NAME + ".sha256"), output = "release/archive.sha256")
-    archive_sha256 = rctx.read("release/archive.sha256").split(" ")[0].strip()
+    if release_version == _SELECTOR_RELEASE:
+        url = "https://github.com/totalknowledge/sulfur/releases/download/v%s/%s" % (release_version, _ARCHIVE_NAME)
+        archive_sha256 = _SELECTOR_SHA256
+    else:
+        url = _asset_url(release, _ARCHIVE_NAME)
+        rctx.download(url = _asset_url(release, _ARCHIVE_NAME + ".sha256"), output = "release/archive.sha256")
+        archive_sha256 = rctx.read("release/archive.sha256").split(" ")[0].strip()
     rctx.download_and_extract(
-        url = _asset_url(release, _ARCHIVE_NAME),
+        url = url,
         output = "release/extracted",
         sha256 = archive_sha256,
         type = "tar.gz",
@@ -84,31 +91,33 @@ def _sulfur_release_repository_impl(rctx):
     if sdk_path.exists:
         sdk_path = sdk_path.realpath
     installed_version_file = sdk_path.get_child("VERSION")
-    installed_version = rctx.read(installed_version_file).strip() if installed_version_file.exists else None
+    installed_version = rctx.read(installed_version_file, watch = "no").strip() if installed_version_file.exists else None
 
     rctx.report_progress("Checking the latest Sulfur release")
     lookup = rctx.download(url = _LATEST_RELEASE_API, output = "latest-release.json", allow_fail = True)
-    if not lookup.success:
-        if installed_version == None:
-            fail("No Sulfur SDK in external/sulfur and the latest Sulfur release could not be looked up: %s" %
-                 lookup)
-        print("WARNING: Could not look up the latest Sulfur release; building with Sulfur %s from external/sulfur." %
-              installed_version)
-    else:
+    release = None
+    release_version = _SELECTOR_RELEASE
+    if lookup.success:
         release = json.decode(rctx.read("latest-release.json"))
         rctx.delete("latest-release.json")
         release_version = release["tag_name"].removeprefix("v")
-        release_numbers = _version_numbers(release_version)
-        if release_numbers == None:
-            fail("Latest Sulfur release tag '%s' is not a version." % release["tag_name"])
-        installed_numbers = _version_numbers(installed_version) if installed_version != None else None
-        if installed_numbers == None or release_numbers > installed_numbers:
-            installed_subsystems = []
-            if installed_numbers != None:
-                installed_subsystems = _modular_subsystems(rctx.read(sdk_path.get_child("manifest.json")))
-            _install_release(rctx, release, release_version, sdk_path, installed_subsystems)
+    else:
+        # GitHub can rate-limit release discovery independently of asset downloads.
+        print("WARNING: Sulfur release lookup failed. Checking the pinned selector release.")
+    minimum = _version_numbers(_SELECTOR_RELEASE)
+    release_numbers = _version_numbers(release_version)
+    if release_numbers == None or release_numbers < minimum:
+        fail("The Designer file selector requires Sulfur %s or newer." % _SELECTOR_RELEASE)
+    installed_numbers = _version_numbers(installed_version) if installed_version != None else None
+    if installed_numbers == None or release_numbers > installed_numbers:
+        installed_subsystems = []
+        if installed_numbers != None:
+            installed_subsystems = _modular_subsystems(rctx.read(sdk_path.get_child("manifest.json"), watch = "no"))
+        _install_release(rctx, release, release_version, sdk_path, installed_subsystems)
 
-    rctx.watch(installed_version_file)
+    resolved = _version_numbers(rctx.read(installed_version_file))
+    if resolved == None or resolved < minimum:
+        fail("The installed Sulfur SDK lacks the file selector. Required version: " + _SELECTOR_RELEASE)
     for entry in sdk_path.readdir():
         rctx.symlink(entry, entry.basename)
 
