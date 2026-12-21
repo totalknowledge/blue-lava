@@ -50,6 +50,105 @@ private struct CollectionViewState
     bool sortAscending = true;
 }
 
+/// Layout panes have no native skin slot. Register a passive label before the root's children,
+/// outside the flow, so the artwork covers the outer bounds including padding and never affects
+/// measurement. Sulfur applies the same presentation transform as for the rest of the interface.
+private struct ScreenBackground
+{
+    sulfur_ui_control* label;
+    sulfur_visual* visual;
+    sulfur_ui_rect bounds;
+    bool visible;
+
+    sulfur_status create(sulfur_ui_context* ui, string location, bool shown)
+    {
+        visible = shown;
+        auto status = sulfur_visual_load(location.toStringz, &visual);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_label_create(ui, &label);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_focusable(label, false);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_accepts_input(label, false);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_hit_testable(label, false);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_content_layout(label, SULFUR_UI_CONTENT_IMAGE_ONLY);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_alignment(label, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+        }
+        return status;
+    }
+
+    sulfur_status arrange(sulfur_pane* pane)
+    {
+        sulfur_layout_rect outer;
+        auto status = sulfur_pane_get_layout_bounds(pane, &outer, null);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        bool show = visible && outer.width > 0 && outer.height > 0;
+        status = sulfur_ui_control_set_visible(label, show);
+        auto next = sulfur_ui_rect(outer.x, outer.y, outer.width, outer.height);
+        if (status != SULFUR_STATUS_SUCCESS || !show || bounds == next)
+        {
+            return status;
+        }
+        if (bounds.width != next.width || bounds.height != next.height)
+        {
+            double width = next.width, height = next.height;
+            if (auto image = sulfur_visual_get_image(visual))
+            {
+                // Sulfur clips the centered image to the label. SVGs use their own viewBox rules.
+                import std.algorithm.comparison : max;
+                sulfur_image_info info;
+                status = sulfur_image_get_info(image, &info);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    return status;
+                }
+                double scale = max(width / info.width, height / info.height);
+                width = info.width * scale;
+                height = info.height * scale;
+            }
+            status = sulfur_ui_control_set_icon(label, visual, width, height);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_ui_control_set_bounds(label, next);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            bounds = next;
+        }
+        return status;
+    }
+
+    void release()
+    {
+        if (label !is null)
+        {
+            sulfur_ui_label_destroy(label);
+        }
+        if (visual !is null)
+        {
+            sulfur_visual_destroy(visual);
+        }
+    }
+}
+
 /// A control built from a description: the Sulfur pane or control handle and its owned assets.
 private struct SulfurControl
 {
@@ -149,6 +248,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private size_t controlSubscriptionCount;
 
     private SulfurControl[ulong] controls;
+    private ScreenBackground[ulong] backgrounds;
     private UiControlHandle[ulong] controlsByNativeIdentifier;
     private UiControlHandle[ulong] controlsByModalId;
     private UiControlHandle[ulong] controlsByPaneId;
@@ -427,6 +527,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.modal !is null) sulfur_ui_modal_destroy(found.modal);
         if (found.collection !is null) sulfur_ui_collection_destroy(found.collection);
         if (found.progress !is null) sulfur_ui_progress_destroy(found.progress);
+        if (auto background = control.value in backgrounds)
+        {
+            background.release();
+            backgrounds.remove(control.value);
+        }
         if (found.pane !is null) sulfur_pane_destroy(found.pane);
         if (found.icon !is null) sulfur_visual_destroy(found.icon);
         if (found.image !is null) sulfur_image_destroy(found.image);
@@ -759,7 +864,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto status = sulfur_pane_set_visible(found.pane, visible);
             if (status == SULFUR_STATUS_SUCCESS)
+            {
+                if (auto background = control.value in backgrounds)
+                {
+                    background.visible = visible;
+                }
                 cast(void) context.requestRender();
+            }
             return result(status);
         }
         if (found.nativeControl() !is null)
@@ -2056,6 +2167,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 
         handle = UiControlHandle(nextControl++);
         controls[handle.value] = control;
+        if (status == SULFUR_STATUS_SUCCESS && !parent.isValid() && description.skin.length != 0 &&
+            (control.kind == UiControlKind.column || control.kind == UiControlKind.row || control.kind == UiControlKind.pane))
+        {
+            backgrounds[handle.value] = ScreenBackground.init;
+            status = backgrounds[handle.value].create(ui, context.resources().nativeLocation(description.skin),
+                description.visible);
+        }
         if (control.identifier.length != 0)
             controlsByIdentifier[control.identifier] = handle;
         if (control.nativeIdentifier != 0)
@@ -3265,6 +3383,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return;
         cast(void) sulfur_graphics_set_orthographic(target, 0.0f, cast(float) logicalWidth,
             0.0f, cast(float) logicalHeight);
+        foreach (id, ref background; backgrounds)
+        {
+            cast(void) background.arrange(controls[id].pane);
+        }
         if (sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS)
             sulfur_ui_clear_dirty(ui);
         cast(void) sulfur_pane_frame_end(defaultPane);
@@ -3466,6 +3588,85 @@ ModuleDescriptor sulfurUiModuleDescriptor(EngineContext context)
         ModuleExecutionEnvironment.designer];
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurUiModule(context);
     return descriptor;
+}
+
+unittest
+{
+    import bluelava.core.context : EngineConfig;
+    import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata, ResourceProvider;
+    import std.base64 : Base64;
+
+    static final class Art : ResourceProvider
+    {
+        bool exists(ResourceId id) { return id.value == "@asset:sea.svg" || id.value == "@asset:fish.png"; }
+        ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+        OwnedResource retrieve(ResourceId id)
+        {
+            immutable(ubyte)[] bytes = id.value == "@asset:sea.svg"
+                ? cast(immutable(ubyte)[]) `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle r="4"/></svg>`
+                : Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP06jn+n4GBgQEAD9sCnsz0HKMAAAAASUVORK5CYII=").idup;
+            return OwnedResource(id, metadata(id), bytes);
+        }
+        void release(ResourceId id) {}
+        void destroy() {}
+    }
+
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    assert(engine.resources().add("game", new Art()));
+    auto provider = new SulfurUiModule(engine);
+    sulfur_ui_config config;
+    config.width = 640;
+    config.height = 360;
+    config.context_id = sulfurUiContextIdentifier;
+    sulfur_event_context* events;
+    assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_event_context_destroy(events);
+    config.events = events;
+    assert(sulfur_ui_context_create(&config, &provider.ui) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_ui_context_destroy(provider.ui);
+    assert(sulfur_pane_create_detached(&provider.defaultPane) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_pane_destroy(provider.defaultPane);
+
+    UiControlDescription root;
+    root.identifier = "menu";
+    root.kind = UiControlKind.column;
+    root.padding = 24;
+    root.placement = UiPlacement(UiSize(UiSizeMode.percent, 100), UiSize(UiSizeMode.percent, 100));
+    UiControlDescription play;
+    play.identifier = "play";
+    play.kind = UiControlKind.button;
+    play.text = "Play";
+    play.placement = UiPlacement(UiSize(UiSizeMode.fixed, 80), UiSize(UiSizeMode.fixed, 32));
+    root.children = [play];
+    UiControlHandle handle;
+    UiFailure failure;
+    foreach (skin; ["content://@asset:sea.svg", "content://@asset:fish.png"])
+    {
+        root.skin = skin;
+        assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
+        auto art = handle.value in provider.backgrounds;
+        assert(art !is null);
+        auto pane = provider.controls[handle.value].pane;
+        foreach (width; [640, 480])
+        {
+            assert(sulfur_pane_arrange(provider.defaultPane, sulfur_layout_rect(0, 0, width, 360)) == SULFUR_STATUS_SUCCESS);
+            assert(art.arrange(pane) == SULFUR_STATUS_SUCCESS);
+            sulfur_ui_rect bounds;
+            assert(sulfur_ui_control_get_bounds(art.label, &bounds) == SULFUR_STATUS_SUCCESS);
+            assert(bounds == sulfur_ui_rect(0, 0, width, 360));
+            sulfur_ui_control* hit;
+            assert(sulfur_ui_hit_test(provider.ui, 200, 200, &hit) == SULFUR_STATUS_SUCCESS && hit is null);
+            assert(sulfur_ui_hit_test(provider.ui, 32, 32, &hit) == SULFUR_STATUS_SUCCESS);
+            assert(hit is provider.controls[provider.findControl("play").value].nativeControl());
+        }
+        assert(provider.setVisible(handle, false) == UiStatus.success);
+        assert(art.arrange(pane) == SULFUR_STATUS_SUCCESS);
+        sulfur_ui_accessibility info;
+        assert(sulfur_ui_control_get_accessibility(art.label, &info) == SULFUR_STATUS_SUCCESS && !info.visible);
+        assert(provider.destroyControl(handle));
+        assert(provider.backgrounds.length == 0);
+    }
 }
 
 unittest

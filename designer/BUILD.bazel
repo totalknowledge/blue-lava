@@ -108,11 +108,12 @@ d_test(
     deps = [
         ":designer",
         "//modules/ui:ui_api",
-        "@sulfur_sdk//:sulfur_network",
+        "@sulfur_sdk//:sulfur_format_svg",
     ],
     data = [
         ":windows_runtime_dlls",
-        "@sulfur_sdk//:sulfur_network_runfiles",
+        "//resources:branding",
+        "@sulfur_sdk//:sulfur_format_svg_runfiles",
     ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )

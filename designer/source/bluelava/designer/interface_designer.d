@@ -207,6 +207,33 @@ final class InterfaceDocument
         return dirName(dirName(path));
     }
 
+    /// The single background skin on a layout root. Leave state-specific skins and child controls alone.
+    bool supportsBackground() const
+    {
+        return nodes.length != 0 && (nodes[0].kind == "column" || nodes[0].kind == "row" || nodes[0].kind == "pane");
+    }
+
+    string background()
+    {
+        return supportsBackground() ? stringOf(member(*controlAt(0), "skin")) : null;
+    }
+
+    void setBackground(string resource)
+    {
+        if (!supportsBackground())
+        {
+            return;
+        }
+        if (resource.length == 0)
+        {
+            removeMember(*controlAt(0), "skin");
+        }
+        else
+        {
+            setMember(*controlAt(0), "skin", JSONValue(resource));
+        }
+    }
+
     /// The file's reference size from `scaling`, or 1280 by 720 when it has none.
     double[2] referenceSize()
     {
@@ -1132,6 +1159,11 @@ private struct PreviewLayout
         {
             PreviewSkin entry;
             entry.resource = skin;
+            if (row == 0 && document.supportsBackground())
+            {
+                // Respect the SVG's viewBox. Raster backgrounds cover the pane without distortion.
+                entry.sizing = skin.toLower().endsWith(".svg") ? "contain" : "cover";
+            }
             box.skins = entry ~ box.skins;
         }
         box.iconWidth = numberOr(member(control, "iconWidth"), box.icon ? 24 : 0);

@@ -145,6 +145,9 @@ enum ulong scriptModAccessSandbox = 2;
 enum ulong scriptModAccessAllowed = 3;
 enum naturalScrollingIdentifier = "designer.settings.natural-scrolling";
 enum designerUiRootIdentifier = "designer.ui.ui-root";
+enum designerBackgroundIdentifier = "designer.ui.background";
+enum designerChooseBackgroundIdentifier = "designer.ui.background.choose";
+enum designerClearBackgroundIdentifier = "designer.ui.background.clear";
 
 /// Identifier of a game-script runtime toggle, or one of its permission checkboxes.
 string scriptGameControl(string runtime, string permission = null)
@@ -323,6 +326,18 @@ private UiControlDescription designerPage()
         children: [fileRow, surface],
     };
 
+    UiControlDescription background = wrappedLabel(designerBackgroundIdentifier, "Screen background");
+    smallText(background);
+    UiControlDescription backgroundActions = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.background.actions",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(designerChooseBackgroundIdentifier, "Choose image", "Choose a PNG or SVG screen background"),
+            modelerButton(designerClearBackgroundIdentifier, "Clear", "Clear the screen background"),
+        ],
+    };
     UiControlDescription selection = wrappedLabel(designerSelectionIdentifier, "No control selected.");
     smallText(selection);
     UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
@@ -356,6 +371,8 @@ private UiControlDescription designerPage()
     };
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
+        background,
+        backgroundActions,
         selection,
         inspectorRow("Identifier", [designerField(designerIdentifierField, "Identifier", "Control identifier")]),
         inspectorRow("Text", [designerField(designerTextField, "Text", "Label, button or placeholder text")]),

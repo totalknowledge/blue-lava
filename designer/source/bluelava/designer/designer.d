@@ -12,7 +12,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
-    importProjectIcon, projectPrefabFiles, removeEntity,
+    importProjectIcon, importScreenBackground, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme,
@@ -3171,6 +3171,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             status = "Choose New to create an interface file.";
         }
         setField(designerUiRootIdentifier, location);
+        bool supported = uiDocument !is null && uiDocument.supportsBackground();
+        string background = supported ? uiDocument.background() : null;
+        setField(designerBackgroundIdentifier, background.length == 0 ? "Screen background" :
+            "Background: " ~ baseName(contentPath(uiDocument.sourceRoot(), background)));
+        cast(void) ui.setEnabled(ui.findControl(designerChooseBackgroundIdentifier), supported);
+        cast(void) ui.setEnabled(ui.findControl(designerClearBackgroundIdentifier), background.length != 0);
         setField(designerCanvasStatusIdentifier, status);
         uiSelected = size_t.max;
         selectInterfaceRow(select, false);
@@ -3382,6 +3388,48 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private void chooseBackground()
+    {
+        if (uiDocument is null || !uiDocument.supportsBackground())
+        {
+            return;
+        }
+        commitInterfaceFields();
+        auto document = uiDocument;
+        string start = contentPath(document.sourceRoot(), document.background());
+        if (start.length == 0 || !exists(start))
+        {
+            start = buildPath(document.sourceRoot(), "asset");
+        }
+        openSelector("Choose screen background", UiFileSelectorMode.file, start, [".png", ".svg"],
+            (string path) {
+                if (uiDocument !is document)
+                {
+                    return;
+                }
+                string error;
+                string resource = importScreenBackground(composition, path, error);
+                if (resource.length == 0)
+                {
+                    setField(designerProblemIdentifier, error);
+                    return;
+                }
+                changeBackground(resource);
+            });
+    }
+
+    private void changeBackground(string resource)
+    {
+        if (uiDocument is null || !uiDocument.supportsBackground() || uiDocument.background() == resource)
+        {
+            return;
+        }
+        editInterface((out string error) {
+            uiDocument.setBackground(resource);
+            return uiSelected;
+        }, resource.length == 0 ? "Cleared screen background." : "Set screen background.");
+    }
+
     private void insertInterfaceControl(string kind)
     {
         editInterface((out string error) => uiDocument.insert(uiSelected, kind, error),
@@ -3467,6 +3515,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case designerChooseBackgroundIdentifier: chooseBackground(); return true;
+            case designerClearBackgroundIdentifier: changeBackground(null); return true;
             case designerDeleteIdentifier: interfaceCommand(CanvasCommand.deleteSelection); return true;
             case designerDuplicateIdentifier: interfaceCommand(CanvasCommand.duplicateSelection); return true;
             case designerMoveUpIdentifier: interfaceCommand(CanvasCommand.moveUp); return true;
