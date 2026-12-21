@@ -12,6 +12,36 @@ import bluelava.sulfur.native;
 import core.stdc.string : strlen;
 import std.string : fromStringz, toStringz;
 
+private void applyAdminIcon(sulfur_window* window)
+{
+    import bluelava.core.builtin_resource : BuiltinResourceRoot, BuiltinResourceRootStatus,
+        BuiltinResourceSearch, findBuiltinResourceRoot;
+    import std.path : buildPath;
+    import std.stdio : stderr;
+
+    BuiltinResourceRoot root;
+    if (findBuiltinResourceRoot(BuiltinResourceSearch.fromProcess(null), root) != BuiltinResourceRootStatus.found ||
+        root.directory.length == 0)
+    {
+        return;
+    }
+    string path = buildPath(root.directory, "branding", "icon.png");
+    sulfur_image* icon;
+    if (sulfur_image_load_file(path.toStringz, null, &icon) != SULFUR_STATUS_SUCCESS)
+    {
+        stderr.writeln("Unable to load the administration icon: ", path);
+        return;
+    }
+    scope (exit) sulfur_image_destroy(icon);
+    foreach (result; [sulfur_window_set_application_icon(window, icon), sulfur_window_set_title_icon(window, icon)])
+    {
+        if (result != SULFUR_STATUS_SUCCESS && result != SULFUR_STATUS_UNSUPPORTED)
+        {
+            stderr.writeln("Unable to set the administration icon: ", result);
+        }
+    }
+}
+
 private struct ConsoleCommand
 {
     string label;
@@ -68,10 +98,15 @@ int runAdminConsole(AdminClient client, scope bool delegate() pump, uint request
         sulfur_window_config config;
         sulfur_window_config_default(&config);
         config.title = "Blue Lava Administration".toStringz;
+        config.app_id = "com.totalknowledge.BlueLava.Admin".toStringz;
         config.width = 960;
         config.height = 640;
         config.resizable = true;
         status = sulfur_window_create(windows, &config, &window);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            applyAdminIcon(window);
+        }
     }
     sulfur_pane* pane;
     sulfur_window_info info;

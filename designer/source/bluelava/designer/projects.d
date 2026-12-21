@@ -1637,21 +1637,38 @@ enum string importedSceneDirectory = "models";
 /// name by relative URI.
 string importSceneAsset(const ProjectComposition composition, string path, out string error)
 {
+    return importProjectFile(composition, path, "scene", importedSceneDirectory, error);
+}
+
+string importProjectIcon(const ProjectComposition composition, string path, out string error)
+{
+    string pointer = importProjectFile(composition, path, "asset", "icons", error);
+    return pointer.length == 0 ? null : "content://" ~ pointer;
+}
+
+private string importProjectFile(const ProjectComposition composition, string path, string category,
+    string subfolder, out string error)
+{
+    if (composition.sourceRoot.length == 0)
+    {
+        error = "Open a project first.";
+        return null;
+    }
     try
     {
-        string sceneRoot = buildNormalizedPath(absolutePath(buildPath(composition.sourceRoot, "scene")));
+        string categoryRoot = buildNormalizedPath(absolutePath(buildPath(composition.sourceRoot, category)));
         string source = buildNormalizedPath(absolutePath(path));
         if (!exists(source) || !isFile(source))
         {
             error = "There is no file at " ~ path ~ ".";
             return null;
         }
-        string relative = relativePath(source, sceneRoot);
-        if (!relative.startsWith(".."))
+        string relative = relativePath(source, categoryRoot);
+        if (!isAbsolute(relative) && !relative.startsWith(".."))
         {
-            return "@scene:" ~ relative.replace("\\", "/");
+            return "@" ~ category ~ ":" ~ relative.replace("\\", "/");
         }
-        string folder = buildPath(sceneRoot, importedSceneDirectory);
+        string folder = buildPath(categoryRoot, subfolder);
         mkdirRecurse(folder);
         string name = baseName(source);
         string stem = name.stripExtension;
@@ -1664,12 +1681,12 @@ string importSceneAsset(const ProjectComposition composition, string path, out s
         if (!exists(target))
         {
             copy(source, target);
-            if (extension.toLower() == ".gltf")
+            if (category == "scene" && extension.toLower() == ".gltf")
             {
                 copyGltfResources(source, dirName(target));
             }
         }
-        return "@scene:" ~ importedSceneDirectory ~ "/" ~ baseName(target);
+        return "@" ~ category ~ ":" ~ subfolder ~ "/" ~ baseName(target);
     }
     catch (Exception ex)
     {

@@ -36,7 +36,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git clang build-essential file pkg-config python3 unzip xz-utils \
+            ca-certificates curl git clang build-essential file pkg-config python3 unzip xz-utils desktop-file-utils \
             libvulkan1 libwayland-client0 libxkbcommon0 libseccomp2 libpipewire-0.3-0t64
       - uses: actions/checkout@v6
         with:
@@ -111,6 +111,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test -f blue-lava-linux-x86_64.tar.gz.sha256
+          test -f blue-lava-windows-x86_64.zip.sha256
           sha256sum -c *.sha256
           tar -xOf bluelava-source.tar.gz "bluelava-${GITHUB_REF_NAME#v}/project.md" > "$RUNNER_TEMP/release.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \

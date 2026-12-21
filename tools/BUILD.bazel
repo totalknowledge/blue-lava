@@ -1,3 +1,11 @@
+load("@rules_d//d:defs.bzl", "d_binary")
+
+d_binary(
+    name = "windows-launcher",
+    srcs = ["windows_launcher.d"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
 exports_files([
     "rules_cc_vswhere.patch",
     "sulfur-windows.patch",

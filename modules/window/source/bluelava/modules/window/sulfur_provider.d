@@ -74,6 +74,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         sulfur_window_config config;
         sulfur_window_config_default(&config);
         config.title = request.title.toStringz;
+        config.app_id = request.applicationId.toStringz;
         config.width = request.width;
         config.height = request.height;
         config.resizable = request.resizable;

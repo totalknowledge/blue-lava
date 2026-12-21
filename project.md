@@ -1,6 +1,6 @@
 # Blue Lava 0.26.1219
 
-Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete SDK layout](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219) includes the tools, runtime, libraries and three editable examples.
+Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
@@ -12,7 +12,7 @@ Blue Lava runs D applications, simulations and games on Linux and native Windows
 
 ## Try the release
 
-Extract the SDK layout into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command.
+Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command.
 
 ```bash
 ./bin/bluelava-designer examples/causal-horizon
@@ -30,11 +30,17 @@ Launch the executable at the top of the bundle. The Player detects `content/game
 
 Designer’s **Build Options → Include README.md** saves `includeReadme` in `project.json`. By default the build copies a regular, non-symlink `README.md` from the project root if present. Use `bluelavacli build <project> --no-readme` or `--include-readme` to override the choice for one build.
 
+## Application icons
+
+Choose a square PNG in Designer’s Icon field. Designer copies external images into the game’s assets and saves the resource URI in the manifest. For example, `content://@asset:icon.png` uses `project/game/asset/icon.png`. The packaged Player uses the game’s artwork when available and falls back to Blue Lava branding. Windows embeds multiple icon sizes directly into the executable.
+
+Linux windowed bundles provide desktop entries under `share/applications/` and matching icons under `share/icons/hicolor/`. Run the executable directly for portable use. For menu and dock integration, put the suite’s `bin/` or the game’s executable directory on your desktop session’s `PATH` and add its absolute `share/` path to `XDG_DATA_DIRS` alongside the standard directories. The desktop entry name matches the Wayland application ID. Server Admin needs connection arguments and stays out of the menu.
+
 ## Package map
 
 | Download | Contents |
 | --- | --- |
-| SDK layout | All packages below and the editable projects in `examples/` |
+| Blue Lava | All packages below and the editable projects in `examples/` |
 | SDK | D imports in `import/`, static libraries in `lib/bluelava/` and the native module ABI in `include/bluelava/module.h` |
 | Designer | Graphical editor and CLI toolchain |
 | CLI | Cooking, shader tools, development and production Players, and Server Admin |
@@ -42,7 +48,7 @@ Designer’s **Build Options → Include README.md** saves `includeReadme` in `p
 | Server | Dedicated headless runtime |
 | Server Admin | `bluelava-admin` for commands, interactive sessions and the graphical console |
 
-Executables live in `bin/`. Windows loads DLLs there. Linux uses `lib/` for shared libraries and `libexec/` for script workers. Keep `share/bluelava/`, the notice files and the license directories with the executables. The standalone SDK targets native development with matching Sulfur and Wardrobe headers and libraries. Use the source archive for the Bazel workspace and dependency definitions.
+Start tools from `bin/`. On Windows, these launchers forward arguments to the programs beside their DLLs in `lib/`. Linux uses `lib/` for shared libraries and `libexec/` for script workers. Third-party licenses are under `LICENSES/`. Keep `share/bluelava/`, the notice files and the license directories with the executables. The standalone SDK targets native development with matching Sulfur and Wardrobe headers and libraries. Use the source archive for the Bazel workspace and dependency definitions.
 
 Linux packages target glibc 2.43. Windowed Linux applications use Wayland and Vulkan. Windows uses native Win32 and Vulkan. The WebTransport provider and script sandbox workers are Linux-only in this release. Run remote Server Admin sessions on Linux. Windows builds include the administration commands but cannot establish WebTransport sessions.
 

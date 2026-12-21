@@ -1031,6 +1031,16 @@ struct CliRuntimeLocator
             {
                 return false;
             }
+            version (Windows)
+            {
+                string playerDir = dirName(playerExePath);
+                string inventory = buildPath(dirName(playerDir), redistributionNoticeManifest);
+                if (!exists(playerManifest) && baseName(playerDir) == "lib" && exists(inventory) &&
+                    !notices.addArtifact(inventory, "lib/" ~ baseName(playerExePath), playerExePath, error))
+                {
+                    return false;
+                }
+            }
             if (builtinResources.length != 0)
             {
                 string resourceManifest = builtinResources ~ ".notices.json";

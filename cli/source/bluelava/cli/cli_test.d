@@ -359,6 +359,11 @@ cp bootstrap.input ../bootstrap.js
     assert(!exists(buildPath(windowedBundle, "bluelava-admin")));
     assert(readText(buildPath(windowedBundle, "README.md")) == readme);
     assert(exists(buildPath(windowedBundle, "resources", "branding", "icon.png")));
+    enum appId = "com.totalknowledge.BlueLava.Game.frontier";
+    string launcher = readText(buildPath(windowedBundle, "share", "applications", appId ~ ".desktop"));
+    assert(launcher.canFind("Icon=" ~ appId) && launcher.canFind("Exec=\"frontier\""), launcher);
+    assert(exists(buildPath(windowedBundle, "share", "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
+    assert(!exists(buildPath(headlessBundle, "share", "applications")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
     string windowedNotices = readText(buildPath(windowedBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));

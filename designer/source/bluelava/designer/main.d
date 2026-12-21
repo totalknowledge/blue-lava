@@ -146,6 +146,7 @@ private int runDesigner(const DesignerOptions options)
 
     WindowRequest window;
     window.title = designerWindowTitle;
+    window.applicationId = "com.totalknowledge.BlueLava.Designer";
     window.width = options.width;
     window.height = options.height;
     WindowGeometry geometry;

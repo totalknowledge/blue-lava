@@ -373,6 +373,8 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     }
 
     string gameId = config.projectIdentifier;
+    string gameTitle = config.displayName;
+    string gameIcon;
     string gameLicense = "Unspecified";
     string sourceRoot = resolveProjectPath(projectRoot, config.sourceRoot);
     string gameManPath = findPackageManifestFile(buildPath(sourceRoot, "game"));
@@ -384,6 +386,11 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         {
             if (man.identifier.length != 0) gameId = man.identifier;
             if (man.license.length != 0) gameLicense = man.license;
+            if (man.title.length != 0)
+            {
+                gameTitle = man.title;
+            }
+            gameIcon = man.icon;
         }
     }
 
@@ -427,6 +434,10 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     BundleAssemblyOptions bundleOpts;
     bundleOpts.bundleOutputDir = bundleOutputDir;
     bundleOpts.playerExecutablePath = prodPlayerExe;
+    bundleOpts.gameIdentifier = gameId;
+    bundleOpts.gameTitle = gameTitle.length != 0 ? gameTitle : gameId;
+    bundleOpts.gameIcon = gameIcon;
+    bundleOpts.headless = options.headless;
     if (options.includeReadme.get(config.includeReadme))
     {
         string readme = buildPath(projectRoot, "README.md");

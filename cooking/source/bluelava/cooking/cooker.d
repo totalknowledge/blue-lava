@@ -3,6 +3,8 @@
 
 module bluelava.cooking.cooker;
 
+import bluelava.cooking.desktop;
+import bluelava.core.builtin_resource : playerApplicationId;
 import bluelava.cooking.project_model;
 import bluelava.cooking.source_parser;
 import bluelava.core.content_package : ContentPackageRecord, ContentPackageState,
@@ -73,6 +75,10 @@ struct BundleAssemblyOptions
 {
     string bundleOutputDir;
     string playerExecutablePath;
+    string gameIdentifier;
+    string gameTitle;
+    string gameIcon;
+    bool headless;
     string executableName;
     string readmePath;
     string builtinResourcesDir;
@@ -275,6 +281,91 @@ version (Windows)
             throw failure;
         }
         wenforce(EndUpdateResourceW(update, false), "Save Player application manifest");
+    }
+}
+
+private void stageApplicationIcon(string executable, string stageBundle, const CookReport report,
+    const BundleAssemblyOptions options)
+{
+    import std.stdio : stderr;
+    version (Windows)
+    {
+        enum multiple = true;
+    }
+    else
+    {
+        enum multiple = false;
+        if (options.headless)
+        {
+            return;
+        }
+    }
+
+    ubyte[][] icons;
+    string uri = options.gameIcon;
+    foreach (prefix; ["content://", "game://", options.gameIdentifier ~ "://"])
+    {
+        if (!uri.startsWith(prefix ~ "@"))
+        {
+            continue;
+        }
+        foreach (ref pkg; report.packages)
+        {
+            if (pkg.kind != ContentPackageKind.game)
+            {
+                continue;
+            }
+            auto provider = WardrobeResourceProvider.open(pkg.databasePath);
+            if (provider is null)
+            {
+                throw new Exception("Unable to open cooked game for icon lookup: " ~ pkg.databasePath);
+            }
+            scope (failure) provider.destroy();
+            auto resource = ResourceId(uri[prefix.length .. $]);
+            auto data = provider.retrieve(resource);
+            icons = desktopIcons(data.bytes, multiple);
+            provider.release(resource);
+            string error;
+            if (!provider.closeChecked(error))
+            {
+                throw new Exception(error);
+            }
+            break;
+        }
+        break;
+    }
+    if (icons.length == 0)
+    {
+        if (uri.length != 0 && uri != "builtin://branding/icon.png")
+        {
+            stderr.writeln("Unable to load game icon '", uri, "', using Blue Lava branding.");
+        }
+        version (Windows)
+        {
+            return;
+        }
+        else
+        {
+            string fallback = buildPath(options.builtinResourcesDir, "branding", "icon.png");
+            if (options.builtinResourcesDir.length == 0 || !exists(fallback))
+            {
+                return;
+            }
+            icons = desktopIcons(cast(ubyte[]) read(fallback), false);
+            if (icons.length == 0)
+            {
+                throw new Exception("Invalid Blue Lava icon: " ~ fallback);
+            }
+        }
+    }
+    version (Windows)
+    {
+        embedIcons(executable, icons);
+    }
+    else
+    {
+        stageDesktopEntry(stageBundle, playerApplicationId(options.gameIdentifier),
+            options.gameTitle, baseName(executable), icons[0]);
     }
 }
 
@@ -966,6 +1057,7 @@ final class ContentCooker
             {
                 copy(options.playerExecutablePath, dstExe);
                 makeExecutable(dstExe);
+                stageApplicationIcon(dstExe, stageBundle, cookReport, options);
                 version (Windows)
                 {
                     if (options.runtimeLibraries.length != 0)

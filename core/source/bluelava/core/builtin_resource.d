@@ -22,6 +22,32 @@ enum builtinResourceRootEnvironment = "BLUELAVA_RESOURCES";
 /// Blue Lava's window and application icon.
 enum builtinBrandingIcon = "builtin://branding/icon.png";
 
+/// Stable Wayland application ID and desktop entry name for a Player or packaged game.
+string playerApplicationId(string identifier)
+{
+    import std.ascii : isAlphaNum;
+    if (identifier.length == 0)
+    {
+        return "com.totalknowledge.BlueLava.Player";
+    }
+    string id = "com.totalknowledge.BlueLava.Game.";
+    foreach (char ch; identifier)
+    {
+        if (isAlphaNum(ch) || ch == '-')
+        {
+            id ~= ch;
+        }
+        else
+        {
+            enum digits = "0123456789abcdef";
+            id ~= '_';
+            id ~= digits[ch >> 4];
+            id ~= digits[ch & 15];
+        }
+    }
+    return id;
+}
+
 /// Blue Lava's full logo.
 enum builtinBrandingLogo = "builtin://branding/logo.png";
 

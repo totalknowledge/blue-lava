@@ -22,6 +22,7 @@ CLI_RUNTIME_DATA = [
     "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
     "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_format_audio_runfiles",
+    "@sulfur_sdk//:sulfur_format_image_runfiles",
     "@sulfur_sdk//:sulfur_format_video_runfiles",
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
     "@sulfur_sdk//:sulfur_graphics_runfiles",
