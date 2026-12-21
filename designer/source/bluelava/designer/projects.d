@@ -2269,8 +2269,9 @@ bool isProjectDirectory(string directory)
     {
         return false;
     }
-    return isFile(buildPath(directory, "project.json")) ||
-        isFile(buildPath(directory, "project", "project.json"));
+    string config = buildPath(directory, "project.json");
+    string nested = buildPath(directory, "project", "project.json");
+    return (exists(config) && isFile(config)) || (exists(nested) && isFile(nested));
 }
 
 private bool isBlueLavaRoot(string directory)

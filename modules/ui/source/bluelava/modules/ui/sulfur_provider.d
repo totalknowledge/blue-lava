@@ -3338,8 +3338,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 return SULFUR_EVENT_CONTINUE;
             if (self.scrollsOwnViewportAt(event.x, event.y))
             {
-                // Sulfur text fields, collections and tables add the raw value to their offset,
-                // which is the opposite of the pane sign above.
+                // Sulfur UI converts wheel input to offsets for its own viewports.
                 sulfur_input_event ownScroll = *event;
                 ownScroll.value = controlWheelValue(event.value, self.naturalScroll);
                 bool ownHandled;
@@ -3548,6 +3547,50 @@ unittest
     assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
     assert(listener.results.length == 2 && listener.results[1].length == 0);
     assert(provider.isModalOpen(parent) && provider.openBlockingModals == 1);
+    // A wheel-down over the selector list reveals later rows by default. With
+    // natural scrolling enabled, the same input returns to the first row.
+    foreach (i; 10 .. 40)
+        write(buildPath(folder, "c" ~ i.to!string ~ ".png"), "accepted");
+    assert(sulfur_ui_modal_get_pane(provider.controls[parent.value].modal,
+        &provider.defaultPane) == SULFUR_STATUS_SUCCESS);
+    foreach (natural; [false, true])
+    {
+        auto pick = open("pick", UiFileSelectorMode.file);
+        sulfur_pane* body;
+        assert(sulfur_ui_modal_get_regions(provider.controls[pick.value].modal, null, &body, null)
+            == SULFUR_STATUS_SUCCESS);
+        sulfur_pane_child list;
+        assert(sulfur_pane_get_child(body, 1, &list) == SULFUR_STATUS_SUCCESS);
+        sulfur_ui_rect bounds;
+        assert(sulfur_ui_control_get_bounds(list.control, &bounds) == SULFUR_STATUS_SUCCESS);
+        sulfur_input_event pointer;
+        pointer.kind = SULFUR_INPUT_POINTER_MOVED;
+        pointer.x = bounds.x + 60;
+        pointer.y = bounds.y + 15;
+        assert(sulfur_ui_handle_input(provider.ui, &pointer, &handled) == SULFUR_STATUS_SUCCESS && handled);
+        pointer.kind = SULFUR_INPUT_SCROLLED;
+        pointer.value = -1;
+        assert(provider.setNaturalScrolling(false) == UiStatus.success);
+        assert(SulfurUiModule.handleUiInput(&pointer, cast(void*) provider) == SULFUR_EVENT_STOP);
+        if (natural)
+        {
+            assert(provider.setNaturalScrolling(true) == UiStatus.success);
+            assert(SulfurUiModule.handleUiInput(&pointer, cast(void*) provider) == SULFUR_EVENT_STOP);
+        }
+
+        // Double click the first visible row to observe the actual scroll direction.
+        pointer.control_index = 0x110; // BTN_LEFT
+        foreach (i; 0 .. 4)
+        {
+            pointer.kind = i % 2 ? SULFUR_INPUT_BUTTON_RELEASED : SULFUR_INPUT_BUTTON_PRESSED;
+            pointer.monotonic_ns = (i + 1) * 50_000_000;
+            assert(sulfur_ui_handle_input(provider.ui, &pointer, &handled) == SULFUR_STATUS_SUCCESS && handled);
+            assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+        }
+        assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+        assert(listener.results[$ - 1] == buildPath(folder, natural ? "b.PNG" : "c10.png"),
+            listener.results.to!string);
+    }
     assert(provider.destroyControl(parent));
     assert(provider.openBlockingModals == 0);
 }

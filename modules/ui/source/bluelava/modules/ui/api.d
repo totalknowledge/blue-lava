@@ -1508,23 +1508,17 @@ interface UiEventListener
     void onUiEvent(const UiEvent event);
 }
 
-/// Delta added to a pane's scroll offset for one wheel event.
-/// `wheelValue` is the Sulfur scroll value. Wayland reports a positive axis for a wheel-down
-/// and Sulfur negates it, so a negative value is a wheel-down.
-/// Traditional scrolling moves the view down for a wheel-down. Natural scrolling follows the wheel.
-double scrollWheelDelta(double wheelValue, bool naturalScrolling)
-{
-    double directed = naturalScrolling ? wheelValue : -wheelValue;
-    return directed * 28;
-}
-
-/// Wheel value for a Sulfur control that scrolls its own viewport by the value it receives: a text
-/// field, a list or tree collection, or a table. Each adds the value, times its line or item
-/// extent, to its scroll offset, so the raw Sulfur value would move it against the panes. The
-/// returned value moves it the same way as a pane scrolled by `scrollWheelDelta`.
+/// Sulfur UI converts a negative wheel-down event to a positive scroll offset.
+/// Only invert the input when the user opts into natural scrolling.
 double controlWheelValue(double wheelValue, bool naturalScrolling)
 {
-    return naturalScrolling ? wheelValue : -wheelValue;
+    return naturalScrolling ? -wheelValue : wheelValue;
+}
+
+/// Direct pane scrolling takes an offset, so apply the same conversion as Sulfur UI.
+double scrollWheelDelta(double wheelValue, bool naturalScrolling)
+{
+    return -controlWheelValue(wheelValue, naturalScrolling) * 28;
 }
 
 /// Where a provider laid out a control, in the window's logical coordinates. Applications that place

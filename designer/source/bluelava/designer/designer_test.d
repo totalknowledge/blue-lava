@@ -174,28 +174,8 @@ unittest
     {
         foreach (natural; [false, true])
         {
-            assert(controlWheelValue(wheel, natural) * 28 == scrollWheelDelta(wheel, natural));
-        }
-    }
-
-    // The Domain Modeler's Hierarchy is a Sulfur tree collection, which adds the wheel value it
-    // receives times its item extent to its scroll offset (collection.c, collection_input). Wayland
-    // reports a wheel-down as a positive axis and Sulfur negates it, so a wheel-down arrives as a
-    // negative value. With traditional scrolling it must move the offset toward later items, never
-    // back, and in every mode the tree must move the same way as the panes around it.
-    enum double treeItemExtent = 24;
-    enum double wheelDown = -1;
-    double hierarchyOffsetChange(double wheel, bool natural)
-    {
-        return controlWheelValue(wheel, natural) * treeItemExtent;
-    }
-    assert(hierarchyOffsetChange(wheelDown, false) > 0);
-    assert(hierarchyOffsetChange(-wheelDown, false) < 0);
-    foreach (natural; [false, true])
-    {
-        foreach (wheel; [wheelDown, -wheelDown])
-        {
-            assert((hierarchyOffsetChange(wheel, natural) > 0) == (scrollWheelDelta(wheel, natural) > 0));
+            // Sulfur UI converts wheel input to an offset by negating it.
+            assert(-controlWheelValue(wheel, natural) * 28 == scrollWheelDelta(wheel, natural));
         }
     }
 
@@ -460,7 +440,7 @@ unittest
         forceRecookIdentifier, projectNameIdentifier, projectTitleIdentifier, projectVersionIdentifier,
         projectAuthorIdentifier, projectDescriptionIdentifier, projectLicenseIdentifier,
         projectPackageIdentifier, projectIconIdentifier, statusIdentifier, newDialogIdentifier,
-        addDialogIdentifier, importDialogIdentifier, exportDialogIdentifier, moveDialogIdentifier,
+        importDialogIdentifier, exportDialogIdentifier, moveDialogIdentifier,
         deleteDialogIdentifier, directoryDialogIdentifier, deleteButtonIdentifier])
     {
         assert(findDescription(root, identifier) !is null, identifier);
@@ -507,6 +487,7 @@ unittest
     assert(created.modalActions[0].id == dialogAcceptAction && !created.modalActions[0].closes);
     assert(created.placement.absolute);
 
+    assert(findDescription(root, "designer.dialog.add") is null);
     assert(findDescription(root, browseDialogIdentifier) is null); // Created per request.
     assert(findDescription(root, exportBrowseIdentifier) !is null);
     assert(findDescription(root, moveBrowseIdentifier) !is null);
@@ -1153,9 +1134,27 @@ unittest
     string outside = buildPath(root, "dock");
     writeBareProject(outside, "dock", "Dock", "cooked");
     controller.onUiEvent(projectMenuEvent(projectAddItem));
-    ui.texts[addPathIdentifier] = outside;
-    controller.onUiEvent(dialogEvent(addDialogIdentifier));
+    assert(ui.modals[browseDialogIdentifier]);
+    auto add = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(add.mode == UiFileSelectorMode.directory);
+    assert(add.initialDirectory == projects.projectsDirectory());
+    closeSelector(ui, controller, null);
+    assert(!projects.isListed(outside));
+    assert(projects.openProjectPath() == created);
+
+    controller.onUiEvent(projectMenuEvent(projectAddItem));
+    closeSelector(ui, controller, root);
+    assert(ui.texts[statusIdentifier].canFind("not a Blue Lava project"));
+    assert(!projects.isListed(root));
+
+    controller.onUiEvent(projectMenuEvent(projectAddItem));
+    closeSelector(ui, controller, outside);
     assert(projects.isListed(outside));
+    assert(projects.openProjectPath() == created);
+    assert(ui.texts[statusIdentifier].canFind("Added dock"));
+    controller.onUiEvent(projectMenuEvent(projectAddItem));
+    closeSelector(ui, controller, outside);
+    assert(ui.texts[statusIdentifier].canFind("already in the list"));
     assert(ui.itemsByControl[projectListIdentifier].length == 2);
 
     string otherRoot = buildPath(root, "elsewhere");
@@ -1210,8 +1209,7 @@ unittest
     assert(!projects.isListed(moved));
 
     controller.onUiEvent(projectMenuEvent(projectAddItem));
-    ui.texts[addPathIdentifier] = exported;
-    controller.onUiEvent(dialogEvent(addDialogIdentifier));
+    closeSelector(ui, controller, exported);
     ui.selectProject(exported);
     controller.onUiEvent(buttonEvent(removeButtonIdentifier));
     assert(isProjectDirectory(exported));
@@ -1453,7 +1451,6 @@ unittest
 
     foreach (pair; [
         [newBrowseIdentifier, newLocationIdentifier],
-        [addBrowseIdentifier, addPathIdentifier],
         [importBrowseIdentifier, importSourceIdentifier],
         [exportBrowseIdentifier, exportDestinationIdentifier],
         [moveBrowseIdentifier, moveDestinationIdentifier],

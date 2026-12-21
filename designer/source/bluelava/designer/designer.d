@@ -67,7 +67,6 @@ enum removeButtonIdentifier = "designer.project.remove";
 
 enum newDialogIdentifier = "designer.dialog.new";
 enum newBrowseIdentifier = "designer.dialog.new.browse";
-enum addBrowseIdentifier = "designer.dialog.add.browse";
 enum importBrowseIdentifier = "designer.dialog.import.browse";
 enum exportBrowseIdentifier = "designer.dialog.export.browse";
 enum moveBrowseIdentifier = "designer.dialog.move.browse";
@@ -83,9 +82,6 @@ enum newNameIdentifier = "designer.dialog.new.name";
 enum newDirectoryIdentifier = "designer.dialog.new.directory";
 enum newLocationIdentifier = "designer.dialog.new.location";
 enum newErrorIdentifier = "designer.dialog.new.error";
-enum addDialogIdentifier = "designer.dialog.add";
-enum addPathIdentifier = "designer.dialog.add.path";
-enum addErrorIdentifier = "designer.dialog.add.error";
 enum importDialogIdentifier = "designer.dialog.import";
 enum importSourceIdentifier = "designer.dialog.import.source";
 enum importDirectoryIdentifier = "designer.dialog.import.directory";
@@ -347,12 +343,6 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(newLocationIdentifier, "Defaults to the projects directory"),
                 browseButton(newBrowseIdentifier),
                 wrappedLabel(newErrorIdentifier, ""),
-            ]),
-            dialogShell(addDialogIdentifier, "Add project", "Add", UiModalTone.information, [
-                wrappedLabel("designer.dialog.add.path-label", "Project folder"),
-                dialogField(addPathIdentifier, "Existing project folder to add in place"),
-                browseButton(addBrowseIdentifier),
-                wrappedLabel(addErrorIdentifier, ""),
             ]),
             dialogShell(importDialogIdentifier, "Import project", "Import", UiModalTone.information, [
                 wrappedLabel("designer.dialog.import.source-label", "Project folder"),
@@ -770,7 +760,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string packageKindValue = "game";
     private UiSelectionGroupHandle moduleGroup;
     private UiControlHandle selector;
-    private string browseTarget;
+    private void delegate(string) onSelection;
 
     this(UiCapability ui, BuildRunner runner, string cliExecutable, ProjectCatalog projects)
     {
@@ -1205,7 +1195,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 beginCreate();
                 return;
             case ProjectCommand.addProject:
-                beginAdd();
+                openSelector("Add project", UiFileSelectorMode.directory, null, null, &addProject);
                 return;
             case ProjectCommand.importProject:
                 beginImport();
@@ -1234,9 +1224,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             case newDialogIdentifier:
                 confirmCreate();
-                return;
-            case addDialogIdentifier:
-                confirmAdd();
                 return;
             case importDialogIdentifier:
                 confirmImport();
@@ -1300,23 +1287,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus(withWarning("Created " ~ baseName(created) ~ "."));
     }
 
-    private void beginAdd()
-    {
-        setField(addPathIdentifier, "");
-        setField(addErrorIdentifier, "");
-        openDialog(addDialogIdentifier);
-    }
-
-    private void confirmAdd()
+    private void addProject(string path)
     {
         string error;
-        string path = fieldText(addPathIdentifier);
         if (!projects.addProject(path, error))
         {
-            failDialog(addErrorIdentifier, error);
+            showStatus(error);
             return;
         }
-        closeDialog(addDialogIdentifier);
         cast(void) refresh();
         showStatus(withWarning("Added " ~ baseName(path) ~ "."));
     }
@@ -1803,11 +1781,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             openBrowser(newLocationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
-        if (identifier == addBrowseIdentifier)
-        {
-            openBrowser(addPathIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
-            return true;
-        }
         if (identifier == importBrowseIdentifier)
         {
             openBrowser(importSourceIdentifier, UiFileSelectorMode.directory, "Import", null);
@@ -1845,9 +1818,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void openBrowser(string target, UiFileSelectorMode mode, string title,
         const(string)[] extensions, string startDirectory = null)
     {
+        string start = startDirectory.length && exists(startDirectory) ? startDirectory : fieldText(target);
+        openSelector(title, mode, start, extensions, (string path) => applySelection(target, path));
+    }
+
+    private void openSelector(string title, UiFileSelectorMode mode, string start,
+        const(string)[] extensions, void delegate(string) selected)
+    {
         if (selector.isValid())
             return;
-        string start = startDirectory.length && exists(startDirectory) ? startDirectory : fieldText(target);
         UiControlDescription dialog;
         dialog.kind = UiControlKind.modal;
         dialog.identifier = browseDialogIdentifier;
@@ -1861,7 +1840,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(failure.describe());
             return;
         }
-        browseTarget = target;
+        onSelection = selected;
         auto status = ui.openModal(selector);
         if (status != UiStatus.success)
         {
@@ -1872,13 +1851,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void finishSelection(string path)
     {
-        string target = browseTarget;
-        browseTarget = null;
+        auto selected = onSelection;
+        onSelection = null;
         auto handle = selector;
         selector = UiControlHandle.init;
         ui.destroyControl(handle);
-        if (path.length == 0)
-            return;
+        if (path.length != 0)
+            selected(path);
+    }
+
+    private void applySelection(string target, string path)
+    {
         if (target == projectIconIdentifier)
         {
             string error;
