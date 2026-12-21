@@ -53,6 +53,7 @@ CORE_SRCS = [
     "source/bluelava/core/content_verification.d",
     "source/bluelava/core/scripting.d",
     "source/bluelava/core/serialization.d",
+    "source/bluelava/core/standard_streams.d",
     "include/bluelava_bindings.c",
 ]
 

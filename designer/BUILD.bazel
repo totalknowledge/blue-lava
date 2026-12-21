@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Bryan Patrick Coleman
 
-load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:platform.bzl", "elf_linkopts", "windows_gui_linkopts")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
@@ -99,7 +99,7 @@ d_binary(
         "//modules/window:window_sulfur",
     ],
     data = DESIGNER_RUNTIME_DATA,
-    linkopts = DESIGNER_LINKOPTS,
+    linkopts = DESIGNER_LINKOPTS + windows_gui_linkopts(),
 )
 
 d_test(

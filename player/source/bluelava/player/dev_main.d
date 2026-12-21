@@ -3,6 +3,7 @@
 
 module bluelava.player.dev_main;
 
+import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.player.dev_cooking : cookDevelopmentProject;
 import bluelava.player.options;
 import bluelava.player.player : runPlayer;
@@ -11,6 +12,7 @@ import std.stdio : stderr, writeln;
 
 int main(string[] arguments)
 {
+    connectStandardStreams();
     PlayerOptions options;
     string error;
     if (!parsePlayerOptions(arguments[1 .. $], options, error))
