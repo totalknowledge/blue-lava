@@ -15,6 +15,7 @@ import bluelava.core.context;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleDescriptor,
     ModuleExecutionEnvironment, ModuleRegistrationStatus;
 import bluelava.core.module_registry : ModuleActivationFailure;
+import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
 import bluelava.designer.viewport : ProjectSourceProvider, SulfurDomainViewport;
 import bluelava.modules.graphics.api : graphicsCapability;
@@ -49,6 +50,7 @@ private string designerVersion()
 
 int main(string[] arguments)
 {
+    connectStandardStreams();
     DesignerOptions options;
     string error;
     if (!parseDesignerOptions(arguments[1 .. $], options, error))

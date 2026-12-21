@@ -35,7 +35,7 @@ import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, r
     remove, rename, rmdirRecurse, setAttributes, SpanMode, thisExePath, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, extension, relativePath, stripExtension;
-import std.process : environment, execute;
+import std.process : Config, environment, execute;
 import std.string : indexOf, toLower;
 import std.uuid : randomUUID;
 
@@ -1614,7 +1614,8 @@ final class ContentCooker
         tmpSpv = buildPath(tempDir(), "bluelava-cook-" ~ randomUUID().toString() ~ ".spv");
         scope (exit) bestEffortRemoveFile(tmpSpv);
 
-        auto res = execute([glslcPath, "-fshader-stage=" ~ stageFlag, sourcePath, "-o", tmpSpv]);
+        auto res = execute([glslcPath, "-fshader-stage=" ~ stageFlag, sourcePath, "-o", tmpSpv], null,
+            Config.suppressConsole);
         if (res.status != 0)
         {
             error = "glslc failed for '" ~ sourcePath ~ "': " ~ res.output;
@@ -1622,7 +1623,7 @@ final class ContentCooker
         }
         if (spirvValPath.length != 0 && exists(spirvValPath))
         {
-            auto valRes = execute([spirvValPath, tmpSpv]);
+            auto valRes = execute([spirvValPath, tmpSpv], null, Config.suppressConsole);
             if (valRes.status != 0)
             {
                 error = "spirv-val failed for '" ~ sourcePath ~ "': " ~ valRes.output;
