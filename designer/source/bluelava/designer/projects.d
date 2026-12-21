@@ -2099,6 +2099,35 @@ bool writeProjectDetails(string projectRoot, ProjectDetails details, out string 
     return writeJsonObject(configPath, project, error);
 }
 
+bool readIncludeReadme(string projectRoot)
+{
+    if (projectRoot.length == 0)
+    {
+        return false;
+    }
+    string readme = buildPath(projectRoot, "README.md");
+    bool available = exists(readme) && isFile(readme) && !isSymlink(readme);
+    JSONValue config = readProjectConfig(projectRoot);
+    return config.type == JSONType.object ? jsonFlag(config, "includeReadme", available) : available;
+}
+
+bool writeIncludeReadme(string projectRoot, bool enabled, out string error)
+{
+    if (projectRoot.length == 0 || !exists(projectRoot))
+    {
+        error = "Open a project before saving.";
+        return false;
+    }
+    string path = projectFile(projectRoot);
+    JSONValue config;
+    if (!readJsonObject(path, config, error))
+    {
+        return false;
+    }
+    config["includeReadme"] = JSONValue(enabled);
+    return writeJsonObject(path, config, error);
+}
+
 ProjectScriptPolicy readScriptPolicy(string projectRoot)
 {
     ProjectScriptPolicy policy;

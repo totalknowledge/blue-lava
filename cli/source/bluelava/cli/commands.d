@@ -10,7 +10,7 @@ import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.conv : to;
-import std.file : exists, isDir, isFile, readText, rmdirRecurse;
+import std.file : exists, isDir, isFile, isSymlink, readText, rmdirRecurse;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
 import std.process : Config, environment, spawnProcess, wait;
 import std.stdio : stderr, writeln;
@@ -372,9 +372,7 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         return 1;
     }
 
-    // Read base game manifest metadata (title, identifier, license) for bundle.json and notices.
     string gameId = config.projectIdentifier;
-    string gameName = config.displayName;
     string gameLicense = "Unspecified";
     string sourceRoot = resolveProjectPath(projectRoot, config.sourceRoot);
     string gameManPath = findPackageManifestFile(buildPath(sourceRoot, "game"));
@@ -385,7 +383,6 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         if (parseManifestJson(readText(gameManPath), man, manErr))
         {
             if (man.identifier.length != 0) gameId = man.identifier;
-            if (man.title.length != 0) gameName = man.title;
             if (man.license.length != 0) gameLicense = man.license;
         }
     }
@@ -429,17 +426,17 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
 
     BundleAssemblyOptions bundleOpts;
     bundleOpts.bundleOutputDir = bundleOutputDir;
-    bundleOpts.gameIdentifier = gameId;
-    bundleOpts.gameName = gameName;
     bundleOpts.playerExecutablePath = prodPlayerExe;
-    string adminExecutable;
-    if (locator.findAdminExecutable(adminExecutable))
+    if (options.includeReadme.get(config.includeReadme))
     {
-        bundleOpts.adminExecutablePath = adminExecutable;
+        string readme = buildPath(projectRoot, "README.md");
+        if (exists(readme) && isFile(readme) && !isSymlink(readme))
+        {
+            bundleOpts.readmePath = readme;
+        }
     }
     bundleOpts.executableName = exeName;
     bundleOpts.builtinResourcesDir = hasBuiltinRes ? builtinResDir : null;
-    bundleOpts.writeBundleMarker = true;
     bundleOpts.runtimeLibraries = runtimeLibs;
     bundleOpts.workerExecutables = workers;
     bundleOpts.licenseFiles = licenseFiles;

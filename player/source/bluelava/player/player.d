@@ -34,7 +34,7 @@ import core.memory : GC;
 import std.algorithm.searching : canFind;
 import std.array : join;
 import std.conv : to;
-import std.file : exists, isDir, mkdirRecurse, thisExePath;
+import std.file : mkdirRecurse;
 import std.path : buildPath, dirName, expandTilde, isAbsolute, isValidFilename;
 import std.process : environment;
 import std.stdio : stderr;
@@ -898,20 +898,13 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
             stderr.writeln("bluelava-player: development cooking/live-reload options are only permitted in development mode (--project).");
             return 1;
         }
+        if (effectiveContentRoot.length == 0 && options.gamePath.length == 0)
+        {
+            effectiveContentRoot = builtinResources.bundledContentRoot;
+        }
         if (effectiveContentRoot.length != 0)
         {
             effectiveModRoot = buildPath(dirName(effectiveContentRoot), "mod");
-        }
-        else if (options.gamePath.length == 0)
-        {
-            // Auto-discover bundled layout `<exeDir>/content` when launched as a bundled game!
-            string exeDir = dirName(thisExePath());
-            string bundledContent = buildPath(exeDir, "content");
-            if (exists(buildPath(bundledContent, "game")) && isDir(buildPath(bundledContent, "game")))
-            {
-                effectiveContentRoot = bundledContent;
-                effectiveModRoot = buildPath(exeDir, "mod");
-            }
         }
     }
 

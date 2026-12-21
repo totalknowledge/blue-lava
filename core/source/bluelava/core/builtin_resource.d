@@ -34,8 +34,7 @@ enum bundleMarkerFileName = "bundle.json";
 /// Bundle marker format version this engine reads.
 enum bundleMarkerFormatVersion = 1;
 
-/// Development runs come from a build tree (Bazel runfiles); bundled runs come from a distribution
-/// with a bundle marker beside the executable. Detected at runtime, not by build configuration.
+/// Resource discovery mode selected from the installation layout at startup.
 enum BuiltinResourceMode
 {
     development,
@@ -53,6 +52,8 @@ struct BuiltinResourceRoot
     string bundleMarkerError;
     string directory;
     string[string] manifestFiles;
+    /// Cooked content beside the executable, independent of any explicit resource override.
+    string bundledContentRoot;
 
     bool isFound() const
     {
@@ -99,9 +100,8 @@ enum BuiltinResourceRootStatus
 
 /// Finds the built-in resources.
 ///
-/// The mode comes first: a `bundle.json` marker at `<exe dir>/../share/bluelava/` (layout
-/// `bin/<exe>`, `share/bluelava/resources/`, `share/<game id>/`) or at `<exe dir>/` (flat layout,
-/// `<exe dir>/resources/`) means bundled mode; no marker means development mode.
+/// A content/game directory beside the executable selects bundled mode. Older bundles can
+/// specify resource directories in a marker beside the executable or in ../share/bluelava/.
 ///
 /// Development: the explicit root, then `BLUELAVA_RESOURCES`, then Bazel runfiles (`RUNFILES_DIR`,
 /// `RUNFILES_MANIFEST_FILE`, `<exe>.runfiles`, `<exe>.runfiles_manifest`), then a versioned SDK.
@@ -186,14 +186,17 @@ BuiltinResourceRootStatus findBuiltinResourceRoot(const BuiltinResourceSearch se
     return BuiltinResourceRootStatus.notFound;
 }
 
-/// Sets bundled mode when a bundle marker sits beside the executable and returns the resource
-/// directories it names, relative to the marker's directory. A marker without `resources`, or one
-/// that cannot be read, selects the layout's default `resources/` directory.
 private string[] detectBundle(string executablePath, ref BuiltinResourceRoot root)
 {
     if (executablePath.length == 0)
         return null;
     string executableDirectory = dirName(executablePath);
+    string content = buildPath(executableDirectory, "content");
+    if (directoryExists(buildPath(content, "game")))
+    {
+        root.bundledContentRoot = content;
+        root.mode = BuiltinResourceMode.bundled;
+    }
     string[] markerDirectories = [
         buildNormalizedPath(executableDirectory, "..", "share", "bluelava"),
         executableDirectory,
@@ -216,6 +219,10 @@ private string[] detectBundle(string executablePath, ref BuiltinResourceRoot roo
         foreach (relative; readBundleResourceDirectories(marker, root.bundleMarkerError))
             directories ~= buildNormalizedPath(markerDirectory, relative);
         return directories.length != 0 ? directories : [buildPath(markerDirectory, "resources")];
+    }
+    if (root.mode == BuiltinResourceMode.bundled)
+    {
+        return [buildPath(executableDirectory, "resources")];
     }
     return null;
 }

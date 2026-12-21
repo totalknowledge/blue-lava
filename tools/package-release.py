@@ -183,16 +183,51 @@ def verify(root, package, programs):
     if package == "sdk-layout":
         for example in ("classic-chess", "platformer", "causal-horizon"):
             run("bluelavacli", "validate", "examples/" + example)
-        run("bluelavacli", "build", "examples/causal-horizon")
-        bundle = root / "examples/causal-horizon/bundle"
-        for required in ("bundle.json", "licenses/BLUE-LAVA-MIT.txt", "licenses/THIRD-PARTY-NOTICES.txt"):
-            if not (bundle / required).is_file():
-                raise RuntimeError(f"Missing production bundle file {required}")
-        subprocess.run([bundle / ("causal-horizon" + EXE), "--help"], cwd=bundle,
-                       stdout=subprocess.PIPE, check=True, timeout=30)
-        for tool in ("bluelavacli", "bluelava-designer", "glslc", "spirv-val"):
-            if list(bundle.rglob(tool + EXE)):
-                raise RuntimeError(f"Development tool in production bundle: {tool}")
+        game = root / "examples/causal-horizon"
+        run("bluelavacli", "build", game)
+        verify_bundle(game / "bundle", "causal-horizon", game / "README.md")
+
+        headless = root / "headless"
+        source = headless / "project/game"
+        source.mkdir(parents=True)
+        (source / "manifest.json").write_text(json.dumps({
+            "identifier": "headless", "title": "Headless", "version": "1.0.0",
+            "packageKind": "game", "license": "MIT", "supportedEnvironments": ["headless"],
+        }))
+        copy(game / "README.md", headless / "README.md")
+        run("bluelavacli", "build", headless, "--headless", "--no-readme")
+        verify_bundle(headless / "bundle", "headless", None)
+
+
+def verify_bundle(bundle, name, readme):
+    for required in ("licenses/BLUE-LAVA-MIT.txt", "licenses/THIRD-PARTY-NOTICES.txt"):
+        if not (bundle / required).is_file():
+            raise RuntimeError(f"Missing production bundle file {required}")
+    if not (bundle / "content/game").is_dir() or (bundle / "bundle.json").exists():
+        raise RuntimeError(f"Unexpected game bundle layout in {bundle}")
+    for tool in ("bluelava-admin", "bluelavacli", "bluelava-designer", "glslc", "spirv-val"):
+        if list(bundle.rglob(tool + EXE)):
+            raise RuntimeError(f"Unexpected executable in production bundle: {tool}")
+    included = bundle / "README.md"
+    if readme is None:
+        if included.exists():
+            raise RuntimeError("README.md included despite --no-readme")
+    elif included.read_bytes() != readme.read_bytes():
+        raise RuntimeError("Bundled README.md differs from project README.md")
+    if WINDOWS:
+        if list(bundle.glob("*.dll")):
+            raise RuntimeError("DLLs must be in lib/")
+        for library in ("libcurl-x64.dll", "wardrobe_c.dll", "lib.manifest"):
+            if not (bundle / "lib" / library).is_file():
+                raise RuntimeError(f"Missing runtime dependency {library}")
+    with tempfile.TemporaryDirectory() as work:
+        detached = Path(work) / "Installed Game"
+        shutil.move(bundle, detached)
+        args = ["--frames", "2"] if name == "headless" else ["--help"]
+        result = subprocess.run([detached / (name + EXE), *args], cwd=work,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+        if result.returncode or (name == "headless" and "bundled mode" not in result.stdout):
+            raise RuntimeError(f"{name} failed ({result.returncode}): {result.stdout}")
 
 
 def main():

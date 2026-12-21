@@ -5,7 +5,6 @@ module bluelava.cooking.cooker;
 
 import bluelava.cooking.project_model;
 import bluelava.cooking.source_parser;
-import bluelava.core.builtin_resource : bundleMarkerFileName, bundleMarkerFormatVersion;
 import bluelava.core.content_package : ContentPackageRecord, ContentPackageState,
     PackageResolutionResult, resolveContentPackages;
 import bluelava.core.content_verification : canonicalManifestBytes, ContentDigest,
@@ -73,14 +72,10 @@ struct BundleAssetEntry
 struct BundleAssemblyOptions
 {
     string bundleOutputDir;
-    string gameIdentifier;
-    string gameName;
     string playerExecutablePath;
     string executableName;
-    /// Administration executable packaged beside the Player, under its own file name.
-    string adminExecutablePath;
+    string readmePath;
     string builtinResourcesDir;
-    bool writeBundleMarker = true;
     BundleAssetEntry[] runtimeLibraries;
     BundleAssetEntry[] workerExecutables;
     BundleAssetEntry[] licenseFiles;
@@ -232,6 +227,55 @@ private bool applyCookConfigOverrides(ref ProjectConfig config, const CookOption
     }
     error = null;
     return true;
+}
+
+version (Windows)
+{
+    private void configureWindowsLibraries(string executable, string stageBundle,
+        const BundleAssetEntry[] libraries)
+    {
+        import core.sys.windows.windows : BeginUpdateResourceW, EndUpdateResourceW, FindResourceW,
+            FreeLibrary, GetLastError, LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW, MAKEINTRESOURCEW, UpdateResourceW;
+        import std.exception : enforce;
+        import std.utf : toUTF16z;
+        import std.windows.syserror : WindowsException, wenforce;
+
+        enum header = `<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">`;
+        enum identity = `<assemblyIdentity type="win32" name="lib" version="1.0.0.0" processorArchitecture="amd64"/>`;
+        enum application = header ~
+            `<assemblyIdentity type="win32" name="BlueLava.Player" version="1.0.0.0" processorArchitecture="amd64"/>` ~
+            "<dependency><dependentAssembly>" ~ identity ~ "</dependentAssembly></dependency></assembly>";
+        string assembly = header ~ identity;
+        foreach (ref library; libraries)
+        {
+            string name = library.relativeDestination.length != 0
+                ? library.relativeDestination : baseName(library.sourcePath);
+            enforce(name == baseName(name) && name.toLower.endsWith(".dll") &&
+                name.indexOf('"') < 0 && name.indexOf('<') < 0 && name.indexOf('&') < 0,
+                "Invalid runtime DLL name: " ~ name);
+            assembly ~= `<file name="` ~ name ~ `"/>`;
+        }
+        mkdirRecurse(buildPath(stageBundle, "lib"));
+        write(buildPath(stageBundle, "lib", "lib.manifest"), assembly ~ "</assembly>");
+
+        auto path = executable.toUTF16z;
+        auto manifestType = MAKEINTRESOURCEW(24);
+        auto processManifest = MAKEINTRESOURCEW(1);
+        auto image = wenforce(LoadLibraryExW(path, null, LOAD_LIBRARY_AS_DATAFILE), "Inspect Player resources");
+        bool embedded = FindResourceW(image, processManifest, manifestType) !is null;
+        wenforce(FreeLibrary(image), "Close Player resources");
+        enforce(!embedded, "Cannot replace a custom Player's embedded application manifest");
+
+        auto data = application.dup;
+        auto update = wenforce(BeginUpdateResourceW(path, false), "Open Player for manifest update");
+        if (!UpdateResourceW(update, manifestType, processManifest, 0, data.ptr, cast(uint) data.length))
+        {
+            auto failure = new WindowsException(GetLastError(), "Embed Player application manifest");
+            wenforce(EndUpdateResourceW(update, true), "Discard Player manifest update");
+            throw failure;
+        }
+        wenforce(EndUpdateResourceW(update, false), "Save Player application manifest");
+    }
 }
 
 private void makeExecutable(string path)
@@ -837,12 +881,11 @@ final class ContentCooker
         BundleAssemblyOptions opts;
         opts.bundleOutputDir = bundleOutputDir;
         opts.builtinResourcesDir = builtinResourcesDir;
-        opts.writeBundleMarker = false;
         return assembleBundle(cookReport, opts, error);
     }
 
     /// Assembles a complete redistributable production bundle containing cooked Wardrobe
-    /// databases, optional production Player executable, `bundle.json` marker, runtime shared
+    /// databases, optional production Player executable, README.md, runtime shared
     /// libraries, embed sandbox workers, built-in resources, and applicable license notices.
     /// Never copies editable `project/` source files, `.cook-state/`, or cooking tools.
     static bool assembleBundle(const CookReport cookReport, const BundleAssemblyOptions options,
@@ -865,7 +908,6 @@ final class ContentCooker
         mkdirRecurse(buildPath(stageBundle, "content", "expansion"));
         mkdirRecurse(buildPath(stageBundle, "mod"));
 
-        string discoveredGameId = options.gameIdentifier;
         foreach (ref pkg; cookReport.packages)
         {
             string targetDir;
@@ -873,10 +915,6 @@ final class ContentCooker
             {
                 case ContentPackageKind.game:
                     targetDir = buildPath(stageBundle, "content", "game", pkg.databaseName);
-                    if (discoveredGameId.length == 0)
-                    {
-                        discoveredGameId = pkg.packageIdentifier;
-                    }
                     break;
                 case ContentPackageKind.expansion:
                     targetDir = buildPath(stageBundle, "content", "expansion",
@@ -928,57 +966,36 @@ final class ContentCooker
             {
                 copy(options.playerExecutablePath, dstExe);
                 makeExecutable(dstExe);
+                version (Windows)
+                {
+                    if (options.runtimeLibraries.length != 0)
+                    {
+                        configureWindowsLibraries(dstExe, stageBundle, options.runtimeLibraries);
+                    }
+                }
             }
             catch (Exception ex)
             {
-                error = "Failed to copy production Player executable: " ~ ex.msg;
+                error = "Failed to stage production Player executable: " ~ ex.msg;
                 return false;
             }
         }
 
-        if (options.adminExecutablePath.length != 0)
+        if (options.readmePath.length != 0)
         {
-            if (!exists(options.adminExecutablePath) || !isFile(options.adminExecutablePath))
+            string destination = buildPath(stageBundle, "README.md");
+            if (exists(destination))
             {
-                error = "Administration executable not found: '" ~ options.adminExecutablePath ~ "'";
+                error = "The executable name conflicts with README.md";
                 return false;
-            }
-            version (Windows)
-                string adminName = "bluelava-admin.exe";
-            else
-                string adminName = "bluelava-admin";
-            string adminDestination = buildPath(stageBundle, adminName);
-            try
-            {
-                copy(options.adminExecutablePath, adminDestination);
-                makeExecutable(adminDestination);
-            }
-            catch (Exception ex)
-            {
-                error = "Failed to copy administration executable: " ~ ex.msg;
-                return false;
-            }
-        }
-
-        if (options.writeBundleMarker)
-        {
-            JSONValue marker = JSONValue(string[string].init);
-            marker["format"] = JSONValue(bundleMarkerFormatVersion);
-            JSONValue gameObj = JSONValue(string[string].init);
-            gameObj["identifier"] = JSONValue(discoveredGameId);
-            gameObj["name"] = JSONValue(options.gameName.length != 0 ? options.gameName : discoveredGameId);
-            marker["game"] = gameObj;
-            if (exists(buildPath(stageBundle, "resources")))
-            {
-                marker["resources"] = JSONValue([JSONValue("resources")]);
             }
             try
             {
-                write(buildPath(stageBundle, bundleMarkerFileName), marker.toPrettyString() ~ "\n");
+                copy(options.readmePath, destination);
             }
             catch (Exception ex)
             {
-                error = "Failed to write " ~ bundleMarkerFileName ~ ": " ~ ex.msg;
+                error = "Failed to copy README.md: " ~ ex.msg;
                 return false;
             }
         }
@@ -1017,20 +1034,9 @@ final class ContentCooker
             return true;
         }
 
-        version (Windows)
+        if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
         {
-            // The Windows loader searches the executable directory, not a sibling lib folder.
-            if (!copyAssetList(options.runtimeLibraries, stageBundle, "", false, error))
-            {
-                return false;
-            }
-        }
-        else
-        {
-            if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
-            {
-                return false;
-            }
+            return false;
         }
         if (!copyAssetList(options.workerExecutables, stageBundle, "libexec", true, error))
         {

@@ -9,7 +9,7 @@ import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries,
 import std.algorithm.searching : canFind;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
     rmdirRecurse, SpanMode, tempDir, write;
-import std.json : JSONType, JSONValue, parseJSON;
+import std.json : JSONValue, parseJSON;
 import std.path : absolutePath, buildPath, dirName, relativePath;
 import std.process : Config, execute;
 import std.string : indexOf;
@@ -77,6 +77,11 @@ unittest
     assert(opts.expansionDatabaseNames["exp1"] == "e1");
     assert(opts.modDatabaseNames["mod1"] == "m1");
     assert(opts.headless && opts.force);
+    assert(opts.includeReadme.isNull);
+    assert(parseCliOptions(["build", "--no-readme"], opts, err) && !opts.includeReadme.get);
+    assert(parseCliOptions(["build", "--include-readme"], opts, err) && opts.includeReadme.get);
+    assert(!parseCliOptions(["build", "--include-readme", "--no-readme"], opts, err));
+    assert(!parseCliOptions(["run", "--no-readme"], opts, err));
 
     assert(parseCliOptions(["cook", "myproj", "--force"], opts, err), err);
     assert(opts.command == CliCommand.cook && opts.projectPath == "myproj" && opts.force);
@@ -307,10 +312,9 @@ cp bootstrap.input ../bootstrap.js
 
     string bundledExe = buildPath(headlessBundle, "frontier-headless");
     assert(exists(bundledExe) && isFile(bundledExe));
-    assert(exists(buildPath(headlessBundle, "bundle.json")));
-    JSONValue marker = parseJSON(readText(buildPath(headlessBundle, "bundle.json")));
-    assert(marker["format"].integer == 1);
-    assert(marker["game"]["identifier"].str == "frontier");
+    assert(!exists(buildPath(headlessBundle, "bundle.json")));
+    assert(!exists(buildPath(headlessBundle, "bluelava-admin")));
+    assert(!exists(buildPath(headlessBundle, "README.md")));
 
     assert(exists(buildPath(headlessBundle, "content", "game", "frontier_data", ".catalog.drw")));
     assert(exists(buildPath(headlessBundle, "content", "expansion", "northern-reaches",
@@ -345,10 +349,15 @@ cp bootstrap.input ../bootstrap.js
     assert(!exists(buildPath(headlessBundle, "bluelavacli")));
 
     // 4e. `bluelavacli build .` (windowed production bundle in default `<project>/bundle`).
+    string readme = "# Frontier\r\n\r\nHow to play.";
+    write(buildPath(projDir, "README.md"), readme);
     auto buildWindowed = execute([cliExe, "build", "."], null, Config.none, size_t.max, projDir);
     assert(buildWindowed.status == 0, "bluelavacli build . failed:\n" ~ buildWindowed.output);
     string windowedBundle = buildPath(projDir, "bundle");
     assert(exists(buildPath(windowedBundle, "frontier")));
+    assert(!exists(buildPath(windowedBundle, "bundle.json")));
+    assert(!exists(buildPath(windowedBundle, "bluelava-admin")));
+    assert(readText(buildPath(windowedBundle, "README.md")) == readme);
     assert(exists(buildPath(windowedBundle, "resources", "branding", "icon.png")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
@@ -356,6 +365,14 @@ cp bootstrap.input ../bootstrap.js
     assert(windowedNotices.indexOf("xdg-toplevel-icon") >= 0);
     assert(windowedNotices.indexOf("CPython") < 0 && windowedNotices.indexOf("Temurin") < 0);
     assert(!exists(buildPath(windowedBundle, "project")));
+
+    string configPath = buildPath(projDir, "project.json");
+    auto config = parseJSON(readText(configPath));
+    config["includeReadme"] = JSONValue(false);
+    write(configPath, config.toString);
+    auto rebuild = execute([cliExe, "build", projDir, "--headless"]);
+    assert(rebuild.status == 0, rebuild.output);
+    assert(!exists(buildPath(windowedBundle, "README.md")));
 
     string customResources = buildPath(work, "licensed-resources");
     mkdirRecurse(customResources);
@@ -369,8 +386,10 @@ cp bootstrap.input ../bootstrap.js
         `","notices":[{"component":"Sample asset","path":"asset-license.txt"}]}}}`);
     string resourceBundle = buildPath(work, "dist-custom-resources");
     auto buildWithResources = execute([cliExe, "build", projDir, "--headless",
-        "--resources", customResources, "--output", resourceBundle]);
+        "--resources", customResources, "--output", resourceBundle, "--include-readme"]);
     assert(buildWithResources.status == 0, buildWithResources.output);
+    assert(readText(buildPath(resourceBundle, "README.md")) == readme);
+    assert(!parseJSON(readText(configPath))["includeReadme"].boolean);
     assert(readText(buildPath(resourceBundle, "resources", "sample.txt")) == "test asset");
     assert(readText(buildPath(resourceBundle, "licenses", "THIRD-PARTY-NOTICES.txt"))
         .indexOf("Sample asset copyright and license terms.") >= 0);
