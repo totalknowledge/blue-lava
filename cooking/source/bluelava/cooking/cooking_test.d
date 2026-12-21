@@ -963,3 +963,24 @@ unittest
         assert(loaded.activationOrder == ["demo", "exp-a", "mod-y", "mod-x"]);
     }
 }
+
+unittest
+{
+    import bluelava.cooking.desktop : desktopIcons, iconSizes;
+    import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS, sulfur_image, sulfur_image_info,
+        sulfur_image_decode_memory, sulfur_image_get_info, sulfur_image_destroy;
+
+    assert(desktopIcons([0, 1, 2], true).length == 0);
+    auto icons = desktopIcons(cast(ubyte[]) read("resources/branding/icon.png"), true);
+    assert(icons.length == iconSizes.length);
+    foreach (i, bytes; icons)
+    {
+        sulfur_image* image;
+        auto result = sulfur_image_decode_memory(bytes.ptr, bytes.length, 256, 65536, &image);
+        assert(result == SULFUR_STATUS_SUCCESS);
+        scope (exit) sulfur_image_destroy(image);
+        sulfur_image_info info;
+        assert(sulfur_image_get_info(image, &info) == SULFUR_STATUS_SUCCESS);
+        assert(info.width == iconSizes[i] && info.height == iconSizes[i]);
+    }
+}

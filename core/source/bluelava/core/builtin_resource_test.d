@@ -11,6 +11,14 @@ import std.file : chdir, getcwd, mkdirRecurse, read, remove, rmdirRecurse, tempD
 import std.format : format;
 import std.path : baseName, buildPath, dirName;
 
+unittest
+{
+    assert(playerApplicationId(null) == "com.totalknowledge.BlueLava.Player");
+    assert(playerApplicationId("classic-chess") == "com.totalknowledge.BlueLava.Game.classic-chess");
+    assert(playerApplicationId("../game") == "com.totalknowledge.BlueLava.Game._2e_2e_2fgame");
+    assert(playerApplicationId("a/b") != playerApplicationId("a_2fb"));
+}
+
 // The provider reads disk by design, so these tests use real temporary directories.
 private string testDirectory(string label)
 {

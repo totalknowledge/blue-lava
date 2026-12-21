@@ -21,6 +21,8 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 [Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1219)
 
+New builds of the complete suite produce `blue-lava-windows-x86_64.zip` and `blue-lava-linux-x86_64.tar.gz`. The links above retain the published 0.26.1219 filenames. See [all releases](https://github.com/totalknowledge/blue-lava/releases) for available archives and checksums.
+
 ## What you can build today
 
 <p align="center">
@@ -64,6 +66,8 @@ Choose **Run** from the Build menu to play. Hold **Space** to fire and press **L
 ```
 
 Share the entire `examples/causal-horizon/bundle/` folder. It contains the game executable, runtime libraries, cooked content, and license notices. Players can launch the game without installing Designer, Bazel, or a compiler.
+
+Use the Icon picker in Designer to give the game its own desktop icon. See [application icons](project.md#application-icons) for Windows executable branding and Linux desktop integration.
 
 ## Architecture
 

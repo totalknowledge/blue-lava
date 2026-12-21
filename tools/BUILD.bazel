@@ -1,3 +1,21 @@
+load("//tools:platform.bzl", "windows_gui_linkopts")
+load("@rules_d//d:defs.bzl", "d_binary")
+
+d_binary(
+    name = "windows-launcher",
+    srcs = ["windows_launcher.d"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+d_binary(
+    name = "windows-gui-launcher",
+    srcs = ["windows_launcher.d"],
+    target_compatible_with = ["@platforms//os:windows"],
+    versions = ["BlueLavaGuiLauncher"],
+    linkopts = windows_gui_linkopts(),
+    deps = ["//core:standard_streams"],
+)
+
 exports_files([
     "rules_cc_vswhere.patch",
     "sulfur-windows.patch",

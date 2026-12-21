@@ -2079,6 +2079,15 @@ unittest
     write(buildPath(outside, "crate.bin"), "data");
     write(buildPath(outside, "rock.glb"), "another rock");
     ProjectComposition composition = readProjectComposition(project);
+    string icon = buildPath(outside, "star.png");
+    write(icon, "star");
+    assert(importProjectIcon(composition, icon, error) == "content://@asset:icons/star.png", error);
+    string imported = buildPath(game, "asset", "icons", "star.png");
+    assert(readText(imported) == "star");
+    assert(importProjectIcon(composition, imported, error) == "content://@asset:icons/star.png", error);
+    write(icon, "new star");
+    assert(importProjectIcon(composition, icon, error) == "content://@asset:icons/star-2.png", error);
+    assert(readText(imported) == "star");
     assert(importSceneAsset(composition, buildPath(outside, "crate.gltf"), error) == "@scene:models/crate.gltf", error);
     assert(readText(buildPath(game, "scene", "models", "crate.bin")) == "data");
     assert(importSceneAsset(composition, buildPath(outside, "rock.glb"), error) == "@scene:models/rock-2.glb", error);

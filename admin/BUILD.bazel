@@ -63,7 +63,9 @@ d_binary(
     deps = [
         ":admin_client",
         ":admin_link",
+        "//core:bluelava_core",
         "//integrations/sulfur:bluelava_sulfur",
+        "@sulfur_sdk//:sulfur_format_image",
         "@sulfur_sdk//:sulfur_ui",
         "@sulfur_sdk//:sulfur_window",
     ] + select({
@@ -76,6 +78,8 @@ d_binary(
     }),
     data = [
         ":windows_runtime_dlls",
+        "//resources:builtin",
+        "@sulfur_sdk//:sulfur_format_image_runfiles",
         "@sulfur_sdk//:sulfur_ui_runfiles",
         "@sulfur_sdk//:sulfur_window_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",

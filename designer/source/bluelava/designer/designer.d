@@ -12,7 +12,8 @@ import bluelava.designer.pages;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
-    designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset, projectPrefabFiles, removeEntity,
+    designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
+    importProjectIcon, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme,
@@ -2175,7 +2176,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (identifier == projectIconBrowseIdentifier)
         {
             openBrowser(projectIconIdentifier, BrowseMode.selectFile, "Select Icon",
-                [".png", ".svg", ".jpg", ".jpeg", ".webp"]);
+                [".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
             return true;
         }
         if (!browseOpen)
@@ -2556,7 +2557,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         browseTarget = null;
         ++browseGeneration;
         setBrowserKeysActive(false);
-        if (write && target.length != 0)
+        if (write && target == projectIconIdentifier)
+        {
+            string error;
+            string uri = importProjectIcon(composition, path, error);
+            if (uri.length == 0)
+            {
+                showStatus(error);
+            }
+            else
+            {
+                setField(target, uri);
+                saveProjectDetails();
+            }
+        }
+        else if (write && target.length != 0)
         {
             setField(target, path);
         }

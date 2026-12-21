@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -20,6 +21,7 @@ ADMIN = ["admin/bluelava-admin"]
 SERVER = ["server/bluelava-server"]
 CLI = ["cli/bluelavacli", "player/bluelava-player-dev", "player/bluelava-player-dev-headless"] + PLAYER + ADMIN
 DESIGNER = ["designer/bluelava-designer"] + CLI
+WINDOWED = {"bluelava-designer.exe", "bluelava-player.exe", "bluelava-player-dev.exe"}
 PACKAGES = {
     "sdk": [], "player": PLAYER, "server": SERVER, "server-admin": ADMIN,
     "cli": CLI, "designer": DESIGNER, "sdk-layout": DESIGNER + SERVER,
@@ -102,56 +104,172 @@ def linux_runtime(root, binaries):
             source = origin / notice["path"]
             if not source.resolve().is_relative_to(origin):
                 raise ValueError(f"Invalid notice path {source}")
+            if notice["path"] == "LICENSE":
+                notice["path"] = "LICENSES/WARDROBE-LICENSE.txt"
+            elif notice["path"].startswith("licenses/"):
+                notice["path"] = "LICENSES/wardrobe/" + notice["path"][len("licenses/"):]
+            elif notice["path"].startswith("share/sulfur/licenses/"):
+                notice["path"] = "LICENSES/sulfur/" + notice["path"][len("share/sulfur/licenses/"):]
             copy(source, root / notice["path"])
         selected[relative] = record
     (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": selected}))
 
 
 def windows_runtime(root, binaries):
+    # Windows resolves startup imports beside the real program. The bin launchers
+    # forward arguments and exit status without adding the SDK to PATH.
+    runtime = root / "lib"
     for folder in {binary.parent for binary in binaries}:
         for dll in folder.glob("*.dll"):
-            copy(dll, root / "bin" / dll.name)
+            copy(dll, runtime / dll.name)
+    branded = []
+    for binary in sorted(runtime.glob("*.exe")):
+        launcher = root / "bin" / binary.name
+        stub = "windows-gui-launcher.exe" if binary.name in WINDOWED else "windows-launcher.exe"
+        copy(BUILD / "tools" / stub, launcher)
+        if binary.name.startswith("bluelava"):
+            branded.extend([launcher, binary])
+    for path in branded:
+        path.chmod(stat.S_IWRITE | stat.S_IREAD)
+    subprocess.run([BUILD / "cooking/release-icons.exe", "resources/branding/icon.png", *branded],
+                   check=True, timeout=60)
+
     notices = Path("external/notices/sulfur-0.26.1219-windows-x86_64/share/sulfur/licenses")
-    shutil.copytree(notices, root / "bin/notices")
     wardrobe = next(path for name, path in runfiles(BUILD / "cli/bluelavacli.exe")
                     if name.endswith("wardrobe_sdk/LICENSE"))
-    copy(wardrobe, root / "LICENSE")
-    copy(notices / "curl-COPYING", root / "COPYING.txt")
-    for binary in binaries:
-        if binary.name.startswith("bluelava-player") and "-dev" not in binary.name:
-            records = [{"component": "Sulfur", "path": "notices/" + path.name}
-                       for path in sorted(notices.iterdir()) if path.is_file()]
-            data = {"format": 1, "artifacts": {binary.name: {"sha256": digest(binary), "notices": records}}}
-            (root / "bin" / (binary.name + ".notices.json")).write_text(json.dumps(data))
+    copy(wardrobe, root / "LICENSES/WARDROBE-LICENSE.txt")
+    copy(notices / "curl-COPYING", root / "LICENSES/curl-COPYING.txt")
+    records = []
+    for path in sorted(notices.iterdir()):
+        if path.is_file() and path.name != "curl-COPYING":
+            destination = "LICENSES/sulfur/" + path.name
+            copy(path, root / destination)
+            records.append({"component": "Sulfur", "path": destination})
+
+    artifacts = {}
+    for path in sorted(runtime.iterdir()):
+        if path.name.lower() in ("libcurl-x64.dll", "wardrobe_c.dll"):
+            curl = path.name.lower() == "libcurl-x64.dll"
+            filename = "curl-COPYING.txt" if curl else "WARDROBE-LICENSE.txt"
+            entries = [{"component": "curl" if curl else "Wardrobe",
+                        "path": "LICENSES/" + filename, "separate": filename}]
+        elif path.name in ("bluelava-player.exe", "bluelava-player-headless.exe"):
+            entries = records
+        else:
+            continue
+        artifacts["lib/" + path.name] = {"sha256": digest(path), "notices": entries}
+    (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": artifacts}))
+
+
+def linux_desktop(root, programs):
+    for program, component in (("designer/bluelava-designer", "Designer"), (PLAYER[0], "Player"),
+                               (ADMIN[0], "Admin")):
+        if program not in programs:
+            continue
+        name = "com.totalknowledge.BlueLava." + component
+        copy("resources/branding/icon.png", root / "share/icons/hicolor/256x256/apps" / (name + ".png"))
+        path = root / "share/applications" / (name + ".desktop")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        hidden = "NoDisplay=true\n" if component == "Admin" else ""
+        path.write_text(f"[Desktop Entry]\nType=Application\nName=Blue Lava {component}\n"
+                        f"Exec={Path(program).name}\nIcon={name}\nTerminal=false\n"
+                        f"Categories=Development;\n{hidden}")
 
 
 def stage(root, package, programs):
     (root / "share/bluelava").mkdir(parents=True)
     (root / "share/bluelava/VERSION").write_text(VERSION + "\n")
-    for name in ("LICENSE.md", "LICENSES/MIT.txt", "project.md"):
+    copy("project.md", root / "README.md")
+    for name in ("LICENSE.md", "LICENSES/MIT.txt"):
         copy(name, root / name)
     if package in ("sdk", "sdk-layout"):
         sdk(root)
     if package == "sdk-layout":
         for path in tracked_files("examples"):
             copy(path, root / path)
-    if PLAYER[0] in programs:
+    if PLAYER[0] in programs or ADMIN[0] in programs:
         for path in tracked_files("resources/branding"):
             copy(path, root / "share/bluelava" / path)
+    programs_dir = root / ("lib" if WINDOWS else "bin")
     if CLI[0] in programs:
         copy("LICENSES/GPL-3.0-or-later.txt", root / "LICENSES/GPL-3.0-or-later.txt")
         for _, source in runfiles(BUILD / (CLI[0] + EXE)):
             if source.name in ("glslc" + EXE, "spirv-val" + EXE,
                                "SPIRV-Tools.dll", "SPIRV-Tools-opt.dll", "shaderc.dll"):
-                copy(source, root / "bin" / source.name)
+                copy(source, programs_dir / source.name)
     binaries = [BUILD / (program + EXE) for program in programs]
     for binary in binaries:
-        copy(binary, root / "bin" / binary.name)
+        copy(binary, programs_dir / binary.name)
     if binaries:
         if WINDOWS:
             windows_runtime(root, binaries)
         else:
             linux_runtime(root, binaries)
+            linux_desktop(root, programs)
+
+
+def check_windows_subsystem(path, windowed):
+    # The PE optional header stores the subsystem at offset 68 for both PE32 and PE32+.
+    with path.open("rb") as stream:
+        stream.seek(0x3C)
+        header = int.from_bytes(stream.read(4), "little")
+        stream.seek(header + 24 + 68)
+        subsystem = int.from_bytes(stream.read(2), "little")
+    if subsystem != (2 if windowed else 3):
+        raise RuntimeError(f"Unexpected Windows subsystem {subsystem} in {path}")
+
+
+def windows_icon(path):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    def api(name, result, *args):
+        function = getattr(kernel, name)
+        function.argtypes, function.restype = args, result
+        return function
+
+    handle = wintypes.HANDLE
+    load = api("LoadLibraryExW", handle, wintypes.LPCWSTR, handle, wintypes.DWORD)
+    find = api("FindResourceW", handle, handle, handle, handle)
+    size = api("SizeofResource", wintypes.DWORD, handle, handle)
+    resource = api("LoadResource", handle, handle, handle)
+    lock = api("LockResource", handle, handle)
+    free = api("FreeLibrary", wintypes.BOOL, handle)
+    module = load(str(path), None, 2)
+    if not module:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        images = []
+        for index, width in enumerate((16, 24, 32, 48, 64, 128, 256), 1):
+            item = find(module, index, 3)
+            address = lock(resource(module, item)) if item else None
+            if not address:
+                raise RuntimeError(f"Missing icon {index} in {path}")
+            data = ctypes.string_at(address, size(module, item))
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or int.from_bytes(data[16:20], "big") != width:
+                raise RuntimeError(f"Invalid {width}px icon in {path}")
+            images.append(data)
+        if not find(module, 1, 14):
+            raise RuntimeError(f"Missing icon group in {path}")
+        return images
+    finally:
+        if not free(module):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+def check_desktop(root, component, executable):
+    name = "com.totalknowledge.BlueLava." + component
+    path = root / "share/applications" / (name + ".desktop")
+    entries = path.read_text().splitlines()
+    if "[Desktop Entry]" not in entries or f"Icon={name}" not in entries or not any(
+            line in entries for line in (f"Exec={executable}", f'Exec="{executable}"')):
+        raise RuntimeError(f"Incorrect launcher {path}")
+    if shutil.which("desktop-file-validate"):
+        subprocess.run(["desktop-file-validate", path], check=True)
+    icon = root / "share/icons/hicolor/256x256/apps" / (name + ".png")
+    if not icon.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError(f"Missing PNG icon {icon}")
 
 
 def verify(root, package, programs):
@@ -159,15 +277,30 @@ def verify(root, package, programs):
         binary = root / "bin" / (name + EXE)
         result = subprocess.run([binary, *args], cwd=root, stdout=subprocess.PIPE, text=True, timeout=120)
         if WINDOWS and result.returncode == 0xC0000135:
-            print("Available DLLs:", [path.name for path in binary.parent.glob("*.dll")])
+            print("Available DLLs:", [path.name for path in (root / "lib").glob("*.dll")])
             if shutil.which("llvm-readobj"):
                 imports = subprocess.check_output(["llvm-readobj", "--coff-imports", binary], text=True)
                 print("Imported DLLs:", re.findall(r"Name: (.*)", imports))
         result.check_returncode()
         return result.stdout
 
+    if not (root / "README.md").is_file() or any((root / f).exists() for f in ("COPYING.txt", "LICENSE")):
+        raise RuntimeError("Unexpected documentation or license layout")
+    if WINDOWS and programs:
+        for item in ("LICENSES/curl-COPYING.txt", "LICENSES/WARDROBE-LICENSE.txt", "lib/libcurl-x64.dll"):
+            if not (root / item).is_file():
+                raise RuntimeError(f"Missing {item}")
+        for dll in root.rglob("*.dll"):
+            if dll.parent != root / "lib":
+                raise RuntimeError(f"Misplaced DLL {dll}")
     for program in programs:
         run(Path(program).name, "--help")
+        if WINDOWS:
+            filename = Path(program).name + EXE
+            for folder in ("bin", "lib"):
+                check_windows_subsystem(root / folder / filename, filename in WINDOWED)
+            if windows_icon(root / "bin" / filename) != windows_icon(root / "lib" / filename):
+                raise RuntimeError(f"Launcher and program icons differ for {filename}")
     if package in ("sdk", "sdk-layout"):
         for item in ("include/bluelava/module.h", "import/bluelava/core/package.d",
                      "lib/bluelava/core/" + ("bluelava_core.lib" if WINDOWS else "libbluelava_core.a")):
@@ -181,10 +314,22 @@ def verify(root, package, programs):
         for tool in ("glslc", "spirv-val"):
             run(tool, "--version")
     if package == "sdk-layout":
+        if WINDOWS:
+            for dll in ("wardrobe_c.dll", "shaderc.dll", "SPIRV-Tools.dll", "SPIRV-Tools-opt.dll"):
+                if not (root / "lib" / dll).is_file():
+                    raise RuntimeError(f"Missing {dll}")
+        else:
+            for component in ("Player", "Designer", "Admin"):
+                check_desktop(root, component, "bluelava-" + component.lower())
         for example in ("classic-chess", "platformer", "causal-horizon"):
             run("bluelavacli", "validate", "examples/" + example)
         game = root / "examples/causal-horizon"
         run("bluelavacli", "build", game)
+        if WINDOWS:
+            if windows_icon(game / "bundle/causal-horizon.exe") == windows_icon(root / "lib/bluelava-player.exe"):
+                raise RuntimeError("The game did not replace the default icon")
+        else:
+            check_desktop(game / "bundle", "Game.causal-horizon", "causal-horizon")
         verify_bundle(game / "bundle", "causal-horizon", game / "README.md")
 
         headless = root / "headless"
@@ -196,6 +341,9 @@ def verify(root, package, programs):
         }))
         copy(game / "README.md", headless / "README.md")
         run("bluelavacli", "build", headless, "--headless", "--no-readme")
+        if WINDOWS:
+            if windows_icon(headless / "bundle/headless.exe") != windows_icon(root / "lib/bluelava-player-headless.exe"):
+                raise RuntimeError("Missing fallback Player icon")
         verify_bundle(headless / "bundle", "headless", None)
 
 
@@ -215,6 +363,10 @@ def verify_bundle(bundle, name, readme):
     elif included.read_bytes() != readme.read_bytes():
         raise RuntimeError("Bundled README.md differs from project README.md")
     if WINDOWS:
+        check_windows_subsystem(bundle / (name + EXE), name != "headless")
+        for notice in ("curl-COPYING.txt", "WARDROBE-LICENSE.txt"):
+            if not (bundle / "licenses" / notice).is_file():
+                raise RuntimeError(f"Missing game license {notice}")
         if list(bundle.glob("*.dll")):
             raise RuntimeError("DLLs must be in lib/")
         for library in ("libcurl-x64.dll", "wardrobe_c.dll", "lib.manifest"):
@@ -235,7 +387,7 @@ def main():
         raise ValueError("Release tag and Bazel module versions differ")
     DIST.mkdir(exist_ok=True)
     for package, programs in PACKAGES.items():
-        name = f"bluelava-{package}-{PLATFORM}"
+        name = f"blue-lava-{PLATFORM}" if package == "sdk-layout" else f"bluelava-{package}-{PLATFORM}"
         print(f"Building {name}", flush=True)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work) / name

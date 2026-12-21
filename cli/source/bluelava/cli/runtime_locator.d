@@ -1031,6 +1031,15 @@ struct CliRuntimeLocator
             {
                 return false;
             }
+            version (Windows)
+            {
+                string inventory = buildPath(dirName(playerDir), redistributionNoticeManifest);
+                if (!exists(playerManifest) && baseName(playerDir) == "lib" && exists(inventory) &&
+                    !notices.addArtifact(inventory, "lib/" ~ baseName(playerExePath), playerExePath, error))
+                {
+                    return false;
+                }
+            }
             if (builtinResources.length != 0)
             {
                 string resourceManifest = builtinResources ~ ".notices.json";
@@ -1088,6 +1097,11 @@ package struct RuntimeNotices
             inventories[canonicalManifest] = document["artifacts"];
         }
         auto inventory = inventories[canonicalManifest].object;
+        version (Windows)
+        {
+            // Inventory keys always use forward slashes, including for Windows artifacts.
+            artifact = artifact.replace("\\", "/");
+        }
         auto entry = artifact in inventory;
         if (entry is null)
         {

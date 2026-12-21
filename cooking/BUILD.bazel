@@ -1,6 +1,6 @@
 load("//tools:platform.bzl", "elf_linkopts")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
-load("@rules_d//d:defs.bzl", "d_library", "d_test")
+load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -14,6 +14,7 @@ d_library(
         "source/bluelava/cooking/project_model.d",
         "source/bluelava/cooking/source_parser.d",
         "source/bluelava/cooking/cooker.d",
+        "source/bluelava/cooking/desktop.d",
         "source/bluelava/cooking/live_updater.d",
     ],
     imports = ["source"],
@@ -25,6 +26,7 @@ d_library(
         "//modules/input:input_api",
         "//modules/ui:ui_api",
         "//modules/video:video_presentation_api",
+        "@sulfur_sdk//:sulfur_format_image",
         "@sulfur_sdk//:sulfur_math",
     ],
 )
@@ -36,6 +38,7 @@ d_test(
         "source/bluelava/cooking/project_model.d",
         "source/bluelava/cooking/source_parser.d",
         "source/bluelava/cooking/cooker.d",
+        "source/bluelava/cooking/desktop.d",
         "source/bluelava/cooking/live_updater.d",
         "source/bluelava/cooking/cooking_test.d",
     ],
@@ -52,11 +55,14 @@ d_test(
         "//modules/ui:ui_api",
         "//modules/ui:ui_binding",
         "//modules/video:video_presentation_api",
+        "@sulfur_sdk//:sulfur_format_image",
         "@sulfur_sdk//:sulfur_math",
         "@sulfur_sdk//:sulfur_embed_javascript",
     ],
     data = [
         ":windows_runtime_dlls",
+        "//resources:branding",
+        "@sulfur_sdk//:sulfur_format_image_runfiles",
         "@sulfur_sdk//:sulfur_math_runfiles",
         "@sulfur_sdk//:sulfur_network_runfiles",
         "@sulfur_sdk//:sulfur_embed_workers",
@@ -69,4 +75,17 @@ d_test(
         "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
         "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
     ]),
+)
+
+d_binary(
+    name = "release-icons",
+    srcs = ["source/bluelava/cooking/desktop.d"],
+    imports = ["source"],
+    versions = ["BlueLavaReleaseIcons"],
+    target_compatible_with = ["@platforms//os:windows"],
+    data = [":windows_runtime_dlls"],
+    deps = [
+        "//integrations/sulfur:bluelava_sulfur",
+        "@sulfur_sdk//:sulfur_format_image",
+    ],
 )

@@ -5,7 +5,8 @@ module bluelava.player.player;
 
 import bluelava.core.builtin_resource : BuiltinResourceMode, BuiltinResourceProvider,
     BuiltinResourceRoot, BuiltinResourceRootStatus, BuiltinResourceSearch, builtinBrandingIcon,
-    builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot;
+    builtinResourceProvider, builtinResourceRootEnvironment, findBuiltinResourceRoot,
+    playerApplicationId;
 import bluelava.core.context;
 import bluelava.modules.cutscene.api;
 import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
@@ -290,10 +291,12 @@ EngineContext createPlayerContext(const PlayerOptions options, string gameTitle 
 }
 
 private ModuleRegistrationStatus registerPlayerProviders(EngineContext context, const PlayerOptions options,
-    LinkedProviderRegistration linkedProviders, string gameTitle, string gameIcon, BuiltinResourceMode resourceMode)
+    LinkedProviderRegistration linkedProviders, string gameTitle, string gameIcon,
+    BuiltinResourceMode resourceMode, string gameId = null)
 {
     WindowRequest window;
     window.title = windowTitle(gameTitle);
+    window.applicationId = playerApplicationId(gameId);
     window.iconResource = windowIcon(gameIcon);
     window.width = options.width;
     window.height = options.height;
@@ -953,7 +956,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     if (linkedProviders !is null)
     {
         auto registration = registerPlayerProviders(context, options, linkedProviders,
-            game.manifest.title, game.manifest.icon, builtinResources.mode);
+            game.manifest.title, game.manifest.icon, builtinResources.mode, game.manifest.identifier);
         if (registration != ModuleRegistrationStatus.success)
         {
             stderr.writeln("bluelava-player: unable to register providers: ", registration.to!string, ".");

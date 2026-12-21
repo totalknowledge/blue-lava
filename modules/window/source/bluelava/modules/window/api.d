@@ -17,6 +17,7 @@ struct WindowRequest
     /// Report conditions that only matter while developing, such as a platform that cannot show
     /// the icon. Bundled games leave this off.
     bool developmentDiagnostics;
+    string applicationId = "com.totalknowledge.BlueLava.Player";
 }
 
 struct WindowDisplayInfo
