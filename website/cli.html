@@ -58,11 +58,12 @@ bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myprojec
 - <code>--force</code>: Force a full recook before bundling.
 - <code>--resources PATH</code>: Override the built-in resources directory to bundle.
 - <code>--player-binary PATH</code>: Explicit production Player executable override.</p>
+<p>Designer saves <strong>Build Options → Include README.md</strong> as <code>includeReadme</code> in <code>project.json</code>. By default, builds copy the regular, non-symlink <code>README.md</code> at the project root when available. Use <code>--include-readme</code> or <code>--no-readme</code> to override this setting for one build.</p>
 <h4 id="redistributable-bundle-layout">Redistributable Bundle Layout</h4>
 <div class="codehilite"><pre><span></span><code>&lt;bundle&gt;/
-  &lt;executableName&gt;      # Production Player (uses $ORIGIN/lib RPATH; zero //cooking dependency)
-  bundle.json           # Bundled-mode marker (format 1)
-  lib/                  # Required Sulfur and Wardrobe shared libraries
+  &lt;executableName&gt;      # Production Player (.exe on Windows)
+  README.md             # Optional copy of the project README
+  lib/                  # Shared libraries (also lib.manifest on Windows)
   libexec/              # Required Sulfur embed sandbox workers
   content/
     game/&lt;gameDbName&gt;/
@@ -73,8 +74,9 @@ bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myprojec
 </code></pre></div>
 
 <p>The bundler uses <code>redistribution-notices.json</code> from each SDK to match notices to the libraries and workers in the bundle. Acquire a current Sulfur and Wardrobe SDK if a selected artifact has no matching notice entry. The bundle puts third-party notices in <code>licenses/THIRD-PARTY-NOTICES.txt</code> and preserves standalone files named by the publisher.</p>
+<p>On Windows the bundler embeds a dependency on <code>lib/lib.manifest</code> in the staged Player. Supply a Player without an embedded application manifest and sign the executable after bundling.</p>
 <p>For a custom Player or built-in resource tree, supply a sibling <code>&lt;executable&gt;.notices.json</code> or <code>&lt;resource-directory&gt;.notices.json</code>. Use format <code>1</code> and key the <code>artifacts</code> object by paths relative to the sidecar. Each entry supplies a lowercase <code>sha256</code> digest and a <code>notices</code> array. Each notice has a <code>component</code> and a relative <code>path</code>. Use <code>separate</code> for a notice that requires a standalone filename.</p>
-<p>Launching <code>&lt;bundle&gt;/&lt;executableName&gt;</code> automatically detects bundled mode from <code>bundle.json</code>, resolves shared libraries from <code>&lt;bundle&gt;/lib/</code>, and discovers cooked packages under <code>&lt;bundle&gt;/content/</code> and <code>&lt;bundle&gt;/mod/</code> without requiring Bazel, development tools, or editable source files.</p>
+<p>Launching <code>&lt;bundle&gt;/&lt;executableName&gt;</code> detects bundled mode from the adjacent <code>content/game/</code> directory, resolves shared libraries from <code>&lt;bundle&gt;/lib/</code>, and discovers cooked packages under <code>&lt;bundle&gt;/content/</code> and <code>&lt;bundle&gt;/mod/</code> without requiring Bazel, development tools, or editable source files.</p>
 <h3 id="bluelavacli-cook-project-options"><code>bluelavacli cook [project] [options]</code></h3>
 <p>Incrementally cooks editable project sources into Wardrobe databases using <code>ContentCooker</code>.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>cook<span class="w"> </span>path/to/myproject

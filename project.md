@@ -24,6 +24,12 @@ Open the Domain Modeler to inspect a scene, change a component property and undo
 
 Causal Horizon uses an orthographic camera and JavaScript to simulate gravity around a collapsing star. Classic Chess and the 3D Platformer show two approaches to 3D scenes, menus and input. A production build writes a game to the example’s `bundle/` directory. Distribute the whole bundle with its notices.
 
+## Game bundles
+
+Launch the executable at the top of the bundle. The Player detects `content/game/` beside it, reads game metadata from the cooked manifest and uses `resources/` for built-in assets. Older bundles with `bundle.json` remain supported. Keep `lib/` with the executable on both platforms, including `lib/lib.manifest` on Windows. Linux script workers live in `libexec/`. Server Admin ships separately from games.
+
+Designer’s **Build Options → Include README.md** saves `includeReadme` in `project.json`. By default the build copies a regular, non-symlink `README.md` from the project root if present. Use `bluelavacli build <project> --no-readme` or `--include-readme` to override the choice for one build.
+
 ## Package map
 
 | Download | Contents |

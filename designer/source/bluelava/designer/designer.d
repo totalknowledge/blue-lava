@@ -15,6 +15,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
+    readIncludeReadme, writeIncludeReadme,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -42,6 +43,7 @@ enum projectsDirectoryIdentifier = "designer.projects-directory";
 enum openProjectIdentifier = "designer.open-project";
 enum outputFieldIdentifier = "designer.output";
 enum outputBrowseIdentifier = "designer.output.browse";
+enum includeReadmeIdentifier = "designer.include-readme";
 enum headlessIdentifier = "designer.headless";
 enum forceRecookIdentifier = "designer.force-recook";
 enum projectNameIdentifier = "designer.project.name";
@@ -289,6 +291,7 @@ UiControlDescription designerInterface(string versionText = "")
         children: [
             checkbox(headlessIdentifier, "Headless Player"),
             checkbox(forceRecookIdentifier, "Clean Before Build"),
+            checkbox(includeReadmeIdentifier, "Include README.md"),
         ],
     };
 
@@ -1080,6 +1083,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             isProjectDetailField(event.controlIdentifier))
         {
             saveProjectDetails();
+            return;
+        }
+        if (!applyingFields && event.kind == UiEventKind.checkboxChanged &&
+            event.controlIdentifier == includeReadmeIdentifier)
+        {
+            string path = projects.openProjectPath();
+            string error;
+            if (!writeIncludeReadme(path, event.value == 1, error))
+            {
+                applyingFields = true;
+                setChecked(includeReadmeIdentifier, readIncludeReadme(path));
+                applyingFields = false;
+                showStatus(error);
+            }
             return;
         }
         if (!applyingFields && event.kind == UiEventKind.checkboxChanged &&
@@ -4537,6 +4554,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             details = readProjectDetails(path);
         }
         applyingFields = true;
+        setChecked(includeReadmeIdentifier, readIncludeReadme(path));
+        cast(void) ui.setEnabled(ui.findControl(includeReadmeIdentifier), path.length != 0);
         setField(projectNameIdentifier, details.identifier);
         setField(projectTitleIdentifier, details.title);
         setField(projectVersionIdentifier, details.versionName);

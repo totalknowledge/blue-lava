@@ -280,7 +280,16 @@ unittest
     string created;
     string error;
     assert(projects.createProject("Tide Pool", null, null, created, error), error);
+    assert(!readIncludeReadme(created));
+    write(buildPath(created, "README.md"), "Tide Pool");
     controller.startup(created);
+    assert(ui.values[includeReadmeIdentifier] == 1);
+    UiEvent readme;
+    readme.kind = UiEventKind.checkboxChanged;
+    readme.controlIdentifier = includeReadmeIdentifier;
+    readme.value = 0;
+    controller.onUiEvent(readme);
+    assert(!readIncludeReadme(created));
     assert(ui.texts[projectNameIdentifier] == "tide-pool");
     assert(ui.texts[projectTitleIdentifier] == "Tide Pool");
     assert(ui.texts[projectVersionIdentifier] == "1.0.0");
@@ -301,6 +310,10 @@ unittest
     auto projectJson = parseJSON(readText(buildPath(created, "project.json")));
     assert(projectJson["projectIdentifier"].str == "lagoon");
     assert(projectJson["displayName"].str == "Lagoon");
+    assert(!projectJson["includeReadme"].boolean);
+    readme.value = 1;
+    controller.onUiEvent(readme);
+    assert(readIncludeReadme(created));
     assert(ui.texts[openProjectIdentifier].canFind("Lagoon"));
     assert(ui.texts[openProjectIdentifier].canFind("lagoon"));
     bool sawList;
@@ -458,6 +471,7 @@ unittest
         assert(findDescription(root, identifier) !is null, identifier);
     }
     assert(findDescription(root, forceRecookIdentifier).text == "Clean Before Build");
+    assert(findDescription(root, includeReadmeIdentifier).text == "Include README.md");
     assert(findDescription(root, projectDescriptionIdentifier).textField.multiline);
     assert(findDescription(root, projectLicenseIdentifier).textField.multiline);
     assert(findDescription(root, projectPackageIdentifier).kind == UiControlKind.dropdown);

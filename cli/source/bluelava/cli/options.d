@@ -6,6 +6,7 @@ module bluelava.cli.options;
 import std.algorithm.searching : findSplit;
 import std.conv : ConvException, to;
 import std.string : toLower;
+import std.typecons : Nullable;
 
 enum CliCommand
 {
@@ -32,6 +33,7 @@ struct CliOptions
     string[string] expansionDatabaseNames;
     string[string] modDatabaseNames;
     bool headless;
+    Nullable!bool includeReadme;
     bool force;
     bool devTrust;
     bool cleanBuildOnly;
@@ -105,7 +107,7 @@ Options:
 
 Cooks the project and assembles a self-contained redistributable production bundle
 containing the production Player executable, required runtime libraries, cooked
-Wardrobe databases, built-in resources, bundle.json marker, and license notices.
+Wardrobe databases, built-in resources, optional README.md, and license notices.
 
 Options:
   -o, --output PATH             Output directory for the assembled bundle.
@@ -115,6 +117,8 @@ Options:
   --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
   --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
   --headless                    Bundle the headless production Player and headless libraries.
+  --include-readme              Include the project README.md if present (default).
+  --no-readme                   Omit README.md. Both flags override project.json.
   --dev-trust                   Authorize the trusted project's script build.
   --force                       Force a full recook before assembling the bundle.
   --resources PATH              Override built-in resources directory to bundle.
@@ -297,6 +301,22 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             continue;
         }
 
+        if (arg == "--include-readme" || arg == "--no-readme")
+        {
+            if (options.command != CliCommand.build)
+            {
+                error = arg ~ " is only valid for 'build'.";
+                return false;
+            }
+            bool include = arg == "--include-readme";
+            if (!options.includeReadme.isNull && options.includeReadme.get != include)
+            {
+                error = "--include-readme and --no-readme cannot be combined.";
+                return false;
+            }
+            options.includeReadme = include;
+            continue;
+        }
         if (arg == "--headless")
         {
             if (options.command != CliCommand.run && options.command != CliCommand.build)

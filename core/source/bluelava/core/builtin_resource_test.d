@@ -202,6 +202,33 @@ unittest
     assert(found.mode == BuiltinResourceMode.bundled);
 }
 
+unittest
+{
+    string base = testDirectory("content-layout");
+    scope (exit) rmdirRecurse(base);
+    BuiltinResourceSearch search;
+    search.executablePath = buildPath(base, "game");
+    search.environmentRoot = buildPath(base, "development");
+    mkdirRecurse(search.environmentRoot);
+    mkdirRecurse(buildPath(base, "content"));
+    BuiltinResourceRoot found;
+    assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
+    assert(found.mode == BuiltinResourceMode.development);
+
+    mkdirRecurse(buildPath(base, "content", "game"));
+    assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.notFound);
+    assert(found.mode == BuiltinResourceMode.bundled);
+    assert(found.bundledContentRoot == buildPath(base, "content"));
+    assert(found.bundleMarker.length == 0);
+    mkdirRecurse(buildPath(base, "resources"));
+    assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
+    assert(found.directory == buildPath(base, "resources"));
+    search.explicitRoot = search.environmentRoot;
+    assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
+    assert(found.directory == search.explicitRoot && found.mode == BuiltinResourceMode.bundled);
+    assert(found.bundledContentRoot == buildPath(base, "content"));
+}
+
 // The marker may name its resource directories, and a flat bundle keeps it beside the executable.
 unittest
 {
@@ -210,6 +237,7 @@ unittest
     string executable = buildPath(base, "game", "bluelava-player");
     mkdirRecurse(buildPath(base, "game", "resources"));
     mkdirRecurse(buildPath(base, "game", "engine-resources"));
+    mkdirRecurse(buildPath(base, "game", "content", "game"));
 
     BuiltinResourceSearch search;
     search.executablePath = executable;

@@ -13,7 +13,6 @@ CLI_RUNTIME_DATA = [
     ":windows_runtime_dlls",
     "//:runtime_licenses",
     "//player:bluelava-player",
-    "//admin:bluelava-admin",
     "//player:bluelava-player-headless",
     "//player:bluelava-player-dev",
     "//player:bluelava-player-dev-headless",
