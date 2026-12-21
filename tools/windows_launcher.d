@@ -10,6 +10,11 @@ import std.stdio : stderr;
 
 int main(string[] args)
 {
+    version (BlueLavaGuiLauncher)
+    {
+        import bluelava.core.standard_streams : connectStandardStreams;
+        connectStandardStreams();
+    }
     string self = thisExePath();
     args[0] = buildNormalizedPath(dirName(self), "..", "lib", baseName(self));
     try

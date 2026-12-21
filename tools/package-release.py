@@ -21,6 +21,7 @@ ADMIN = ["admin/bluelava-admin"]
 SERVER = ["server/bluelava-server"]
 CLI = ["cli/bluelavacli", "player/bluelava-player-dev", "player/bluelava-player-dev-headless"] + PLAYER + ADMIN
 DESIGNER = ["designer/bluelava-designer"] + CLI
+WINDOWED = {"bluelava-designer.exe", "bluelava-player.exe", "bluelava-player-dev.exe"}
 PACKAGES = {
     "sdk": [], "player": PLAYER, "server": SERVER, "server-admin": ADMIN,
     "cli": CLI, "designer": DESIGNER, "sdk-layout": DESIGNER + SERVER,
@@ -124,7 +125,8 @@ def windows_runtime(root, binaries):
     branded = []
     for binary in sorted(runtime.glob("*.exe")):
         launcher = root / "bin" / binary.name
-        copy(BUILD / "tools/windows-launcher.exe", launcher)
+        stub = "windows-gui-launcher.exe" if binary.name in WINDOWED else "windows-launcher.exe"
+        copy(BUILD / "tools" / stub, launcher)
         if binary.name.startswith("bluelava"):
             branded.extend([launcher, binary])
     for path in branded:
@@ -206,6 +208,17 @@ def stage(root, package, programs):
             linux_desktop(root, programs)
 
 
+def check_windows_subsystem(path, windowed):
+    # The PE optional header stores the subsystem at offset 68 for both PE32 and PE32+.
+    with path.open("rb") as stream:
+        stream.seek(0x3C)
+        header = int.from_bytes(stream.read(4), "little")
+        stream.seek(header + 24 + 68)
+        subsystem = int.from_bytes(stream.read(2), "little")
+    if subsystem != (2 if windowed else 3):
+        raise RuntimeError(f"Unexpected Windows subsystem {subsystem} in {path}")
+
+
 def windows_icon(path):
     import ctypes
     from ctypes import wintypes
@@ -284,6 +297,8 @@ def verify(root, package, programs):
         run(Path(program).name, "--help")
         if WINDOWS:
             filename = Path(program).name + EXE
+            for folder in ("bin", "lib"):
+                check_windows_subsystem(root / folder / filename, filename in WINDOWED)
             if windows_icon(root / "bin" / filename) != windows_icon(root / "lib" / filename):
                 raise RuntimeError(f"Launcher and program icons differ for {filename}")
     if package in ("sdk", "sdk-layout"):
@@ -348,6 +363,7 @@ def verify_bundle(bundle, name, readme):
     elif included.read_bytes() != readme.read_bytes():
         raise RuntimeError("Bundled README.md differs from project README.md")
     if WINDOWS:
+        check_windows_subsystem(bundle / (name + EXE), name != "headless")
         for notice in ("curl-COPYING.txt", "WARDROBE-LICENSE.txt"):
             if not (bundle / "licenses" / notice).is_file():
                 raise RuntimeError(f"Missing game license {notice}")

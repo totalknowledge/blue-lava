@@ -7,6 +7,14 @@ package(default_visibility = ["//visibility:public"])
 windows_runtime_dlls(name = "windows_runtime_dlls")
 
 
+# Keep the standalone GUI launcher independent of the engine and its DLLs.
+d_library(
+    name = "standard_streams",
+    srcs = ["source/bluelava/core/standard_streams.d"],
+    imports = ["source"],
+    visibility = ["//tools:__pkg__"],
+)
+
 CORE_SRCS = [
     "source/bluelava/core/package.d",
     "source/bluelava/core/context.d",
