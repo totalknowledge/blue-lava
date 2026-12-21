@@ -30,22 +30,17 @@
 ./bin/bluelavacli build examples/causal-horizon</code></pre></div>
 <p>The production game is in <code>examples/causal-horizon/bundle/</code>. Keep the executable, libraries, content and licenses together. See the <a href="cli.html">CLI guide</a> for build options.</p>
 <h2 id="install-prerequisites">Build from source</h2>
-<p>Both builds use Bazel 9.3.3 and the pinned LDC 1.43.0 compiler.</p>
+<p>Both builds use Bazel 9.3.3. Linux uses LDC 1.43.0 and Windows uses DMD.</p>
 <h3 id="windows">Windows x86-64</h3>
 <p>Install Git for Windows, Bazelisk, Visual Studio C++ Build Tools with the Windows SDK, LLVM, Python 3 and the Rust MSVC toolchain. From a checkout in Git Bash run <code>bazelisk build --config=release //...</code>. Bazel builds native dependencies when no SDKs are staged. Launch <code>bazel-bin/designer/bluelava-designer.exe</code> with its adjacent DLLs. WebTransport and script sandbox workers are Linux-only.</p>
 <h3 id="linux">Linux x86-64</h3>
 <p>Install Git, Bazel 9.3.3 or Bazelisk, Clang, Python 3, pkg-config, binutils, and standard archive utilities. The published Linux libraries need glibc 2.43. A native window also needs a Wayland session and a working Vulkan driver. Offscreen graphics needs Vulkan but can run without Wayland.</p>
 <h2 id="acquire-the-sdks">Acquire the Linux SDKs</h2>
-<p>Clone Blue Lava and make packaged modular Sulfur and Wardrobe client SDKs available. With conventionally named sibling checkouts, the setup scripts read <code>../sulfur/dist/</code> and <code>../wardrobe/target/dist/</code>.</p>
+<p>The first Bazel build downloads and verifies the official Wardrobe 0.26.1221 client and the latest compatible Sulfur SDK. Designer uses Sulfur’s file and directory selector, available from 0.26.1221. Bazel stages the SDKs under <code>external/</code>.</p>
 <div class="codehilite"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/totalknowledge/blue-lava.git
 <span class="nb">cd</span><span class="w"> </span>blue-lava
-./tools/acquire-sulfur.sh
-./tools/acquire-wardrobe.sh
 </code></pre></div>
-
-<p>For packages elsewhere, use <code>./tools/acquire-sulfur.sh --source /path/to/sulfur</code> (the directory containing <code>dist/</code>) and <code>./tools/acquire-wardrobe.sh --source-dist /path/to/wardrobe-package</code>. The scripts validate and install SDK artifacts beneath the ignored <code>external/</code> directory. Ordinary Blue Lava builds consume those packages without rebuilding either foundation. The first build in each Bazel server checks the latest official <a href="https://github.com/totalknowledge/sulfur/releases">Sulfur release</a> and installs it in <code>external/sulfur/</code> when it is newer than the SDK there and provides every library that SDK has; a locally built SDK of the same or a newer version is kept.</p>
-<p>If preparing Sulfur from source, run its <code>./scripts/distribute --bazel-option=--config=release</code> from the Sulfur checkout first. For Wardrobe, point the acquisition script to an expanded C client SDK or a directory containing the client archive.</p>
-<p>Use a Sulfur SDK with the Scene Document adapter and the provider libraries declared in the checked-out Bazel targets. The Physics and Audio providers require packaged <code>physics</code>, <code>scene-physics</code>, <code>format-audio</code>, and <code>scene-audio</code> libraries.</p>
+<p>Bazel checks for newer compatible Sulfur releases on startup. If release discovery is unavailable it can download the pinned 0.26.1221 SDK using its published SHA-256.</p>
 <p><a href="https://totalknowledge.github.io/sulfur/getting-started.html">Sulfur preparation</a> · <a href="https://github.com/totalknowledge/wardrobe/tree/master/bindings/c">Wardrobe C client</a> · <a href="sulfur-integration.html">SDK integration details</a></p>
 <h2 id="build-and-test">Build and test</h2>
 <div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>//...

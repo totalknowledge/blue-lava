@@ -83,6 +83,8 @@ private struct SulfurControl
     ulong nativeModalId;
     ulong nativePaneId;
     bool modalBlocking;
+    bool blockingActive;
+    UiFileSelector* fileSelector; // Stable storage for the selector's borrowed callback data.
 
     sulfur_visual* icon;
     sulfur_image* image;
@@ -409,11 +411,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             controlsByModalId.remove(found.nativeModalId);
         if (found.nativePaneId != 0)
             controlsByPaneId.remove(found.nativePaneId);
-        if (found.modal !is null && found.modalBlocking && sulfur_ui_modal_is_open(found.modal))
-        {
-            if (openBlockingModals > 0) --openBlockingModals;
-            updateInputModalBlocking();
-        }
+        setModalBlocking(*found, false);
 
         if (found.tabs !is null) sulfur_ui_tabs_destroy(found.tabs);
         if (found.splitter !is null) sulfur_ui_splitter_destroy(found.splitter);
@@ -1240,13 +1238,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = modal.value in controls;
         if (found is null || found.modal is null)
             return UiStatus.controlNotFound;
-        bool wasOpen = sulfur_ui_modal_is_open(found.modal);
         auto st = sulfur_ui_modal_open(found.modal);
-        if (st == SULFUR_STATUS_SUCCESS && !wasOpen && found.modalBlocking)
-        {
-            ++openBlockingModals;
-            updateInputModalBlocking();
-        }
+        if (st == SULFUR_STATUS_SUCCESS)
+            setModalBlocking(*found, sulfur_ui_modal_is_open(found.modal));
         return result(st);
     }
 
@@ -1255,13 +1249,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = modal.value in controls;
         if (found is null || found.modal is null)
             return UiStatus.controlNotFound;
-        bool wasOpen = sulfur_ui_modal_is_open(found.modal);
         auto st = sulfur_ui_modal_close(found.modal, toNativeCloseReason(reason));
-        if (st == SULFUR_STATUS_SUCCESS && wasOpen && found.modalBlocking)
-        {
-            if (openBlockingModals > 0) --openBlockingModals;
-            updateInputModalBlocking();
-        }
+        if (st == SULFUR_STATUS_SUCCESS)
+            setModalBlocking(*found, sulfur_ui_modal_is_open(found.modal));
         return result(st);
     }
 
@@ -1968,6 +1958,31 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             break;
 
         case UiControlKind.modal:
+            if (description.modal.fileSelector.mode != UiFileSelectorMode.none)
+            {
+                const selector = description.modal.fileSelector;
+                control.fileSelector = new UiFileSelector(selector.mode, selector.initialDirectory,
+                    selector.extensions);
+                sulfur_ui_file_selector_config config;
+                config.mode = selector.mode == UiFileSelectorMode.file
+                    ? SULFUR_UI_SELECT_FILE : SULFUR_UI_SELECT_DIRECTORY;
+                if (selector.initialDirectory.length)
+                    config.initial_directory = selector.initialDirectory.toStringz;
+                if (description.modal.title.length)
+                    config.title = description.modal.title.toStringz;
+                if (selector.extensions.length)
+                {
+                    config.accept_file = &acceptFile;
+                    config.user = control.fileSelector;
+                }
+                status = sulfur_ui_file_selector_create(ui, &config, &control.modal);
+                if (status == SULFUR_STATUS_SUCCESS)
+                {
+                    control.nativeModalId = sulfur_ui_modal_id(control.modal);
+                    control.modalBlocking = true;
+                }
+                break;
+            }
             status = sulfur_ui_modal_create(ui, &control.modal);
             if (status == SULFUR_STATUS_SUCCESS)
             {
@@ -2349,6 +2364,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         artwork.sizing = sizing;
         artwork.nine_slice = insets;
         return sulfur_ui_control_set_skin_file(native, &artwork, location);
+    }
+
+    private static extern(C) bool acceptFile(const(char)* name, void* user) nothrow @nogc
+    {
+        return (cast(const(UiFileSelector)*) user).acceptsFile(name.fromStringz);
     }
 
     private sulfur_status configureModal(ref SulfurControl control, const UiControlDescription desc)
@@ -2808,8 +2828,17 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
     }
 
-    private void updateInputModalBlocking()
+    // Both explicit open/close calls and queued native events report the same
+    // transition. Count each blocking dialog once, including nested selectors.
+    private void setModalBlocking(ref SulfurControl control, bool active)
     {
+        if (!control.modalBlocking || control.blockingActive == active)
+            return;
+        control.blockingActive = active;
+        if (active)
+            ++openBlockingModals;
+        else
+            --openBlockingModals;
         if (context is null || context.isDestroyed())
             return;
         auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
@@ -3072,14 +3101,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
             auto ctrl = (*handlePtr).value in self.controls;
             if (ctrl !is null && ctrl.modalBlocking)
-            {
-                if (raw.kind == SULFUR_UI_MODAL_OPENED)
-                    ++self.openBlockingModals;
-                else if ((raw.kind == SULFUR_UI_MODAL_CLOSED || raw.kind == SULFUR_UI_MODAL_DISMISSED) &&
-                    self.openBlockingModals > 0)
-                    --self.openBlockingModals;
-                self.updateInputModalBlocking();
-            }
+                self.setModalBlocking(*ctrl, sulfur_ui_modal_is_open(ctrl.modal));
             UiEvent ev;
             ev.control = *handlePtr;
             ev.controlIdentifier = ctrl !is null ? ctrl.identifier : "";
@@ -3088,7 +3110,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             switch (raw.kind)
             {
             case SULFUR_UI_MODAL_OPENED: ev.kind = UiEventKind.modalOpened; break;
-            case SULFUR_UI_MODAL_CLOSED: ev.kind = UiEventKind.modalClosed; break;
+            case SULFUR_UI_MODAL_CLOSED:
+                ev.kind = UiEventKind.modalClosed;
+                if (ctrl !is null && ctrl.fileSelector !is null)
+                {
+                    // A listener may destroy the dialog while handling this event.
+                    auto path = sulfur_ui_file_selector_path(ctrl.modal);
+                    if (path !is null)
+                        ev.text = path.fromStringz.idup;
+                }
+                break;
             case SULFUR_UI_MODAL_DISMISSED: ev.kind = UiEventKind.modalDismissed; break;
             case SULFUR_UI_MODAL_POSITION_CHANGED: ev.kind = UiEventKind.modalPositionChanged; break;
             case SULFUR_UI_MODAL_SIZE_CHANGED: ev.kind = UiEventKind.modalSizeChanged; break;
@@ -3436,4 +3467,87 @@ ModuleDescriptor sulfurUiModuleDescriptor(EngineContext context)
         ModuleExecutionEnvironment.designer];
     descriptor.instanceFactory = () => cast(EngineModule) new SulfurUiModule(context);
     return descriptor;
+}
+
+unittest
+{
+    import std.file : mkdir, rmdirRecurse, tempDir, write;
+    import std.path : buildPath;
+    import std.process : environment;
+    import std.uuid : randomUUID;
+
+    string folder = buildPath(environment.get("TEST_TMPDIR", tempDir()), randomUUID().toString());
+    mkdir(folder);
+    scope (exit) rmdirRecurse(folder);
+    write(buildPath(folder, "a.txt"), "ignored");
+    write(buildPath(folder, "b.PNG"), "accepted");
+
+    sulfur_event_context* events;
+    assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_event_context_destroy(events);
+    auto provider = new SulfurUiModule(null);
+    sulfur_ui_config config;
+    config.events = events;
+    config.context_id = sulfurUiContextIdentifier;
+    config.width = 1024;
+    config.height = 768;
+    assert(sulfur_ui_context_create(&config, &provider.ui) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_ui_context_destroy(provider.ui);
+    sulfur_event_subscription subscription;
+    assert(sulfur_event_on(events, &sulfur_ui_modal_event_type, 0, &SulfurUiModule.receiveModalEvent,
+        cast(void*) provider, &subscription) == SULFUR_STATUS_SUCCESS);
+    scope (exit) assert(sulfur_event_off(events, subscription) == SULFUR_STATUS_SUCCESS);
+
+    class Listener : UiEventListener
+    {
+        string[] results;
+        void onUiEvent(const UiEvent event)
+        {
+            if (event.kind == UiEventKind.modalClosed && event.controlIdentifier == "pick")
+            {
+                results ~= event.text;
+                assert(provider.destroyControl(event.control));
+            }
+        }
+    }
+    auto listener = new Listener();
+    provider.addEventListener(listener);
+
+    UiControlHandle open(string id, UiFileSelectorMode mode)
+    {
+        UiControlDescription dialog;
+        dialog.identifier = id;
+        dialog.kind = UiControlKind.modal;
+        dialog.modal.fileSelector = UiFileSelector(mode, folder, [".png"]);
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(UiControlHandle.init, dialog, handle, failure) == UiStatus.success,
+            failure.describe());
+        assert(provider.openModal(handle) == UiStatus.success);
+        assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+        return handle;
+    }
+
+    auto parent = open("parent", UiFileSelectorMode.none);
+    auto file = open("pick", UiFileSelectorMode.file);
+    assert(provider.openBlockingModals == 2);
+    sulfur_input_event enter;
+    enter.kind = SULFUR_INPUT_KEY_PRESSED;
+    enter.control_index = 28; // Enter, the default Sulfur UI binding.
+    bool handled;
+    assert(sulfur_ui_handle_input(provider.ui, &enter, &handled) == SULFUR_STATUS_SUCCESS && handled);
+    assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+    // Activation queues the modal close for the following dispatch.
+    assert(!provider.isModalOpen(file));
+    assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+    assert(listener.results == [buildPath(folder, "b.PNG")]);
+    assert(provider.openBlockingModals == 1 && !provider.findControl("pick").isValid());
+
+    auto directory = open("pick", UiFileSelectorMode.directory);
+    assert(provider.closeModal(directory, UiModalCloseReason.escape) == UiStatus.success);
+    assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+    assert(listener.results.length == 2 && listener.results[1].length == 0);
+    assert(provider.isModalOpen(parent) && provider.openBlockingModals == 1);
+    assert(provider.destroyControl(parent));
+    assert(provider.openBlockingModals == 0);
 }

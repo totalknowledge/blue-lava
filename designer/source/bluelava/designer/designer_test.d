@@ -6,7 +6,6 @@ module bluelava.designer.designer_test;
 import bluelava.designer.build_command;
 import bluelava.designer.build_process : BuildProcess;
 import bluelava.designer.designer;
-import bluelava.designer.filesystem_browser;
 import bluelava.designer.interface_designer;
 import bluelava.designer.options;
 import bluelava.designer.pages;
@@ -15,13 +14,10 @@ import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionPhase, InputActionState;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
-version (Posix) import core.sys.posix.unistd : geteuid;
-version (Posix) import std.file : symlink;
 import std.algorithm.searching : canFind, startsWith;
-import std.conv : octal, to;
+import std.conv : to;
 import std.math : abs;
-import std.datetime : DateTime, SysTime, UTC;
-import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse, setAttributes,
+import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, buildNormalizedPath, buildPath;
@@ -332,9 +328,8 @@ unittest
     ui.texts[outputFieldIdentifier] = bundle;
     controller.onUiEvent(buttonEvent(outputBrowseIdentifier));
     assert(ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[browseAcceptIdentifier] == "Select Folder");
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "out")));
-    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
+    assert(ui.created[browseDialogIdentifier].modal.fileSelector.initialDirectory == absolutePath(bundle));
+    closeSelector(ui, controller, absolutePath(child));
     assert(ui.texts[outputFieldIdentifier] == absolutePath(child));
     assert(!ui.modals[browseDialogIdentifier]);
 }
@@ -512,13 +507,7 @@ unittest
     assert(created.modalActions[0].id == dialogAcceptAction && !created.modalActions[0].closes);
     assert(created.placement.absolute);
 
-    auto browser = findDescription(root, browseDialogIdentifier);
-    assert(browser !is null && browser.kind == UiControlKind.modal && browser.modalActions.length == 0);
-    assert(findDescription(root, browseListIdentifier).collection.activation == UiCollectionActivation.doubleClick);
-    assert(findDescription(root, browseSidebarIdentifier).collection.activation ==
-        UiCollectionActivation.singleClick);
-    assert(!findDescription(root, browseAcceptIdentifier).enabled);
-    assert(findDescription(root, browseHiddenIdentifier).kind == UiControlKind.checkbox);
+    assert(findDescription(root, browseDialogIdentifier) is null); // Created per request.
     assert(findDescription(root, exportBrowseIdentifier) !is null);
     assert(findDescription(root, moveBrowseIdentifier) !is null);
     assert(findDescription(root, directoryBrowseIdentifier) !is null);
@@ -1439,415 +1428,63 @@ unittest
     assert(ui.texts[designerUiRootIdentifier] == "No interface files in ui/ yet.");
 }
 
-private string[] browseFileNames(FakeUi ui)
-{
-    string[] names;
-    foreach (id; ui.itemOrder)
-    {
-        string text = ui.items[id].text;
-        ptrdiff_t marker = indexOf(text, "  ·  ");
-        if (marker > 0)
-        {
-            names ~= text[0 .. marker];
-        }
-    }
-    return names;
-}
-
-private ulong browseRow(FakeUi ui, string name)
-{
-    string prefix = name ~ "  ·  ";
-    foreach (id; ui.itemOrder)
-    {
-        string text = ui.items[id].text;
-        if (text == name || (text.length >= prefix.length && text[0 .. prefix.length] == prefix))
-        {
-            return id;
-        }
-    }
-    assert(false, name);
-}
-
-private UiEvent browseListEvent(UiEventKind kind, ulong itemId)
+private void closeSelector(FakeUi ui, DesignerController controller, string path)
 {
     UiEvent event;
-    event.kind = kind;
-    event.controlIdentifier = browseListIdentifier;
-    event.itemId = itemId;
-    return event;
+    event.kind = UiEventKind.modalClosed;
+    event.controlIdentifier = browseDialogIdentifier;
+    event.control = ui.findControl(browseDialogIdentifier);
+    event.text = path;
+    ui.modals[browseDialogIdentifier] = false;
+    controller.onUiEvent(event);
+    assert(browseDialogIdentifier !in ui.created);
 }
 
-// Directory listing, sorting, filters, and path selection use the real filesystem
 unittest
 {
-    string root = scratchDirectory("browser-model");
+    string root = scratchDirectory("selector");
     scope (exit) rmdirRecurse(root);
-    string notes = buildPath(root, "notes");
-    mkdirRecurse(notes);
-    write(buildPath(root, "a.txt"), "hello");
-    write(buildPath(root, "b.txt"), "xy");
-    write(buildPath(root, ".secret"), "hide");
-    version (Posix)
-    {
-        symlink(buildPath(root, "missing-target"), buildPath(root, "broken"));
-    }
-    else
-    {
-        write(buildPath(root, "broken"), "not a directory");
-    }
-
-    DirectorySnapshot listing = readDirectoryListing(root, false);
-    assert(listing.error.length == 0, listing.error);
-    assert(listing.directory == absolutePath(root));
-    auto sorted = sortBrowseEntries(listing.entries, BrowseSortColumn.name, true);
-    assert(sorted[0].name == "notes" && sorted[0].directory && sorted[0].typeLabel == "Folder");
-    assert(!sorted[0].hasSize);
-    assert(browseRowText(sorted[0]).canFind("—"));
-    string[] names;
-    foreach (entry; sorted)
-    {
-        names ~= entry.name;
-    }
-    assert(names.canFind("a.txt") && names.canFind("b.txt") && names.canFind("broken"));
-    assert(!names.canFind(".secret"));
-    bool sawA;
-    foreach (entry; sorted)
-    {
-        if (entry.name == "a.txt")
-        {
-            sawA = true;
-            assert(entry.typeLabel == ".txt" && entry.hasSize && entry.size == 5);
-            assert(browseRowText(entry).canFind("5 B"));
-            assert(entry.path == buildNormalizedPath(absolutePath(root), "a.txt"));
-        }
-    }
-    assert(sawA);
-
-    DirectorySnapshot hidden = readDirectoryListing(root, true);
-    bool sawSecret;
-    foreach (entry; hidden.entries)
-    {
-        if (entry.name == ".secret")
-        {
-            sawSecret = true;
-        }
-    }
-    assert(sawSecret);
-
-    DirectorySnapshot missing = readDirectoryListing(buildPath(root, "nope"), false);
-    assert(missing.error.length != 0 && missing.entries.length == 0);
-    DirectorySnapshot broken = readDirectoryListing(buildPath(root, "broken"), false);
-    assert(broken.error.length != 0);
-    string locked = buildPath(root, "locked");
-    mkdirRecurse(locked);
-    bool lockedDown;
-    version (Posix)
-    {
-        if (geteuid() != 0)
-    {
-        try
-        {
-            setAttributes(locked, 0);
-            lockedDown = true;
-        }
-        catch (Exception)
-        {
-        }
-    }
-    }
-    scope (exit)
-    {
-        if (lockedDown)
-        {
-            setAttributes(locked, octal!755);
-        }
-    }
-    if (lockedDown)
-    {
-        DirectorySnapshot denied = readDirectoryListing(locked, false);
-        assert(denied.error.length != 0, denied.directory);
-        assert(denied.entries.length == 0);
-    }
-
-    BrowseEntry folderEntry;
-    folderEntry.name = "m";
-    folderEntry.directory = true;
-    folderEntry.typeLabel = "Folder";
-    BrowseEntry small;
-    small.name = "a.txt";
-    small.typeLabel = ".txt";
-    small.size = 10;
-    small.modified = SysTime(DateTime(2020, 1, 1), UTC());
-    BrowseEntry large;
-    large.name = "b.txt";
-    large.typeLabel = ".txt";
-    large.size = 2;
-    large.modified = SysTime(DateTime(2024, 1, 1), UTC());
-    auto byName = sortBrowseEntries([large, folderEntry, small], BrowseSortColumn.name, true);
-    assert(byName[0].name == "m" && byName[1].name == "a.txt" && byName[2].name == "b.txt");
-    auto byNameDesc = sortBrowseEntries([small, folderEntry, large], BrowseSortColumn.name, false);
-    assert(byNameDesc[0].name == "m" && byNameDesc[1].name == "b.txt" && byNameDesc[2].name == "a.txt");
-    auto bySize = sortBrowseEntries([small, folderEntry, large], BrowseSortColumn.size, true);
-    assert(bySize[0].name == "m" && bySize[1].name == "b.txt" && bySize[2].name == "a.txt");
-    auto byDate = sortBrowseEntries([large, folderEntry, small], BrowseSortColumn.modified, true);
-    assert(byDate[1].name == "a.txt" && byDate[2].name == "b.txt");
-
-    assert(isFilesystemRoot("/") && parentDirectory("/").length == 0);
-    assert(parentDirectory(root) == dirNameOf(root));
-    string start = browseStartDirectory(buildPath(root, "a.txt"), null);
-    assert(start == absolutePath(root));
-    assert(browseStartDirectory(buildPath(root, "missing-child"), null) == absolutePath(root));
-    string fallen = browseStartDirectory(buildPath(root, "missing", "child"), null);
-    string home = homeDirectory();
-    if (home.length != 0 && isDir(home))
-    {
-        assert(fallen == absolutePath(home));
-    }
-    else
-    {
-        assert(isFilesystemRoot(fallen));
-    }
-    assert(browseStartDirectory(null, root) == absolutePath(root));
-
-    BrowseChoice current = chooseBrowseTarget(BrowseMode.selectDirectory, root, null, null);
-    assert(current.valid && current.path == absolutePath(root));
-    BrowseChoice created = chooseBrowseTarget(BrowseMode.selectDirectory, root, "brand-new", null);
-    assert(created.valid && created.path == buildNormalizedPath(absolutePath(root), "brand-new"));
-    BrowseChoice fileAsFolder = chooseBrowseTarget(BrowseMode.selectDirectory, root, "a.txt", null);
-    assert(!fileAsFolder.valid);
-    BrowseChoice opened = chooseBrowseTarget(BrowseMode.selectFile, root, "a.txt", [".txt"]);
-    assert(opened.valid && opened.path == buildNormalizedPath(absolutePath(root), "a.txt"));
-    BrowseChoice filtered = chooseBrowseTarget(BrowseMode.selectFile, root, "a.txt", [".json"]);
-    assert(!filtered.valid);
-    BrowseChoice saved = chooseBrowseTarget(BrowseMode.saveFile, root, "map", [".blproj"]);
-    assert(saved.valid && !saved.overwrite);
-    assert(saved.path == buildNormalizedPath(absolutePath(root), "map.blproj"));
-    BrowseChoice replace = chooseBrowseTarget(BrowseMode.saveFile, root, "a.txt", null);
-    assert(replace.valid && replace.overwrite && replace.path.canFind("a.txt"));
-
-    BrowseHistory history;
-    history.record("/projects", "/projects/notes");
-    assert(history.previous() == "/projects");
-    assert(history.retreat("/projects/notes") == "/projects");
-    assert(history.next() == "/projects/notes");
-    assert(history.advance("/projects") == "/projects/notes");
-
-    string error;
-    string first = createChildDirectory(root, error);
-    assert(first == buildNormalizedPath(absolutePath(root), "New Folder"), error);
-    assert(isDir(first));
-    string second = createChildDirectory(root, error);
-    assert(second == buildNormalizedPath(absolutePath(root), "New Folder 2"), error);
-
-    foreach (shortcut; browseShortcuts(root))
-    {
-        assert(isDir(shortcut.path), shortcut.path);
-    }
-}
-
-private string dirNameOf(string path)
-{
-    import std.path : dirName;
-
-    return dirName(absolutePath(path));
-}
-
-// Browse opens on the caller path, navigates the real filesystem, and writes a path only on confirm
-unittest
-{
-    string root = scratchDirectory("browser-ui");
-    scope (exit) rmdirRecurse(root);
-    string tree = buildPath(root, "tree");
-    string notes = buildPath(tree, "notes");
-    mkdirRecurse(notes);
-    write(buildPath(notes, "inside.txt"), "in");
-    write(buildPath(tree, "a.txt"), "hello");
-    write(buildPath(tree, "b.txt"), "xy");
-    write(buildPath(tree, ".secret"), "hide");
-
+    string folder = buildPath(root, "folder with spaces");
+    mkdirRecurse(folder);
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
     auto ui = new FakeUi();
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
 
-    ui.texts[newLocationIdentifier] = "";
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    assert(ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[browsePathIdentifier] == browseStartDirectory("", projects.projectsDirectory()));
-    assert(isDir(ui.texts[browsePathIdentifier]));
-    controller.onUiEvent(buttonEvent(browseCancelIdentifier));
-    assert(!ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[newLocationIdentifier] == "");
-
-    ui.texts[newLocationIdentifier] = tree;
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    assert(ui.texts[browsePathIdentifier] == absolutePath(tree));
-    assert(ui.enabled[browseAcceptIdentifier]);
-    assert(ui.enabled[browseUpIdentifier]);
-    string[] names = browseFileNames(ui);
-    assert(names == ["notes", "a.txt", "b.txt"]);
-    assert(!names.canFind(".secret"));
-    ulong notesId = browseRow(ui, "notes");
-    ulong fileId = browseRow(ui, "a.txt");
-    assert(ui.items[notesId].icon == browseFolderIcon);
-    assert(ui.items[fileId].icon == browseFileIcon);
-
-    ui.texts[browsePathIdentifier] = buildPath(tree, "nope");
-    controller.onUiEvent(buttonEvent(browsePathIdentifier));
-    assert(ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[browseErrorIdentifier].length != 0);
-    assert(ui.texts[browsePathIdentifier] == absolutePath(tree));
-    assert(ui.texts[newLocationIdentifier] == tree);
-
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionActivated, notesId));
-    assert(ui.texts[browsePathIdentifier] == absolutePath(notes));
-    assert(browseFileNames(ui) == ["inside.txt"]);
-    controller.onUiEvent(buttonEvent(browseUpIdentifier));
-    assert(ui.texts[browsePathIdentifier] == absolutePath(tree));
-    controller.onUiEvent(buttonEvent(browseBackIdentifier));
-    assert(ui.texts[browsePathIdentifier] == absolutePath(notes));
-    controller.onUiEvent(buttonEvent(browseForwardIdentifier));
-    assert(ui.texts[browsePathIdentifier] == absolutePath(tree));
-
-    UiEvent showHidden;
-    showHidden.kind = UiEventKind.checkboxChanged;
-    showHidden.controlIdentifier = browseHiddenIdentifier;
-    showHidden.value = 1;
-    controller.onUiEvent(showHidden);
-    assert(browseFileNames(ui).canFind(".secret"));
-    controller.onUiEvent(buttonEvent(browseNameHeaderIdentifier));
-    string[] descending = browseFileNames(ui);
-    assert(descending[0] == "notes");
-    assert(descending[$ - 1] == ".secret");
-
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "a.txt")));
-    assert(!ui.enabled[browseAcceptIdentifier]);
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "notes")));
-    assert(ui.texts[browseSelectionIdentifier] == absolutePath(notes));
-    assert(ui.enabled[browseAcceptIdentifier]);
-    controller.onUiEvent(buttonEvent(browseCancelIdentifier));
-    assert(ui.texts[newLocationIdentifier] == tree);
-    assert(!ui.modals[browseDialogIdentifier]);
-
-    ui.texts[newLocationIdentifier] = tree;
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    UiEvent dismissed;
-    dismissed.kind = UiEventKind.modalClosed;
-    dismissed.controlIdentifier = browseDialogIdentifier;
-    dismissed.closeReason = UiModalCloseReason.escape;
-    controller.onUiEvent(dismissed);
-    assert(ui.texts[newLocationIdentifier] == tree);
-    assert(!ui.modals[browseDialogIdentifier]);
-
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "notes")));
-    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
-    assert(ui.texts[newLocationIdentifier] == absolutePath(notes));
-    assert(!ui.modals[browseDialogIdentifier]);
-
-    ui.texts[newLocationIdentifier] = tree;
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    controller.onUiEvent(buttonEvent(browseNewFolderIdentifier));
-    string created = buildNormalizedPath(absolutePath(tree), "New Folder");
-    assert(isDir(created));
-    assert(browseFileNames(ui).canFind("New Folder"));
-    assert(ui.texts[browseSelectionIdentifier] == created);
-    controller.onUiEvent(buttonEvent(browseCancelIdentifier));
-    assert(ui.texts[newLocationIdentifier] == tree);
-
-    controller.onUiEvent(buttonEvent(newBrowseIdentifier));
-    ulong shortcut;
-    foreach (id; ui.itemOrder)
+    foreach (pair; [
+        [newBrowseIdentifier, newLocationIdentifier],
+        [addBrowseIdentifier, addPathIdentifier],
+        [importBrowseIdentifier, importSourceIdentifier],
+        [exportBrowseIdentifier, exportDestinationIdentifier],
+        [moveBrowseIdentifier, moveDestinationIdentifier],
+        [directoryBrowseIdentifier, directoryPathIdentifier],
+        [outputBrowseIdentifier, outputFieldIdentifier],
+    ])
     {
-        if (ui.items[id].text == "Computer" || ui.items[id].text == "Home")
-        {
-            shortcut = id;
-        }
+        string original = buildPath(root, "missing");
+        ui.texts[pair[1]] = original;
+        controller.onUiEvent(buttonEvent(pair[0]));
+        assert(ui.modals[browseDialogIdentifier]);
+        auto request = ui.created[browseDialogIdentifier].modal.fileSelector;
+        assert(request.mode == UiFileSelectorMode.directory);
+        assert(request.initialDirectory == absolutePath(root));
+        closeSelector(ui, controller, null);
+        assert(ui.texts[pair[1]] == original);
+        controller.onUiEvent(buttonEvent(pair[0]));
+        closeSelector(ui, controller, folder);
+        assert(ui.texts[pair[1]] == folder);
     }
-    if (shortcut != 0)
-    {
-        UiEvent jump;
-        jump.kind = UiEventKind.collectionActivated;
-        jump.controlIdentifier = browseSidebarIdentifier;
-        jump.itemId = shortcut;
-        string before = ui.texts[browsePathIdentifier];
-        controller.onUiEvent(jump);
-        assert(isDir(ui.texts[browsePathIdentifier]));
-        assert(ui.texts[browsePathIdentifier] != before);
-        controller.onUiEvent(buttonEvent(browseBackIdentifier));
-        assert(ui.texts[browsePathIdentifier] == before);
-    }
-    controller.onUiEvent(buttonEvent(browseCancelIdentifier));
 
-    ui.texts[addPathIdentifier] = tree;
-    controller.openBrowser(addPathIdentifier, BrowseMode.selectFile, "Open", [".txt"]);
-    assert(ui.texts[browseAcceptIdentifier] == "Open");
-    assert(!ui.enabled[browseAcceptIdentifier]);
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionActivated, browseRow(ui, "a.txt")));
-    assert(ui.texts[addPathIdentifier] == buildNormalizedPath(absolutePath(tree), "a.txt"));
-    assert(!ui.modals[browseDialogIdentifier]);
-
-    ui.texts[exportDestinationIdentifier] = tree;
-    controller.openBrowser(exportDestinationIdentifier, BrowseMode.saveFile, "Save", [".txt"]);
-    assert(ui.texts[browseAcceptIdentifier] == "Save");
-    ui.texts[browseSelectionIdentifier] = "a.txt";
-    UiEvent typed;
-    typed.kind = UiEventKind.textChanged;
-    typed.controlIdentifier = browseSelectionIdentifier;
-    typed.text = "a.txt";
-    controller.onUiEvent(typed);
-    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
-    assert(ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[browseErrorIdentifier].canFind("already exists"));
-    assert(ui.texts[exportDestinationIdentifier] == tree);
-    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
-    assert(ui.texts[exportDestinationIdentifier] == buildNormalizedPath(absolutePath(tree), "a.txt"));
-    assert(!ui.modals[browseDialogIdentifier]);
-}
-
-// A directory read is delivered on the event loop instead of blocking the caller
-unittest
-{
-    string root = scratchDirectory("browser-async");
-    scope (exit) rmdirRecurse(root);
-    write(buildPath(root, "visible.txt"), "x");
-    sulfur_event_context* events;
-    assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
-    scope (exit) sulfur_event_context_destroy(events);
-    sulfur_event_loop* loop;
-    assert(sulfur_event_loop_create(events, null, &loop) == SULFUR_STATUS_SUCCESS);
-    scope (exit) sulfur_event_loop_destroy(loop);
-
-    bool done;
-    ulong generation;
-    DirectorySnapshot snapshot;
-    auto session = new DirectoryReadSession(loop, (BrowseRead read) {
-        done = true;
-        generation = read.generation;
-        snapshot = read.snapshot;
-    });
-    scope (exit) session.stop();
-    BrowseRead read;
-    read.generation = 7;
-    read.requested = root;
-    session.request(read);
-    assert(!done);
-    for (int attempt = 0; attempt < 500 && !done; ++attempt)
-    {
-        assert(sulfur_event_loop_wait_timeout(loop, 10_000_000) == SULFUR_STATUS_SUCCESS);
-    }
-    assert(done);
-    assert(generation == 7);
-    assert(snapshot.error.length == 0, snapshot.error);
-    bool found;
-    foreach (entry; snapshot.entries)
-    {
-        if (entry.name == "visible.txt")
-        {
-            found = true;
-        }
-    }
-    assert(found);
+    string icon = buildPath(folder, "icon.PNG");
+    write(icon, "image");
+    ui.texts[projectIconIdentifier] = icon;
+    controller.onUiEvent(buttonEvent(projectIconBrowseIdentifier));
+    auto request = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(request.mode == UiFileSelectorMode.file && request.initialDirectory == folder);
+    assert(request.acceptsFile("icon.PNG") && request.acceptsFile("picture.JpEg"));
+    assert(!request.acceptsFile("icon.png.txt") && !request.acceptsFile("rock.glb"));
+    closeSelector(ui, controller, null);
+    assert(ui.texts[projectIconIdentifier] == icon);
 }
 
 unittest
@@ -2060,10 +1697,11 @@ unittest
     assert(ui.texts[modelerAddErrorIdentifier] == "Choose a model file.");
     controller.onUiEvent(buttonEvent(modelerAddBrowseIdentifier));
     assert(ui.modals[browseDialogIdentifier]);
-    assert(ui.texts[browsePathIdentifier] == buildPath(game, "scene"));
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionActivated, browseRow(ui, "models")));
-    controller.onUiEvent(browseListEvent(UiEventKind.collectionSelectionChanged, browseRow(ui, "rock.glb")));
-    controller.onUiEvent(buttonEvent(browseAcceptIdentifier));
+    auto selector = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(selector.mode == UiFileSelectorMode.file);
+    assert(selector.initialDirectory == buildPath(game, "scene"));
+    assert(selector.acceptsFile("rock.GLB") && !selector.acceptsFile("icon.png"));
+    closeSelector(ui, controller, buildPath(game, "scene", "models", "rock.glb"));
     assert(!ui.modals[browseDialogIdentifier] && ui.modals[modelerAddDialogIdentifier]);
     assert(ui.texts[modelerAddFileIdentifier] == buildPath(game, "scene", "models", "rock.glb"));
     ui.texts[modelerAddNameIdentifier] = "Rock";

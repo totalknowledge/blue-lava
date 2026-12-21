@@ -81,17 +81,15 @@ Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux an
 
 ## Build from source
 
-Use Bazel 9.3.3 or Bazelisk. Bazel selects LDC 1.43.0.
+Use Bazel 9.3.3 or Bazelisk. Bazel selects LDC 1.43.0 on Linux and DMD on Windows.
 
-**Windows x86-64** requires Git for Windows, Visual Studio C++ Build Tools, the Windows SDK, LLVM, Python 3 and Rust with the MSVC target. Run `bazelisk build --config=release //...` in the checkout. Bazel builds Sulfur and Wardrobe from the pinned sources when no local SDKs are staged.
+**Windows x86-64** requires Git for Windows, Visual Studio C++ Build Tools, the Windows SDK, LLVM, Python 3 and Rust with the MSVC target. Run `bazelisk build --config=release //...` in the checkout. Bazel builds Sulfur and Wardrobe from their 0.26.1221 release sources when no local SDKs are staged.
 
-**Linux x86-64** requires Clang, Python 3, pkg-config and binutils. These commands assume the packaged SDKs are in `../sulfur/dist` and `../wardrobe/target/dist`. The first build in each Bazel server checks for a newer compatible Sulfur release.
+**Linux x86-64** requires Clang, Python 3, pkg-config and binutils. Bazel fetches and verifies the official Wardrobe 0.26.1221 client and the latest compatible Sulfur SDK in `external/`. Designer uses Sulfur’s file and directory selector, which requires Sulfur 0.26.1221 or newer.
 
 ```bash
 git clone https://github.com/totalknowledge/blue-lava.git
 cd blue-lava
-./tools/acquire-sulfur.sh
-./tools/acquire-wardrobe.sh
 bazel build //...
 bazel test //...
 bazel run //player:bluelava-player-headless -- --frames 10

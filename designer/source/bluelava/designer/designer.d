@@ -5,7 +5,6 @@ module bluelava.designer.designer;
 
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
-import bluelava.designer.filesystem_browser;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.pages;
@@ -23,7 +22,6 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputStatus;
 import bluelava.modules.ui.api;
-import bluelava.sulfur.native : sulfur_event_loop;
 import std.algorithm.sorting : sort;
 import std.array : replace;
 import std.conv : to;
@@ -75,26 +73,6 @@ enum exportBrowseIdentifier = "designer.dialog.export.browse";
 enum moveBrowseIdentifier = "designer.dialog.move.browse";
 enum directoryBrowseIdentifier = "designer.dialog.directory.browse";
 enum browseDialogIdentifier = "designer.dialog.browse";
-enum browsePathIdentifier = "designer.dialog.browse.path";
-enum browseErrorIdentifier = "designer.dialog.browse.error";
-enum browseUpIdentifier = "designer.dialog.browse.up";
-enum browseBackIdentifier = "designer.dialog.browse.back";
-enum browseForwardIdentifier = "designer.dialog.browse.forward";
-enum browseNewFolderIdentifier = "designer.dialog.browse.new-folder";
-enum browseHiddenIdentifier = "designer.dialog.browse.hidden";
-enum browseSidebarIdentifier = "designer.dialog.browse.sidebar";
-enum browseNameHeaderIdentifier = "designer.dialog.browse.name";
-enum browseTypeHeaderIdentifier = "designer.dialog.browse.type";
-enum browseSizeHeaderIdentifier = "designer.dialog.browse.size";
-enum browseDateHeaderIdentifier = "designer.dialog.browse.modified";
-enum browseListIdentifier = "designer.dialog.browse.list";
-enum browseSelectionIdentifier = "designer.dialog.browse.selection";
-enum browseFilterIdentifier = "designer.dialog.browse.filter";
-enum browseAcceptIdentifier = "designer.dialog.browse.accept";
-enum browseCancelIdentifier = "designer.dialog.browse.cancel";
-enum ulong browseFilterAllItem = 1;
-private enum browserContextIdentifier = "designer.browser";
-private enum browserParentAction = "designer.browser.parent";
 private enum editContextIdentifier = "designer.edit";
 private enum undoAction = "designer.edit.undo";
 private enum redoAction = "designer.edit.redo";
@@ -415,7 +393,6 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
-            browseDialog(),
             aboutDialog(versionText),
         ],
     };
@@ -643,143 +620,30 @@ private UiControlDescription browseButton(string identifier)
     return control;
 }
 
-private UiControlDescription browseTool(string identifier, string text)
+private string selectorStart(string requested, string projectsDirectory)
 {
-    UiControlDescription control = {
-        kind: UiControlKind.button,
-        identifier: identifier,
-        text: text,
-    };
-    return control;
-}
+    import std.file : isDir;
+    import std.path : absolutePath, buildNormalizedPath, dirName;
+    import std.process : environment;
 
-private UiControlDescription browseDialog()
-{
-    UiPlacement fillWidth = UiPlacement(UiSize(UiSizeMode.fill, 1));
-    UiPlacement fillBoth = UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1));
-    UiControlDescription path = {
-        kind: UiControlKind.textField,
-        identifier: browsePathIdentifier,
-        placement: fillWidth,
-        accessibilityName: "Current directory",
-    };
-    path.textField.placeholder = "Directory path";
-    UiControlDescription hidden = {
-        kind: UiControlKind.checkbox,
-        identifier: browseHiddenIdentifier,
-        text: "Show hidden files",
-    };
-    UiControlDescription header = {
-        kind: UiControlKind.row,
-        identifier: "designer.dialog.browse.header",
-        gap: 8,
-        placement: fillWidth,
-        children: [
-            browseTool(browseUpIdentifier, "Up"),
-            browseTool(browseBackIdentifier, "Back"),
-            browseTool(browseForwardIdentifier, "Forward"),
-            path,
-            browseTool(browseNewFolderIdentifier, "New Folder"),
-            hidden,
-        ],
-    };
-    UiControlDescription sidebar = {
-        kind: UiControlKind.collection,
-        identifier: browseSidebarIdentifier,
-        accessibilityName: "Quick access",
-        minWidth: 160,
-        minHeight: 240,
-    };
-    sidebar.placement.width = UiSize(UiSizeMode.fixed, 180);
-    sidebar.placement.height = UiSize(UiSizeMode.fill, 1);
-    sidebar.collection.allowEmpty = true;
-    sidebar.collection.emptyText = "No locations";
-    sidebar.collection.activation = UiCollectionActivation.singleClick;
-    UiControlDescription files = {
-        kind: UiControlKind.collection,
-        identifier: browseListIdentifier,
-        placement: fillBoth,
-        accessibilityName: "Directory contents",
-        minHeight: 240,
-    };
-    files.collection.allowEmpty = true;
-    files.collection.emptyText = "This folder is empty.";
-    files.collection.activation = UiCollectionActivation.doubleClick;
-    UiControlDescription columns = {
-        kind: UiControlKind.row,
-        identifier: "designer.dialog.browse.columns",
-        gap: 8,
-        placement: fillWidth,
-        children: [
-            browseTool(browseNameHeaderIdentifier, "Name"),
-            browseTool(browseTypeHeaderIdentifier, "Type"),
-            browseTool(browseSizeHeaderIdentifier, "Size"),
-            browseTool(browseDateHeaderIdentifier, "Modified"),
-        ],
-    };
-    UiControlDescription listColumn = {
-        kind: UiControlKind.column,
-        identifier: "designer.dialog.browse.files",
-        gap: 6,
-        placement: fillBoth,
-        children: [columns, files],
-    };
-    UiControlDescription browser = {
-        kind: UiControlKind.row,
-        identifier: "designer.dialog.browse.body",
-        gap: 8,
-        placement: fillBoth,
-        children: [sidebar, listColumn],
-    };
-    UiDropdownItem allFiles;
-    allFiles.id = browseFilterAllItem;
-    allFiles.value = browseFilterAllItem;
-    allFiles.label = "All Files (*.*)";
-    UiControlDescription filter = {
-        kind: UiControlKind.dropdown,
-        identifier: browseFilterIdentifier,
-        dropdownKind: UiDropdownKind.select,
-        dropdownItems: [allFiles],
-        selectedItemId: browseFilterAllItem,
-        accessibilityName: "File filter",
-    };
-    UiControlDescription selection = {
-        kind: UiControlKind.textField,
-        identifier: browseSelectionIdentifier,
-        placement: fillWidth,
-        accessibilityName: "Selected path",
-    };
-    selection.textField.placeholder = "Selected path";
-    UiControlDescription accept = browseTool(browseAcceptIdentifier, "Select Folder");
-    accept.enabled = false;
-    UiControlDescription footer = {
-        kind: UiControlKind.row,
-        identifier: "designer.dialog.browse.footer",
-        gap: 8,
-        placement: fillWidth,
-        children: [selection, filter, accept, browseTool(browseCancelIdentifier, "Cancel")],
-    };
-    UiControlDescription dialog = {
-        kind: UiControlKind.modal,
-        identifier: browseDialogIdentifier,
-        minWidth: 760,
-        minHeight: 520,
-    };
-    dialog.placement.absolute = true;
-    dialog.modal.variant = UiModalVariant.dialog;
-    dialog.modal.tone = UiModalTone.information;
-    dialog.modal.title = "Browse";
-    dialog.modal.blocking = true;
-    dialog.modal.dimBackground = true;
-    dialog.modal.acquireFocus = true;
-    dialog.modal.contentSized = true;
-    dialog.modalBody = [
-        header,
-        wrappedLabel(browseErrorIdentifier, ""),
-        browser,
-        footer,
-    ];
-    return dialog;
+    string path = requested.strip;
+    if (path.length && path.indexOf("://") < 0)
+    {
+        if (!exists(path) || !isDir(path))
+            path = dirName(path);
+        if (path.length && exists(path) && isDir(path))
+            return buildNormalizedPath(absolutePath(path));
+    }
+    version (Windows)
+        string home = environment.get("USERPROFILE", environment.get("HOME"));
+    else
+        string home = environment.get("HOME");
+    foreach (directory; [projectsDirectory, home])
+    {
+        if (directory.length && exists(directory) && isDir(directory))
+            return buildNormalizedPath(absolutePath(directory));
+    }
+    return null; // Sulfur defaults to the working directory.
 }
 
 private UiControlDescription aboutDialog(string versionText)
@@ -905,30 +769,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool runAfterBuild;
     private string packageKindValue = "game";
     private UiSelectionGroupHandle moduleGroup;
-    private bool browseOpen;
+    private UiControlHandle selector;
     private string browseTarget;
-    private BrowseMode browseMode;
-    private string browseActionLabel;
-    private ulong browseFilterId = browseFilterAllItem;
-    private string[ulong] browseFilterExtensions;
-    private string browseDirectory;
-    private BrowseHistory browseHistoryStack;
-    private bool browseHidden;
-    private BrowseSortColumn browseSort = BrowseSortColumn.name;
-    private bool browseSortAscending = true;
-    private BrowseEntry[] browseEntries;
-    private BrowseRow[ulong] browseRows;
-    private ulong[] browseFileIds;
-    private ulong[] browseShortcutIds;
-    private ulong nextBrowseId = 700_000;
-    private string browseProgrammedSelection;
-    private string browsePendingSelection;
-    private bool browseOverwriteArmed;
-    private string browseArmedPath;
-    private ulong browseGeneration;
-    private DirectoryReadSession browseReads;
-    private InputCapability browseInput;
-    private bool browseKeysReady;
 
     this(UiCapability ui, BuildRunner runner, string cliExecutable, ProjectCatalog projects)
     {
@@ -993,47 +835,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
-        if (event.kind == UiEventKind.modalClosed && event.controlIdentifier == browseDialogIdentifier)
+        if (event.kind == UiEventKind.modalClosed && selector.isValid() && event.control == selector)
         {
-            dismissBrowser(false, null);
-            return;
-        }
-        if (event.kind == UiEventKind.textChanged && event.controlIdentifier == browseSelectionIdentifier)
-        {
-            noteBrowseSelectionEdit(event.text);
+            finishSelection(event.text);
             return;
         }
         if (event.kind == UiEventKind.textChanged && event.controlIdentifier == scriptEditorIdentifier)
         {
             highlightEditor();
-            return;
-        }
-        if (event.kind == UiEventKind.checkboxChanged && event.controlIdentifier == browseHiddenIdentifier)
-        {
-            setBrowseHidden(event.value != 0);
-            return;
-        }
-        if (event.kind == UiEventKind.dropdownSelectionChanged &&
-            event.controlIdentifier == browseFilterIdentifier)
-        {
-            setBrowseFilter(event.itemId);
-            return;
-        }
-        if (event.kind == UiEventKind.collectionSelectionChanged &&
-            event.controlIdentifier == browseListIdentifier)
-        {
-            selectBrowseRow(event.itemId);
-            return;
-        }
-        if (event.kind == UiEventKind.collectionActivated && event.controlIdentifier == browseListIdentifier)
-        {
-            activateBrowseRow(event.itemId);
-            return;
-        }
-        if (event.kind == UiEventKind.collectionActivated &&
-            event.controlIdentifier == browseSidebarIdentifier)
-        {
-            activateBrowseShortcut(event.itemId);
             return;
         }
         if (event.kind == UiEventKind.dropdownAction && event.controlIdentifier == buildMenuIdentifier)
@@ -1423,9 +1232,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         switch (identifier)
         {
-            case browseDialogIdentifier:
-                confirmBrowse();
-                return;
             case newDialogIdentifier:
                 confirmCreate();
                 return;
@@ -1890,143 +1696,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private struct BrowseRow
-    {
-        string name;
-        string path;
-        bool directory;
-    }
-
-    /// Opens the filesystem browser on `targetField`. Confirm writes one absolute path back.
-    void openBrowser(string targetField, BrowseMode mode, string actionLabel, const(string)[] extensions,
-        string startDirectory = null)
-    {
-        browseTarget = targetField;
-        browseMode = mode;
-        browseActionLabel = actionLabel.length != 0 ? actionLabel : defaultBrowseLabel(mode);
-        browseFilterExtensions = null;
-        browseFilterExtensions[browseFilterAllItem] = null;
-        UiDropdownItem[] filters;
-        UiDropdownItem allFiles;
-        allFiles.id = browseFilterAllItem;
-        allFiles.value = browseFilterAllItem;
-        allFiles.label = "All Files (*.*)";
-        filters ~= allFiles;
-        ulong nextFilter = browseFilterAllItem + 1;
-        foreach (extensionText; extensions)
-        {
-            string normalized = normalizedExtension(extensionText);
-            if (normalized.length == 0)
-            {
-                continue;
-            }
-            browseFilterExtensions[nextFilter] = normalized;
-            UiDropdownItem item;
-            item.id = nextFilter;
-            item.value = nextFilter;
-            item.label = "*" ~ normalized;
-            filters ~= item;
-            ++nextFilter;
-        }
-        browseFilterId = browseFilterAllItem;
-        browseHidden = false;
-        browseSort = BrowseSortColumn.name;
-        browseSortAscending = true;
-        browseHistoryStack.reset();
-        browseEntries = null;
-        browseOverwriteArmed = false;
-        browseArmedPath = null;
-        browsePendingSelection = null;
-        browseDirectory = null;
-        clearBrowseRows();
-        cast(void) ui.setDropdownItems(ui.findControl(browseFilterIdentifier), filters);
-        cast(void) ui.selectDropdownItem(ui.findControl(browseFilterIdentifier), browseFilterAllItem);
-        cast(void) ui.setValue(ui.findControl(browseHiddenIdentifier), 0);
-        cast(void) ui.setText(ui.findControl(browseAcceptIdentifier), browseActionLabel);
-        cast(void) ui.setVisible(ui.findControl(browseFilterIdentifier), mode != BrowseMode.selectDirectory);
-        cast(void) ui.setVisible(ui.findControl(browseNewFolderIdentifier), mode != BrowseMode.selectFile);
-        setBrowseError("");
-        fillBrowseShortcuts();
-        browseOpen = true;
-        setBrowserKeysActive(true);
-        openDialog(browseDialogIdentifier);
-        string start = startDirectory.length != 0 && exists(startDirectory) ? startDirectory : fieldText(targetField);
-        navigateBrowser(browseStartDirectory(start, projects.projectsDirectory()), BrowseNavigation.visit);
-    }
-
-    void watchDirectories(sulfur_event_loop* loop)
-    {
-        if (browseReads !is null)
-        {
-            browseReads.stop();
-        }
-        browseReads = new DirectoryReadSession(loop, &applyBrowseRead);
-    }
-
-    void stopDirectoryWatch()
-    {
-        if (browseReads !is null)
-        {
-            browseReads.stop();
-            browseReads = null;
-        }
-    }
-
-    void attachBrowserKeys(InputCapability input)
-    {
-        if (input is null)
-        {
-            return;
-        }
-        browseInput = input;
-        InputFailure failure;
-        InputContextDefinition context;
-        context.identifier = browserContextIdentifier;
-        context.displayName = "Filesystem browser";
-        context.priority = 200;
-        InputStatus status = input.registerContext(context, failure);
-        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
-        {
-            return;
-        }
-        InputActionDefinition action;
-        action.identifier = browserParentAction;
-        action.displayName = "Parent folder";
-        action.contextIdentifier = browserContextIdentifier;
-        action.consumeInput = true;
-        action.allowDuringTextInput = false;
-        status = input.registerAction(action, failure);
-        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
-        {
-            return;
-        }
-        InputBindingDefinition binding;
-        binding.identifier = "designer.browser.parent.backspace";
-        binding.action = browserParentAction;
-        binding.context = browserContextIdentifier;
-        binding.primary.deviceClass = InputDeviceClassification.keyboard;
-        binding.primary.controlKind = InputControlKind.key;
-        binding.primary.control = "key.backspace";
-        status = input.registerBinding(binding, failure);
-        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
-        {
-            return;
-        }
-        browseKeysReady = true;
-        input.addListener(this);
-    }
-
-    void detachBrowserKeys()
-    {
-        if (browseInput !is null && browseKeysReady)
-        {
-            setBrowserKeysActive(false);
-            browseInput.removeListener(this);
-        }
-        browseKeysReady = false;
-        browseInput = null;
-    }
-
     /// Ctrl+Z undoes the latest edit of the page shown, and Ctrl+Y or Ctrl+Shift+Z redoes it. In a
     /// text field the keys stay the field's own.
     void attachEditKeys(InputCapability input)
@@ -2095,15 +1764,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) input.activateContext(editContextIdentifier);
         editInput = input;
-        if (!browseKeysReady)
-        {
-            input.addListener(this);
-        }
+        input.addListener(this);
     }
 
     void detachEditKeys()
     {
-        if (editInput !is null && !browseKeysReady)
+        if (editInput !is null)
         {
             editInput.removeListener(this);
         }
@@ -2124,12 +1790,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return;
         }
-        if (!browseKeysReady || !browseOpen || state.action != browserParentAction ||
-            state.phase != InputActionPhase.pressed)
-        {
-            return;
-        }
-        browseUp();
     }
 
     void onInputDevice(const InputDeviceEvent)
@@ -2140,533 +1800,99 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (identifier == newBrowseIdentifier)
         {
-            openBrowser(newLocationIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(newLocationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == addBrowseIdentifier)
         {
-            openBrowser(addPathIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(addPathIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == importBrowseIdentifier)
         {
-            openBrowser(importSourceIdentifier, BrowseMode.selectDirectory, "Import", null);
+            openBrowser(importSourceIdentifier, UiFileSelectorMode.directory, "Import", null);
             return true;
         }
         if (identifier == exportBrowseIdentifier)
         {
-            openBrowser(exportDestinationIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(exportDestinationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == moveBrowseIdentifier)
         {
-            openBrowser(moveDestinationIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(moveDestinationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == directoryBrowseIdentifier)
         {
-            openBrowser(directoryPathIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(directoryPathIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == outputBrowseIdentifier)
         {
-            openBrowser(outputFieldIdentifier, BrowseMode.selectDirectory, "Select Folder", null);
+            openBrowser(outputFieldIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == projectIconBrowseIdentifier)
         {
-            openBrowser(projectIconIdentifier, BrowseMode.selectFile, "Select Icon",
+            openBrowser(projectIconIdentifier, UiFileSelectorMode.file, "Select Icon",
                 [".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
-            return true;
-        }
-        if (!browseOpen)
-        {
-            return false;
-        }
-        if (identifier == browseUpIdentifier)
-        {
-            browseUp();
-            return true;
-        }
-        if (identifier == browseBackIdentifier)
-        {
-            moveBrowseHistory(false);
-            return true;
-        }
-        if (identifier == browseForwardIdentifier)
-        {
-            moveBrowseHistory(true);
-            return true;
-        }
-        if (identifier == browseNewFolderIdentifier)
-        {
-            createBrowseFolder();
-            return true;
-        }
-        if (identifier == browseAcceptIdentifier || identifier == browseSelectionIdentifier)
-        {
-            confirmBrowse();
-            return true;
-        }
-        if (identifier == browseCancelIdentifier)
-        {
-            dismissBrowser(false, null);
-            return true;
-        }
-        if (identifier == browsePathIdentifier)
-        {
-            navigateBrowser(fieldText(browsePathIdentifier), BrowseNavigation.visit);
-            return true;
-        }
-        if (identifier == browseNameHeaderIdentifier)
-        {
-            toggleBrowseSort(BrowseSortColumn.name);
-            return true;
-        }
-        if (identifier == browseTypeHeaderIdentifier)
-        {
-            toggleBrowseSort(BrowseSortColumn.type);
-            return true;
-        }
-        if (identifier == browseSizeHeaderIdentifier)
-        {
-            toggleBrowseSort(BrowseSortColumn.size);
-            return true;
-        }
-        if (identifier == browseDateHeaderIdentifier)
-        {
-            toggleBrowseSort(BrowseSortColumn.modified);
             return true;
         }
         return false;
     }
 
-    private void navigateBrowser(string path, BrowseNavigation navigation)
+    private void openBrowser(string target, UiFileSelectorMode mode, string title,
+        const(string)[] extensions, string startDirectory = null)
     {
-        if (!browseOpen)
-        {
+        if (selector.isValid())
             return;
-        }
-        string requested = path.strip;
-        if (requested.length == 0)
-        {
-            return;
-        }
-        ++browseGeneration;
-        BrowseRead read;
-        read.generation = browseGeneration;
-        read.requested = requested;
-        read.from = browseDirectory;
-        read.navigation = navigation;
-        read.showHidden = browseHidden;
-        if (browseReads is null)
-        {
-            read.snapshot = readDirectoryListing(read.requested, read.showHidden);
-            applyBrowseRead(read);
-            return;
-        }
-        browseReads.request(read);
-    }
+        string start = startDirectory.length && exists(startDirectory) ? startDirectory : fieldText(target);
+        UiControlDescription dialog;
+        dialog.kind = UiControlKind.modal;
+        dialog.identifier = browseDialogIdentifier;
+        dialog.modal.title = title;
+        dialog.modal.fileSelector = UiFileSelector(mode,
+            selectorStart(start, projects.projectsDirectory()), extensions.idup);
 
-    private void applyBrowseRead(BrowseRead read)
-    {
-        if (!browseOpen || read.generation != browseGeneration)
+        UiFailure failure;
+        if (ui.createControl(UiControlHandle.init, dialog, selector, failure) != UiStatus.success)
         {
+            showStatus(failure.describe());
             return;
         }
-        if (read.snapshot.error.length != 0)
+        browseTarget = target;
+        auto status = ui.openModal(selector);
+        if (status != UiStatus.success)
         {
-            setBrowseError(read.snapshot.error);
-            setBrowseText(browsePathIdentifier, browseDirectory.length != 0 ? browseDirectory : read.requested);
-            updateBrowseChrome();
-            return;
-        }
-        final switch (read.navigation)
-        {
-            case BrowseNavigation.visit:
-                browseHistoryStack.record(read.from, read.snapshot.directory);
-                browsePendingSelection = null;
-                break;
-            case BrowseNavigation.back:
-                cast(void) browseHistoryStack.retreat(read.from);
-                browsePendingSelection = null;
-                break;
-            case BrowseNavigation.forward:
-                cast(void) browseHistoryStack.advance(read.from);
-                browsePendingSelection = null;
-                break;
-            case BrowseNavigation.refresh:
-                break;
-        }
-        browseDirectory = read.snapshot.directory;
-        browseEntries = read.snapshot.entries;
-        browseOverwriteArmed = false;
-        setBrowseError("");
-        setBrowseText(browsePathIdentifier, browseDirectory);
-        showBrowseEntries(read.navigation != BrowseNavigation.refresh);
-        updateBrowseChrome();
-    }
-
-    private void showBrowseEntries(bool resetSelection)
-    {
-        clearBrowseFiles();
-        string[] filters = activeBrowseExtensions();
-        BrowseEntry[] visible;
-        foreach (BrowseEntry entry; browseEntries)
-        {
-            if (entry.directory || matchesBrowseFilter(entry.name, filters))
-            {
-                visible ~= entry;
-            }
-        }
-        foreach (BrowseEntry entry; sortBrowseEntries(visible, browseSort, browseSortAscending))
-        {
-            ulong id = nextBrowseId++;
-            browseRows[id] = BrowseRow(entry.name, entry.path, entry.directory);
-            browseFileIds ~= id;
-            UiCollectionItem item;
-            item.id = id;
-            item.text = browseRowText(entry);
-            item.icon = entry.directory ? browseFolderIcon : browseFileIcon;
-            cast(void) ui.insertCollectionItem(ui.findControl(browseListIdentifier), item);
-        }
-        if (browsePendingSelection.length != 0)
-        {
-            foreach (id; browseFileIds)
-            {
-                if (browseRows[id].path != browsePendingSelection)
-                {
-                    continue;
-                }
-                string text = browseMode == BrowseMode.selectDirectory || browseRows[id].directory
-                    ? browseRows[id].path : browseRows[id].name;
-                setBrowseText(browseSelectionIdentifier, text);
-                cast(void) ui.selectCollectionItem(ui.findControl(browseListIdentifier), id, true);
-                browsePendingSelection = null;
-                return;
-            }
-            browsePendingSelection = null;
-        }
-        if (resetSelection)
-        {
-            string selection = browseMode == BrowseMode.selectDirectory ? browseDirectory : "";
-            setBrowseText(browseSelectionIdentifier, selection);
+            finishSelection(null);
+            showStatus("Unable to open the filesystem selector (" ~ status.to!string ~ ").");
         }
     }
 
-    private void updateBrowseChrome()
+    private void finishSelection(string path)
     {
-        cast(void) ui.setEnabled(ui.findControl(browseUpIdentifier),
-            browseDirectory.length != 0 && !isFilesystemRoot(browseDirectory));
-        cast(void) ui.setEnabled(ui.findControl(browseBackIdentifier), browseHistoryStack.canBack());
-        cast(void) ui.setEnabled(ui.findControl(browseForwardIdentifier), browseHistoryStack.canForward());
-        cast(void) ui.setEnabled(ui.findControl(browseAcceptIdentifier), currentBrowseChoice().valid);
-        cast(void) ui.setText(ui.findControl(browseNameHeaderIdentifier),
-            sortHeader("Name", BrowseSortColumn.name));
-        cast(void) ui.setText(ui.findControl(browseTypeHeaderIdentifier),
-            sortHeader("Type", BrowseSortColumn.type));
-        cast(void) ui.setText(ui.findControl(browseSizeHeaderIdentifier),
-            sortHeader("Size", BrowseSortColumn.size));
-        cast(void) ui.setText(ui.findControl(browseDateHeaderIdentifier),
-            sortHeader("Modified", BrowseSortColumn.modified));
-    }
-
-    private string sortHeader(string label, BrowseSortColumn column)
-    {
-        if (browseSort != column)
-        {
-            return label;
-        }
-        return label ~ (browseSortAscending ? " ↑" : " ↓");
-    }
-
-    private BrowseChoice currentBrowseChoice()
-    {
-        return chooseBrowseTarget(browseMode, browseDirectory, fieldText(browseSelectionIdentifier),
-            activeBrowseExtensions());
-    }
-
-    private string[] activeBrowseExtensions()
-    {
-        if (browseMode == BrowseMode.selectDirectory)
-        {
-            return null;
-        }
-        string* ext = browseFilterId in browseFilterExtensions;
-        if (ext is null || (*ext).length == 0)
-        {
-            return null;
-        }
-        return [*ext];
-    }
-
-    private void selectBrowseRow(ulong itemId)
-    {
-        BrowseRow* row = itemId in browseRows;
-        if (row is null)
-        {
-            return;
-        }
-        browseOverwriteArmed = false;
-        string text = browseMode == BrowseMode.selectDirectory || row.directory ? row.path : row.name;
-        setBrowseText(browseSelectionIdentifier, text);
-        updateBrowseChrome();
-    }
-
-    private void activateBrowseRow(ulong itemId)
-    {
-        BrowseRow* row = itemId in browseRows;
-        if (row is null)
-        {
-            return;
-        }
-        if (row.directory)
-        {
-            navigateBrowser(row.path, BrowseNavigation.visit);
-            return;
-        }
-        selectBrowseRow(itemId);
-        if (browseMode == BrowseMode.selectFile)
-        {
-            confirmBrowse();
-        }
-    }
-
-    private void activateBrowseShortcut(ulong itemId)
-    {
-        BrowseRow* row = itemId in browseRows;
-        if (row is null)
-        {
-            return;
-        }
-        navigateBrowser(row.path, BrowseNavigation.visit);
-    }
-
-    private void browseUp()
-    {
-        string parent = parentDirectory(browseDirectory);
-        if (parent.length == 0)
-        {
-            return;
-        }
-        navigateBrowser(parent, BrowseNavigation.visit);
-    }
-
-    private void moveBrowseHistory(bool forward)
-    {
-        string destination = forward ? browseHistoryStack.next() : browseHistoryStack.previous();
-        if (destination.length == 0)
-        {
-            updateBrowseChrome();
-            return;
-        }
-        navigateBrowser(destination, forward ? BrowseNavigation.forward : BrowseNavigation.back);
-    }
-
-    private void createBrowseFolder()
-    {
-        if (browseMode == BrowseMode.selectFile || browseDirectory.length == 0)
-        {
-            return;
-        }
-        string error;
-        string created = createChildDirectory(browseDirectory, error);
-        if (created.length == 0)
-        {
-            setBrowseError(error.length != 0 ? error : "The folder could not be created.");
-            return;
-        }
-        browsePendingSelection = created;
-        navigateBrowser(browseDirectory, BrowseNavigation.refresh);
-    }
-
-    private void toggleBrowseSort(BrowseSortColumn column)
-    {
-        if (browseSort == column)
-        {
-            browseSortAscending = !browseSortAscending;
-        }
-        else
-        {
-            browseSort = column;
-            browseSortAscending = true;
-        }
-        showBrowseEntries(false);
-        updateBrowseChrome();
-    }
-
-    private void setBrowseHidden(bool show)
-    {
-        browseHidden = show;
-        if (browseDirectory.length != 0)
-        {
-            navigateBrowser(browseDirectory, BrowseNavigation.refresh);
-        }
-    }
-
-    private void setBrowseFilter(ulong itemId)
-    {
-        browseFilterId = itemId;
-        browseOverwriteArmed = false;
-        showBrowseEntries(false);
-        updateBrowseChrome();
-    }
-
-    private void noteBrowseSelectionEdit(string text)
-    {
-        if (text == browseProgrammedSelection)
-        {
-            return;
-        }
-        browseOverwriteArmed = false;
-        updateBrowseChrome();
-    }
-
-    private void confirmBrowse()
-    {
-        if (!browseOpen)
-        {
-            return;
-        }
-        BrowseChoice choice = currentBrowseChoice();
-        if (!choice.valid)
-        {
-            setBrowseError(choice.error);
-            updateBrowseChrome();
-            return;
-        }
-        if (choice.overwrite && !(browseOverwriteArmed && browseArmedPath == choice.path))
-        {
-            browseOverwriteArmed = true;
-            browseArmedPath = choice.path;
-            setBrowseError("That file already exists. Save again to replace it.");
-            updateBrowseChrome();
-            return;
-        }
-        dismissBrowser(true, choice.path);
-    }
-
-    private void dismissBrowser(bool write, string path)
-    {
-        if (!browseOpen)
-        {
-            return;
-        }
         string target = browseTarget;
-        browseOpen = false;
         browseTarget = null;
-        ++browseGeneration;
-        setBrowserKeysActive(false);
-        if (write && target == projectIconIdentifier)
+        auto handle = selector;
+        selector = UiControlHandle.init;
+        ui.destroyControl(handle);
+        if (path.length == 0)
+            return;
+        if (target == projectIconIdentifier)
         {
             string error;
             string uri = importProjectIcon(composition, path, error);
             if (uri.length == 0)
             {
                 showStatus(error);
+                return;
             }
-            else
-            {
-                setField(target, uri);
-                saveProjectDetails();
-            }
-        }
-        else if (write && target.length != 0)
-        {
-            setField(target, path);
-        }
-        closeDialog(browseDialogIdentifier);
-        clearBrowseRows();
-        browseEntries = null;
-        browseDirectory = null;
-        browsePendingSelection = null;
-        browseHistoryStack.reset();
-    }
-
-    private void fillBrowseShortcuts()
-    {
-        string project = projects.openProjectPath();
-        if (project.length == 0)
-        {
-            project = projects.projectsDirectory();
-        }
-        foreach (BrowseShortcut shortcut; browseShortcuts(project))
-        {
-            ulong id = nextBrowseId++;
-            browseRows[id] = BrowseRow(shortcut.label, shortcut.path, true);
-            browseShortcutIds ~= id;
-            UiCollectionItem item;
-            item.id = id;
-            item.text = shortcut.label;
-            item.icon = browseFolderIcon;
-            cast(void) ui.insertCollectionItem(ui.findControl(browseSidebarIdentifier), item);
-        }
-    }
-
-    private void clearBrowseRows()
-    {
-        clearBrowseFiles();
-        UiControlHandle sidebar = ui.findControl(browseSidebarIdentifier);
-        foreach (id; browseShortcutIds)
-        {
-            browseRows.remove(id);
-            cast(void) ui.removeCollectionItem(sidebar, id);
-        }
-        browseShortcutIds = null;
-    }
-
-    private void clearBrowseFiles()
-    {
-        UiControlHandle list = ui.findControl(browseListIdentifier);
-        foreach (id; browseFileIds)
-        {
-            browseRows.remove(id);
-            cast(void) ui.removeCollectionItem(list, id);
-        }
-        browseFileIds = null;
-    }
-
-    private void setBrowseText(string identifier, string text)
-    {
-        if (identifier == browseSelectionIdentifier)
-        {
-            browseProgrammedSelection = text is null ? "" : text;
-        }
-        setField(identifier, text);
-    }
-
-    private void setBrowseError(string message)
-    {
-        setField(browseErrorIdentifier, message);
-    }
-
-    private void setBrowserKeysActive(bool active)
-    {
-        if (browseInput is null || !browseKeysReady)
-        {
+            setField(target, uri);
+            saveProjectDetails();
             return;
         }
-        if (active)
-        {
-            cast(void) browseInput.activateContext(browserContextIdentifier);
-        }
-        else
-        {
-            cast(void) browseInput.deactivateContext(browserContextIdentifier);
-        }
-    }
-
-    private string defaultBrowseLabel(BrowseMode mode)
-    {
-        final switch (mode)
-        {
-            case BrowseMode.selectDirectory:
-                return "Select Folder";
-            case BrowseMode.selectFile:
-                return "Open";
-            case BrowseMode.saveFile:
-                return "Save";
-        }
+        setField(target, path);
     }
 
     private void changeNamedEntry(string name, bool allow, bool mod)
@@ -3481,7 +2707,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case modelerDeleteIdentifier: deleteSelection(); return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
             case modelerAddBrowseIdentifier:
-                openBrowser(modelerAddFileIdentifier, BrowseMode.selectFile, "Select", modelerAssetExtensions,
+                openBrowser(modelerAddFileIdentifier, UiFileSelectorMode.file, "Select", modelerAssetExtensions,
                     buildPath(composition.sourceRoot, "scene"));
                 return true;
             default: return false;

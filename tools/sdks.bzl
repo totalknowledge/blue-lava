@@ -4,7 +4,8 @@ def _windows_wardrobe(ctx):
     cargo = ctx.which("cargo")
     if not cargo:
         fail("Install Rust with the x86_64-pc-windows-msvc toolchain or stage external/wardrobe.")
-    revision = "93c083af910190eae36ce0ed4afa29f6abfac934"
+    # Wardrobe v0.26.1221 provides a Linux client archive and source for MSVC.
+    revision = "87d0ca83d2d233337c52e972d34b186c43909ba6"
     ctx.download_and_extract(
         url = "https://codeload.github.com/totalknowledge/wardrobe/zip/" + revision,
         type = "zip",
@@ -47,9 +48,38 @@ filegroup(name = "sulfur_embed_workers", srcs = [])
 alias(name = "redistribution_notices", actual = "@sulfur//:bluelava_licenses")
 """)
 
+def _linux_wardrobe(ctx, root):
+    version = "0.26.1221"
+    archive = "wardrobe-client_%s_amd64.tar.gz" % version
+    info = root.get_child("BUILD-INFO")
+    if not (info.exists and ctx.read(info, watch = "no").startswith("Wardrobe Client " + version + " ") and
+            root.get_child("BUILD.bazel").exists):
+        ctx.report_progress("Installing Wardrobe client " + version)
+        ctx.download(
+            url = "https://github.com/totalknowledge/wardrobe/releases/download/v%s/%s" % (version, archive),
+            sha256 = "9a8e212c6f5900da899da9d049c719b0db5475b9e01811b24f6c58d6e337f01c",
+            output = "release/" + archive,
+        )
+        result = ctx.execute([
+            ctx.which("bash"),
+            str(ctx.path(Label("//tools:acquire-wardrobe.sh"))),
+            "--source-dist",
+            str(ctx.path("release")),
+            "--destination",
+            str(root),
+        ])
+        ctx.delete("release")
+        if result.return_code:
+            fail("Installing Wardrobe failed:\n" + result.stdout + result.stderr)
+    ctx.watch(info)
+    for entry in root.readdir():
+        ctx.symlink(entry, entry.basename)
+
 def _resolve(ctx):
     root = ctx.workspace_root.get_child(ctx.attr.path)
-    if root.get_child("BUILD.bazel").exists:
+    if ctx.attr.path == "external/wardrobe" and "windows" not in ctx.os.name:
+        _linux_wardrobe(ctx, root)
+    elif root.get_child("BUILD.bazel").exists:
         ctx.symlink(root, ".")
     elif "windows" not in ctx.os.name:
         fail("Missing " + ctx.attr.path + ". Run the SDK acquisition scripts first.")
