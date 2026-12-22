@@ -238,6 +238,92 @@ final class InterfaceDocument
         return dirName(dirName(path));
     }
 
+    package PreviewPlacement controlLayout(size_t row)
+    {
+        auto control = controlAt(row);
+        return control is null ? PreviewPlacement.init : readPlacement(*control);
+    }
+
+    package bool setLayout(size_t row, const PreviewPlacement value, out string error)
+    {
+        auto control = controlAt(row);
+        if (control is null)
+        {
+            return false;
+        }
+        auto before = readPlacement(*control);
+        auto place = member(*control, "placement");
+        if (place !is null && place.type != JSONType.object)
+        {
+            error = "This control has an invalid placement.";
+            return false;
+        }
+        if (value == before)
+        {
+            return false;
+        }
+        if (value.gap != before.gap)
+        {
+            setMember(*control, "gap", JSONValue(value.gap));
+        }
+        if (value.padding != before.padding)
+        {
+            setMember(*control, "padding", JSONValue(value.padding));
+        }
+        if (value.paneHorizontal != before.paneHorizontal)
+        {
+            setMember(*control, "paneHorizontal", JSONValue(value.paneHorizontal));
+        }
+        if (value.paneVertical != before.paneVertical)
+        {
+            setMember(*control, "paneVertical", JSONValue(value.paneVertical));
+        }
+        if (value.width == before.width && value.height == before.height &&
+            value.horizontal == before.horizontal && value.vertical == before.vertical)
+        {
+            return true;
+        }
+        place = member(*control, "placement");
+        if (place is null)
+        {
+            setMember(*control, "placement", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+            place = member(*control, "placement");
+        }
+        void update(string key, string shortKey, JSONValue field)
+        {
+            removeMember(*place, shortKey);
+            if (field.type == JSONType.null_)
+            {
+                removeMember(*place, key);
+            }
+            else
+            {
+                setMember(*place, key, field);
+            }
+        }
+        if (value.width != before.width)
+        {
+            update("width", "w", sizeJson(value.width));
+        }
+        if (value.height != before.height)
+        {
+            update("height", "h", sizeJson(value.height));
+        }
+        if (value.horizontal != before.horizontal)
+        {
+            update("horizontal", "ah", value.horizontal.length ? JSONValue(value.horizontal) : JSONValue.init);
+        }
+        if (value.vertical != before.vertical)
+        {
+            update("vertical", "av", value.vertical.length ? JSONValue(value.vertical) : JSONValue.init);
+        }
+        if (place.orderedObject.length == 0)
+        {
+            removeMember(*control, "placement");
+        }
+        return true;
+    }
+
     bool supportsTypography(size_t row) const
     {
         return row < nodes.length && ["label", "button", "textField", "checkbox", "radioButton",
@@ -1107,24 +1193,61 @@ double estimateTextWidth(string text, double size, string font = null)
 }
 
 /// What the Designer can see of one control's placement.
-private struct PreviewSize
+package struct PreviewSize
 {
     UiSizeKind kind;
     double value = 0;
 }
 
-private enum UiSizeKind { content, fixed, percent, fill }
+package enum UiSizeKind { content, fixed, percent, fill }
 
-private struct PreviewPlacement
+package struct PreviewPlacement
 {
     PreviewSize width;
     PreviewSize height;
+    double gap = 0;
+    double padding = 0;
+    string paneHorizontal = "start";
+    string paneVertical = "start";
     bool absolute;
     double x = 0;
     double y = 0;
     string horizontal;
     string vertical;
     bool reserveHidden;
+}
+
+private JSONValue* placementMember(ref JSONValue place, string name, string aliasKey)
+{
+    auto field = member(place, name);
+    return field is null ? member(place, aliasKey) : field;
+}
+
+private PreviewPlacement readPlacement(ref JSONValue control)
+{
+    PreviewPlacement placement;
+    if (JSONValue* place = member(control, "placement"))
+    {
+        placement.width = sizeOf(placementMember(*place, "width", "w"));
+        placement.height = sizeOf(placementMember(*place, "height", "h"));
+        placement.absolute = boolOr(placementMember(*place, "absolute", "abs"), false);
+        placement.x = numberOr(member(*place, "x"), 0);
+        placement.y = numberOr(member(*place, "y"), 0);
+        placement.horizontal = stringOf(placementMember(*place, "horizontal", "ah"));
+        placement.vertical = stringOf(placementMember(*place, "vertical", "av"));
+        placement.reserveHidden = boolOr(member(*place, "reserveHidden"), false);
+    }
+    placement.gap = numberOr(member(control, "gap"), 0);
+    placement.padding = numberOr(member(control, "padding"), 0);
+    if (auto horizontal = member(control, "paneHorizontal"))
+    {
+        placement.paneHorizontal = stringOf(horizontal);
+    }
+    if (auto vertical = member(control, "paneVertical"))
+    {
+        placement.paneVertical = stringOf(vertical);
+    }
+    return placement;
 }
 
 /// Lays the interface out at its reference size the way its rows, columns and panes stack their
@@ -1147,8 +1270,6 @@ private struct PreviewLayout
     bool showHidden;
     PreviewBox[] boxes;
     PreviewPlacement[] placements;
-    double[] gaps;
-    double[] paddings;
     size_t[][] children;
     bool[] visible;
 
@@ -1164,8 +1285,6 @@ private struct PreviewLayout
         size_t count = document.nodes.length;
         boxes = new PreviewBox[count];
         placements = new PreviewPlacement[count];
-        gaps = new double[count];
-        paddings = new double[count];
         children = new size_t[][count];
         visible = new bool[count];
         foreach (row; 0 .. count)
@@ -1240,8 +1359,6 @@ private struct PreviewLayout
         box.kind = document.nodes[row].kind;
         box.text = document.nodes[row].text;
         visible[row] = showHidden || boolOr(member(control, "visible"), true);
-        gaps[row] = numberOr(member(control, "gap"), 0);
-        paddings[row] = numberOr(member(control, "padding"), 0);
         string iconPath = stringOf(member(control, "icon"));
         string imagePath = stringOf(member(control, "image"));
         box.icon = iconPath.length != 0 || imagePath.length != 0;
@@ -1320,21 +1437,9 @@ private struct PreviewLayout
                 }
             }
         }
-        PreviewPlacement placement;
-        if (JSONValue* place = member(control, "placement"))
-        {
-            placement.width = sizeOf(member(*place, "width"));
-            placement.height = sizeOf(member(*place, "height"));
-            placement.absolute = boolOr(member(*place, "absolute"), false);
-            placement.x = numberOr(member(*place, "x"), 0);
-            placement.y = numberOr(member(*place, "y"), 0);
-            placement.horizontal = stringOf(member(*place, "horizontal"));
-            placement.vertical = stringOf(member(*place, "vertical"));
-            placement.reserveHidden = boolOr(member(*place, "reserveHidden"), false);
-        }
         box.centered = box.kind == "button";
         boxes[row] = box;
-        placements[row] = placement;
+        placements[row] = readPlacement(control);
     }
 
     /// The children of `row` that take part in its layout.
@@ -1424,14 +1529,14 @@ private struct PreviewLayout
                 size.kind == UiSizeKind.percent ? 0 : (horizontal ? contentWidth(child) : contentHeight(child));
             if (alongMain)
             {
-                total += own + (index == 0 ? 0 : gaps[row]);
+                total += own + (index == 0 ? 0 : placements[row].gap);
             }
             else
             {
                 total = max(total, own);
             }
         }
-        return total + 2 * paddings[row];
+        return total + 2 * placements[row].padding;
     }
 
     private double resolve(PreviewSize size, double available, double content, double fillSpace)
@@ -1443,6 +1548,15 @@ private struct PreviewLayout
             case UiSizeKind.percent: return available * size.value / 100;
             case UiSizeKind.fill: return fillSpace;
         }
+    }
+
+    private static double alignmentOffset(string alignment, double space)
+    {
+        if (space <= 0)
+        {
+            return 0;
+        }
+        return alignment == "center" ? space / 2 : alignment == "end" ? space : 0;
     }
 
     private void arrange(size_t row, double x, double y, double width, double height, bool shown)
@@ -1457,7 +1571,7 @@ private struct PreviewLayout
         {
             return;
         }
-        double pad = paddings[row];
+        double pad = placements[row].padding;
         double innerX = x + pad, innerY = y + pad;
         double innerWidth = max(width - 2 * pad, 0), innerHeight = max(height - 2 * pad, 0);
         string kind = boxes[row].kind;
@@ -1466,7 +1580,8 @@ private struct PreviewLayout
         {
             bool horizontal = kind == "row";
             double mainSpace = horizontal ? innerWidth : innerHeight;
-            double used = flow.length > 1 ? gaps[row] * (flow.length - 1) : 0;
+            double used = flow.length > 1 ? placements[row].gap * (flow.length - 1) : 0;
+            double available = max(mainSpace - used, 0);
             double weights = 0;
             double[] main = new double[flow.length];
             foreach (index, child; flow)
@@ -1477,11 +1592,15 @@ private struct PreviewLayout
                     weights += size.value > 0 ? size.value : 1;
                     continue;
                 }
-                main[index] = resolve(size, mainSpace, horizontal ? contentWidth(child) : contentHeight(child), 0);
+                main[index] = resolve(size, available, horizontal ? contentWidth(child) : contentHeight(child), 0);
                 used += main[index];
             }
             double left = max(mainSpace - used, 0);
             double at = horizontal ? innerX : innerY;
+            if (weights == 0)
+            {
+                at += alignmentOffset(horizontal ? placements[row].paneHorizontal : placements[row].paneVertical, left);
+            }
             foreach (index, child; flow)
             {
                 PreviewSize size = horizontal ? placements[child].width : placements[child].height;
@@ -1494,11 +1613,15 @@ private struct PreviewLayout
                 double cross = resolve(crossSize, crossSpace,
                     horizontal ? contentHeight(child) : contentWidth(child), crossSpace);
                 string align_ = horizontal ? placements[child].vertical : placements[child].horizontal;
-                if (align_ == "stretch")
+                if (!align_.length)
+                {
+                    align_ = horizontal ? placements[row].paneVertical : placements[row].paneHorizontal;
+                }
+                if (align_ == "stretch" && crossSize.kind == UiSizeKind.content)
                 {
                     cross = crossSpace;
                 }
-                double offset = align_ == "center" ? (crossSpace - cross) / 2 : align_ == "end" ? crossSpace - cross : 0;
+                double offset = alignmentOffset(align_, crossSpace - cross);
                 if (horizontal)
                 {
                     arrange(child, at, innerY + offset, main[index], cross, shown);
@@ -1507,7 +1630,7 @@ private struct PreviewLayout
                 {
                     arrange(child, innerX + offset, at, cross, main[index], shown);
                 }
-                at += main[index] + gaps[row];
+                at += main[index] + placements[row].gap;
             }
         }
         else
@@ -1528,9 +1651,9 @@ private struct PreviewLayout
         {
             if (placements[child].absolute && (visible[child] || placements[child].reserveHidden))
             {
-                double childWidth = resolve(placements[child].width, width, contentWidth(child), width);
-                double childHeight = resolve(placements[child].height, height, contentHeight(child), height);
-                arrange(child, x + placements[child].x, y + placements[child].y, childWidth, childHeight, shown);
+                double childWidth = resolve(placements[child].width, innerWidth, contentWidth(child), innerWidth);
+                double childHeight = resolve(placements[child].height, innerHeight, contentHeight(child), innerHeight);
+                arrange(child, innerX + placements[child].x, innerY + placements[child].y, childWidth, childHeight, shown);
             }
             else if (!visible[child] && !placements[child].reserveHidden)
             {
@@ -1552,6 +1675,22 @@ size_t previewHit(const PreviewBox[] boxes, double x, double y)
         }
     }
     return size_t.max;
+}
+
+private JSONValue sizeJson(const PreviewSize size)
+{
+    if (size.kind == UiSizeKind.content)
+    {
+        return JSONValue.init;
+    }
+    if (size.kind == UiSizeKind.fixed)
+    {
+        return JSONValue(size.value);
+    }
+    auto field = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(field, "mode", JSONValue(size.kind.to!string));
+    setMember(field, "value", JSONValue(size.value));
+    return field;
 }
 
 private PreviewSize sizeOf(const(JSONValue)* value)

@@ -252,6 +252,8 @@ unittest
         "root": {
             "kind": "column",
             "identifier": "hud_root",
+            "paneHorizontal": "center",
+            "paneVertical": "end",
             "gap": 8,
             "padding": 12,
             "children": [
@@ -527,6 +529,8 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 5);
         assert(cookedUi.scaling.enabled && cookedUi.scaling.referenceWidth == 1280 &&
             cookedUi.scaling.referenceHeight == 720 && cookedUi.scaling.mode == UiScaleMode.height);
+        assert(cookedUi.root.paneHorizontal == UiAlignment.center && cookedUi.root.paneVertical == UiAlignment.end);
+        assert(cookedUi.root.padding == 12 && cookedUi.root.gap == 8);
         assert(cookedUi.root.children[0].text == "Frontier Ready");
         auto labelStyle = cookedUi.root.children[0];
         assert(labelStyle.hasStyle && labelStyle.style.states.length == 1);

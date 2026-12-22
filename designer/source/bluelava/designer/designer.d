@@ -383,6 +383,7 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
+            dialogShell(layoutDialog, "Layout", "Apply", UiModalTone.information, layoutFields()),
             dialogShell(typographyDialog, "Typography", "Apply", UiModalTone.information, typographyFields()),
             aboutDialog(versionText),
         ],
@@ -1243,6 +1244,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
+                return;
+            case layoutDialog:
+                applyLayout();
                 return;
             case typographyDialog:
                 applyTypography();
@@ -3227,6 +3231,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerIdentifierField, identifier);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
+        cast(void) ui.setEnabled(ui.findControl(layoutButton),
+            uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
             uiDocument !is null && uiDocument.supportsTypography(uiSelected));
         setField(designerProblemIdentifier, "");
@@ -3392,6 +3398,222 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             showStatus(done);
         }
+    }
+
+    private enum alignmentNames = ["start", "center", "end", "stretch", ""];
+
+    private void showAlignment(string identifier, string current, bool horizontal, bool stretch, bool inherit)
+    {
+        auto handle = ui.findControl(identifier);
+        string[] labels = horizontal ? ["Left", "Center", "Right", "Stretch"] :
+            ["Top", "Center", "Bottom", "Stretch"];
+        UiDropdownItem[] items;
+        if (inherit)
+        {
+            items ~= UiDropdownItem(5, 0, 5, "Inherit from parent");
+        }
+        ulong selected = 1;
+        foreach (index, name; alignmentNames)
+        {
+            if (name == current)
+            {
+                selected = index + 1;
+            }
+            if (index < 3 || (index == 3 && (stretch || current == "stretch")))
+            {
+                items ~= UiDropdownItem(index + 1, 0, index + 1, labels[index]);
+            }
+        }
+        cast(void) ui.setDropdownItems(handle, items);
+        cast(void) ui.selectDropdownItem(handle, selected);
+    }
+
+    private void enableLayoutValue(string identifier, UiSizeKind kind)
+    {
+        string field = identifier ~ ".value";
+        cast(void) ui.setEnabled(ui.findControl(field), kind != UiSizeKind.content);
+        if (kind == UiSizeKind.content)
+        {
+            setField(field, "");
+        }
+        else if (kind == UiSizeKind.fill && !fieldText(field).length)
+        {
+            setField(field, "1");
+        }
+    }
+
+    private static string layoutText(double number)
+    {
+        import std.format : format;
+        return format!"%.15g"(number);
+    }
+
+    private void showDimension(string identifier, PreviewSize size)
+    {
+        cast(void) ui.selectDropdownItem(ui.findControl(identifier), cast(ulong) size.kind + 1);
+        setField(identifier ~ ".value", layoutText(size.value));
+        enableLayoutValue(identifier, size.kind);
+    }
+
+    private string flowParent(bool absolute)
+    {
+        size_t parent = uiDocument.nodes[uiSelected].parent;
+        if (parent == size_t.max || absolute)
+        {
+            return null;
+        }
+        string kind = uiDocument.nodes[parent].kind;
+        return kind == "column" || kind == "row" ? kind : null;
+    }
+
+    private void beginLayout()
+    {
+        if (uiDocument is null || uiSelected >= uiDocument.nodes.length)
+        {
+            return;
+        }
+        commitInterfaceFields();
+        auto value = uiDocument.controlLayout(uiSelected);
+        string kind = uiDocument.nodes[uiSelected].kind;
+        bool flow = kind == "column" || kind == "row";
+        string parent = flowParent(value.absolute);
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        showDimension(layoutWidth, value.width);
+        showDimension(layoutHeight, value.height);
+        cast(void) ui.setVisible(ui.findControl(layoutInParent ~ ".group"), parent.length != 0);
+        if (parent.length)
+        {
+            showAlignment(layoutInParent, parent == "column" ? value.horizontal : value.vertical,
+                parent == "column", true, true);
+        }
+        cast(void) ui.setVisible(ui.findControl(layoutChildren), flow);
+        cast(void) ui.setVisible(ui.findControl(layoutSpacing), flow || kind == "pane" || kind == "tabs");
+        cast(void) ui.setEnabled(ui.findControl(layoutGap), flow);
+        if (flow)
+        {
+            showAlignment(layoutHorizontal, value.paneHorizontal, true, kind == "column", false);
+            showAlignment(layoutVertical, value.paneVertical, false, kind == "row", false);
+        }
+        setField(layoutGap, layoutText(value.gap));
+        setField(layoutPadding, layoutText(value.padding));
+        setField(layoutError, "");
+        openDialog(layoutDialog);
+    }
+
+    private ulong layoutChoice(string identifier)
+    {
+        UiDropdownChoice choice;
+        if (ui.dropdownSelection(ui.findControl(identifier), choice) != UiStatus.success)
+        {
+            return 0;
+        }
+        return choice.itemId;
+    }
+
+    private bool layoutNumber(string identifier, string label, ref double number)
+    {
+        import std.math : isFinite;
+        import std.conv : ConvException;
+
+        string text = fieldText(identifier).strip;
+        try
+        {
+            if (text != layoutText(number))
+            {
+                number = text.to!double;
+            }
+        }
+        catch (ConvException)
+        {
+            setField(layoutError, "Enter a number for " ~ label.toLower ~ ".");
+            return false;
+        }
+        if (!isFinite(number) || number < 0 || number > int.max)
+        {
+            setField(layoutError, label ~ " must be between 0 and 2,147,483,647.");
+            return false;
+        }
+        return true;
+    }
+
+    private bool readDimension(string identifier, string label, ref PreviewSize size)
+    {
+        ulong choice = layoutChoice(identifier);
+        if (choice < 1 || choice > 4)
+        {
+            setField(layoutError, "Choose a sizing mode for " ~ label.toLower ~ ".");
+            return false;
+        }
+        size.kind = cast(UiSizeKind) (choice - 1);
+        if (size.kind == UiSizeKind.content)
+        {
+            size.value = 0;
+            return true;
+        }
+        if (!layoutNumber(identifier ~ ".value", label, size.value))
+        {
+            return false;
+        }
+        if (size.kind == UiSizeKind.percent && size.value > 100)
+        {
+            setField(layoutError, label ~ " cannot exceed 100 percent.");
+            return false;
+        }
+        if (size.kind == UiSizeKind.fill && size.value == 0)
+        {
+            setField(layoutError, label ~ " fill weight must be greater than zero.");
+            return false;
+        }
+        return true;
+    }
+
+    private bool readAlignment(string identifier, ref string value)
+    {
+        ulong choice = layoutChoice(identifier);
+        if (choice < 1 || choice > alignmentNames.length)
+        {
+            setField(layoutError, "Choose an alignment.");
+            return false;
+        }
+        value = alignmentNames[choice - 1];
+        return true;
+    }
+
+    private void applyLayout()
+    {
+        if (uiDocument is null || uiSelected >= uiDocument.nodes.length)
+        {
+            closeDialog(layoutDialog);
+            return;
+        }
+        auto value = uiDocument.controlLayout(uiSelected);
+        if (!readDimension(layoutWidth, "Width", value.width) ||
+            !readDimension(layoutHeight, "Height", value.height))
+        {
+            return;
+        }
+        string parent = flowParent(value.absolute);
+        if ((parent == "column" && !readAlignment(layoutInParent, value.horizontal)) ||
+            (parent == "row" && !readAlignment(layoutInParent, value.vertical)))
+        {
+            return;
+        }
+        string kind = uiDocument.nodes[uiSelected].kind;
+        bool flow = kind == "column" || kind == "row";
+        if (flow && (!readAlignment(layoutHorizontal, value.paneHorizontal) ||
+            !readAlignment(layoutVertical, value.paneVertical) || !layoutNumber(layoutGap, "Gap", value.gap)))
+        {
+            return;
+        }
+        if ((flow || kind == "pane" || kind == "tabs") && !layoutNumber(layoutPadding, "Padding", value.padding))
+        {
+            return;
+        }
+        closeDialog(layoutDialog);
+        editInterface((out string error) {
+            return uiDocument.setLayout(uiSelected, value, error) ? uiSelected : size_t.max;
+        }, "Changed layout.");
     }
 
     private enum ulong themeFamily = 1, liberationFamily = 2, customFamily = 3;
@@ -3644,6 +3866,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId != 0 && !applyingFields)
         {
+            if (event.controlIdentifier == layoutWidth || event.controlIdentifier == layoutHeight)
+            {
+                enableLayoutValue(event.controlIdentifier, cast(UiSizeKind) (event.itemId - 1));
+                return true;
+            }
             if (event.controlIdentifier == typographyFont)
             {
                 selectFont(event.itemId, 1);
@@ -3693,6 +3920,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case layoutButton: beginLayout(); return true;
             case typographyButton:
                 if (uiDocument !is null && uiDocument.supportsTypography(uiSelected))
                 {

@@ -545,6 +545,14 @@ private BsonValue encodeUiControl(const UiControlDescription c)
 
     if (c.gap != 0) doc.set("gap", BsonValue.fromDouble(c.gap));
     if (c.padding != 0) doc.set("padding", BsonValue.fromDouble(c.padding));
+    if (c.paneHorizontal != UiAlignment.start)
+    {
+        doc.set("paneHorizontal", BsonValue.fromString(to!string(c.paneHorizontal)));
+    }
+    if (c.paneVertical != UiAlignment.start)
+    {
+        doc.set("paneVertical", BsonValue.fromString(to!string(c.paneVertical)));
+    }
     if (c.minimum != 0) doc.set("min", BsonValue.fromDouble(c.minimum));
     if (c.maximum != 100) doc.set("max", BsonValue.fromDouble(c.maximum));
     if (c.step != 0) doc.set("step", BsonValue.fromDouble(c.step));
@@ -784,6 +792,8 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     c.selected = bsonBool(doc, "selected", false);
     c.gap = bsonFloat(doc, "gap", 0);
     c.padding = bsonFloat(doc, "padding", 0);
+    c.paneHorizontal = parseEnum!UiAlignment(bsonStr(doc, "paneHorizontal"), UiAlignment.start);
+    c.paneVertical = parseEnum!UiAlignment(bsonStr(doc, "paneVertical"), UiAlignment.start);
     c.minimum = bsonFloat(doc, "min", 0);
     c.maximum = bsonFloat(doc, "max", 100);
     c.step = bsonFloat(doc, "step", 0);
