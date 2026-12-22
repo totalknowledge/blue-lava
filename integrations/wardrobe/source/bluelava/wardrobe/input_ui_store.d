@@ -514,6 +514,17 @@ private BsonValue encodeUiControl(const UiControlDescription c)
     if (c.iconWidth != 0) doc.set("iconWidth", BsonValue.fromDouble(c.iconWidth));
     if (c.iconHeight != 0) doc.set("iconHeight", BsonValue.fromDouble(c.iconHeight));
     if (c.image.length != 0) doc.set("image", BsonValue.fromString(c.image));
+    if (c.motion.enabled)
+    {
+        doc.set("motion", BsonValue.makeDocument([
+            BsonEntry("startX", BsonValue.fromDouble(c.motion.startX)),
+            BsonEntry("startY", BsonValue.fromDouble(c.motion.startY)),
+            BsonEntry("endX", BsonValue.fromDouble(c.motion.endX)),
+            BsonEntry("endY", BsonValue.fromDouble(c.motion.endY)),
+            BsonEntry("duration", BsonValue.fromDouble(c.motion.duration)),
+            BsonEntry("repeat", BsonValue.fromString(to!string(c.motion.repeat))),
+        ]));
+    }
     if (c.skin.length != 0) doc.set("skin", BsonValue.fromString(c.skin));
     if (c.skins.length != 0)
     {
@@ -845,6 +856,16 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     {
         c.hasStyle = true;
         c.style = decodeUiStyle(f);
+    }
+    if (doc.tryGet("motion", f) && f.kind == BsonKind.document)
+    {
+        c.motion.enabled = true;
+        c.motion.startX = bsonFloat(f, "startX", 0);
+        c.motion.startY = bsonFloat(f, "startY", 0);
+        c.motion.endX = bsonFloat(f, "endX", 0);
+        c.motion.endY = bsonFloat(f, "endY", 0);
+        c.motion.duration = bsonFloat(f, "duration", 1);
+        c.motion.repeat = parseEnum!UiMotionRepeat(bsonStr(f, "repeat"), UiMotionRepeat.once);
     }
     if (doc.tryGet("placement", f) && f.kind == BsonKind.document)
     {

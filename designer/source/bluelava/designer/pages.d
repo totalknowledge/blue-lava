@@ -60,6 +60,17 @@ enum buttonStyleError = buttonStyleDialog ~ ".error";
 enum buttonStyleHint = buttonStyleDialog ~ ".hint";
 enum buttonStylePrefix = buttonStyleDialog ~ ".state.";
 enum buttonStateLabels = ["Normal", "Hover", "Focused", "Pressed", "Disabled"];
+enum designerAddImage = "designer.ui.addImage";
+enum motionButton = "designer.ui.motion";
+enum motionPreview = "designer.ui.motionPreview";
+enum motionDialog = "designer.dialog.motion";
+enum motionStartX = motionDialog ~ ".startX";
+enum motionStartY = motionDialog ~ ".startY";
+enum motionEndX = motionDialog ~ ".endX";
+enum motionEndY = motionDialog ~ ".endY";
+enum motionDuration = motionDialog ~ ".duration";
+enum motionRepeat = motionDialog ~ ".repeat";
+enum motionError = motionDialog ~ ".error";
 enum layoutButton = "designer.ui.layout";
 enum layoutDialog = "designer.dialog.layout";
 enum layoutWidth = layoutDialog ~ ".width";
@@ -285,6 +296,7 @@ private UiControlDescription designerPage()
         };
         paletteRows ~= paletteRow;
     }
+    paletteRows ~= designerButton(designerAddImage, "Image", "Add a PNG or SVG image");
     UiControlDescription controlsTitle = wrappedLabel("designer.ui.tree.title", "Controls");
     UiControlDescription tree = {
         kind: UiControlKind.collection,
@@ -456,6 +468,8 @@ private UiControlDescription designerPage()
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         designerField(designerTextField, "Text", "Label, button or placeholder text"),
         appearance,
+        pair("designer.ui.motionRow", designerButton(motionButton, "Motion", "Edit motion for this control"),
+            designerButton(motionPreview, "Preview", "Play or stop all motion on this screen")),
         buttonStyle,
         action,
         designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
@@ -560,19 +574,38 @@ UiControlDescription[] buttonStyleFields()
     return body;
 }
 
+private UiControlDescription pair(string identifier, UiControlDescription left, UiControlDescription right)
+{
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: identifier,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [left, right],
+    };
+    return row;
+}
+
+UiControlDescription[] motionFields()
+{
+    auto repeat = select(motionRepeat, "Playback");
+    foreach (index, name; ["Once", "Loop", "Back and forth", "Remove motion"])
+    {
+        repeat.children[1].dropdownItems ~= UiDropdownItem(index + 1, 0, index + 1, name);
+    }
+    return [
+        wrappedLabel(motionDialog ~ ".hint", "Offsets from layout in pixels. Positive X moves right and positive Y moves down."),
+        pair(motionDialog ~ ".start", designerField(motionStartX, "Start X", "0"),
+            designerField(motionStartY, "Start Y", "0")),
+        pair(motionDialog ~ ".end", designerField(motionEndX, "End X", "0"),
+            designerField(motionEndY, "End Y", "0")),
+        pair(motionDialog ~ ".time", designerField(motionDuration, "Seconds per trip", "1"), repeat),
+        wrappedLabel(motionError, ""),
+    ];
+}
+
 UiControlDescription[] layoutFields()
 {
-    UiControlDescription pair(string identifier, UiControlDescription left, UiControlDescription right)
-    {
-        UiControlDescription row = {
-            kind: UiControlKind.row,
-            identifier: identifier,
-            gap: 8,
-            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-            children: [left, right],
-        };
-        return row;
-    }
     UiControlDescription dimension(string identifier, string label)
     {
         auto mode = select(identifier, label);

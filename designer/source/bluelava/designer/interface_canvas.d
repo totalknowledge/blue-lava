@@ -21,6 +21,8 @@ import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurG
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api : UiCapability, UiControlGeometry, UiControlHandle, UiStatus;
 import bluelava.sulfur.native;
+import core.time : MonoTime;
+import bluelava.modules.ui.api : UiMotion, UiMotionRepeat;
 import std.file : exists, isFile, read;
 import std.math : abs, floor;
 import std.string : toStringz;
@@ -72,6 +74,15 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private bool showHidden;
     private size_t buttonPreview;
     private PreviewBox[] boxes;
+    private struct MovingBox
+    {
+        size_t row;
+        double x;
+        double y;
+        UiMotion path;
+    }
+    private MovingBox[] moving;
+    private MonoTime previewStart;
     private string screenBackground;
     private double[2] reference = [1280, 720];
 
@@ -145,8 +156,37 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         updatePane();
     }
 
+    void previewMotion(bool playing)
+    {
+        previewStart = playing ? MonoTime.currTime : MonoTime.init;
+        relayout();
+    }
+
+    private void advanceMotion()
+    {
+        if (!moving.length || !wantVisible)
+        {
+            return;
+        }
+        double elapsed = (MonoTime.currTime - previewStart).total!"nsecs" / 1.0e9;
+        bool active;
+        foreach (ref entry; moving)
+        {
+            auto offset = entry.path.offset(elapsed);
+            boxes[entry.row].x = entry.x + offset[0];
+            boxes[entry.row].y = entry.y + offset[1];
+            active |= entry.path.repeat != UiMotionRepeat.once || elapsed < entry.path.duration;
+        }
+        if (!active)
+        {
+            moving = null;
+        }
+        redraw();
+    }
+
     private void relayout()
     {
+        moving = null;
         if (document is null)
         {
             boxes = null;
@@ -161,6 +201,17 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 screenBackground = background;
             }
             boxes = layoutInterface(document, selected, &measureText, showHidden, buttonPreview);
+            if (previewStart != MonoTime.init)
+            {
+                foreach (row, ref box; boxes)
+                {
+                    auto path = document.motion(row);
+                    if (box.shown && path.enabled)
+                    {
+                        moving ~= MovingBox(row, box.x, box.y, path);
+                    }
+                }
+            }
         }
         redraw();
     }
@@ -193,7 +244,9 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     {
         try
         {
-            (cast(SulfurInterfaceCanvas) user).updatePane();
+            auto canvas = cast(SulfurInterfaceCanvas) user;
+            canvas.advanceMotion();
+            canvas.updatePane();
         }
         catch (Exception)
         {
@@ -379,7 +432,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             }
             outline(target, box, at, s, rgba(0.30f, 0.62f, 1.0f, 1), 2);
             float tagX = cast(float) (at[0] + box.x * s), tagY = cast(float) (at[1] + box.y * s);
-            string tag = kindLabel(box.kind) ~ (document.nodes[selected].identifier.length != 0 ?
+            string tag = document.nodes[selected].displayKind() ~ (document.nodes[selected].identifier.length != 0 ?
                 " · " ~ document.nodes[selected].identifier : "") ~ (box.revealed ? " (hidden)" : "");
             float tagWidth = cast(float) measureText(tag, 11) + 10;
             float tagTop = tagY - 16 < frameY ? tagY : tagY - 16;

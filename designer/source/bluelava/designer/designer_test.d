@@ -2503,6 +2503,70 @@ unittest
 
 unittest
 {
+    string root = scratchDirectory("motion-fields");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    assert(menu.insert(0, "label", error, "content://@asset:fish.svg") == 2);
+    assert(menu.save(error), error);
+    string original = readText(menu.path);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.canvasSelected(0);
+    assert(!ui.enabled[motionButton] && !ui.enabled[motionPreview]);
+    controller.canvasSelected(2);
+    assert(ui.enabled[motionButton]);
+    controller.onUiEvent(buttonEvent(motionButton));
+    assert(ui.modals[motionDialog]);
+    foreach (invalid; ["0", "-2", "nan", "", "bad"])
+    {
+        ui.texts[motionDuration] = invalid;
+        controller.onUiEvent(dialogEvent(motionDialog));
+        assert(ui.modals[motionDialog] && ui.texts[motionError].length && readText(menu.path) == original);
+    }
+    ui.texts[motionStartX] = "-40";
+    ui.texts[motionStartY] = "20";
+    ui.texts[motionEndX] = "80";
+    ui.texts[motionEndY] = "-10";
+    ui.texts[motionDuration] = "2.5";
+    ui.dropdownChoice[motionRepeat] = 2;
+    controller.onUiEvent(dialogEvent(motionDialog));
+    assert(!ui.modals[motionDialog] && ui.enabled[motionPreview]);
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    auto boxes = layoutInterface(reopened, 2, null);
+    assert(boxes[2].iconResource == "content://@asset:fish.svg");
+    assert(interfaceNodeLabel(reopened.nodes[2]) == "Image: fish");
+    auto size = reopened.controlLayout(2);
+    size.width = PreviewSize(UiSizeKind.fixed, 120);
+    size.height = PreviewSize(UiSizeKind.fixed, 80);
+    assert(reopened.setLayout(2, size, error), error);
+    boxes = layoutInterface(reopened, 2, null);
+    assert(boxes[2].iconWidth == 120 && boxes[2].iconHeight == 80);
+    auto path = reopened.motion(2);
+    assert(path.enabled && path.repeat == UiMotionRepeat.loop && path.duration == 2.5);
+    assert(path.offset(3.75) == [20.0, 5.0]);
+    assert(path.offset(5) == [-40.0, 20.0]);
+    path.repeat = UiMotionRepeat.once;
+    assert(path.offset(5) == [80.0, -10.0]);
+    assert(!reopened.motion(1).enabled);
+    controller.onUiEvent(buttonEvent(motionButton));
+    assert(ui.dropdownChoice[motionRepeat] == 2 && ui.texts[motionStartX] == "-40");
+    ui.dropdownChoice[motionRepeat] = 4;
+    controller.onUiEvent(dialogEvent(motionDialog));
+    assert(!ui.enabled[motionPreview] && readText(menu.path) == original);
+}
+
+unittest
+{
     string root = scratchDirectory("layout-fields");
     scope (exit) rmdirRecurse(root);
     string project = buildPath(root, "arcade");

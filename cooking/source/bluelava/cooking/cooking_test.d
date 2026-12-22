@@ -263,6 +263,8 @@ unittest
                     "fontSize": 48, "text": "#ffffff80",
                     "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
                 { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
+                  "motion": { "startX": -30, "startY": 5, "endX": 40, "endY": -20,
+                              "duration": 1.5, "repeat": "pingPong" },
                   "style": { "variant": "suggested", "states": [
                     { "background": "#00726c", "border": "#70fff0" },
                     { "state": "hovered", "border": "#ff000080" },
@@ -553,6 +555,11 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
             labelStyle.style.states[0].textShadowBlur == 4);
         assert(labelStyle.icon == "content://@asset:badge.png" && labelStyle.iconWidth == 64 &&
             labelStyle.iconHeight == 32);
+        auto motion = cookedUi.root.children[1].motion;
+        assert(motion.enabled && motion.duration == 1.5);
+        assert(motion.offset(0) == [-30.0, 5.0]);
+        assert(motion.offset(1.5) == [40.0, -20.0]);
+        assert(motion.offset(2.25) == [5.0, -7.5]);
         auto buttonStyle = cookedUi.root.children[1].style;
         assert(buttonStyle.variant == UiStyleVariant.suggested && buttonStyle.states.length == 5);
         assert(buttonStyle.states[0].fields == (UiStyleField.background | UiStyleField.border));
