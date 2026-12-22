@@ -71,7 +71,9 @@ function updateSession(next) {
     state = next;
     const inMenu = next === "mainMenu";
     const paused = next === "paused";
-    visible("panel", inMenu || paused);
+    const board = inMenu && page === "leaderboard";
+    visible("panel", (inMenu && !board) || paused);
+    visible("board", board);
     visible("hud", next === "active" || paused);
     if (inMenu) visible("initials", false);
     if (!inMenu) page = "menu";
@@ -81,23 +83,29 @@ function updateSession(next) {
             api.cutscene_destroy(fieldView);
             fieldView = 0;
         }
-        if (!backdropView) backdropView = api.cutscene_start("content://@cutscene:menu-view", "menu");
+        if (board) {
+            if (backdropView) {
+                api.cutscene_destroy(backdropView);
+                backdropView = 0;
+            }
+        } else if (!backdropView) {
+            backdropView = api.cutscene_start("content://@cutscene:menu-view", "menu");
+        }
         if (previous === "active" || previous === "paused") {
             const score = api.ui_text(control("score"));
             api.ui_set_text(control("last-score"), "Last score " + score);
             visible("last-score", true);
         }
         restoreLeaderboard();
-        if (page === "leaderboard") showLeaderboard();
+        if (board) showLeaderboard();
     }
     if (inMenu || paused) {
-        const board = inMenu && page === "leaderboard";
         visible("resume", paused);
         visible("main-menu", paused);
         visible("new-game", inMenu && !board);
         visible("leaderboard", inMenu && !board);
         visible("exit", !board);
-        visible("title", inMenu);
+        visible("title", inMenu && !board);
         visible("tagline", inMenu && !board);
         visible("paused-label", paused);
         if (board) visible("last-score", false);

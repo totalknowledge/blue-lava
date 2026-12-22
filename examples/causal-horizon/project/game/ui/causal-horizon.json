@@ -1258,6 +1258,131 @@
             ]
           },
           {
+            "kind": "label",
+            "identifier": "last-score",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ff5d8f",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "help-move",
+            "text": "Turn A D \u00b7 Thrust W \u00b7 Fire Space \u00b7 Pulse Shift",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 18,
+                  "text": "#8d93b8",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "help-rules",
+            "text": "Rocks the Well swallows make it heavier. Saucers arrive every fifth wave.",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 18,
+                  "text": "#8d93b8",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "placement": {
+              "horizontal": "center"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "column",
+        "identifier": "board",
+        "gap": 10,
+        "visible": false,
+        "placement": {
+          "absolute": true,
+          "x": 0,
+          "y": 0,
+          "width": {
+            "mode": "percent",
+            "value": 100
+          },
+          "height": {
+            "mode": "percent",
+            "value": 100
+          }
+        },
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "board-backdrop",
+            "image": "content://@asset:board-backdrop.png",
+            "imageWidth": 1280,
+            "imageHeight": 720,
+            "placement": {
+              "absolute": true,
+              "x": 0,
+              "y": 0,
+              "width": {
+                "mode": "percent",
+                "value": 100
+              },
+              "height": {
+                "mode": "percent",
+                "value": 100
+              }
+            }
+          },
+          {
+            "kind": "pane",
+            "identifier": "board-top",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          },
+          {
             "kind": "pane",
             "identifier": "panel-gap-2",
             "placement": {
@@ -1659,79 +1784,18 @@
                   "bottom": 18
                 }
               }
-            ]
+            ],
+            "visible": false
           },
           {
-            "kind": "label",
-            "identifier": "last-score",
-            "text": "",
-            "style": {
-              "variant": "flat",
-              "states": [
-                {
-                  "state": "normal",
-                  "fontSize": 22,
-                  "text": "#ff5d8f",
-                  "textShadow": {
-                    "color": "#00000099",
-                    "offsetX": 0,
-                    "offsetY": 2,
-                    "blur": 0
-                  }
-                }
-              ]
-            },
-            "visible": false,
+            "kind": "pane",
+            "identifier": "board-bottom",
             "placement": {
-              "horizontal": "center"
-            }
-          },
-          {
-            "kind": "label",
-            "identifier": "help-move",
-            "text": "Turn A D \u00b7 Thrust W \u00b7 Fire Space \u00b7 Pulse Shift",
-            "style": {
-              "variant": "flat",
-              "states": [
-                {
-                  "state": "normal",
-                  "fontSize": 18,
-                  "text": "#8d93b8",
-                  "textShadow": {
-                    "color": "#00000099",
-                    "offsetX": 0,
-                    "offsetY": 2,
-                    "blur": 0
-                  }
-                }
-              ]
-            },
-            "placement": {
-              "horizontal": "center"
-            }
-          },
-          {
-            "kind": "label",
-            "identifier": "help-rules",
-            "text": "Rocks the Well swallows make it heavier. Saucers arrive every fifth wave.",
-            "style": {
-              "variant": "flat",
-              "states": [
-                {
-                  "state": "normal",
-                  "fontSize": 18,
-                  "text": "#8d93b8",
-                  "textShadow": {
-                    "color": "#00000099",
-                    "offsetX": 0,
-                    "offsetY": 2,
-                    "blur": 0
-                  }
-                }
-              ]
-            },
-            "placement": {
-              "horizontal": "center"
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
             }
           }
         ]

@@ -39,7 +39,7 @@ The leaderboard is kept in the Player’s default save store for this game. On L
 | Next initial, or save the last one | Space | A (south button) |
 | Save initials | Left Shift or E | X (west button) |
 
-Click a letter to cycle it, or click **Save**. The menus work with the mouse, the keyboard and the controller. **Leaderboard** on the main menu lists the saved initials and scores.
+Click a letter to cycle it, or click **Save**. The menus work with the mouse, the keyboard and the controller. **Leaderboard** on the main menu opens a separate screen that lists the saved initials and scores.
 
 ## Project layout
 
@@ -57,6 +57,7 @@ Everything is under `project/game/`.
 | `script/game.js` | The main menu, pause menu, leaderboard and HUD visibility. |
 | `ui/causal-horizon.json` | The HUD and menus, laid out at 1280 × 720 and scaled to the window height. |
 | `asset/ui-skins.svg` | The button and focus skins. |
+| `asset/board-backdrop.png` | The dark fill behind the leaderboard screen. |
 | `audio/` | Synthesized sound effects for shots, shattering, the pulse, the Well, saucers and a lost ship. |
 | `input/causal-horizon.json` | Input actions and contexts. |
 
