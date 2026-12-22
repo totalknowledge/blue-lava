@@ -21,7 +21,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
-    InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputStatus;
+    InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputModifier, InputStatus;
 import bluelava.modules.ui.api;
 import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
@@ -77,6 +77,11 @@ enum browseDialogIdentifier = "designer.dialog.browse";
 private enum editContextIdentifier = "designer.edit";
 private enum undoAction = "designer.edit.undo";
 private enum redoAction = "designer.edit.redo";
+private enum canvasContextIdentifier = "designer.canvas";
+private enum canvasDeleteAction = "designer.canvas.delete";
+private enum canvasDuplicateAction = "designer.canvas.duplicate";
+private enum canvasMoveUpAction = "designer.canvas.move-up";
+private enum canvasMoveDownAction = "designer.canvas.move-down";
 enum aboutDialogIdentifier = "designer.dialog.about";
 enum aboutNameIdentifier = "designer.dialog.about.name";
 enum aboutVersionIdentifier = "designer.dialog.about.version";
@@ -1691,7 +1696,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void showPage(string page)
     {
         shownPage = page;
-        scope (exit) updateViewportVisibility();
+        scope (exit)
+        {
+            updateCanvasInputContext();
+            updateViewportVisibility();
+        }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
             scriptPageIdentifier, settingsPageIdentifier])
         {
@@ -1699,8 +1708,42 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    /// Ctrl+Z undoes the latest edit of the page shown, and Ctrl+Y or Ctrl+Shift+Z redoes it. In a
-    /// text field the keys stay the field's own.
+    private void updateCanvasInputContext()
+    {
+        if (editInput is null)
+        {
+            return;
+        }
+        if (shownPage == designerPageIdentifier)
+        {
+            cast(void) editInput.activateContext(canvasContextIdentifier);
+        }
+        else
+        {
+            cast(void) editInput.deactivateContext(canvasContextIdentifier);
+        }
+    }
+
+    private bool designerModalOpen()
+    {
+        if (selector.isValid())
+        {
+            return true;
+        }
+        foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, motionDialog,
+            layoutDialog, buttonStyleDialog, typographyDialog])
+        {
+            if (ui.isModalOpen(ui.findControl(identifier)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Ctrl+Z undoes the latest edit of the page shown, and Ctrl+Y or Ctrl+Shift+Z redoes it. On the
+    /// UI Designer page, Delete, Ctrl+D, Alt+Up and Alt+Down edit the selected control. In a text
+    /// field the keys stay the field's own.
     void attachEditKeys(InputCapability input)
     {
         if (input is null)
@@ -1738,22 +1781,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         struct Key
         {
             string identifier;
+            string context;
             string action;
             string control;
             uint required;
             uint forbidden;
         }
-        enum uint control = 1U << 1, shift = 1U << 0;
+        enum uint control = InputModifier.control, shift = InputModifier.shift, alt = InputModifier.alt;
         foreach (key; [
-            Key("designer.edit.undo.ctrl-z", undoAction, "key.z", control, shift),
-            Key("designer.edit.redo.ctrl-y", redoAction, "key.y", control, shift),
-            Key("designer.edit.redo.ctrl-shift-z", redoAction, "key.z", control | shift, 0),
+            Key("designer.edit.undo.ctrl-z", editContextIdentifier, undoAction, "key.z", control, shift),
+            Key("designer.edit.redo.ctrl-y", editContextIdentifier, redoAction, "key.y", control, shift),
+            Key("designer.edit.redo.ctrl-shift-z", editContextIdentifier, redoAction, "key.z", control | shift, 0),
         ])
         {
             InputBindingDefinition binding;
             binding.identifier = key.identifier;
             binding.action = key.action;
-            binding.context = editContextIdentifier;
+            binding.context = key.context;
             binding.primary.deviceClass = InputDeviceClassification.keyboard;
             binding.primary.controlKind = InputControlKind.key;
             binding.primary.control = key.control;
@@ -1766,7 +1810,66 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         cast(void) input.activateContext(editContextIdentifier);
+        InputContextDefinition canvasContext;
+        canvasContext.identifier = canvasContextIdentifier;
+        canvasContext.displayName = "UI Designer canvas";
+        canvasContext.priority = 240;
+        canvasContext.consumesMatchedInputs = true;
+        canvasContext.activeByDefault = false;
+        canvasContext.globalContext = true;
+        status = input.registerContext(canvasContext, failure);
+        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+        {
+            return;
+        }
+        foreach (identifier, name; [
+            canvasDeleteAction: "Delete control",
+            canvasDuplicateAction: "Duplicate control",
+            canvasMoveUpAction: "Move control up",
+            canvasMoveDownAction: "Move control down",
+        ])
+        {
+            InputActionDefinition action;
+            action.identifier = identifier;
+            action.displayName = name;
+            action.contextIdentifier = canvasContextIdentifier;
+            action.globalAction = true;
+            action.consumeInput = true;
+            action.allowDuringTextInput = false;
+            status = input.registerAction(action, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
+        foreach (key; [
+            Key("designer.canvas.delete.key", canvasContextIdentifier, canvasDeleteAction, "key.delete",
+                InputModifier.none, shift | control | alt),
+            Key("designer.canvas.duplicate.ctrl-d", canvasContextIdentifier, canvasDuplicateAction, "key.d",
+                control, shift | alt),
+            Key("designer.canvas.move-up.alt-up", canvasContextIdentifier, canvasMoveUpAction, "key.up",
+                alt, shift | control),
+            Key("designer.canvas.move-down.alt-down", canvasContextIdentifier, canvasMoveDownAction, "key.down",
+                alt, shift | control),
+        ])
+        {
+            InputBindingDefinition binding;
+            binding.identifier = key.identifier;
+            binding.action = key.action;
+            binding.context = key.context;
+            binding.primary.deviceClass = InputDeviceClassification.keyboard;
+            binding.primary.controlKind = InputControlKind.key;
+            binding.primary.control = key.control;
+            binding.requiredModifiers = key.required;
+            binding.forbiddenModifiers = key.forbidden;
+            status = input.registerBinding(binding, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
         editInput = input;
+        updateCanvasInputContext();
         input.addListener(this);
     }
 
@@ -1774,6 +1877,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (editInput !is null)
         {
+            cast(void) editInput.deactivateContext(canvasContextIdentifier);
             editInput.removeListener(this);
         }
         editInput = null;
@@ -1781,17 +1885,31 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onInputAction(const InputActionState state)
     {
-        if (state.phase == InputActionPhase.pressed && (state.action == undoAction || state.action == redoAction))
+        if (state.phase != InputActionPhase.pressed)
         {
-            if (state.action == undoAction)
-            {
-                undo();
-            }
-            else
-            {
-                redo();
-            }
             return;
+        }
+        if (state.action == undoAction)
+        {
+            undo();
+            return;
+        }
+        if (state.action == redoAction)
+        {
+            redo();
+            return;
+        }
+        if (shownPage != designerPageIdentifier || uiDocument is null || designerModalOpen())
+        {
+            return;
+        }
+        switch (state.action)
+        {
+            case canvasDeleteAction: interfaceCommand(CanvasCommand.deleteSelection); return;
+            case canvasDuplicateAction: interfaceCommand(CanvasCommand.duplicateSelection); return;
+            case canvasMoveUpAction: interfaceCommand(CanvasCommand.moveUp); return;
+            case canvasMoveDownAction: interfaceCommand(CanvasCommand.moveDown); return;
+            default: return;
         }
     }
 
