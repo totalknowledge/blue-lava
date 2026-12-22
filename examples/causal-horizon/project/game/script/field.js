@@ -6,6 +6,11 @@
 
 const api = bluelava;
 const transform = "bluelava.scene.transform";
+const boardScope = "causal-horizon";
+const boardKey = "leaderboard";
+const boardSave = "leaderboard";
+const boardLimit = 10;
+const initialChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const halfWidth = 16;
 const halfHeight = 9;
 const rockSizes = [
@@ -74,7 +79,17 @@ let multiplier = 1;
 let multiplierTimer = 0;
 let gameOverAt = 0;
 let bannerUntil = 0;
+let enteringInitials = false;
+let initialsSaved = false;
+const initials = [0, 0, 0];
+let initialSlot = 0;
+let initialLeftHeld = false;
+let initialRightHeld = false;
+let initialThrustHeld = false;
+let initialFireHeld = false;
+let initialPulseHeld = false;
 const shown = {};
+const initialActions = [];
 
 function indexEntities() {
     const count = Number(api.entity_count(domain));
@@ -376,8 +391,8 @@ function loseShip() {
         flameOn = false;
     }
     if (lives <= 0) {
-        gameOverAt = time + 4;
-        banner("The Well wins", "Final score " + score.toLocaleString("en-US"), Infinity);
+        gameOverAt = time + 2;
+        banner("The Horizon wins", "Final score " + score.toLocaleString("en-US"), Infinity);
     } else {
         ship.respawnAt = time + 1.5;
     }
@@ -438,6 +453,119 @@ function steer(delta) {
     pulseHeld = pulsePressed;
 }
 
+function currentInitials() {
+    return initialChars[initials[0]] + initialChars[initials[1]] + initialChars[initials[2]];
+}
+
+function showInitials() {
+    for (let index = 0; index < 3; index++) {
+        const mark = index === initialSlot ? "[" + initialChars[initials[index]] + "]" : " " + initialChars[initials[index]] + " ";
+        text("initial-" + index, mark);
+    }
+}
+
+function beginInitials() {
+    enteringInitials = true;
+    initialsSaved = false;
+    initials[0] = 0;
+    initials[1] = 0;
+    initials[2] = 0;
+    initialSlot = 0;
+    initialLeftHeld = held("turn_left");
+    initialRightHeld = held("turn_right");
+    initialThrustHeld = held("thrust");
+    initialFireHeld = held("fire");
+    initialPulseHeld = held("pulse");
+    visible("banner", false);
+    visible("banner-detail", false);
+    bannerUntil = 0;
+    visible("initials", true);
+    text("initials-help", "A D change letter · W previous · Space next · Shift save");
+    showInitials();
+}
+
+function restoreLeaderboard() {
+    try {
+        api.persistence_restore(boardScope, boardSave);
+    } catch (error) {
+        // The first finished game has no saved leaderboard yet.
+    }
+}
+
+function readLeaderboard() {
+    if (!Number(api.persistence_has(boardScope, boardKey))) return [];
+    try {
+        const parsed = JSON.parse(String(api.persistence_get_text(boardScope, boardKey)));
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(entry => entry && typeof entry.initials === "string" && Number.isFinite(Number(entry.score)));
+    } catch (error) {
+        return [];
+    }
+}
+
+function saveLeaderboard() {
+    restoreLeaderboard();
+    const entries = readLeaderboard();
+    entries.push({ initials: currentInitials(), score });
+    entries.sort((left, right) => Number(right.score) - Number(left.score));
+    api.persistence_set_text(boardScope, boardKey, JSON.stringify(entries.slice(0, boardLimit)));
+    api.persistence_save(boardScope, boardSave, "save");
+}
+
+function finishInitials() {
+    if (initialsSaved) return;
+    initialsSaved = true;
+    try {
+        saveLeaderboard();
+    } catch (error) {
+        initialsSaved = false;
+        text("initials-help", "Could not save the score. Press Shift to try again.");
+        return;
+    }
+    visible("initials", false);
+    api.session_return_to_menu(0);
+}
+
+function cycleInitial(delta) {
+    initials[initialSlot] = (initials[initialSlot] + delta + initialChars.length) % initialChars.length;
+    showInitials();
+}
+
+function moveInitialSlot(delta) {
+    initialSlot = Math.max(0, Math.min(2, initialSlot + delta));
+    showInitials();
+}
+
+function updateInitials() {
+    if (!enteringInitials || initialsSaved) return;
+    const left = held("turn_left");
+    const right = held("turn_right");
+    const thrust = held("thrust");
+    const fire = held("fire");
+    const pulse = held("pulse");
+    if (left && !initialLeftHeld) cycleInitial(-1);
+    if (right && !initialRightHeld) cycleInitial(1);
+    if (thrust && !initialThrustHeld) moveInitialSlot(-1);
+    if (fire && !initialFireHeld) {
+        if (initialSlot < 2) moveInitialSlot(1);
+        else finishInitials();
+    }
+    if (pulse && !initialPulseHeld) finishInitials();
+    initialLeftHeld = left;
+    initialRightHeld = right;
+    initialThrustHeld = thrust;
+    initialFireHeld = fire;
+    initialPulseHeld = pulse;
+    for (const id of initialActions.splice(0)) {
+        if (id === "initial-0" || id === "initial-1" || id === "initial-2") {
+            initialSlot = Number(id.slice(-1));
+            cycleInitial(1);
+        } else if (id === "initial-save") {
+            finishInitials();
+        }
+    }
+}
+
 function startPulse() {
     Object.assign(pulse, { active: true, x: ship.x, y: ship.y, age: 0, charge: 0 });
     place(entity("Pulse"), ship.x, ship.y, 0, 0.1);
@@ -468,6 +596,11 @@ function on_init(domainId) {
     for (let index = 0; ids["Sparks-" + index]; index++) sparkEmitters.push({ id: ids["Sparks-" + index], pending: 0, moved: false });
     ship.vx = Math.sqrt(well.mass * shipGravityFactor / 6);
     ship.safeUntil = invulnerableTime;
+    visible("initials", false);
+    api.event_on("ui_event", event => {
+        if (Number(event.interface) !== Number(menu)) return;
+        if (event.kind === "activated") initialActions.push(event.control_id);
+    });
 }
 
 function on_update(domainId, entityId, deltaNs) {
@@ -477,10 +610,13 @@ function on_update(domainId, entityId, deltaNs) {
 
     if (gameOverAt && time >= gameOverAt) {
         gameOverAt = 0;
-        api.session_return_to_menu(0);
-        return;
+        beginInitials();
     }
-    if (ship.alive) steer(delta);
+    if (enteringInitials) {
+        updateInitials();
+        // Saving returns to the menu and drops this domain, so stop before present().
+        if (initialsSaved) return;
+    } else if (ship.alive) steer(delta);
     else if (lives > 0 && time >= ship.respawnAt && respawnClear()) respawn();
 
     for (const shot of shots) {
@@ -554,7 +690,7 @@ function on_update(domainId, entityId, deltaNs) {
         }
     }
 
-    if (lives > 0 && waveCleared()) {
+    if (!enteringInitials && lives > 0 && waveCleared()) {
         waveDelay -= delta;
         if (waveDelay <= 0) {
             startWave();
@@ -594,4 +730,5 @@ function present(delta) {
         visible("banner", false);
         visible("banner-detail", false);
     }
+    if (enteringInitials) showInitials();
 }

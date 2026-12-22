@@ -285,6 +285,450 @@
         ]
       },
       {
+        "kind": "column",
+        "identifier": "initials",
+        "gap": 12,
+        "visible": false,
+        "placement": {
+          "absolute": true,
+          "x": 0,
+          "y": 0,
+          "width": {
+            "mode": "percent",
+            "value": 100
+          },
+          "height": {
+            "mode": "percent",
+            "value": 100
+          }
+        },
+        "children": [
+          {
+            "kind": "pane",
+            "identifier": "initials-top",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "initials-title",
+            "text": "Enter your initials",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 32,
+                  "text": "#ffb347",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": true,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "row",
+            "identifier": "initials-row",
+            "gap": 16,
+            "placement": {
+              "horizontal": "center",
+              "height": 64
+            },
+            "children": [
+              {
+                "kind": "button",
+                "identifier": "initial-0",
+                "text": " A ",
+                "placement": {
+                  "width": 96,
+                  "height": 64
+                },
+                "style": {
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 36,
+                      "text": "#ffe866"
+                    },
+                    {
+                      "state": "disabled",
+                      "text": "#6d6a85"
+                    }
+                  ]
+                },
+                "skins": [
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-normal",
+                    "appearance": "normal",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-hovered",
+                    "appearance": "hovered",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-pressed",
+                    "appearance": "pressed",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-disabled",
+                    "appearance": "disabled",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "focus",
+                    "layer": "focus",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 18,
+                      "right": 18,
+                      "top": 18,
+                      "bottom": 18
+                    }
+                  }
+                ],
+                "visible": true
+              },
+              {
+                "kind": "button",
+                "identifier": "initial-1",
+                "text": " A ",
+                "placement": {
+                  "width": 96,
+                  "height": 64
+                },
+                "style": {
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 36,
+                      "text": "#ffe866"
+                    },
+                    {
+                      "state": "disabled",
+                      "text": "#6d6a85"
+                    }
+                  ]
+                },
+                "skins": [
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-normal",
+                    "appearance": "normal",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-hovered",
+                    "appearance": "hovered",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-pressed",
+                    "appearance": "pressed",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-disabled",
+                    "appearance": "disabled",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "focus",
+                    "layer": "focus",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 18,
+                      "right": 18,
+                      "top": 18,
+                      "bottom": 18
+                    }
+                  }
+                ],
+                "visible": true
+              },
+              {
+                "kind": "button",
+                "identifier": "initial-2",
+                "text": " A ",
+                "placement": {
+                  "width": 96,
+                  "height": 64
+                },
+                "style": {
+                  "states": [
+                    {
+                      "state": "normal",
+                      "fontSize": 36,
+                      "text": "#ffe866"
+                    },
+                    {
+                      "state": "disabled",
+                      "text": "#6d6a85"
+                    }
+                  ]
+                },
+                "skins": [
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-normal",
+                    "appearance": "normal",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-hovered",
+                    "appearance": "hovered",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-pressed",
+                    "appearance": "pressed",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "primary-disabled",
+                    "appearance": "disabled",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 16,
+                      "right": 16,
+                      "top": 14,
+                      "bottom": 14
+                    }
+                  },
+                  {
+                    "resource": "content://@asset:ui-skins.svg",
+                    "elementId": "focus",
+                    "layer": "focus",
+                    "sizing": "nineSlice",
+                    "nineSlice": {
+                      "left": 18,
+                      "right": 18,
+                      "top": 18,
+                      "bottom": 18
+                    }
+                  }
+                ],
+                "visible": true
+              }
+            ]
+          },
+          {
+            "kind": "label",
+            "identifier": "initials-help",
+            "text": "A D change letter \u00b7 W previous \u00b7 Space next \u00b7 Shift save",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 18,
+                  "text": "#c9cde0",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": true,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "button",
+            "identifier": "initial-save",
+            "text": "Save",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "primary-disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
+          },
+          {
+            "kind": "pane",
+            "identifier": "initials-bottom",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 4
+              }
+            }
+          }
+        ]
+      },
+      {
         "kind": "pane",
         "identifier": "left-margin",
         "placement": {
@@ -559,6 +1003,91 @@
           },
           {
             "kind": "button",
+            "identifier": "leaderboard",
+            "text": "Leaderboard",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ]
+          },
+          {
+            "kind": "button",
             "identifier": "main-menu",
             "text": "Main Menu",
             "placement": {
@@ -729,14 +1258,6 @@
             ]
           },
           {
-            "kind": "pane",
-            "identifier": "panel-gap-2",
-            "placement": {
-              "width": 1,
-              "height": 12
-            }
-          },
-          {
             "kind": "label",
             "identifier": "last-score",
             "text": "",
@@ -762,9 +1283,17 @@
             }
           },
           {
+            "kind": "pane",
+            "identifier": "help-gap",
+            "placement": {
+              "width": 1,
+              "height": 36
+            }
+          },
+          {
             "kind": "label",
             "identifier": "help-move",
-            "text": "Turn A D · Thrust W · Fire Space · Pulse Shift",
+            "text": "Turn A D \u00b7 Thrust W \u00b7 Fire Space \u00b7 Pulse Shift",
             "style": {
               "variant": "flat",
               "states": [
@@ -807,6 +1336,474 @@
             },
             "placement": {
               "horizontal": "center"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "column",
+        "identifier": "board",
+        "gap": 10,
+        "visible": false,
+        "placement": {
+          "absolute": true,
+          "x": 0,
+          "y": 0,
+          "width": {
+            "mode": "percent",
+            "value": 100
+          },
+          "height": {
+            "mode": "percent",
+            "value": 100
+          }
+        },
+        "children": [
+          {
+            "kind": "label",
+            "identifier": "board-backdrop",
+            "image": "content://@asset:board-backdrop.png",
+            "imageWidth": 1280,
+            "imageHeight": 720,
+            "placement": {
+              "absolute": true,
+              "x": 0,
+              "y": 0,
+              "width": {
+                "mode": "percent",
+                "value": 100
+              },
+              "height": {
+                "mode": "percent",
+                "value": 100
+              }
+            }
+          },
+          {
+            "kind": "pane",
+            "identifier": "board-top",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "pane",
+            "identifier": "panel-gap-2",
+            "placement": {
+              "width": 1,
+              "height": 12
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-title",
+            "text": "Leaderboard",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 36,
+                  "text": "#ffb347",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center"
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-empty",
+            "text": "No scores yet. Finish a game to enter your initials.",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 20,
+                  "text": "#c9cde0",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-0",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-1",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-2",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-3",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-4",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-5",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-6",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-7",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-8",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "label",
+            "identifier": "board-9",
+            "text": "",
+            "style": {
+              "variant": "flat",
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 22,
+                  "text": "#ffffff",
+                  "textShadow": {
+                    "color": "#00000099",
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "blur": 0
+                  }
+                }
+              ]
+            },
+            "visible": false,
+            "placement": {
+              "horizontal": "center",
+              "height": 28
+            }
+          },
+          {
+            "kind": "button",
+            "identifier": "board-back",
+            "text": "Back",
+            "placement": {
+              "width": 320,
+              "height": 50,
+              "horizontal": "center"
+            },
+            "style": {
+              "states": [
+                {
+                  "state": "normal",
+                  "fontSize": 24,
+                  "text": "#ffffff"
+                },
+                {
+                  "state": "disabled",
+                  "text": "#6d6a85"
+                }
+              ]
+            },
+            "skins": [
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "normal",
+                "appearance": "normal",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "hovered",
+                "appearance": "hovered",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "pressed",
+                "appearance": "pressed",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "disabled",
+                "appearance": "disabled",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 16,
+                  "right": 16,
+                  "top": 14,
+                  "bottom": 14
+                }
+              },
+              {
+                "resource": "content://@asset:ui-skins.svg",
+                "elementId": "focus",
+                "layer": "focus",
+                "sizing": "nineSlice",
+                "nineSlice": {
+                  "left": 18,
+                  "right": 18,
+                  "top": 18,
+                  "bottom": 18
+                }
+              }
+            ],
+            "visible": false
+          },
+          {
+            "kind": "pane",
+            "identifier": "board-bottom",
+            "placement": {
+              "width": 1,
+              "height": {
+                "mode": "fill",
+                "value": 1
+              }
             }
           }
         ]
