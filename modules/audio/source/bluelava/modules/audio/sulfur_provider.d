@@ -633,6 +633,24 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         return AudioStatus.success;
     }
 
+    private sulfur_status currentVoiceFrame(Voice voice, out ulong frame)
+    {
+        // The shared output clock keeps advancing during silence between menu sounds.
+        if (voice.domain is mediaRouteDomain)
+        {
+            sulfur_audio_clock clock;
+            auto status = sulfur_audio_stream_get_clock(mediaRouteDomain.playback, &clock);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return status;
+            }
+            frame = clock.write_frame;
+            return SULFUR_STATUS_SUCCESS;
+        }
+        frame = voice.domain.frame;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
     private sulfur_status startVoice(Voice voice)
     {
         if (voice.decoder !is null)
@@ -644,16 +662,11 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 return status;
             voice.feed = true;
         }
-        // The shared output clock keeps advancing during silence between menu clicks.
-        if (voice.domain is mediaRouteDomain)
-        {
-            sulfur_audio_clock clock;
-            auto status = sulfur_audio_stream_get_clock(mediaRouteDomain.playback, &clock);
-            if (status != SULFUR_STATUS_SUCCESS)
-                return status;
-            return sulfur_audio_sound_start(voice.sound, clock.write_frame);
-        }
-        return sulfur_audio_sound_start(voice.sound, voice.domain.frame);
+        ulong frame;
+        auto status = currentVoiceFrame(voice, frame);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        return sulfur_audio_sound_start(voice.sound, frame);
     }
 
     AudioStatus play(SoundHandle handle)
@@ -665,15 +678,25 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     AudioStatus pause(SoundHandle handle)
     {
         auto voice = voiceFor(handle);
-        return voice is null ? AudioStatus.notFound :
-            statusOf(sulfur_audio_sound_pause(voice.sound, voice.domain.frame));
+        if (voice is null)
+            return AudioStatus.notFound;
+        ulong frame;
+        auto status = currentVoiceFrame(voice, frame);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return statusOf(status);
+        return statusOf(sulfur_audio_sound_pause(voice.sound, frame));
     }
 
     AudioStatus resume(SoundHandle handle)
     {
         auto voice = voiceFor(handle);
-        return voice is null ? AudioStatus.notFound :
-            statusOf(sulfur_audio_sound_resume(voice.sound, voice.domain.frame));
+        if (voice is null)
+            return AudioStatus.notFound;
+        ulong frame;
+        auto status = currentVoiceFrame(voice, frame);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return statusOf(status);
+        return statusOf(sulfur_audio_sound_resume(voice.sound, frame));
     }
 
     AudioStatus stop(SoundHandle handle)
@@ -682,7 +705,11 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         if (voice is null)
             return AudioStatus.notFound;
         voice.feed = false;
-        return statusOf(sulfur_audio_sound_stop(voice.sound, voice.domain.frame));
+        ulong frame;
+        auto status = currentVoiceFrame(voice, frame);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return statusOf(status);
+        return statusOf(sulfur_audio_sound_stop(voice.sound, frame));
     }
 
     AudioStatus seek(SoundHandle handle, ulong frame)
@@ -999,6 +1026,22 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         if (result == AudioStatus.success)
             uiSounds ~= handle;
         return result;
+    }
+
+    AudioStatus createUiSound(string resource, out SoundHandle sound)
+    {
+        if (contextRetired || !engine.isOwnerThread() || !resource.length)
+            return AudioStatus.invalid;
+        auto status = ensureMediaOutput();
+        if (status != SULFUR_STATUS_SUCCESS)
+            return statusOf(status);
+        SoundSourceComponent description;
+        description.resource = resource;
+        description.group = "ui";
+        description.spatial = false;
+        description.looping = false;
+        description.autoplay = false;
+        return createVoice(mediaRouteDomain, description, EntityReference.init, sound);
     }
 
     private void releaseFinishedEffects()

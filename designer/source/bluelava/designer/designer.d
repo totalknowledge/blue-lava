@@ -777,6 +777,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private size_t actionIndex;
     private ButtonAction[] buttonActions;
     private string[] buttonActionTargets;
+    private string[] ambientSoundOptions;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -3573,6 +3574,144 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
             !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
+        showAmbientSound();
+    }
+
+    private void showAmbientSound()
+    {
+        import std.algorithm.searching : canFind;
+        enum audioPrefix = "content://@audio:";
+        auto soundControl = ui.findControl(designerAmbientSoundField);
+        auto intervalRow = ui.findControl(designerAmbientIntervalRow);
+        if (uiDocument is null)
+        {
+            ambientSoundOptions = null;
+            cast(void) ui.setDropdownItems(soundControl, [UiDropdownItem(1, 0, 1, "None")]);
+            cast(void) ui.selectDropdownItem(soundControl, 1);
+            cast(void) ui.setEnabled(soundControl, false);
+            cast(void) ui.setVisible(intervalRow, false);
+            return;
+        }
+        UiAmbientSound saved = uiDocument.ambientSound();
+        ambientSoundOptions = [""];
+        UiDropdownItem[] items = [UiDropdownItem(1, 0, 1, "None")];
+        ulong selected = saved.resource.length == 0 ? 1 : 0;
+        foreach (resource; projectAudioResources(interfaceSourceRoot()))
+        {
+            ulong id = items.length + 1;
+            string caption = resource.startsWith(audioPrefix) ? resource[audioPrefix.length .. $] : resource;
+            ambientSoundOptions ~= resource;
+            items ~= UiDropdownItem(id, 0, id, caption);
+            if (resource == saved.resource)
+            {
+                selected = id;
+            }
+        }
+        if (selected == 0)
+        {
+            selected = items.length + 1;
+            string shortName = saved.resource.startsWith(audioPrefix)
+                ? saved.resource[audioPrefix.length .. $] : saved.resource;
+            items ~= UiDropdownItem(selected, 0, selected, "Missing: " ~ shortName);
+            if (fieldText(designerProblemIdentifier).length == 0)
+            {
+                setField(designerProblemIdentifier,
+                    "Ambient sound '" ~ shortName ~ "' is missing from audio/.");
+            }
+        }
+        cast(void) ui.setEnabled(soundControl, true);
+        cast(void) ui.setDropdownItems(soundControl, items);
+        cast(void) ui.selectDropdownItem(soundControl, selected);
+        bool hasSound = saved.resource.length != 0;
+        cast(void) ui.setVisible(intervalRow, hasSound);
+        if (hasSound)
+        {
+            setField(designerAmbientMinField, layoutText(saved.minIntervalSeconds));
+            setField(designerAmbientMaxField, layoutText(saved.maxIntervalSeconds));
+        }
+    }
+
+    private void changeAmbientSound(ulong id)
+    {
+        if (uiDocument is null || id == 0 || id > ambientSoundOptions.length)
+        {
+            return;
+        }
+        commitInterfaceFields();
+        UiAmbientSound next = uiDocument.ambientSound();
+        string selectedResource = ambientSoundOptions[id - 1];
+        if (selectedResource == next.resource)
+        {
+            return;
+        }
+        if (selectedResource.length == 0)
+        {
+            next = UiAmbientSound.init;
+        }
+        else
+        {
+            if (next.resource.length == 0)
+            {
+                next = UiAmbientSound.init;
+            }
+            next.resource = selectedResource;
+        }
+        string error;
+        if (uiDocument.setAmbientSound(next, error))
+        {
+            uiDirty = true;
+            saveInterface("Change ambient sound");
+        }
+        showInterfaceInspector();
+        if (error.length != 0)
+        {
+            setField(designerProblemIdentifier, error);
+        }
+    }
+
+    private void commitAmbientSound(ref string problem)
+    {
+        import std.conv : ConvException;
+        if (uiDocument is null)
+        {
+            return;
+        }
+        UiAmbientSound current = uiDocument.ambientSound();
+        if (current.resource.length == 0)
+        {
+            return;
+        }
+        string minRaw = fieldText(designerAmbientMinField).strip;
+        string maxRaw = fieldText(designerAmbientMaxField).strip;
+        double minSeconds;
+        double maxSeconds;
+        try
+        {
+            minSeconds = minRaw.to!double;
+            maxSeconds = maxRaw.to!double;
+        }
+        catch (ConvException)
+        {
+            string message = "Ambient sound intervals must be numbers in seconds.";
+            problem = problem.length == 0 ? message : problem ~ " " ~ message;
+            return;
+        }
+        if (minSeconds == current.minIntervalSeconds && maxSeconds == current.maxIntervalSeconds)
+        {
+            return;
+        }
+        UiAmbientSound next = current;
+        next.minIntervalSeconds = minSeconds;
+        next.maxIntervalSeconds = maxSeconds;
+        string error;
+        if (uiDocument.setAmbientSound(next, error))
+        {
+            uiDirty = true;
+        }
+        else
+        {
+            problem = problem.length == 0 ? error : problem ~ " " ~ error;
+        }
     }
 
     private string[] flowActionTargetOptions(string kind, out string[] labels)
@@ -3914,7 +4053,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool isInterfaceField(string identifier)
     {
         return identifier == designerIdentifierField || identifier == designerTextField ||
-            identifier == designerBindingField || identifier == buttonActionValueField;
+            identifier == designerBindingField || identifier == buttonActionValueField ||
+            identifier == designerAmbientMinField || identifier == designerAmbientMaxField;
     }
 
     /// Shows an edit of the Text or Identifier field on the canvas as it is typed. The file is
@@ -3977,12 +4117,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// anything changed. A refused identifier or binding is restored and explained.
     private void commitInterfaceFields()
     {
-        if (applyingFields || uiDocument is null || uiSelected >= uiDocument.nodes.length)
+        if (applyingFields || uiDocument is null)
         {
             return;
         }
         string problem;
         string error;
+        commitAmbientSound(problem);
+        if (uiSelected >= uiDocument.nodes.length)
+        {
+            saveInterface();
+            showInterfaceInspector();
+            if (problem.length != 0)
+            {
+                setField(designerProblemIdentifier, problem);
+            }
+            return;
+        }
         string before = uiDocument.nodes[uiSelected].identifier;
         if (uiDocument.setIdentifier(uiSelected, fieldText(designerIdentifierField), error))
         {
@@ -5113,6 +5264,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (event.controlIdentifier == buttonActionTargetField)
             {
                 changeButtonActionTarget(event.itemId);
+                return true;
+            }
+            if (event.controlIdentifier == designerAmbientSoundField)
+            {
+                changeAmbientSound(event.itemId);
                 return true;
             }
             if (event.controlIdentifier == scriptHandlerListIdentifier)

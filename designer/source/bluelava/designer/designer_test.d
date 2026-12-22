@@ -4211,3 +4211,44 @@ unittest
     assert(afterUnregManifest["author"].str == "Author Name");
     assert(afterUnregManifest["scripts"].array.length == 1);
 }
+
+// Screen ambient sound editing validates intervals, saves cleanly, clears when empty, and preserves extra entries.
+unittest
+{
+    import bluelava.modules.ui.api : UiAmbientSound;
+
+    string root = scratchDirectory("ambient-sound-doc");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","identifier":"root"}}`);
+    string error;
+    auto doc = InterfaceDocument.load(path, error);
+    assert(doc !is null, error);
+    assert(doc.ambientSound().resource.length == 0);
+
+    // Rejects invalid resource and inverted interval.
+    assert(!doc.setAmbientSound(UiAmbientSound("whale.wav", 5, 10), error));
+    assert(!doc.setAmbientSound(UiAmbientSound("content://@audio:whale.wav", 10, 5), error));
+    assert(!doc.setAmbientSound(UiAmbientSound("content://@audio:whale.wav", 0, 0), error));
+
+    // Saves valid ambient sound and reloads accurately.
+    assert(doc.setAmbientSound(UiAmbientSound("content://@audio:whale-call.wav", 4, 12), error), error);
+    assert(doc.save(error), error);
+    doc = InterfaceDocument.load(path, error);
+    auto saved = doc.ambientSound();
+    assert(saved.resource == "content://@audio:whale-call.wav");
+    assert(saved.minIntervalSeconds == 4 && saved.maxIntervalSeconds == 12);
+
+    // Preserves extra entries when updating or clearing the primary ambient sound.
+    write(path, `{"identifier":"menu","ambientSounds":[` ~
+        `{"resource":"content://@audio:whale-call.wav","minIntervalSeconds":5,"maxIntervalSeconds":15},` ~
+        `{"resource":"content://@audio:waves.wav","minIntervalSeconds":2,"maxIntervalSeconds":6}],` ~
+        `"root":{"kind":"column","identifier":"root"}}`);
+    doc = InterfaceDocument.load(path, error);
+    assert(doc.setAmbientSound(UiAmbientSound.init, error), error);
+    assert(doc.ambientSound().resource == "content://@audio:waves.wav");
+    assert(doc.setAmbientSound(UiAmbientSound.init, error), error);
+    assert(doc.save(error), error);
+    auto json = parseJSON(readText(path));
+    assert(("ambientSounds" in json) is null);
+}

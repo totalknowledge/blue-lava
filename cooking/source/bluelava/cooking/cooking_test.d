@@ -249,6 +249,7 @@ unittest
         "theme": "dark",
         "domainIdentifier": "world",
         "scaling": { "referenceWidth": 1280, "referenceHeight": 720, "mode": "height" },
+        "ambientSounds": [{ "resource": "content://@audio:whale-call.wav", "minIntervalSeconds": 5, "maxIntervalSeconds": 15 }],
         "root": {
             "kind": "column",
             "identifier": "hud_root",
@@ -563,6 +564,10 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 6);
         assert(cookedUi.scaling.enabled && cookedUi.scaling.referenceWidth == 1280 &&
             cookedUi.scaling.referenceHeight == 720 && cookedUi.scaling.mode == UiScaleMode.height);
+        assert(cookedUi.ambientSounds.length == 1 &&
+            cookedUi.ambientSounds[0].resource == "content://@audio:whale-call.wav" &&
+            cookedUi.ambientSounds[0].minIntervalSeconds == 5 &&
+            cookedUi.ambientSounds[0].maxIntervalSeconds == 15);
         assert(cookedUi.root.paneHorizontal == UiAlignment.center && cookedUi.root.paneVertical == UiAlignment.end);
         assert(cookedUi.root.padding == 12 && cookedUi.root.gap == 8);
         assert(cookedUi.root.children[0].text == "Frontier Ready");

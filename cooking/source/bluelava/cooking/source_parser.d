@@ -2159,6 +2159,36 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
             }
         }
 
+        if (auto ambientSounds = "ambientSounds" in root)
+        {
+            if (ambientSounds.type != JSONType.array)
+            {
+                error = "Field 'ambientSounds' must be an array";
+                return false;
+            }
+            foreach (ref item; ambientSounds.array)
+            {
+                if (item.type != JSONType.object)
+                {
+                    error = "Each ambient sound must be a JSON object";
+                    return false;
+                }
+                UiAmbientSound sound;
+                if (!readOptStr(item, "resource", sound.resource, error) ||
+                    !readOptDouble(item, "minIntervalSeconds", sound.minIntervalSeconds, error) ||
+                    !readOptDouble(item, "maxIntervalSeconds", sound.maxIntervalSeconds, error))
+                {
+                    return false;
+                }
+                if (!validUiAmbientSound(sound))
+                {
+                    error = "Each ambient sound requires a valid @audio: resource and finite interval with 0 <= min <= max and max > 0";
+                    return false;
+                }
+                def.ambientSounds ~= sound;
+            }
+        }
+
         auto rootCtrl = "root" in root;
         if (rootCtrl is null)
         {
