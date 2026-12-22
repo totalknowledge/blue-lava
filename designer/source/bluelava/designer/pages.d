@@ -177,6 +177,11 @@ enum scriptListIdentifier = "designer.script.list";
 enum scriptNewIdentifier = "designer.script.new";
 enum scriptSaveIdentifier = "designer.script.save";
 enum scriptRegistrationIdentifier = "designer.script.registration";
+enum scriptHandlerNameIdentifier = "designer.script.handler.name";
+enum scriptHandlerRegisterIdentifier = "designer.script.handler.register";
+enum scriptHandlerListIdentifier = "designer.script.handler.list";
+enum scriptHandlerUnregisterIdentifier = "designer.script.handler.unregister";
+enum scriptHandlerStatusIdentifier = "designer.script.handler.status";
 enum scriptNewDialogIdentifier = "designer.dialog.script-new";
 enum scriptNewNameIdentifier = "designer.dialog.script-new.name";
 enum scriptNewLanguageIdentifier = "designer.dialog.script-new.language";
@@ -1243,6 +1248,35 @@ private UiControlDescription scriptPage()
         children: [details, saveScript],
     };
 
+    UiControlDescription handlerName = field(scriptHandlerNameIdentifier, "UI handler",
+        "Zero-argument function name, e.g. startDive");
+    handlerName.enabled = false;
+    UiControlDescription registerHandler = designerButton(scriptHandlerRegisterIdentifier, "Register handler",
+        "Expose this zero-argument function as a UI Click action without editing the manifest");
+    registerHandler.enabled = false;
+    registerHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription registerRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.handler.register-row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [handlerName, registerHandler],
+    };
+
+    UiControlDescription handlerList = select(scriptHandlerListIdentifier, "Registered handlers");
+    handlerList.enabled = false;
+    UiControlDescription unregisterHandler = designerButton(scriptHandlerUnregisterIdentifier, "Unregister",
+        "Remove the selected handler from this script's descriptor");
+    unregisterHandler.enabled = false;
+    unregisterHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription registeredRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.handler.list-row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [handlerList, unregisterHandler],
+    };
+
     UiControlDescription listColumn = sideColumn("designer.script.files", null, [newScript, scriptList]);
     UiControlDescription editorColumn = {
         kind: UiControlKind.column,
@@ -1253,6 +1287,9 @@ private UiControlDescription scriptPage()
         children: [
             editorHeader,
             editor,
+            registerRow,
+            registeredRow,
+            wrappedLabel(scriptHandlerStatusIdentifier, ""),
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };

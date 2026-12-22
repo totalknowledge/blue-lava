@@ -16,7 +16,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
-    projectAudioResources, projectButtonActions, projectSceneDomains, projectStateTargets,
+    projectAudioResources, projectButtonActions, projectGameHandlers, projectSceneDomains, projectStateTargets,
+    findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -806,6 +807,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool hasOpenScript;
     private bool scriptDirty;
     private bool scriptReadOnly;
+    private string[] openScriptHandlers;
     private ScriptSyntax[] newScriptLanguages;
     private bool applyingFields;
     private bool projectViewReady;
@@ -2137,6 +2139,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
             setField(scriptRegistrationIdentifier, "");
         }
+        refreshScriptHandlers();
         showTrustPolicy();
     }
 
@@ -3659,7 +3662,30 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             selected = items.length + 1;
             items ~= UiDropdownItem(selected, 0, selected, "Missing: " ~ saved.label());
-            setField(designerProblemIdentifier, "Choose an available action or None.");
+            string message = "Choose an available action or None.";
+            if (saved.kind == "handler")
+            {
+                foreach (item; projectGameHandlers(interfaceSourceRoot()))
+                {
+                    if (item.scriptIdentifier == saved.target && item.handlerName == saved.handler)
+                    {
+                        if (!item.scriptExists || !item.functionExists)
+                        {
+                            message = "Handler '" ~ saved.target ~ "." ~ saved.handler ~
+                                "' is missing or renamed in " ~ item.scriptRelative ~
+                                ". Update or unregister it in the Script Editor.";
+                        }
+                        else if (!item.compatible)
+                        {
+                            message = "Handler '" ~ saved.target ~ "." ~ saved.handler ~
+                                "' in " ~ item.scriptRelative ~
+                                " takes arguments. UI handlers must take zero arguments.";
+                        }
+                        break;
+                    }
+                }
+            }
+            setField(designerProblemIdentifier, message);
         }
         auto control = ui.findControl(buttonActionField);
         cast(void) ui.setDropdownItems(control, items);
@@ -4999,6 +5025,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 changeButtonActionTarget(event.itemId);
                 return true;
             }
+            if (event.controlIdentifier == scriptHandlerListIdentifier)
+            {
+                size_t idx = cast(size_t) event.itemId - 1;
+                if (idx < openScriptHandlers.length)
+                {
+                    setField(scriptHandlerNameIdentifier, openScriptHandlers[idx]);
+                }
+                return true;
+            }
             if (event.controlIdentifier == buttonStatePreview && event.itemId <= buttonStates.length)
             {
                 buttonPreview = cast(size_t) event.itemId - 1;
@@ -5100,6 +5135,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case designerNewIdentifier: beginNewInterface(); return true;
             case scriptNewIdentifier: beginNewScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;
+            case scriptHandlerRegisterIdentifier: registerOpenScriptHandler(); return true;
+            case scriptHandlerUnregisterIdentifier: unregisterOpenScriptHandler(); return true;
             case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
@@ -5332,12 +5369,245 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             write(openScript.path, fieldText(scriptEditorIdentifier));
             scriptDirty = false;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
+            refreshScriptHandlers();
+            if (uiDocument !is null && uiDocument.isButton(uiSelected))
+            {
+                showButtonAction();
+            }
             showStatus("Saved " ~ openScript.relative ~ ".");
         }
         catch (Exception ex)
         {
             showStatus("Could not save " ~ openScript.relative ~ ": " ~ ex.msg);
         }
+    }
+
+    private string scriptHandlerTrustNote(const FoundScript script, bool hasUiSurface)
+    {
+        if (script.buildScript)
+        {
+            return "Build scripts cannot expose UI handlers.";
+        }
+        if (script.embeddedDocument)
+        {
+            return "Embedded X3D scripts are governed by the Embedded / X3D trust tab and cannot register UI handlers.";
+        }
+        ScriptSyntax language;
+        if (!languageForPath(script.path, language))
+        {
+            return "Unsupported script file type.";
+        }
+        if (language.embedAdapter.length == 0)
+        {
+            return language.displayName ~ " must be compiled to WebAssembly before registering UI handlers.";
+        }
+        string runtime = gameRuntimeLabel(script);
+        string policyKey;
+        switch (language.id)
+        {
+            case "javascript": policyKey = scriptRuntimeJavaScript; break;
+            case "python": policyKey = scriptRuntimePython; break;
+            case "java": policyKey = scriptRuntimeJava; break;
+            case "webassembly": policyKey = scriptRuntimeWasm; break;
+            default: policyKey = null; break;
+        }
+        ScriptLanguagePolicy* policy = policyKey.length != 0 ? languagePolicy(policyKey) : null;
+        if (policy is null)
+        {
+            return "Check Execution trust under Project / Game before running.";
+        }
+        if (!policy.enabled)
+        {
+            return "Permission: " ~ runtime ~ " is disabled in Execution trust. " ~
+                "Enable it under Project / Game before running.";
+        }
+        if (!policy.ui)
+        {
+            return "Permission: " ~ runtime ~ " is enabled, but UI access is turned off in Execution trust.";
+        }
+        if (!hasUiSurface)
+        {
+            return "Permission: " ~ runtime ~ " and UI are enabled, but this script's descriptor does not include \"ui\" in requiredSurfaces.";
+        }
+        return "Permission: " ~ runtime ~ " and UI access are enabled in Execution trust.";
+    }
+
+    private void refreshScriptHandlers()
+    {
+        openScriptHandlers = null;
+        auto nameControl = ui.findControl(scriptHandlerNameIdentifier);
+        auto registerControl = ui.findControl(scriptHandlerRegisterIdentifier);
+        auto listControl = ui.findControl(scriptHandlerListIdentifier);
+        auto unregisterControl = ui.findControl(scriptHandlerUnregisterIdentifier);
+        if (!hasOpenScript)
+        {
+            cast(void) ui.setEnabled(nameControl, false);
+            cast(void) ui.setEnabled(registerControl, false);
+            cast(void) ui.setEnabled(listControl, false);
+            cast(void) ui.setEnabled(unregisterControl, false);
+            cast(void) ui.setDropdownItems(listControl, null);
+            setField(scriptHandlerStatusIdentifier, "");
+            return;
+        }
+        ScriptSyntax language;
+        bool known = languageForPath(openScript.path, language);
+        bool canExpose = known && !openScript.buildScript && !openScript.embeddedDocument &&
+            language.embedAdapter.length != 0;
+        string projectPath = projects.openProjectPath();
+        string descriptorPath;
+        string scriptId;
+        string[] declared;
+        bool inManifest;
+        bool hasUiSurface = true;
+        bool hasDescriptor = projectPath.length != 0 && findScriptDescriptor(projectPath,
+            openScript.relative, descriptorPath, scriptId, declared, inManifest, hasUiSurface);
+
+        UiDropdownItem[] items;
+        string[] warnings;
+        if (hasDescriptor && declared.length != 0)
+        {
+            string source;
+            bool canInspect = known && language.id != "webassembly" && exists(openScript.path) && isFile(openScript.path);
+            ScriptFunctionInfo[] functions;
+            if (canInspect)
+            {
+                try
+                {
+                    source = readText(openScript.path);
+                    functions = discoverScriptFunctions(language, source);
+                }
+                catch (Exception)
+                {
+                    canInspect = false;
+                }
+            }
+            foreach (index, name; declared)
+            {
+                string label = name;
+                if (canInspect)
+                {
+                    bool found = false;
+                    bool compatible = false;
+                    foreach (fn; functions)
+                    {
+                        if (fn.name == name)
+                        {
+                            found = true;
+                            compatible = fn.compatible;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        label ~= " (missing or renamed)";
+                        warnings ~= "Registered handler '" ~ name ~ "' is missing or renamed.";
+                    }
+                    else if (!compatible)
+                    {
+                        label ~= " (takes arguments)";
+                        warnings ~= "Registered handler '" ~ name ~ "' takes arguments (must take zero).";
+                    }
+                }
+                openScriptHandlers ~= name;
+                ulong id = index + 1;
+                items ~= UiDropdownItem(id, 0, id, label);
+            }
+        }
+        cast(void) ui.setEnabled(nameControl, canExpose);
+        cast(void) ui.setEnabled(registerControl, canExpose);
+        cast(void) ui.setEnabled(listControl, items.length != 0);
+        cast(void) ui.setEnabled(unregisterControl, items.length != 0);
+        cast(void) ui.setDropdownItems(listControl, items);
+        if (items.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(listControl, 1);
+        }
+
+        string status;
+        if (hasDescriptor && !inManifest && declared.length != 0)
+        {
+            warnings ~= "Script '@script:" ~ scriptId ~ "' is not listed in manifest.json.";
+        }
+        foreach (warning; warnings)
+        {
+            if (status.length != 0) status ~= " ";
+            status ~= "Warning: " ~ warning;
+        }
+        string trustNote = scriptHandlerTrustNote(openScript, hasUiSurface);
+        if (trustNote.length != 0)
+        {
+            if (status.length != 0) status ~= " ";
+            status ~= trustNote;
+        }
+        setField(scriptHandlerStatusIdentifier, status);
+    }
+
+    private void registerOpenScriptHandler()
+    {
+        if (!hasOpenScript)
+        {
+            showStatus("Open a project script before registering a handler.");
+            return;
+        }
+        if (scriptDirty && !scriptReadOnly)
+        {
+            saveOpenScript();
+            if (scriptDirty)
+            {
+                return;
+            }
+        }
+        string handlerName = fieldText(scriptHandlerNameIdentifier);
+        string scriptId;
+        string error;
+        if (!registerScriptHandler(projects.openProjectPath(), openScript.relative, handlerName,
+            scriptId, error))
+        {
+            setField(scriptHandlerStatusIdentifier, error);
+            showStatus(error);
+            return;
+        }
+        refreshScriptHandlers();
+        if (uiDocument !is null && uiDocument.isButton(uiSelected))
+        {
+            showButtonAction();
+        }
+        showStatus("Registered UI handler " ~ scriptId ~ "." ~ handlerName.strip ~ ".");
+    }
+
+    private void unregisterOpenScriptHandler()
+    {
+        if (!hasOpenScript)
+        {
+            showStatus("Open a project script before unregistering a handler.");
+            return;
+        }
+        string target = fieldText(scriptHandlerNameIdentifier).strip;
+        if (target.length == 0)
+        {
+            ulong choice = layoutChoice(scriptHandlerListIdentifier);
+            if (choice >= 1 && choice <= openScriptHandlers.length)
+            {
+                target = openScriptHandlers[choice - 1];
+            }
+            else if (openScriptHandlers.length != 0)
+            {
+                target = openScriptHandlers[0];
+            }
+        }
+        string error;
+        if (!unregisterScriptHandler(projects.openProjectPath(), openScript.relative, target, error))
+        {
+            setField(scriptHandlerStatusIdentifier, error);
+            showStatus(error);
+            return;
+        }
+        refreshScriptHandlers();
+        if (uiDocument !is null && uiDocument.isButton(uiSelected))
+        {
+            showButtonAction();
+        }
+        showStatus("Unregistered UI handler " ~ target ~ ".");
     }
 
     private void openListedScript(ulong itemId)
@@ -5395,6 +5665,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(scriptRegistrationIdentifier, "");
         }
         highlightEditor();
+        refreshScriptHandlers();
     }
 
     /// Colors the Script Editor's keywords, strings, comments, numbers, and type names for the
@@ -5775,6 +6046,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void storeScriptPolicy()
     {
         showTrustPolicy();
+        refreshScriptHandlers();
         string path = projects.openProjectPath();
         if (path.length == 0)
         {
