@@ -37,6 +37,7 @@ enum designerCanvasImageIdentifier = "designer.ui.canvas.image";
 enum designerTreeIdentifier = "designer.ui.tree";
 enum designerFileIdentifier = "designer.ui.file";
 enum designerStartupIdentifier = "designer.ui.startup";
+enum designerClearMissingStartup = "designer.ui.clear-missing-startup";
 enum designerNewIdentifier = "designer.ui.new";
 enum designerShowHiddenIdentifier = "designer.ui.show-hidden";
 enum designerToolPrefix = "designer.ui.tool.";
@@ -311,6 +312,15 @@ private UiControlDescription designerPage()
     UiControlDescription newButton = designerButton(designerNewIdentifier, "New", "Create an interface file");
     newButton.placement.width = UiSize(UiSizeMode.content);
     newButton.minWidth = 64;
+    UiControlDescription startup = checkbox(designerStartupIdentifier, "Show at startup");
+    startup.accessibilityName = "Show this interface when the game starts";
+    smallText(startup);
+    startup.placement.vertical = UiAlignment.center;
+    startup.placement.alignVertical = true;
+    auto clearMissing = designerButton(designerClearMissingStartup, "Clear missing startup",
+        "Remove the startup choice for a missing interface");
+    clearMissing.placement.width = UiSize(UiSizeMode.content);
+    clearMissing.visible = false;
     UiControlDescription showHidden = checkbox(designerShowHiddenIdentifier, "Show hidden");
     showHidden.accessibilityName = "Show the controls the file hides";
     smallText(showHidden);
@@ -321,22 +331,7 @@ private UiControlDescription designerPage()
         identifier: "designer.ui.file-row",
         gap: 6,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [file, newButton, showHidden],
-    };
-    UiControlDescription startupLabel = wrappedLabel("designer.ui.startup.label", "Startup interface");
-    designerLabel(startupLabel);
-    startupLabel.placement.width = UiSize(UiSizeMode.content);
-    startupLabel.placement.vertical = UiAlignment.center;
-    startupLabel.placement.alignVertical = true;
-    UiControlDescription startup = file;
-    startup.identifier = designerStartupIdentifier;
-    startup.accessibilityName = "Startup interface";
-    UiControlDescription startupRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.ui.startup-row",
-        gap: 6,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [startupLabel, startup],
+        children: [file, newButton, startup, clearMissing, showHidden],
     };
     // The canvas draws into this label's image, over the status text, so dropdown lists and
     // dialogs open over the canvas like over any other control.
@@ -369,7 +364,7 @@ private UiControlDescription designerPage()
         padding: 8,
         gap: 6,
         placement: fill(),
-        children: [fileRow, startupRow, surface],
+        children: [fileRow, surface],
     };
 
     UiControlDescription background = wrappedLabel(designerBackgroundIdentifier, "Screen background");

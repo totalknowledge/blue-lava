@@ -3097,47 +3097,44 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string project = projects.openProjectPath();
         string error;
         string resource = project.length == 0 ? null : readStartupInterface(project, error);
-        UiDropdownItem[] items = [UiDropdownItem(1, 0, 1, "None")];
-        ulong choice = 1;
-        foreach (index, file; uiFiles)
+        string current = uiDocument is null ? null : relativeInterfacePath(uiDocument.path);
+        string startupFile;
+        if (resource.length != 0)
         {
-            ulong id = index + 2;
-            items ~= UiDropdownItem(id, 0, id, file);
-            string fileError;
-            if (resource.length != 0 && choice == 1 &&
-                interfaceResource(interfaceSourceRoot(), file, fileError) == resource)
+            foreach (file; uiFiles)
             {
-                choice = id;
+                string fileError;
+                if (interfaceResource(interfaceSourceRoot(), file, fileError) == resource)
+                {
+                    startupFile = file;
+                    break;
+                }
             }
         }
-        if (resource.length != 0 && choice == 1)
-        {
-            choice = items.length + 1;
-            items ~= UiDropdownItem(choice, 0, choice, "Missing: " ~ resource);
-        }
-        auto control = ui.findControl(designerStartupIdentifier);
         applyingFields = true;
         scope (exit) applyingFields = false;
-        cast(void) ui.setDropdownItems(control, items);
-        cast(void) ui.selectDropdownItem(control, choice);
-        cast(void) ui.setEnabled(control, error.length == 0 && (uiFiles.length != 0 || choice != 1));
+        setChecked(designerStartupIdentifier, current.length != 0 && current == startupFile);
+        cast(void) ui.setEnabled(ui.findControl(designerStartupIdentifier),
+            error.length == 0 && uiDocument !is null);
+        cast(void) ui.setVisible(ui.findControl(designerClearMissingStartup),
+            resource.length != 0 && startupFile.length == 0);
         if (error.length != 0)
         {
             setField(designerProblemIdentifier, error);
         }
     }
 
-    private void changeStartupInterface(ulong choice)
+    private void changeStartupInterface(bool enabled)
     {
-        if (choice == 0 || choice > uiFiles.length + 1 || projects.openProjectPath().length == 0)
+        if (projects.openProjectPath().length == 0 || (enabled && uiDocument is null))
         {
             return;
         }
         string error;
         string resource;
-        if (choice > 1)
+        if (enabled)
         {
-            resource = interfaceResource(interfaceSourceRoot(), uiFiles[choice - 2], error);
+            resource = interfaceResource(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), error);
         }
         if (error.length != 0 || !writeStartupInterface(projects.openProjectPath(), resource, error))
         {
@@ -4091,12 +4088,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             }
         }
-        if (event.controlIdentifier == designerStartupIdentifier &&
-            event.kind == UiEventKind.dropdownSelectionChanged)
+        if (event.controlIdentifier == designerStartupIdentifier && event.kind == UiEventKind.checkboxChanged)
         {
-            if (!applyingFields)
+            if (!applyingFields && uiDocument !is null)
             {
-                changeStartupInterface(event.itemId);
+                changeStartupInterface(event.value == 1);
             }
             return true;
         }
@@ -4106,6 +4102,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (!applyingFields && event.itemId != 0)
             {
                 openInterfaceFile(cast(size_t) (event.itemId - 1));
+                refreshStartupInterface();
             }
             return true;
         }
@@ -4135,6 +4132,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
                 {

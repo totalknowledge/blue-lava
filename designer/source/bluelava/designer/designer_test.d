@@ -499,6 +499,7 @@ private class FakeUi : BlackHole!UiCapability
     string[string] texts;
     double[string] values;
     bool[string] enabled;
+    bool[string] visible;
     bool[string] modals;
     bool naturalScrolling;
     string chosenTab;
@@ -615,6 +616,12 @@ private class FakeUi : BlackHole!UiCapability
     override UiStatus selectTab(UiControlHandle, UiControlHandle childPane)
     {
         chosenTab = nameOf(childPane);
+        return UiStatus.success;
+    }
+
+    override UiStatus setVisible(UiControlHandle control, bool isVisible)
+    {
+        visible[nameOf(control)] = isVisible;
         return UiStatus.success;
     }
 
@@ -2746,37 +2753,54 @@ unittest
     auto ui = new FakeUi();
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
-    assert(ui.dropdownLabels[designerStartupIdentifier] == ["None", "ui/menu.json", "ui/panels/pause.json"]);
-    assert(ui.dropdownChoice[designerStartupIdentifier] == 1);
+    assert(ui.dropdownLabels[designerFileIdentifier] == ["ui/menu.json", "ui/panels/pause.json"]);
+    assert(ui.enabled[designerStartupIdentifier] && ui.values[designerStartupIdentifier] == 0);
+    assert(!ui.visible[designerClearMissingStartup]);
 
-    void choose(ulong id)
+    void openFile(ulong id)
     {
         UiEvent event;
         event.kind = UiEventKind.dropdownSelectionChanged;
-        event.controlIdentifier = designerStartupIdentifier;
+        event.controlIdentifier = designerFileIdentifier;
         event.itemId = id;
         controller.onUiEvent(event);
     }
 
-    choose(2);
+    void showAtStartup(bool checked)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.checkboxChanged;
+        event.controlIdentifier = designerStartupIdentifier;
+        event.value = checked ? 1 : 0;
+        controller.onUiEvent(event);
+    }
+
+    showAtStartup(true);
     auto manifest = parseJSON(readText(path));
-    assert(ui.dropdownChoice[designerStartupIdentifier] == 2, readText(path));
+    assert(ui.values[designerStartupIdentifier] == 1, readText(path));
     assert(manifest["optionalCapabilities"].array == [JSONValue(uiCapability)]);
     assert(manifest["startupInterfaces"].array.length == 1);
     auto startup = manifest["startupInterfaces"][0];
     assert(startup["visible"].type == JSONType.true_);
     assert(startup["interfaceIdentifier"].str == "content://@ui:main");
-    choose(3);
-    assert(controller.openInterface().path == menu);
+    openFile(2);
+    assert(ui.values[designerStartupIdentifier] == 0 && parseJSON(readText(path)) == manifest);
+    openFile(1);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    openFile(2);
+    showAtStartup(true);
+    assert(ui.values[designerStartupIdentifier] == 1);
     assert(readStartupInterface(project, error) == "content://@ui:panels/pause", error);
     assert(parseJSON(readText(path))["startupInterfaces"].array.length == 1);
     assert(parseJSON(readText(path))["optionalCapabilities"].array == [JSONValue(uiCapability)]);
     ui = new FakeUi();
     controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
-    assert(ui.dropdownChoice[designerStartupIdentifier] == 3);
-    assert(controller.openInterface().path == menu);
-    choose(1);
+    assert(controller.openInterface().path == menu && ui.values[designerStartupIdentifier] == 0);
+    openFile(2);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    showAtStartup(false);
+    assert(ui.values[designerStartupIdentifier] == 0);
     assert(readStartupInterface(project, error) is null && error.length == 0);
     assert(("startupInterfaces" in parseJSON(readText(path)).object) is null);
 
@@ -2785,30 +2809,35 @@ unittest
         {"interfaceIdentifier":"content://@ui:main","visible":false,"enabled":false,"domainIdentifier":"game"}],
         "startupDomains":[{"identifier":"game"}],"settings":[{"name":"custom","value":42}]}`;
     write(path, original);
-    choose(2);
+    openFile(1);
+    showAtStartup(true);
     manifest = parseJSON(readText(path));
     assert(manifest["startupInterfaces"].array.length == 3);
     assert(("optionalCapabilities" in manifest.object) is null);
     assert(!writeStartupInterface(project, "content://@ui:hud", error) && error.length != 0);
     assert(parseJSON(readText(path)) == manifest);
-    choose(3);
-    assert(ui.dropdownChoice[designerStartupIdentifier] == 3);
-    choose(1);
+    openFile(2);
+    showAtStartup(true);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    showAtStartup(false);
     assert(parseJSON(readText(path)) == parseJSON(original));
 
     write(menu, `{"id":"title","root":{"kind":"column"}}`);
-    choose(2);
+    openFile(1);
+    showAtStartup(true);
     assert(readStartupInterface(project, error) == "content://@ui:title", error);
     write(menu, `{"identifier":"broken"}`);
-    choose(2);
-    assert(ui.dropdownLabels[designerStartupIdentifier][$ - 1] == "Missing: content://@ui:title");
+    showAtStartup(true);
+    assert(ui.visible[designerClearMissingStartup]);
     assert(ui.texts[designerProblemIdentifier].canFind("Invalid interface"));
     assert(readStartupInterface(project, error) == "content://@ui:title", error);
-    choose(1);
+    controller.onUiEvent(buttonEvent(designerClearMissingStartup));
+    assert(!ui.visible[designerClearMissingStartup]);
     assert(parseJSON(readText(path)) == parseJSON(original));
 
     write(path, `{"startupInterfaces":{}}`);
-    choose(3);
+    openFile(2);
+    showAtStartup(true);
     assert(readText(path) == `{"startupInterfaces":{}}`);
     assert(!ui.enabled[designerStartupIdentifier]);
 }
@@ -2930,8 +2959,10 @@ unittest
     assert(labels == ["Identifier", "Text", "Binding"]);
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
-    foreach (id; [designerFileIdentifier, designerStartupIdentifier, designerIdentifierField, designerTextField,
-        designerBindingField,
+    auto startup = findDescription(interfaceRoot, designerStartupIdentifier);
+    assert(startup.kind == UiControlKind.checkbox && startup.text == "Show at startup");
+    assert(findDescription(interfaceRoot, "designer.ui.startup-row") is null);
+    foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
         typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,
         designerMoveUpIdentifier,
