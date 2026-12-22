@@ -4,9 +4,9 @@
 module bluelava.designer.script_languages;
 
 import std.algorithm.searching : endsWith;
-import std.file : DirEntry, dirEntries, exists, isDir, isFile, isSymlink, SpanMode;
-import std.path : baseName, buildPath, relativePath;
-import std.string : toLower;
+import std.file : DirEntry, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, SpanMode, write;
+import std.path : baseName, buildNormalizedPath, buildPath, dirName, extension, relativePath, stripExtension;
+import std.string : indexOf, startsWith, strip, toLower;
 
 /// Project-relative path of the Wasm build script cook, build, and bundle run for a trusted project.
 enum scriptBuildScript = "project/game/script/src/build.sh";
@@ -173,6 +173,283 @@ string scriptLanguageSummary(const ScriptSyntax language, bool hasBuildScript)
         text ~= " Cook, build, and bundle run " ~ scriptBuildScript ~ " when the project is trusted.";
     }
     return text;
+}
+
+/// Default project-relative folder where new game scripts are created.
+enum defaultScriptFolder = "project/game/script";
+
+/// Authoring languages offered by the New Script dialog.
+ScriptSyntax[] creatableScriptLanguages()
+{
+    ScriptSyntax[] result;
+    foreach (id; ["javascript", "python", "java", "d", "typescript"])
+    {
+        ScriptSyntax language;
+        if (languageById(id, language))
+        {
+            result ~= language;
+        }
+    }
+    return result;
+}
+
+/// Minimal starter source for a newly created script.
+string scriptTemplate(const ScriptSyntax language, string stem)
+{
+    switch (language.id)
+    {
+        case "javascript":
+            return "// " ~ stem ~ "\n" ~
+                "function on_init() {\n}\n\n" ~
+                "function on_update(dt) {\n}\n";
+        case "python":
+            return "# " ~ stem ~ "\n" ~
+                "def on_init():\n    pass\n\n" ~
+                "def on_update(dt):\n    pass\n";
+        case "java":
+            string className = javaClassName(stem);
+            return "// " ~ stem ~ "\n" ~
+                "public class " ~ className ~ " {\n" ~
+                "    public static void on_init() {}\n\n" ~
+                "    public static void on_update(double dt) {}\n" ~
+                "}\n";
+        case "d":
+            return "// " ~ stem ~ "\n" ~
+                "module " ~ safeModuleName(stem) ~ ";\n\n" ~
+                "void start()\n{\n}\n";
+        case "typescript":
+            return "// " ~ stem ~ "\n" ~
+                "export function on_init(): void {\n}\n\n" ~
+                "export function on_update(dt: number): void {\n}\n";
+        default:
+            return "";
+    }
+}
+
+private string javaClassName(string stem)
+{
+    import std.ascii : isAlphaNum, toUpper;
+    char[] result;
+    bool upperNext = true;
+    foreach (c; stem)
+    {
+        if (!isAlphaNum(c))
+        {
+            upperNext = true;
+            continue;
+        }
+        result ~= upperNext ? cast(char) toUpper(c) : c;
+        upperNext = false;
+    }
+    if (result.length == 0 || (result[0] >= '0' && result[0] <= '9'))
+    {
+        return "GameScript" ~ result.idup;
+    }
+    return result.idup;
+}
+
+private string safeModuleName(string stem)
+{
+    import std.ascii : isAlphaNum, toLower;
+    char[] result;
+    foreach (c; stem)
+    {
+        if (isAlphaNum(c) || c == '_')
+        {
+            result ~= cast(char) toLower(c);
+        }
+        else if (c == '-' && result.length != 0 && result[$ - 1] != '_')
+        {
+            result ~= '_';
+        }
+    }
+    if (result.length == 0 || (result[0] >= '0' && result[0] <= '9'))
+    {
+        return "script_" ~ result.idup;
+    }
+    return result.idup;
+}
+
+/// Validates a New Script name, project-relative folder, and language without touching disk.
+/// Rejects paths outside `project/game/script` and refuses to overwrite an existing file.
+bool validateNewScript(string projectRoot, string rawName, string rawFolder, const ScriptSyntax language,
+    out string scriptPath, out string relativeOut, out string error)
+{
+    if (projectRoot.length == 0 || !exists(projectRoot) || !isDir(projectRoot))
+    {
+        error = "Open a project before creating a script.";
+        return false;
+    }
+    if (language.extensions.length == 0)
+    {
+        error = "Choose a supported script language.";
+        return false;
+    }
+    string name = rawName.strip;
+    if (name.length == 0)
+    {
+        error = "Enter a script name.";
+        return false;
+    }
+    if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0 ||
+        name.indexOf("..") >= 0 || name[0] == '.')
+    {
+        error = "Use a file name without folders or leading dots.";
+        return false;
+    }
+    string ext = extension(name).toLower();
+    string fileName = name;
+    if (ext.length == 0)
+    {
+        fileName = name ~ language.extensions[0];
+    }
+    else
+    {
+        bool matches = false;
+        foreach (allowed; language.extensions)
+        {
+            if (ext == allowed)
+            {
+                matches = true;
+                break;
+            }
+        }
+        if (!matches)
+        {
+            error = "Use the " ~ language.extensions[0] ~ " extension for " ~ language.displayName ~ ".";
+            return false;
+        }
+    }
+    string stem = stripExtension(fileName);
+    if (stem.length == 0)
+    {
+        error = "Enter a script name.";
+        return false;
+    }
+    foreach (c; stem)
+    {
+        bool valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!valid)
+        {
+            error = "Script names may contain only letters, digits, underscores, and hyphens.";
+            return false;
+        }
+    }
+    string folder = rawFolder.strip;
+    if (folder.length == 0)
+    {
+        folder = defaultScriptFolder;
+    }
+    if (folder.indexOf('\0') >= 0 || folder.indexOf("..") >= 0 || folder[0] == '/' || folder[0] == '\\' ||
+        (folder.length >= 2 && folder[1] == ':'))
+    {
+        error = "Use a project-relative location under " ~ defaultScriptFolder ~ ".";
+        return false;
+    }
+    string scriptsRoot = buildNormalizedPath(projectRoot, "project", "game", "script");
+    string targetDir = buildNormalizedPath(projectRoot, folder);
+    if (targetDir != scriptsRoot && !targetDir.startsWith(scriptsRoot ~ "/") &&
+        !targetDir.startsWith(scriptsRoot ~ "\\"))
+    {
+        error = "Scripts must be placed inside " ~ defaultScriptFolder ~ ".";
+        return false;
+    }
+    scriptPath = buildNormalizedPath(targetDir, fileName);
+    if (exists(scriptPath))
+    {
+        relativeOut = relativePath(scriptPath, projectRoot);
+        error = "A file already exists at " ~ relativeOut ~ ". Choose a different name.";
+        return false;
+    }
+    relativeOut = relativePath(scriptPath, projectRoot);
+    error = null;
+    return true;
+}
+
+/// Creates a new script file under `project/game/script` without overwriting existing files.
+bool createProjectScript(string projectRoot, string rawName, string rawFolder, string languageId,
+    out FoundScript created, out string error)
+{
+    ScriptSyntax language;
+    if (!languageById(languageId, language) || language.id == "webassembly" || language.id == "shell" ||
+        language.id == "x3d" || language.id == "x3dv")
+    {
+        error = "Choose a supported script language.";
+        return false;
+    }
+    string scriptPath;
+    string relative;
+    if (!validateNewScript(projectRoot, rawName, rawFolder, language, scriptPath, relative, error))
+    {
+        return false;
+    }
+    try
+    {
+        string parent = dirName(scriptPath);
+        if (!exists(parent))
+        {
+            mkdirRecurse(parent);
+        }
+        if (exists(scriptPath))
+        {
+            error = "A file already exists at " ~ relative ~ ". Choose a different name.";
+            return false;
+        }
+        string stem = stripExtension(baseName(scriptPath));
+        write(scriptPath, scriptTemplate(language, stem));
+    }
+    catch (Exception ex)
+    {
+        error = "Could not create " ~ relative ~ ": " ~ ex.msg;
+        return false;
+    }
+    created.path = scriptPath;
+    created.relative = relative;
+    created.languageId = language.id;
+    created.label = relative ~ " - " ~ language.displayName;
+    error = null;
+    return true;
+}
+
+/// Explains how to register or enable `script` for runtime execution.
+string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax language)
+{
+    if (script.buildScript)
+    {
+        return "Runtime: runs during Cook, Build, and Bundle when the project is trusted.";
+    }
+    if (script.embeddedDocument)
+    {
+        return "Runtime: embedded scripts are governed by the Embedded / X3D trust tab.";
+    }
+    string rel = script.relative;
+    enum scriptPrefix = "project/game/script/";
+    enum winPrefix = "project\\game\\script\\";
+    string subPath = rel.startsWith(scriptPrefix) ? rel[scriptPrefix.length .. $]
+        : rel.startsWith(winPrefix) ? rel[winPrefix.length .. $] : baseName(rel);
+    string stem = stripExtension(baseName(subPath));
+    if (language.embedAdapter.length != 0 && language.id != "webassembly")
+    {
+        return "To run this script: add project/game/script/" ~ stem ~ ".json " ~
+            "(\"resource\": \"game://@script:" ~ subPath ~ "\", \"language\": \"" ~ language.embedAdapter ~
+            "\"), list \"@script:" ~ stem ~ "\" in project/game/manifest.json under \"scripts\", " ~
+            "and enable " ~ language.displayName ~ " in Execution trust (Project / Game).";
+    }
+    if (language.compilesToWasm)
+    {
+        return "To run this script: compile it to WebAssembly (for example via " ~ scriptBuildScript ~
+            "), add a descriptor referencing the .wasm output, list \"@script:<name>\" in " ~
+            "project/game/manifest.json under \"scripts\", and enable WASM in Execution trust.";
+    }
+    if (language.id == "webassembly")
+    {
+        return "To run this module: reference it from a script descriptor in project/game/script/, " ~
+            "list \"@script:<name>\" in project/game/manifest.json under \"scripts\", " ~
+            "and enable WASM in Execution trust (Project / Game).";
+    }
+    return "To run this script: add a descriptor in project/game/script/ and list it in " ~
+        "project/game/manifest.json under \"scripts\".";
 }
 
 /// Classifies comments, strings, numbers, keywords, and type names for `language`. The keyword and

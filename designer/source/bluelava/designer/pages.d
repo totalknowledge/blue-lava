@@ -174,6 +174,14 @@ immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".
 enum scriptDetailsIdentifier = "designer.script.details";
 enum scriptEditorIdentifier = "designer.script.editor";
 enum scriptListIdentifier = "designer.script.list";
+enum scriptNewIdentifier = "designer.script.new";
+enum scriptSaveIdentifier = "designer.script.save";
+enum scriptRegistrationIdentifier = "designer.script.registration";
+enum scriptNewDialogIdentifier = "designer.dialog.script-new";
+enum scriptNewNameIdentifier = "designer.dialog.script-new.name";
+enum scriptNewLanguageIdentifier = "designer.dialog.script-new.language";
+enum scriptNewLocationIdentifier = "designer.dialog.script-new.location";
+enum scriptNewErrorIdentifier = "designer.dialog.script-new.error";
 enum scriptPolicyIdentifier = "designer.script.policy";
 enum scriptTrustTabsIdentifier = "designer.script.trust.tabs";
 enum scriptTrustGameTabIdentifier = "designer.script.trust.game";
@@ -1215,10 +1223,27 @@ private UiControlDescription scriptPage()
         minHeight: 120,
     };
     scriptList.collection.allowEmpty = true;
-    scriptList.collection.emptyText = "Open a project to list its scripts.";
+    scriptList.collection.emptyText = "No scripts yet. Choose New script to create one.";
     scriptList.collection.activation = UiCollectionActivation.singleClick;
 
-    UiControlDescription listColumn = sideColumn("designer.script.files", null, [scriptList]);
+    UiControlDescription newScript = designerButton(scriptNewIdentifier, "New script",
+        "Create a new game script file in this project");
+    UiControlDescription saveScript = designerButton(scriptSaveIdentifier, "Save",
+        "Save changes to the open script");
+    saveScript.enabled = false;
+    saveScript.placement = UiPlacement(UiSize(UiSizeMode.fixed, 80), UiSize(UiSizeMode.fixed, 34));
+
+    UiControlDescription details = wrappedLabel(scriptDetailsIdentifier, "Select a script to edit it.");
+    details.placement = UiPlacement(UiSize(UiSizeMode.fill, 1));
+    UiControlDescription editorHeader = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.editor-header",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [details, saveScript],
+    };
+
+    UiControlDescription listColumn = sideColumn("designer.script.files", null, [newScript, scriptList]);
     UiControlDescription editorColumn = {
         kind: UiControlKind.column,
         identifier: "designer.script.editor-column",
@@ -1226,8 +1251,9 @@ private UiControlDescription scriptPage()
         gap: 8,
         placement: fill(),
         children: [
-            wrappedLabel(scriptDetailsIdentifier, "Select a script to edit it."),
+            editorHeader,
             editor,
+            wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };
     UiControlDescription modAccess = {
