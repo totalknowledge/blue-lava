@@ -391,11 +391,32 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return true;
     }
 
-    bool startModule() { return true; }
+    private sulfur_runtime_hook exitHook;
+
+    private extern(C) static sulfur_status checkExit(sulfur_runtime* runtime,
+        const(sulfur_runtime_context)* tick, void* user)
+    {
+        auto provider = cast(SulfurUiModule) user;
+        if (provider.managerInstance !is null)
+            provider.managerInstance.updatePendingExit();
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    bool startModule()
+    {
+        return context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &checkExit,
+            cast(void*) this, &exitHook) == SULFUR_STATUS_SUCCESS;
+    }
+
     bool executeModule(ulong deltaNanoseconds) { return true; }
 
     void shutdownModule()
     {
+        if (exitHook != 0)
+        {
+            cast(void) context.removeRuntimeHook(exitHook);
+            exitHook = 0;
+        }
         if (managerInstance !is null)
         {
             managerInstance.destroy();

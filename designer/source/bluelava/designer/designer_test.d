@@ -2562,6 +2562,39 @@ unittest
     assert(projectAudioResources(game).length == 3);
     assert(parseJSON(readText(buildPath(game, "manifest.json")))["optionalCapabilities"].array
         .canFind(JSONValue("bluelava.audio")));
+    // Add and reorder around an existing action, then edit and remove only the selected step.
+    auto press = (string control) { controller.onUiEvent(buttonEvent(control)); };
+    press(actionAdd);
+    assert(ui.texts[actionCaption] == "New click action");
+    choose(2);
+    auto sequence = InterfaceDocument.load(path, error);
+    assert(sequence.buttonActionCount(1) == 2 && sequence.buttonAction(1).kind == "playSound");
+    assert(sequence.buttonAction(1, 1) == ButtonAction("showScreen", "content://@ui:settings"));
+    press(actionEarlier);
+    assert(ui.texts[actionCaption] == "Click action 1 of 2");
+    assert(controller.openInterface().buttonAction(1).kind == "showScreen");
+    press(actionNext);
+    assert(ui.dropdownChoice[buttonActionField] == 17);
+    UiEvent pick;
+    pick.kind = UiEventKind.dropdownSelectionChanged;
+    pick.controlIdentifier = buttonActionTargetField;
+    pick.itemId = 3;
+    controller.onUiEvent(pick);
+    assert(controller.openInterface().buttonAction(1, 1).target == "content://@audio:whale-call.wav");
+    press(actionPrevious);
+    choose(3);
+    sequence = InterfaceDocument.load(path, error);
+    assert(sequence.buttonAction(1) == ButtonAction("handler", "game", "start"));
+    assert(sequence.buttonAction(1, 1).target == "content://@audio:whale-call.wav");
+    assert(sequence.binding(1) == "setting:music");
+    press(actionLater);
+    assert(controller.openInterface().buttonAction(1).kind == "playSound");
+    choose(1);
+    assert(controller.openInterface().buttonActionCount(1) == 1);
+    assert(controller.openInterface().buttonAction(1).target == "content://@audio:whale-call.wav");
+    assert(controller.undo() && controller.openInterface().buttonActionCount(1) == 2);
+    assert(controller.redo() && controller.openInterface().buttonActionCount(1) == 1);
+
     choose(8); // Back
     assert(!ui.visible[buttonActionTargetField ~ ".group"]);
     assert(!ui.visible[buttonActionValueField ~ ".group"]);

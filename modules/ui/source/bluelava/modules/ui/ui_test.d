@@ -1559,6 +1559,7 @@ unittest
         makeAction("toggle-panel", UiActionKind.toggleControl, null, "panel"),
         makeAction("disable-start", UiActionKind.disableControl, null, "start"),
         makeAction("enable-start", UiActionKind.enableControl, null, "start"),
+        makeAction("play-anim", UiActionKind.resetAnimation, null, "badge"),
         makeAction("play-anim", UiActionKind.playAnimation, null, "badge"),
         makeAction("stop-anim", UiActionKind.stopAnimation, null, "badge"),
         makeAction("reset-anim", UiActionKind.resetAnimation, null, "badge"),
@@ -1643,9 +1644,11 @@ unittest
         // Animation commands
         motionUi.commands = null;
         activate(title, "play-anim", source);
+        assert(motionUi.commands == [UiMotionCommand.reset, UiMotionCommand.play]);
         activate(title, "stop-anim", source);
         activate(title, "reset-anim", source);
-        assert(motionUi.commands == [UiMotionCommand.play, UiMotionCommand.stop, UiMotionCommand.reset]);
+        assert(motionUi.commands == [UiMotionCommand.reset, UiMotionCommand.play,
+            UiMotionCommand.stop, UiMotionCommand.reset]);
 
         // State & setting actions
         PropertyValue val;

@@ -774,6 +774,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private InterfaceDocument uiDocument;
     private size_t buttonPreview;
     private bool previewingMotion;
+    private size_t actionIndex;
     private ButtonAction[] buttonActions;
     private string[] buttonActionTargets;
     private size_t uiSelected = size_t.max;
@@ -3488,6 +3489,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(designerClearBackgroundIdentifier), background.length != 0);
         setField(designerCanvasStatusIdentifier, status);
         uiSelected = size_t.max;
+        actionIndex = 0;
         selectInterfaceRow(select, false);
     }
 
@@ -3500,6 +3502,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (row != uiSelected)
         {
+            actionIndex = 0;
             buttonPreview = 0;
         }
         uiSelected = row;
@@ -3560,6 +3563,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         else
         {
+            cast(void) ui.setVisible(ui.findControl(actionTools), false);
             cast(void) ui.setVisible(ui.findControl(buttonActionTargetField ~ ".group"), false);
             cast(void) ui.setVisible(ui.findControl(buttonActionValueField ~ ".group"), false);
         }
@@ -3678,7 +3682,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         import std.algorithm.searching : canFind;
         buttonActions = projectButtonActions(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), uiFiles);
-        auto saved = uiDocument.buttonAction(uiSelected);
+        size_t count = uiDocument.buttonActionCount(uiSelected);
+        if (actionIndex > count)
+            actionIndex = 0;
+        bool adding = count && actionIndex == count;
+        setField(actionCaption, adding ? "New click action" : count > 1 ?
+            "Click action " ~ (actionIndex + 1).to!string ~ " of " ~ count.to!string : "Click action");
+        cast(void) ui.setVisible(ui.findControl(actionTools), count > 0);
+        cast(void) ui.setEnabled(ui.findControl(actionPrevious), actionIndex > 0);
+        cast(void) ui.setEnabled(ui.findControl(actionNext), actionIndex + 1 < count);
+        cast(void) ui.setEnabled(ui.findControl(actionAdd), !adding);
+        cast(void) ui.setEnabled(ui.findControl(actionEarlier), !adding && actionIndex > 0);
+        cast(void) ui.setEnabled(ui.findControl(actionLater), actionIndex + 1 < count);
+        auto saved = uiDocument.buttonAction(uiSelected, actionIndex);
         bool isFlow = flowActionKinds.canFind(saved.kind);
         UiDropdownItem[] items;
         ulong selected;
@@ -3686,6 +3702,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             ulong id = index + 1;
             string caption = flowActionKinds.canFind(action.kind) ? action.kindLabel() : action.label();
+            if (!action.kind.length && count > 0)
+                caption = adding ? "Choose an action" : "Remove this action";
             items ~= UiDropdownItem(id, 0, id, caption);
             if (isFlow ? saved.kind == action.kind : saved == action)
             {
@@ -3772,6 +3790,36 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private void navigateAction(string command)
+    {
+        if (uiDocument is null || !uiDocument.isButton(uiSelected))
+            return;
+        commitInterfaceFields();
+        size_t count = uiDocument.buttonActionCount(uiSelected);
+        if (command == actionAdd)
+            actionIndex = count;
+        else
+        {
+            bool earlier = command == actionPrevious || command == actionEarlier;
+            if (earlier ? actionIndex == 0 : actionIndex + 1 >= count)
+                return;
+            size_t next = earlier ? actionIndex - 1 : actionIndex + 1;
+            if (command == actionEarlier || command == actionLater)
+            {
+                string error;
+                if (!uiDocument.moveButtonAction(uiSelected, actionIndex, next, error))
+                {
+                    setField(designerProblemIdentifier, error);
+                    return;
+                }
+                uiDirty = true;
+                saveInterface("Move click action");
+            }
+            actionIndex = next;
+        }
+        showInterfaceInspector();
+    }
+
     private void changeButtonAction(ulong id)
     {
         import std.algorithm.searching : canFind;
@@ -3780,7 +3828,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         ButtonAction action = buttonActions[id - 1];
-        auto current = uiDocument.buttonAction(uiSelected);
+        auto current = uiDocument.buttonAction(uiSelected, actionIndex);
         if (flowActionKinds.canFind(action.kind))
         {
             if (current.kind == action.kind)
@@ -3818,9 +3866,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             error = "The action target is no longer available.";
         }
-        else if (uiDocument.setButtonAction(uiSelected, action, error))
+        else if (uiDocument.setButtonAction(uiSelected, action, error, actionIndex))
         {
             uiDirty = true;
+            if (!action.kind.length && actionIndex)
+                --actionIndex;
             saveInterface("Change button action");
         }
         showInterfaceInspector();
@@ -3836,7 +3886,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
-        auto current = uiDocument.buttonAction(uiSelected);
+        auto current = uiDocument.buttonAction(uiSelected, actionIndex);
         if (!actionUsesTargetDropdown(current.kind))
         {
             return;
@@ -3849,7 +3899,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         commitInterfaceFields();
         current.target = nextTarget;
         string error;
-        if (uiDocument.setButtonAction(uiSelected, current, error))
+        if (uiDocument.setButtonAction(uiSelected, current, error, actionIndex))
         {
             uiDirty = true;
             saveInterface("Change button action target");
@@ -3944,14 +3994,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (uiDocument.isButton(uiSelected))
         {
-            auto action = uiDocument.buttonAction(uiSelected);
+            auto action = uiDocument.buttonAction(uiSelected, actionIndex);
             if (action.kind == "setState")
             {
                 string nextValue = fieldText(buttonActionValueField);
                 if (nextValue != action.value)
                 {
                     action.value = nextValue;
-                    if (uiDocument.setButtonAction(uiSelected, action, error))
+                    if (uiDocument.setButtonAction(uiSelected, action, error, actionIndex))
                     {
                         uiDirty = true;
                     }
@@ -5172,6 +5222,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         switch (identifier)
         {
+            case actionPrevious:
+            case actionNext:
+            case actionAdd:
+            case actionEarlier:
+            case actionLater:
+                navigateAction(identifier);
+                return true;
             case soundsButton:
                 if (!interfaceSourceRoot().length)
                     showStatus("Open a project before adding sounds.");
