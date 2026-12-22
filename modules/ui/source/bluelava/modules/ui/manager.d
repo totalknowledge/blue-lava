@@ -851,6 +851,156 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             case UiActionKind.resetState:
                 applyStateAction(action.target, null, UiActionKind.resetState);
                 return;
+            case UiActionKind.newGame:
+                startNewGameSession();
+                return;
+            case UiActionKind.continueGame:
+                continueGameSession();
+                return;
+            case UiActionKind.returnToMainMenu:
+                returnToMenuSession();
+                return;
+            case UiActionKind.pauseGame:
+                setGameplayPaused(true);
+                return;
+            case UiActionKind.resumeGame:
+                setGameplayPaused(false);
+                return;
+            case UiActionKind.togglePause:
+                toggleGameplayPaused();
+                return;
+            case UiActionKind.applySettings:
+                applyOptionChanges();
+                return;
+            case UiActionKind.discardSettings:
+                discardOptionChanges();
+                return;
+            case UiActionKind.resetSettings:
+                resetOptionDefaults(action.target);
+                return;
+        }
+    }
+
+    private void startNewGameSession()
+    {
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI newGame failed: session manager unavailable");
+            return;
+        }
+        auto session = engine.session();
+        if (session.effectiveGameplayDomains().length == 0)
+        {
+            stderr.writeln("UI newGame failed: configure at least one gameplay domain in manifest.json");
+            return;
+        }
+        auto result = session.startNewGame();
+        if (!result.ok())
+        {
+            stderr.writeln("UI newGame failed: ", result.error);
+        }
+    }
+
+    private void continueGameSession()
+    {
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI continueGame failed: session manager unavailable");
+            return;
+        }
+        auto result = engine.session().continueLatestGame();
+        if (!result.ok())
+        {
+            stderr.writeln("UI continueGame failed: ", result.error);
+        }
+    }
+
+    private void returnToMenuSession()
+    {
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI returnToMainMenu failed: session manager unavailable");
+            return;
+        }
+        auto session = engine.session();
+        if (session.effectiveMenuDomains().length == 0)
+        {
+            stderr.writeln("UI returnToMainMenu failed: configure at least one menu domain in manifest.json session.menuDomains");
+            return;
+        }
+        auto result = session.returnToMainMenu();
+        if (!result.ok())
+        {
+            stderr.writeln("UI returnToMainMenu failed: ", result.error);
+        }
+    }
+
+    private void setGameplayPaused(bool pause)
+    {
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI ", pause ? "pauseGame" : "resumeGame", " failed: session manager unavailable");
+            return;
+        }
+        auto result = pause ? engine.session().pauseGameplay() : engine.session().resumeGameplay();
+        if (!result.ok())
+        {
+            stderr.writeln("UI ", pause ? "pauseGame" : "resumeGame", " failed: ", result.error);
+        }
+    }
+
+    private void toggleGameplayPaused()
+    {
+        import bluelava.core.session : SessionState;
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI togglePause failed: session manager unavailable");
+            return;
+        }
+        auto state = engine.session().state();
+        if (state == SessionState.active)
+        {
+            setGameplayPaused(true);
+        }
+        else if (state == SessionState.paused)
+        {
+            setGameplayPaused(false);
+        }
+    }
+
+    private void applyOptionChanges()
+    {
+        if (engine is null || engine.isDestroyed() || engine.configuration() is null)
+        {
+            return;
+        }
+        auto result = engine.configuration().applyPendingChanges(
+            engine.modules().actualExecutionEnvironment());
+        if (!result.ok())
+        {
+            stderr.writeln("UI applySettings failed for '", result.failedSetting, "': ", result.status);
+        }
+    }
+
+    private void discardOptionChanges()
+    {
+        if (engine is null || engine.isDestroyed() || engine.configuration() is null)
+        {
+            return;
+        }
+        engine.configuration().cancelPendingChanges();
+    }
+
+    private void resetOptionDefaults(string category)
+    {
+        if (engine is null || engine.isDestroyed() || engine.configuration() is null)
+        {
+            return;
+        }
+        auto result = engine.configuration().restoreDefaults(category);
+        if (!result.ok())
+        {
+            stderr.writeln("UI resetSettings failed for '", result.failedSetting, "': ", result.status);
         }
     }
 

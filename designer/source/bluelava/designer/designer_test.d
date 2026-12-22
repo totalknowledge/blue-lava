@@ -2497,11 +2497,14 @@ unittest
     assert(!ui.visible[buttonActionValueField ~ ".group"]);
     assert(ui.dropdownLabels[buttonActionField] == [
         "None", "Show settings", "Call game.start", "Quit game",
+        "New game", "Continue game", "Return to menu",
+        "Pause game", "Resume game", "Toggle pause",
         "Load scene…", "Push overlay…", "Pop overlay", "Back",
         "Show element…", "Hide element…", "Toggle element…",
         "Enable control…", "Disable control…",
         "Play animation…", "Stop animation…", "Reset animation…",
         "Play sound…", "Set state…", "Toggle state…", "Reset state…",
+        "Apply options", "Discard options", "Reset options…",
     ]);
     assert(ui.dropdownChoice[buttonActionField] == 1);
     auto original = parseJSON(readText(path));
@@ -2529,13 +2532,13 @@ unittest
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
 
     // Context-appropriate target and value fields appear for declarative UI Flow actions.
-    choose(17); // A missing sound must not overwrite Quit with a broken action.
+    choose(23); // A missing sound must not overwrite Quit with a broken action.
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
     controller.onUiEvent(buttonEvent(soundsButton));
     assert(ui.modals[soundDialog] && ui.texts[soundName] == "bubbly-click");
     controller.onUiEvent(dialogEvent(soundDialog));
     assert(!ui.modals[soundDialog], ui.texts[soundError]);
-    choose(17);
+    choose(23);
     assert(InterfaceDocument.load(path, error).buttonAction(1) ==
         ButtonAction("playSound", "content://@audio:bubbly-click.wav"));
     controller.onUiEvent(buttonEvent(soundsButton));
@@ -2574,7 +2577,7 @@ unittest
     assert(ui.texts[actionCaption] == "Click action 1 of 2");
     assert(controller.openInterface().buttonAction(1).kind == "showScreen");
     press(actionNext);
-    assert(ui.dropdownChoice[buttonActionField] == 17);
+    assert(ui.dropdownChoice[buttonActionField] == 23);
     UiEvent pick;
     pick.kind = UiEventKind.dropdownSelectionChanged;
     pick.controlIdentifier = buttonActionTargetField;
@@ -2595,15 +2598,15 @@ unittest
     assert(controller.undo() && controller.openInterface().buttonActionCount(1) == 2);
     assert(controller.redo() && controller.openInterface().buttonActionCount(1) == 1);
 
-    choose(8); // Back
+    choose(14); // Back
     assert(!ui.visible[buttonActionTargetField ~ ".group"]);
     assert(!ui.visible[buttonActionValueField ~ ".group"]);
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "back");
-    choose(9); // Show element…
+    choose(15); // Show element…
     assert(ui.visible[buttonActionTargetField ~ ".group"]);
     assert(!ui.visible[buttonActionValueField ~ ".group"]);
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "showControl");
-    choose(18); // Set state…
+    choose(24); // Set state…
     assert(ui.visible[buttonActionTargetField ~ ".group"]);
     assert(ui.visible[buttonActionValueField ~ ".group"]);
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "setState");
@@ -4251,4 +4254,80 @@ unittest
     assert(doc.save(error), error);
     auto json = parseJSON(readText(path));
     assert(("ambientSounds" in json) is null);
+}
+
+// Common UI Flow actions expose session/option controls, built-in option targets, and manifest prerequisite guidance.
+unittest
+{
+    import std.algorithm.searching : canFind;
+
+    string root = scratchDirectory("common-ui-flow");
+    scope (exit) rmdirRecurse(root);
+    string sourceRoot = buildPath(root, "game");
+    mkdirRecurse(buildPath(sourceRoot, "ui"));
+
+    auto actions = projectButtonActions(sourceRoot, "ui/menu.json", ["ui/menu.json"]);
+    foreach (expected; [
+        "newGame", "continueGame", "returnToMainMenu",
+        "pauseGame", "resumeGame", "togglePause",
+        "applySettings", "discardSettings", "resetSettings", "quit",
+    ])
+    {
+        assert(actions.canFind!(a => a.kind == expected), expected);
+    }
+
+    auto stateTargets = projectStateTargets(sourceRoot);
+    foreach (expected; [
+        "setting:audio.masterVolume", "setting:audio.masterMuted",
+        "setting:window.fullscreen", "setting:graphics.vsync",
+        "setting:ui.theme", "setting:accessibility.subtitles",
+    ])
+    {
+        assert(stateTargets.canFind(expected), expected);
+    }
+
+    // Missing manifest guides author.
+    assert(sessionActionPrerequisite(sourceRoot, "newGame").canFind("manifest.json"));
+
+    // Menu-only domains warn for newGame but satisfy returnToMainMenu.
+    string manifestPath = buildPath(sourceRoot, "manifest.json");
+    write(manifestPath, `{
+        "domains": [{ "identifier": "menu" }],
+        "session": { "menuDomains": ["menu"] }
+    }`);
+    assert(sessionActionPrerequisite(sourceRoot, "newGame").canFind("gameplay domain"));
+    assert(sessionActionPrerequisite(sourceRoot, "returnToMainMenu").length == 0);
+
+    // Both menu and gameplay domains configured satisfy all session actions.
+    write(manifestPath, `{
+        "domains": [{ "identifier": "menu" }, { "identifier": "world" }],
+        "session": { "menuDomains": ["menu"], "gameplayDomains": ["world"] }
+    }`);
+    assert(sessionActionPrerequisite(sourceRoot, "newGame").length == 0);
+    assert(sessionActionPrerequisite(sourceRoot, "pauseGame").length == 0);
+    assert(sessionActionPrerequisite(sourceRoot, "returnToMainMenu").length == 0);
+
+    // Unknown domain reference in session.gameplayDomains is flagged specifically.
+    write(manifestPath, `{
+        "domains": [{ "identifier": "menu" }],
+        "session": { "menuDomains": ["menu"], "gameplayDomains": ["missing"] }
+    }`);
+    assert(sessionActionPrerequisite(sourceRoot, "newGame").canFind("missing"));
+
+    // Parameterless actions save without stray target fields; resetSettings keeps its category target.
+    string uiPath = buildPath(sourceRoot, "ui", "menu.json");
+    write(uiPath, `{"identifier":"menu","root":{"kind":"button","identifier":"start"}}`);
+    string error;
+    auto doc = InterfaceDocument.load(uiPath, error);
+    assert(doc !is null, error);
+    assert(doc.setButtonAction(0, ButtonAction("newGame", "ignored"), error), error);
+    assert(doc.save(error), error);
+    auto saved = parseJSON(readText(uiPath));
+    assert(saved["actions"][0]["kind"].str == "newGame");
+    assert(("target" in saved["actions"][0]) is null);
+    assert(doc.setButtonAction(0, ButtonAction("resetSettings", "audio"), error), error);
+    assert(doc.save(error), error);
+    saved = parseJSON(readText(uiPath));
+    assert(saved["actions"][0]["kind"].str == "resetSettings");
+    assert(saved["actions"][0]["target"].str == "audio");
 }

@@ -17,7 +17,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
-    projectSceneDomains, projectStateTargets,
+    projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
@@ -3786,6 +3786,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return values;
         }
+        if (kind == "resetSettings")
+        {
+            values = ["", "audio", "graphics", "window", "ui", "accessibility"];
+            labels = ["All options", "Audio", "Graphics", "Window", "UI", "Accessibility"];
+            return values;
+        }
         if (actionTargetsState(kind))
         {
             foreach (stateTarget; projectStateTargets(sourceRoot))
@@ -3926,6 +3932,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (showValue)
         {
             setField(buttonActionValueField, saved.value);
+        }
+        if (selected != 0 && actionIsSessionFlow(saved.kind) && fieldText(designerProblemIdentifier).length == 0)
+        {
+            string prerequisite = sessionActionPrerequisite(interfaceSourceRoot(), saved.kind);
+            if (prerequisite.length != 0)
+            {
+                setField(designerProblemIdentifier, prerequisite);
+            }
         }
     }
 
