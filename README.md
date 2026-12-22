@@ -58,7 +58,9 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
-In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs follow their viewBox settings. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file. The game must already be configured to display the screen.
+In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs follow their viewBox settings. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file.
+
+Choose a file under **UI Designer → Startup interface**, then select **Build → Build and Run** to see it in the player. Opening a different file for editing leaves the startup choice alone. Choose another file to replace it or **None** to clear it. Designer saves this choice as the `bluelava.designer.startup` instance and leaves other startup entries in place. If the game has no UI capability, Designer adds `bluelava.ui` as optional so the game can still run headless.
 
 To center a menu, select the column holding the buttons and open **Layout** in the Property Inspector. Set both **Children horizontally** and **Children vertically** to **Center**. Set **Gap between children** for spacing and **Padding** for the inset around the group, then click **Apply**. The column needs room around its children. The root column of a new screen already fills the screen.
 

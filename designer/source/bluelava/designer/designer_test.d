@@ -2728,6 +2728,91 @@ unittest
     assert(controller.redo() && readText(menu.path) == original);
 }
 
+unittest
+{
+    string root = scratchDirectory("startup-interface");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    string project;
+    assert(projects.createProject("Arcade", "arcade", root, project, error), error);
+    assert(projects.open(project, error), error);
+    string game = buildPath(project, "project", "game");
+    string path = buildPath(game, "manifest.json");
+    string menu = buildPath(game, "ui", "menu.json");
+    write(menu, `{"identifier":"main","root":{"kind":"column"}}`);
+    mkdirRecurse(buildPath(game, "ui", "panels"));
+    write(buildPath(game, "ui", "panels", "pause.json"), `{"root":{"kind":"row"}}`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    assert(ui.dropdownLabels[designerStartupIdentifier] == ["None", "ui/menu.json", "ui/panels/pause.json"]);
+    assert(ui.dropdownChoice[designerStartupIdentifier] == 1);
+
+    void choose(ulong id)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = designerStartupIdentifier;
+        event.itemId = id;
+        controller.onUiEvent(event);
+    }
+
+    choose(2);
+    auto manifest = parseJSON(readText(path));
+    assert(ui.dropdownChoice[designerStartupIdentifier] == 2, readText(path));
+    assert(manifest["optionalCapabilities"].array == [JSONValue(uiCapability)]);
+    assert(manifest["startupInterfaces"].array.length == 1);
+    auto startup = manifest["startupInterfaces"][0];
+    assert(startup["visible"].type == JSONType.true_);
+    assert(startup["interfaceIdentifier"].str == "content://@ui:main");
+    choose(3);
+    assert(controller.openInterface().path == menu);
+    assert(readStartupInterface(project, error) == "content://@ui:panels/pause", error);
+    assert(parseJSON(readText(path))["startupInterfaces"].array.length == 1);
+    assert(parseJSON(readText(path))["optionalCapabilities"].array == [JSONValue(uiCapability)]);
+    ui = new FakeUi();
+    controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    assert(ui.dropdownChoice[designerStartupIdentifier] == 3);
+    assert(controller.openInterface().path == menu);
+    choose(1);
+    assert(readStartupInterface(project, error) is null && error.length == 0);
+    assert(("startupInterfaces" in parseJSON(readText(path)).object) is null);
+
+    string original = `{"identifier":"arcade","requiredCapabilities":["bluelava.ui"],
+        "startupInterfaces":[{"interfaceIdentifier":"content://@ui:hud","instanceIdentifier":"hud"},
+        {"interfaceIdentifier":"content://@ui:main","visible":false,"enabled":false,"domainIdentifier":"game"}],
+        "startupDomains":[{"identifier":"game"}],"settings":[{"name":"custom","value":42}]}`;
+    write(path, original);
+    choose(2);
+    manifest = parseJSON(readText(path));
+    assert(manifest["startupInterfaces"].array.length == 3);
+    assert(("optionalCapabilities" in manifest.object) is null);
+    assert(!writeStartupInterface(project, "content://@ui:hud", error) && error.length != 0);
+    assert(parseJSON(readText(path)) == manifest);
+    choose(3);
+    assert(ui.dropdownChoice[designerStartupIdentifier] == 3);
+    choose(1);
+    assert(parseJSON(readText(path)) == parseJSON(original));
+
+    write(menu, `{"id":"title","root":{"kind":"column"}}`);
+    choose(2);
+    assert(readStartupInterface(project, error) == "content://@ui:title", error);
+    write(menu, `{"identifier":"broken"}`);
+    choose(2);
+    assert(ui.dropdownLabels[designerStartupIdentifier][$ - 1] == "Missing: content://@ui:title");
+    assert(ui.texts[designerProblemIdentifier].canFind("Invalid interface"));
+    assert(readStartupInterface(project, error) == "content://@ui:title", error);
+    choose(1);
+    assert(parseJSON(readText(path)) == parseJSON(original));
+
+    write(path, `{"startupInterfaces":{}}`);
+    choose(3);
+    assert(readText(path) == `{"startupInterfaces":{}}`);
+    assert(!ui.enabled[designerStartupIdentifier]);
+}
+
 // The UI Designer page: file switcher, palette, Property Inspector write-back and New.
 unittest
 {
@@ -2845,7 +2930,8 @@ unittest
     assert(labels == ["Identifier", "Text", "Binding"]);
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
-    foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
+    foreach (id; [designerFileIdentifier, designerStartupIdentifier, designerIdentifierField, designerTextField,
+        designerBindingField,
         typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,
         designerMoveUpIdentifier,

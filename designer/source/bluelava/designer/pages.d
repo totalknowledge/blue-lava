@@ -36,6 +36,7 @@ enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
 enum designerCanvasImageIdentifier = "designer.ui.canvas.image";
 enum designerTreeIdentifier = "designer.ui.tree";
 enum designerFileIdentifier = "designer.ui.file";
+enum designerStartupIdentifier = "designer.ui.startup";
 enum designerNewIdentifier = "designer.ui.new";
 enum designerShowHiddenIdentifier = "designer.ui.show-hidden";
 enum designerToolPrefix = "designer.ui.tool.";
@@ -322,6 +323,21 @@ private UiControlDescription designerPage()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [file, newButton, showHidden],
     };
+    UiControlDescription startupLabel = wrappedLabel("designer.ui.startup.label", "Startup interface");
+    designerLabel(startupLabel);
+    startupLabel.placement.width = UiSize(UiSizeMode.content);
+    startupLabel.placement.vertical = UiAlignment.center;
+    startupLabel.placement.alignVertical = true;
+    UiControlDescription startup = file;
+    startup.identifier = designerStartupIdentifier;
+    startup.accessibilityName = "Startup interface";
+    UiControlDescription startupRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.startup-row",
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [startupLabel, startup],
+    };
     // The canvas draws into this label's image, over the status text, so dropdown lists and
     // dialogs open over the canvas like over any other control.
     UiControlDescription canvasImage = {
@@ -353,7 +369,7 @@ private UiControlDescription designerPage()
         padding: 8,
         gap: 6,
         placement: fill(),
-        children: [fileRow, surface],
+        children: [fileRow, startupRow, surface],
     };
 
     UiControlDescription background = wrappedLabel(designerBackgroundIdentifier, "Screen background");

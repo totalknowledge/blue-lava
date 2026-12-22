@@ -15,7 +15,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     importProjectIcon, importInterfaceFont, importScreenBackground, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
-    readIncludeReadme, writeIncludeReadme,
+    readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -3062,6 +3062,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             items ~= item;
         }
         cast(void) ui.setDropdownItems(ui.findControl(designerFileIdentifier), items);
+        scope (exit) refreshStartupInterface();
         string keep = uiDocument is null || root.length == 0 ? null : relativeInterfacePath(uiDocument.path);
         size_t chosen = size_t.max;
         foreach (index, file; uiFiles)
@@ -3089,6 +3090,63 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             selectInterfaceFileItem(chosen);
         }
+    }
+
+    private void refreshStartupInterface()
+    {
+        string project = projects.openProjectPath();
+        string error;
+        string resource = project.length == 0 ? null : readStartupInterface(project, error);
+        UiDropdownItem[] items = [UiDropdownItem(1, 0, 1, "None")];
+        ulong choice = 1;
+        foreach (index, file; uiFiles)
+        {
+            ulong id = index + 2;
+            items ~= UiDropdownItem(id, 0, id, file);
+            string fileError;
+            if (resource.length != 0 && choice == 1 &&
+                interfaceResource(interfaceSourceRoot(), file, fileError) == resource)
+            {
+                choice = id;
+            }
+        }
+        if (resource.length != 0 && choice == 1)
+        {
+            choice = items.length + 1;
+            items ~= UiDropdownItem(choice, 0, choice, "Missing: " ~ resource);
+        }
+        auto control = ui.findControl(designerStartupIdentifier);
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        cast(void) ui.setDropdownItems(control, items);
+        cast(void) ui.selectDropdownItem(control, choice);
+        cast(void) ui.setEnabled(control, error.length == 0 && (uiFiles.length != 0 || choice != 1));
+        if (error.length != 0)
+        {
+            setField(designerProblemIdentifier, error);
+        }
+    }
+
+    private void changeStartupInterface(ulong choice)
+    {
+        if (choice == 0 || choice > uiFiles.length + 1 || projects.openProjectPath().length == 0)
+        {
+            return;
+        }
+        string error;
+        string resource;
+        if (choice > 1)
+        {
+            resource = interfaceResource(interfaceSourceRoot(), uiFiles[choice - 2], error);
+        }
+        if (error.length != 0 || !writeStartupInterface(projects.openProjectPath(), resource, error))
+        {
+            refreshStartupInterface();
+            setField(designerProblemIdentifier, error);
+            return;
+        }
+        setField(designerProblemIdentifier, "");
+        refreshStartupInterface();
     }
 
     private string relativeInterfacePath(string path)
@@ -4032,6 +4090,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     weightChoice = event.itemId;
                 return true;
             }
+        }
+        if (event.controlIdentifier == designerStartupIdentifier &&
+            event.kind == UiEventKind.dropdownSelectionChanged)
+        {
+            if (!applyingFields)
+            {
+                changeStartupInterface(event.itemId);
+            }
+            return true;
         }
         if (event.controlIdentifier == designerFileIdentifier &&
             event.kind == UiEventKind.dropdownSelectionChanged)
