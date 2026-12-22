@@ -3003,6 +3003,114 @@ string motionPositionSummary(double baseX, double baseY, const UiMotion path)
         baseX + path.startX, baseY + path.startY, baseX + path.endX, baseY + path.endY);
 }
 
+/// Describes the framed preview rectangle inside the Designer canvas pane and the exact
+/// linear mapping between Sulfur UI reference coordinates and canvas-pane logical coordinates.
+struct CanvasTransform
+{
+    double frameX;
+    double frameY;
+    double frameWidth;
+    double frameHeight;
+    uint targetWidth;
+    uint targetHeight;
+    double offsetX;
+    double offsetY;
+    double scaleX = 1;
+    double scaleY = 1;
+
+    /// Converts a reference-space point to canvas-pane logical coordinates.
+    double[2] toScreen(double refX, double refY) const
+    {
+        return [frameX + offsetX + refX * scaleX, frameY + offsetY + refY * scaleY];
+    }
+
+    /// Converts a canvas-pane logical point to reference coordinates.
+    double[2] toReference(double x, double y) const
+    {
+        double sx = scaleX > 0.0001 ? scaleX : 1;
+        double sy = scaleY > 0.0001 ? scaleY : 1;
+        return [(x - frameX - offsetX) / sx, (y - frameY - offsetY) / sy];
+    }
+
+    /// Converts a canvas-pane logical point to pixel coordinates inside the frame-sized UI target.
+    double[2] toUiTarget(double x, double y) const
+    {
+        double sx = frameWidth > 0 ? targetWidth / frameWidth : 1;
+        double sy = frameHeight > 0 ? targetHeight / frameHeight : 1;
+        return [(x - frameX) * sx, (y - frameY) * sy];
+    }
+}
+
+/// Computes the framed preview rectangle and its shared canvas transform for a pane of
+/// (`paneWidth`, `paneHeight`) showing a (`referenceWidth`, `referenceHeight`) interface.
+/// When Sulfur reports presentation metrics for the frame-sized target (`hasPresentation`),
+/// those exact `scale` and `offset` values drive overlays, hit testing, and dragging so they
+/// match the rendered UI artwork across window sizes, aspect ratios, and display densities.
+CanvasTransform computeCanvasTransform(double paneWidth, double paneHeight,
+    double referenceWidth, double referenceHeight, double margin, double captionHeight,
+    double densityX = 1, double densityY = 1,
+    bool hasPresentation = false,
+    double presentationScaleX = 1, double presentationScaleY = 1,
+    double presentationOffsetX = 0, double presentationOffsetY = 0)
+{
+    import std.math : floor;
+
+    double refW = referenceWidth > 0 ? referenceWidth : 1;
+    double refH = referenceHeight > 0 ? referenceHeight : 1;
+    double availW = paneWidth - 2 * margin;
+    double availH = paneHeight - 2 * margin - captionHeight;
+    double s = availW / refW;
+    if (availH / refH < s)
+    {
+        s = availH / refH;
+    }
+    if (s < 0.01)
+    {
+        s = 0.01;
+    }
+    double frameW = refW * s;
+    double frameH = refH * s;
+    double frameX = floor((paneWidth - frameW) / 2);
+    double frameY = floor(captionHeight + margin + (availH - frameH) / 2);
+    double safeDx = densityX > 0 ? densityX : 1;
+    double safeDy = densityY > 0 ? densityY : 1;
+    uint targetW = cast(uint) (frameW * safeDx + 0.5);
+    uint targetH = cast(uint) (frameH * safeDy + 0.5);
+    if (targetW < 1)
+    {
+        targetW = 1;
+    }
+    if (targetH < 1)
+    {
+        targetH = 1;
+    }
+
+    CanvasTransform transform;
+    transform.frameX = frameX;
+    transform.frameY = frameY;
+    transform.frameWidth = frameW;
+    transform.frameHeight = frameH;
+    transform.targetWidth = targetW;
+    transform.targetHeight = targetH;
+    if (hasPresentation && presentationScaleX > 0 && presentationScaleY > 0)
+    {
+        double invX = frameW / targetW;
+        double invY = frameH / targetH;
+        transform.scaleX = presentationScaleX * invX;
+        transform.scaleY = presentationScaleY * invY;
+        transform.offsetX = presentationOffsetX * invX;
+        transform.offsetY = presentationOffsetY * invY;
+    }
+    else
+    {
+        transform.scaleX = s;
+        transform.scaleY = s;
+        transform.offsetX = 0;
+        transform.offsetY = 0;
+    }
+    return transform;
+}
+
 /// What the UI Designer's canvas reports. Rows are rows of the document it last showed.
 interface InterfaceCanvasListener
 {
