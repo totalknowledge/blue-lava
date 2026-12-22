@@ -11,6 +11,8 @@ import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, 
     readText, rename, rmdirRecurse, write, SpanMode;
 version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
+import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
+    languageForPath, validHandlerName;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.designer.interface_designer : ButtonAction, contentPath;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
@@ -2292,7 +2294,83 @@ string[] projectStateTargets(string sourceRoot)
     return result;
 }
 
-private ButtonAction[] gameHandlerActions(string sourceRoot)
+/// A UI handler declared in a project script descriptor (`script/*.json`).
+struct RegisteredScriptHandler
+{
+    string scriptIdentifier;
+    string descriptorPath;
+    string scriptRelative;
+    string handlerName;
+    bool inManifest;
+    bool scriptExists;
+    /// False when the script source could be inspected and the function is missing or renamed.
+    bool functionExists = true;
+    /// False when the function exists with parameters (UI handlers must take zero arguments).
+    bool compatible = true;
+    bool hasUiSurface = true;
+}
+
+private string scriptSubPath(string scriptRelative)
+{
+    string normalized = scriptRelative.replace("\\", "/");
+    foreach (prefix; ["project/game/script/", "game://@script:", "content://@script:", "@script:", "script/"])
+    {
+        if (normalized.startsWith(prefix))
+        {
+            return normalized[prefix.length .. $];
+        }
+    }
+    return normalized;
+}
+
+private bool scriptRefListed(const string[] scripts, string identifier)
+{
+    string reference = "@script:" ~ identifier;
+    return scripts.canFind(reference) || scripts.canFind("game://" ~ reference) ||
+        scripts.canFind("content://" ~ reference);
+}
+
+private bool inspectScriptHandler(string scriptPath, string handlerName,
+    out bool functionExists, out bool compatible)
+{
+    functionExists = true;
+    compatible = true;
+    if (!exists(scriptPath) || !isFile(scriptPath))
+    {
+        functionExists = false;
+        compatible = false;
+        return false;
+    }
+    ScriptSyntax language;
+    if (!languageForPath(scriptPath, language) || language.id == "webassembly")
+    {
+        return true;
+    }
+    try
+    {
+        auto functions = discoverScriptFunctions(language, readText(scriptPath));
+        foreach (fn; functions)
+        {
+            if (fn.name == handlerName)
+            {
+                functionExists = true;
+                compatible = fn.compatible;
+                return compatible;
+            }
+        }
+        functionExists = false;
+        compatible = false;
+        return false;
+    }
+    catch (Exception)
+    {
+        return true;
+    }
+}
+
+/// Returns all declared handlers across scripts listed in `manifest.json`, with existence and
+/// zero-argument compatibility checked against the saved script files.
+RegisteredScriptHandler[] projectGameHandlers(string sourceRoot)
 {
     JSONValue manifest;
     string error;
@@ -2306,7 +2384,7 @@ private ButtonAction[] gameHandlerActions(string sourceRoot)
     {
         return null;
     }
-    ButtonAction[] handlers;
+    RegisteredScriptHandler[] result;
     foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
     {
         JSONValue script;
@@ -2316,9 +2394,7 @@ private ButtonAction[] gameHandlerActions(string sourceRoot)
         }
         string identifier = jsonText(script, "identifier",
             stripExtension(relativePath(entry.name, folder)).replace("\\", "/"));
-        string reference = "@script:" ~ identifier;
-        if (!scripts.canFind(reference) && !scripts.canFind("game://" ~ reference) &&
-            !scripts.canFind("content://" ~ reference))
+        if (!scriptRefListed(scripts, identifier))
         {
             continue;
         }
@@ -2328,17 +2404,384 @@ private ButtonAction[] gameHandlerActions(string sourceRoot)
             program = program["game://".length .. $];
         }
         string path = contentPath(sourceRoot, program);
-        if (path.length == 0 || !exists(path) || !isFile(path))
+        bool scriptExists = path.length != 0 && exists(path) && isFile(path);
+        string[] surfaces = jsonTexts(script, "requiredSurfaces");
+        bool hasUiSurface = surfaces.length == 0 || surfaces.canFind("ui");
+        string relPath = scriptExists ? "project/game/script/" ~ scriptSubPath(program) : program;
+        foreach (name; jsonTexts(script, "handlers"))
+        {
+            RegisteredScriptHandler item;
+            item.scriptIdentifier = identifier;
+            item.descriptorPath = entry.name;
+            item.scriptRelative = relPath;
+            item.handlerName = name;
+            item.inManifest = true;
+            item.scriptExists = scriptExists;
+            item.hasUiSurface = hasUiSurface;
+            if (scriptExists)
+            {
+                inspectScriptHandler(path, name, item.functionExists, item.compatible);
+            }
+            else
+            {
+                item.functionExists = false;
+                item.compatible = false;
+            }
+            result ~= item;
+        }
+    }
+    result.sort!((a, b) => a.scriptIdentifier == b.scriptIdentifier
+        ? a.handlerName < b.handlerName : a.scriptIdentifier < b.scriptIdentifier);
+    return result;
+}
+
+private ButtonAction[] gameHandlerActions(string sourceRoot)
+{
+    ButtonAction[] handlers;
+    foreach (item; projectGameHandlers(sourceRoot))
+    {
+        if (item.scriptExists && item.functionExists && item.compatible)
+        {
+            handlers ~= ButtonAction("handler", item.scriptIdentifier, item.handlerName);
+        }
+    }
+    return handlers;
+}
+
+private bool readJsonOrdered(string path, out JSONValue root, out string rawText, out string error)
+{
+    if (!exists(path) || !isFile(path))
+    {
+        error = "Missing file: " ~ path;
+        return false;
+    }
+    try
+    {
+        rawText = readText(path);
+        root = parseJSON(rawText, JSONOptions.preserveObjectOrder);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    if (root.type != JSONType.object)
+    {
+        error = "Expected a JSON object in " ~ path ~ ".";
+        return false;
+    }
+    return true;
+}
+
+private bool writeJsonOrdered(string path, const JSONValue root, string originalText, out string error)
+{
+    try
+    {
+        string parent = dirName(path);
+        if (!exists(parent))
+        {
+            mkdirRecurse(parent);
+        }
+        JsonLayout layout = originalText.length != 0 ? JsonLayout.of(originalText) : JsonLayout.init;
+        write(path, prettyJson(root, "", originalText.length != 0 ? &layout : null) ~ "\n");
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
+/// Finds the descriptor referencing `scriptRelative` (if any), its identifier, declared handlers,
+/// whether it is listed in `manifest.json`, and whether its `requiredSurfaces` allows UI.
+bool findScriptDescriptor(string projectRoot, string scriptRelative,
+    out string descriptorPath, out string scriptIdentifier, out string[] handlers,
+    out bool inManifest, out bool hasUiSurface)
+{
+    descriptorPath = null;
+    scriptIdentifier = null;
+    handlers = null;
+    inManifest = false;
+    hasUiSurface = true;
+    string sourceRoot = dirName(manifestFile(projectRoot));
+    string folder = buildPath(sourceRoot, "script");
+    if (!exists(folder) || !isDir(folder))
+    {
+        return false;
+    }
+    string subPath = scriptSubPath(scriptRelative);
+    string[] expectedRefs = ["game://@script:" ~ subPath, "content://@script:" ~ subPath, "@script:" ~ subPath];
+    JSONValue manifest;
+    string err;
+    string[] manifestScripts = readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, err)
+        ? jsonTexts(manifest, "scripts") : null;
+    foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        if (!entry.isFile)
         {
             continue;
         }
-        foreach (name; jsonTexts(script, "handlers"))
+        JSONValue script;
+        if (!readJsonObject(entry.name, script, err))
         {
-            handlers ~= ButtonAction("handler", identifier, name);
+            continue;
+        }
+        string resource = jsonText(script, "resource", "").replace("\\", "/");
+        if (!expectedRefs.canFind(resource))
+        {
+            continue;
+        }
+        descriptorPath = entry.name;
+        scriptIdentifier = jsonText(script, "identifier",
+            stripExtension(relativePath(entry.name, folder)).replace("\\", "/"));
+        handlers = jsonTexts(script, "handlers");
+        inManifest = scriptRefListed(manifestScripts, scriptIdentifier);
+        string[] surfaces = jsonTexts(script, "requiredSurfaces");
+        hasUiSurface = surfaces.length == 0 || surfaces.canFind("ui");
+        return true;
+    }
+    return false;
+}
+
+/// Registers a zero-argument function from `scriptRelative` as a UI handler, creating or updating
+/// its descriptor JSON and adding the script reference to `manifest.json` while preserving all
+/// other manifest and descriptor fields.
+bool registerScriptHandler(string projectRoot, string scriptRelative, string rawHandlerName,
+    out string scriptIdentifier, out string error)
+{
+    scriptIdentifier = null;
+    string handlerName = rawHandlerName.strip;
+    if (projectRoot.length == 0 || !exists(projectRoot) || !isDir(projectRoot))
+    {
+        error = "Open a project before registering a handler.";
+        return false;
+    }
+    string sourceRoot = dirName(manifestFile(projectRoot));
+    string manifestPath = manifestFile(projectRoot);
+    JSONValue manifest;
+    string manifestRaw;
+    if (!readJsonOrdered(manifestPath, manifest, manifestRaw, error))
+    {
+        error = "Could not read manifest.json: " ~ error;
+        return false;
+    }
+    string subPath = scriptSubPath(scriptRelative);
+    string scriptsRoot = buildNormalizedPath(sourceRoot, "script");
+    string scriptPath = buildNormalizedPath(scriptsRoot, subPath);
+    if (subPath.length == 0 || (!scriptPath.startsWith(scriptsRoot ~ "/") &&
+        !scriptPath.startsWith(scriptsRoot ~ "\\")) || !exists(scriptPath) || !isFile(scriptPath))
+    {
+        error = "Select a saved script file under project/game/script/.";
+        return false;
+    }
+    string lower = baseName(scriptPath).toLower();
+    if (lower == "build.sh" || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
+    {
+        error = "UI handlers cannot be registered on build scripts or embedded documents.";
+        return false;
+    }
+    ScriptSyntax language;
+    if (!languageForPath(scriptPath, language))
+    {
+        error = "Unsupported script file type.";
+        return false;
+    }
+    if (language.embedAdapter.length == 0)
+    {
+        error = language.displayName ~ " scripts must be compiled to WebAssembly first. " ~
+            "Register the exported handler from the compiled .wasm module.";
+        return false;
+    }
+    if (!validHandlerName(handlerName))
+    {
+        error = "Enter a valid function name (letters, digits, and underscores, not starting with a digit).";
+        return false;
+    }
+    bool functionExists = true;
+    bool compatible = true;
+    if (language.id != "webassembly")
+    {
+        string source;
+        try
+        {
+            source = readText(scriptPath);
+        }
+        catch (Exception ex)
+        {
+            error = "Could not read " ~ scriptRelative ~ ": " ~ ex.msg;
+            return false;
+        }
+        auto functions = discoverScriptFunctions(language, source);
+        functionExists = false;
+        size_t paramCount = 0;
+        foreach (fn; functions)
+        {
+            if (fn.name == handlerName)
+            {
+                functionExists = true;
+                compatible = fn.compatible;
+                paramCount = fn.parameterCount;
+                break;
+            }
+        }
+        if (!functionExists)
+        {
+            error = "Function '" ~ handlerName ~ "' was not found in " ~ scriptRelative ~
+                ". Save the script and try again.";
+            return false;
+        }
+        if (!compatible)
+        {
+            error = "Function '" ~ handlerName ~ "' takes " ~ paramCount.to!string ~
+                (paramCount == 1 ? " argument" : " arguments") ~
+                "; UI handlers must take zero arguments.";
+            return false;
         }
     }
-    handlers.sort!((a, b) => a.target == b.target ? a.handler < b.handler : a.target < b.target);
-    return handlers;
+
+    string descriptorPath;
+    string[] existingHandlers;
+    bool inManifest;
+    bool hasUiSurface;
+    bool found = findScriptDescriptor(projectRoot, scriptRelative, descriptorPath,
+        scriptIdentifier, existingHandlers, inManifest, hasUiSurface);
+    JSONValue descriptor;
+    string descriptorRaw;
+    if (found)
+    {
+        if (!readJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
+        {
+            error = "Could not read script descriptor: " ~ error;
+            return false;
+        }
+        if (existingHandlers.canFind(handlerName))
+        {
+            error = "Handler '" ~ handlerName ~ "' is already registered for '" ~ scriptIdentifier ~ "'.";
+            return false;
+        }
+        JSONValue[] updated;
+        if (auto field = member(descriptor, "handlers"))
+        {
+            if (field.type != JSONType.array)
+            {
+                error = "Descriptor field 'handlers' must be an array.";
+                return false;
+            }
+            updated = field.array.dup;
+        }
+        updated ~= JSONValue(handlerName);
+        setMember(descriptor, "handlers", JSONValue(updated));
+    }
+    else
+    {
+        string stem = stripExtension(baseName(subPath));
+        descriptorPath = buildNormalizedPath(scriptsRoot, stem ~ ".json");
+        if (exists(descriptorPath))
+        {
+            error = "A descriptor already exists at project/game/script/" ~ stem ~
+                ".json for a different script.";
+            return false;
+        }
+        scriptIdentifier = stem;
+        descriptor = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        setMember(descriptor, "identifier", JSONValue(scriptIdentifier));
+        setMember(descriptor, "resource", JSONValue("game://@script:" ~ subPath));
+        setMember(descriptor, "language", JSONValue(language.embedAdapter));
+        setMember(descriptor, "requiredSurfaces", JSONValue([JSONValue("ui")]));
+        setMember(descriptor, "handlers", JSONValue([JSONValue(handlerName)]));
+    }
+
+    if (!writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
+    {
+        error = "Could not write script descriptor: " ~ error;
+        return false;
+    }
+
+    if (!inManifest)
+    {
+        JSONValue[] scriptsArray;
+        if (auto field = member(manifest, "scripts"))
+        {
+            if (field.type != JSONType.array)
+            {
+                error = "Manifest field 'scripts' must be an array.";
+                return false;
+            }
+            scriptsArray = field.array.dup;
+        }
+        scriptsArray ~= JSONValue("@script:" ~ scriptIdentifier);
+        setMember(manifest, "scripts", JSONValue(scriptsArray));
+        if (!writeJsonOrdered(manifestPath, manifest, manifestRaw, error))
+        {
+            error = "Could not update manifest.json: " ~ error;
+            return false;
+        }
+    }
+    error = null;
+    return true;
+}
+
+/// Removes `handlerName` from the descriptor referencing `scriptRelative`, preserving all other
+/// descriptor and manifest fields.
+bool unregisterScriptHandler(string projectRoot, string scriptRelative, string handlerName,
+    out string error)
+{
+    string target = handlerName.strip;
+    if (projectRoot.length == 0 || target.length == 0)
+    {
+        error = "Select a registered handler to unregister.";
+        return false;
+    }
+    string descriptorPath;
+    string scriptIdentifier;
+    string[] existingHandlers;
+    bool inManifest;
+    bool hasUiSurface;
+    if (!findScriptDescriptor(projectRoot, scriptRelative, descriptorPath,
+        scriptIdentifier, existingHandlers, inManifest, hasUiSurface))
+    {
+        error = "No script descriptor references " ~ scriptRelative ~ ".";
+        return false;
+    }
+    JSONValue descriptor;
+    string descriptorRaw;
+    if (!readJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
+    {
+        error = "Could not read script descriptor: " ~ error;
+        return false;
+    }
+    auto field = member(descriptor, "handlers");
+    if (field is null || field.type != JSONType.array)
+    {
+        error = "Handler '" ~ target ~ "' is not registered.";
+        return false;
+    }
+    JSONValue[] kept;
+    bool removed = false;
+    foreach (entry; field.array)
+    {
+        if (entry.type == JSONType.string && entry.str == target)
+        {
+            removed = true;
+            continue;
+        }
+        kept ~= entry;
+    }
+    if (!removed)
+    {
+        error = "Handler '" ~ target ~ "' is not registered.";
+        return false;
+    }
+    if (kept.length != 0)
+    {
+        setMember(descriptor, "handlers", JSONValue(kept));
+    }
+    else
+    {
+        removeMember(descriptor, "handlers");
+    }
+    return writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error);
 }
 
 private enum startupInstance = "bluelava.designer.startup";

@@ -3910,3 +3910,238 @@ unittest
     // Sulfur labels draw only their text by default; the canvas label must draw its image.
     assert(canvasImage.hasContentLayout && canvasImage.contentLayout == UiContentLayout.imageOnly);
 }
+
+unittest
+{
+    import std.algorithm.searching : canFind;
+    import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
+    import std.json : JSONValue, parseJSON;
+    import std.path : buildPath;
+
+    // Function discovery across JS, Python, Java, and D ignores comments, strings, and nested helpers.
+    ScriptSyntax js, py, javaLang, dLang;
+    assert(languageById("javascript", js));
+    assert(languageById("python", py));
+    assert(languageById("java", javaLang));
+    assert(languageById("d", dLang));
+
+    auto jsFns = discoverScriptFunctions(js, `
+        // function commentedOut() {}
+        /* function blockComment() {} */
+        const text = "function inString() {}";
+        function startDive() {
+            function innerHelper() {}
+        }
+        function on_update(dt) {}
+        const resetDive = () => {};
+        const withArg = (x) => x;
+    `);
+    assert(jsFns.length == 4);
+    assert(jsFns[0] == ScriptFunctionInfo("startDive", 0, true));
+    assert(jsFns[1] == ScriptFunctionInfo("on_update", 1, false));
+    assert(jsFns[2] == ScriptFunctionInfo("resetDive", 0, true));
+    assert(jsFns[3] == ScriptFunctionInfo("withArg", 1, false));
+
+    auto pyFns = discoverScriptFunctions(py, "# def ignored(): pass\ndef start_dive():\n    def nested():\n        pass\ndef tick(dt):\n    pass\n");
+    assert(pyFns.length == 2);
+    assert(pyFns[0] == ScriptFunctionInfo("start_dive", 0, true));
+    assert(pyFns[1] == ScriptFunctionInfo("tick", 1, false));
+
+    auto javaFns = discoverScriptFunctions(javaLang, "public class Dive { public static void startDive() {} public static void tick(double dt) {} }");
+    assert(javaFns.length == 2);
+    assert(javaFns[0] == ScriptFunctionInfo("startDive", 0, true));
+    assert(javaFns[1] == ScriptFunctionInfo("tick", 1, false));
+
+    assert(validHandlerName("startDive"));
+    assert(validHandlerName("_ready_1"));
+    assert(!validHandlerName(""));
+    assert(!validHandlerName("1bad"));
+    assert(!validHandlerName("bad-name"));
+    assert(!validHandlerName("bad name"));
+
+    // End-to-end fresh project workflow without editing manifest.json by hand.
+    string root = buildPath(tempDir(), "bluelava-handler-test-57");
+    if (exists(root))
+    {
+        rmdirRecurse(root);
+    }
+    mkdirRecurse(root);
+    scope (exit)
+    {
+        if (exists(root))
+        {
+            rmdirRecurse(root);
+        }
+    }
+
+    string error;
+    string project = buildPath(root, "dive");
+    writeBareProject(project, "dive", "Dive Test");
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    // Add an unrelated custom field to manifest.json to verify preservation.
+    string manifestPath = buildPath(project, "project", "game", "manifest.json");
+    auto manifestJson = parseJSON(readText(manifestPath));
+    manifestJson["description"] = JSONValue("Keep me intact");
+    manifestJson["author"] = JSONValue("Author Name");
+    write(manifestPath, manifestJson.toPrettyString() ~ "\n");
+
+    // Add a Start Dive button UI screen.
+    string uiDir = buildPath(project, "project", "game", "ui");
+    mkdirRecurse(uiDir);
+    string menuPath = buildPath(uiDir, "menu.json");
+    write(menuPath, `{"identifier":"menu","root":{"kind":"column","identifier":"root","children":[` ~
+        `{"kind":"button","identifier":"start_dive","text":"Start Dive"}]}}`);
+
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+
+    // Create a JavaScript script with a zero-arg handler and a parameterized function via #42 dialog.
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(scriptNewIdentifier));
+    ui.dropdownChoice[scriptNewLanguageIdentifier] = 1; // JavaScript
+    ui.texts[scriptNewNameIdentifier] = "dive";
+    ui.texts[scriptNewLocationIdentifier] = defaultScriptFolder;
+    controller.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+    assert(ui.enabled[scriptHandlerNameIdentifier]);
+    assert(ui.enabled[scriptHandlerRegisterIdentifier]);
+    assert(!ui.enabled[scriptHandlerUnregisterIdentifier]);
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("JavaScript and UI access are enabled"));
+
+    // Type a compatible handler and a parameterized function (without clicking Save first — Register saves).
+    ui.texts[scriptEditorIdentifier] = "function startDive() {\n}\nfunction on_update(dt) {\n}\n";
+    UiEvent textEv;
+    textEv.kind = UiEventKind.textChanged;
+    textEv.controlIdentifier = scriptEditorIdentifier;
+    controller.onUiEvent(textEv);
+
+    // Reject invalid name, missing function, and parameterized function.
+    ui.texts[scriptHandlerNameIdentifier] = "1bad";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("valid function name"));
+
+    ui.texts[scriptHandlerNameIdentifier] = "nonexistent";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("was not found"));
+
+    ui.texts[scriptHandlerNameIdentifier] = "on_update";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("zero arguments"));
+
+    // Register compatible zero-argument handler startDive.
+    ui.texts[scriptHandlerNameIdentifier] = "startDive";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.enabled[scriptHandlerUnregisterIdentifier]);
+    assert(ui.dropdownLabels[scriptHandlerListIdentifier] == ["startDive"]);
+
+    // Reject duplicate registration.
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("already registered"));
+
+    // Verify descriptor and manifest were created/updated while preserving other manifest fields.
+    string descriptorPath = buildPath(project, "project", "game", "script", "dive.json");
+    assert(exists(descriptorPath));
+    auto descriptor = parseJSON(readText(descriptorPath));
+    assert(descriptor["identifier"].str == "dive");
+    assert(descriptor["resource"].str == "game://@script:dive.js");
+    assert(descriptor["language"].str == "javascript");
+    assert(descriptor["handlers"].array.length == 1 && descriptor["handlers"][0].str == "startDive");
+    auto updatedManifest = parseJSON(readText(manifestPath));
+    assert(updatedManifest["description"].str == "Keep me intact");
+    assert(updatedManifest["author"].str == "Author Name");
+    assert(updatedManifest["scripts"].array.length == 1 && updatedManifest["scripts"][0].str == "@script:dive");
+
+    // Permission feedback updates immediately when Execution trust toggles change.
+    UiEvent toggle;
+    toggle.kind = UiEventKind.checkboxChanged;
+    toggle.controlIdentifier = scriptGameControl(scriptRuntimeJavaScript, "ui");
+    toggle.value = 0;
+    controller.onUiEvent(toggle);
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("UI access is turned off"));
+    toggle.controlIdentifier = scriptGameControl(scriptRuntimeJavaScript);
+    toggle.value = 0;
+    controller.onUiEvent(toggle);
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("disabled in Execution trust"));
+    toggle.value = 1;
+    controller.onUiEvent(toggle);
+    toggle.controlIdentifier = scriptGameControl(scriptRuntimeJavaScript, "ui");
+    toggle.value = 1;
+    controller.onUiEvent(toggle);
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("JavaScript and UI access are enabled"));
+
+    // D scripts give clear compile-to-WASM feedback instead of silently registering.
+    controller.onUiEvent(buttonEvent(scriptNewIdentifier));
+    ui.texts[scriptNewNameIdentifier] = "native_dive";
+    ui.texts[scriptNewLocationIdentifier] = defaultScriptFolder;
+    ui.dropdownChoice[scriptNewLanguageIdentifier] = 4; // D
+    controller.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+    assert(!ui.enabled[scriptHandlerRegisterIdentifier]);
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("WebAssembly"));
+
+    // Reopen the project and verify Click action lists Call dive.startDive and saves it on Start Dive.
+    auto reopenedProjects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(reopenedProjects.open(project, error), error);
+    auto reopenedUi = new FakeUi();
+    auto reopened = new DesignerController(reopenedUi, new FakeRunner(), "/bin/bluelavacli", reopenedProjects);
+    reopened.startup(null);
+    reopened.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    reopened.canvasSelected(1);
+    assert(reopenedUi.dropdownLabels[buttonActionField].canFind("Call dive.startDive"));
+    size_t diveChoice = 0;
+    foreach (idx, label; reopenedUi.dropdownLabels[buttonActionField])
+    {
+        if (label == "Call dive.startDive")
+        {
+            diveChoice = idx + 1;
+            break;
+        }
+    }
+    assert(diveChoice != 0);
+    UiEvent actionPick;
+    actionPick.kind = UiEventKind.dropdownSelectionChanged;
+    actionPick.controlIdentifier = buttonActionField;
+    actionPick.itemId = diveChoice;
+    reopened.onUiEvent(actionPick);
+    auto savedMenu = InterfaceDocument.load(menuPath, error);
+    assert(savedMenu.buttonAction(1) == ButtonAction("handler", "dive", "startDive"));
+
+    // Renaming the function flags it as missing in both Script Editor and Click action.
+    reopened.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    ulong diveScriptId = 0;
+    foreach (id, item; reopenedUi.items)
+    {
+        if (item.text.canFind("dive.js"))
+        {
+            diveScriptId = id;
+            break;
+        }
+    }
+    assert(diveScriptId != 0);
+    UiEvent openDive;
+    openDive.kind = UiEventKind.collectionActivated;
+    openDive.controlIdentifier = scriptListIdentifier;
+    openDive.itemId = diveScriptId;
+    reopened.onUiEvent(openDive);
+    reopenedUi.texts[scriptEditorIdentifier] = "function beginDive() {\n}\n";
+    reopened.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    assert(reopenedUi.dropdownLabels[scriptHandlerListIdentifier] == ["startDive (missing or renamed)"]);
+    assert(reopenedUi.texts[scriptHandlerStatusIdentifier].canFind("missing or renamed"));
+
+    reopened.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    reopened.canvasSelected(1);
+    assert(reopenedUi.dropdownLabels[buttonActionField].canFind("Missing: Call dive.startDive"));
+    assert(reopenedUi.texts[designerProblemIdentifier].canFind("missing or renamed"));
+
+    // Unregistering removes the handler while preserving other manifest fields.
+    reopened.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    reopenedUi.texts[scriptHandlerNameIdentifier] = "startDive";
+    reopened.onUiEvent(buttonEvent(scriptHandlerUnregisterIdentifier));
+    assert(!reopenedUi.enabled[scriptHandlerUnregisterIdentifier]);
+    auto afterUnregDescriptor = parseJSON(readText(descriptorPath));
+    assert(("handlers" in afterUnregDescriptor) is null);
+    auto afterUnregManifest = parseJSON(readText(manifestPath));
+    assert(afterUnregManifest["description"].str == "Keep me intact");
+    assert(afterUnregManifest["author"].str == "Author Name");
+    assert(afterUnregManifest["scripts"].array.length == 1);
+}

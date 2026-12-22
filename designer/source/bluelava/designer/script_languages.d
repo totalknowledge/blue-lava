@@ -452,6 +452,298 @@ string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax l
         "project/game/manifest.json under \"scripts\".";
 }
 
+struct ScriptFunctionInfo
+{
+    string name;
+    size_t parameterCount;
+    bool compatible;
+}
+
+/// True when `name` is a valid UI handler function identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+bool validHandlerName(string name)
+{
+    if (name.length == 0)
+    {
+        return false;
+    }
+    foreach (index, char c; name)
+    {
+        bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        bool digit = c >= '0' && c <= '9';
+        if (index == 0 ? !alpha : !(alpha || digit))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Discovers top-level callable function declarations in `source` for `language`.
+/// Uses `tokenize` so comments and string literals are ignored.
+ScriptFunctionInfo[] discoverScriptFunctions(const ScriptSyntax language, string source)
+{
+    struct Lexeme
+    {
+        ScriptToken.Kind kind;
+        string text;
+        bool atColumnZero;
+    }
+
+    Lexeme[] lexemes;
+    bool lineStart = true;
+    foreach (token; tokenize(language, source))
+    {
+        if (token.kind == ScriptToken.Kind.comment)
+        {
+            if (token.text.indexOf('\n') >= 0)
+            {
+                lineStart = token.text.endsWith("\n");
+            }
+            else
+            {
+                lineStart = false;
+            }
+            continue;
+        }
+        if (token.kind == ScriptToken.Kind.other)
+        {
+            if (token.text == "\n")
+            {
+                lineStart = true;
+                continue;
+            }
+            if (token.text == " " || token.text == "\t" || token.text == "\r")
+            {
+                lineStart = false;
+                continue;
+            }
+        }
+        lexemes ~= Lexeme(token.kind, token.text, lineStart);
+        lineStart = false;
+    }
+
+    bool countParams(size_t openParen, out size_t count, out size_t closeParen)
+    {
+        if (openParen >= lexemes.length || lexemes[openParen].text != "(")
+        {
+            return false;
+        }
+        size_t depth = 0;
+        size_t angleDepth = 0;
+        bool hasContent = false;
+        size_t commas = 0;
+        for (size_t i = openParen; i < lexemes.length; ++i)
+        {
+            string t = lexemes[i].text;
+            if (t == "(" || t == "[" || t == "{")
+            {
+                if (i == openParen)
+                {
+                    depth = 1;
+                    continue;
+                }
+                ++depth;
+                hasContent = true;
+                continue;
+            }
+            if (t == ")" || t == "]" || t == "}")
+            {
+                if (depth == 1 && t == ")")
+                {
+                    count = hasContent ? commas + 1 : 0;
+                    closeParen = i;
+                    return true;
+                }
+                if (depth > 0)
+                {
+                    --depth;
+                }
+                continue;
+            }
+            if (t == "<")
+            {
+                ++angleDepth;
+                hasContent = true;
+                continue;
+            }
+            if (t == ">" && angleDepth > 0)
+            {
+                --angleDepth;
+                continue;
+            }
+            if (depth == 1 && angleDepth == 0 && t == ",")
+            {
+                ++commas;
+            }
+            else if (depth >= 1)
+            {
+                hasContent = true;
+            }
+        }
+        return false;
+    }
+
+    ScriptFunctionInfo[] result;
+    void record(string name, size_t paramCount)
+    {
+        if (!validHandlerName(name))
+        {
+            return;
+        }
+        bool compat = paramCount == 0;
+        foreach (ref existing; result)
+        {
+            if (existing.name == name)
+            {
+                if (!compat)
+                {
+                    existing.parameterCount = paramCount;
+                    existing.compatible = false;
+                }
+                return;
+            }
+        }
+        result ~= ScriptFunctionInfo(name, paramCount, compat);
+    }
+
+    bool isWordToken(size_t index)
+    {
+        return index < lexemes.length && lexemes[index].kind != ScriptToken.Kind.stringLiteral &&
+            lexemes[index].kind != ScriptToken.Kind.number && validHandlerName(lexemes[index].text);
+    }
+
+    size_t braceDepth = 0;
+    for (size_t i = 0; i < lexemes.length; ++i)
+    {
+        string text = lexemes[i].text;
+        if (text == "{")
+        {
+            ++braceDepth;
+            continue;
+        }
+        if (text == "}")
+        {
+            if (braceDepth > 0)
+            {
+                --braceDepth;
+            }
+            continue;
+        }
+
+        if (language.id == "javascript" || language.id == "typescript")
+        {
+            if (braceDepth != 0)
+            {
+                continue;
+            }
+            if (text == "function")
+            {
+                size_t nameIdx = i + 1;
+                if (nameIdx < lexemes.length && lexemes[nameIdx].text == "*")
+                {
+                    ++nameIdx;
+                }
+                size_t paramCount;
+                size_t closeParen;
+                if (isWordToken(nameIdx) && countParams(nameIdx + 1, paramCount, closeParen))
+                {
+                    record(lexemes[nameIdx].text, paramCount);
+                    i = closeParen;
+                }
+                continue;
+            }
+            if ((text == "const" || text == "let" || text == "var") &&
+                i + 2 < lexemes.length && isWordToken(i + 1) && lexemes[i + 2].text == "=")
+            {
+                size_t rhs = i + 3;
+                if (rhs < lexemes.length && lexemes[rhs].text == "async")
+                {
+                    ++rhs;
+                }
+                if (rhs < lexemes.length && lexemes[rhs].text == "function")
+                {
+                    ++rhs;
+                    if (rhs < lexemes.length && lexemes[rhs].text == "*")
+                    {
+                        ++rhs;
+                    }
+                    size_t paramCount;
+                    size_t closeParen;
+                    if (countParams(rhs, paramCount, closeParen))
+                    {
+                        record(lexemes[i + 1].text, paramCount);
+                        i = closeParen;
+                    }
+                }
+                else
+                {
+                    size_t paramCount;
+                    size_t closeParen;
+                    if (countParams(rhs, paramCount, closeParen) &&
+                        closeParen + 2 < lexemes.length &&
+                        lexemes[closeParen + 1].text == "=" &&
+                        lexemes[closeParen + 2].text == ">")
+                    {
+                        record(lexemes[i + 1].text, paramCount);
+                        i = closeParen + 2;
+                    }
+                }
+                continue;
+            }
+        }
+        else if (language.id == "python")
+        {
+            if (text == "def" && isWordToken(i + 1))
+            {
+                bool topLevel = lexemes[i].atColumnZero ||
+                    (i > 0 && lexemes[i - 1].text == "async" && lexemes[i - 1].atColumnZero);
+                size_t paramCount;
+                size_t closeParen;
+                if (topLevel && countParams(i + 2, paramCount, closeParen))
+                {
+                    record(lexemes[i + 1].text, paramCount);
+                    i = closeParen;
+                }
+            }
+        }
+        else if (language.id == "java")
+        {
+            if (braceDepth == 1 && text == "static" && i + 3 < lexemes.length &&
+                isWordToken(i + 1) && isWordToken(i + 2))
+            {
+                size_t paramCount;
+                size_t closeParen;
+                if (countParams(i + 3, paramCount, closeParen))
+                {
+                    record(lexemes[i + 2].text, paramCount);
+                    i = closeParen;
+                }
+            }
+        }
+        else if (language.id == "d")
+        {
+            if (braceDepth == 0 && isWordToken(i) && isWordToken(i + 1) &&
+                i + 2 < lexemes.length && lexemes[i + 2].text == "(")
+            {
+                string lead = text;
+                if (lead != "if" && lead != "else" && lead != "for" && lead != "foreach" &&
+                    lead != "while" && lead != "switch" && lead != "catch" && lead != "return" &&
+                    lead != "struct" && lead != "class" && lead != "interface" && lead != "enum")
+                {
+                    size_t paramCount;
+                    size_t closeParen;
+                    if (countParams(i + 2, paramCount, closeParen))
+                    {
+                        record(lexemes[i + 1].text, paramCount);
+                        i = closeParen;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 /// Classifies comments, strings, numbers, keywords, and type names for `language`. The keyword and
 /// type lists are the extension point.
 ScriptToken[] tokenize(const ScriptSyntax language, string source)
