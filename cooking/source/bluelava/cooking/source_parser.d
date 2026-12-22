@@ -1512,6 +1512,22 @@ private bool parseUiStyleJson(const ref JSONValue style, string field, ref UiSty
                     return false;
                 state.fields |= UiStyleField.background;
             }
+            if (auto border = "border" in item)
+            {
+                if (!parseUiColorJson(*border, state.border, field ~ ".states.border", error))
+                {
+                    return false;
+                }
+                state.fields |= UiStyleField.border;
+            }
+            if (auto focus = "focus" in item)
+            {
+                if (!parseUiColorJson(*focus, state.focus, field ~ ".states.focus", error))
+                {
+                    return false;
+                }
+                state.fields |= UiStyleField.focus;
+            }
             if ("fontSize" in item)
             {
                 if (!readOptDouble(item, "fontSize", state.fontSize, error))

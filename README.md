@@ -64,6 +64,10 @@ To center a menu, select the column holding the buttons and open **Layout** in t
 
 Select any control and open **Layout** to size it by content, fixed pixels, a percentage of available space, or a weighted share of remaining space (**Fill**). **Alignment in parent** overrides horizontal alignment in a column or vertical alignment in a row. **Stretch** expands content-sized controls across that axis.
 
+Select a button and open **Button style**. Choose **Primary** to highlight the main action, or set the fill, border and caption colors for individual states. The focused border sets the keyboard focus ring. Enter `#RRGGBB` or `#RRGGBBAA`, or leave a field empty to inherit its color. Existing SVG skins take precedence over fills and borders.
+
+The samples update as you edit. Click **Apply**, then use the dropdown beside **Button style** to preview Normal, Hover, Focused, Pressed or Disabled on the canvas. Previewing a state leaves the button's behavior unchanged. **Restore defaults** resets the variant and colors while keeping fonts, sizes, artwork and actions.
+
 Select a label, button or other text control and open **Typography** in the Property Inspector. Choose Liberation Sans for regular and bold weights, or use **Choose TTF** to select a TrueType face. The weight list also offers matching files such as `Ocean-Regular.ttf` and `Ocean-Bold.ttf` in the same folder. **Apply** copies only the selected external face to `asset/fonts/`. Use a font you can distribute with your game.
 
 Enter the size in pixels at the screen's reference resolution and a text color such as `#FFD65B` or `#FFD65BCC` with alpha. Leave either field blank to inherit its default. **Restore defaults** followed by **Apply** clears the normal text overrides and keeps other styling and imported files.

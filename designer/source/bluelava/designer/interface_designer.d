@@ -48,6 +48,116 @@ private bool normalState(ref JSONValue state)
     return state.type == JSONType.object && (name.length == 0 || name == "normal");
 }
 
+package enum buttonStates = ["normal", "hovered", "focus", "pressed", "disabled"];
+package enum buttonVariants = ["standard", "suggested", "destructive", "flat", "pill", "circular"];
+package enum buttonColors = ["background", "border", "text"];
+
+private string buttonColorKey(string state, string field)
+{
+    return state == "focus" && field == "border" ? "focus" : field;
+}
+
+package struct ButtonAppearance
+{
+    string variant = "standard";
+    string[buttonColors.length][buttonStates.length] colors;
+}
+
+package struct ButtonPaint
+{
+    float[4] fill = [0.22f, 0.23f, 0.25f, 1];
+    float[4] edge = [0.32f, 0.33f, 0.36f, 1];
+    float[4] text = [0.96f, 0.96f, 0.97f, 1];
+    float[4] unfocusedBorder = [0, 0, 0, 0];
+    float radius = 6;
+    bool focused;
+    bool disabled;
+}
+
+package ButtonPaint buttonPaint(const ref ButtonAppearance appearance, size_t index)
+{
+    ButtonPaint paint;
+    string state = buttonStates[index];
+    paint.focused = state == "focus";
+    paint.disabled = state == "disabled";
+    float[4] ring = [0.20f, 0.52f, 0.92f, 1];
+    switch (appearance.variant)
+    {
+        case "suggested":
+        case "destructive":
+            if (appearance.variant == "suggested")
+            {
+                paint.fill = [0.19f, 0.45f, 0.83f, 1];
+                paint.edge = [0.12f, 0.35f, 0.72f, 1];
+            }
+            else
+            {
+                paint.fill = [0.78f, 0.18f, 0.20f, 1];
+                paint.edge = [0.61f, 0.12f, 0.15f, 1];
+            }
+            ring = [1, 1, 1, 0.9f];
+            paint.text = [1, 1, 1, 1];
+            break;
+        case "flat":
+            paint.fill[3] = paint.edge[3] = 0;
+            break;
+        case "pill":
+        case "circular":
+            paint.radius = 10000;
+            break;
+        default: break;
+    }
+    parseColor(appearance.colors[0][0], paint.fill);
+    parseColor(appearance.colors[0][1], paint.edge);
+    parseColor(appearance.colors[0][2], paint.text);
+    foreach (ref channel; paint.fill[0 .. 3])
+    {
+        if (state == "hovered")
+        {
+            channel += (1 - channel) * 0.08f;
+        }
+        else if (state == "pressed")
+        {
+            channel *= 0.78f;
+        }
+    }
+    if (paint.focused)
+    {
+        paint.unfocusedBorder = paint.edge;
+        paint.edge = ring;
+    }
+    if (index != 0)
+    {
+        parseColor(appearance.colors[index][0], paint.fill);
+        parseColor(appearance.colors[index][1], paint.edge);
+        parseColor(appearance.colors[index][2], paint.text);
+    }
+    if (paint.disabled)
+    {
+        paint.fill[3] *= 0.48f;
+        paint.edge[3] *= 0.48f;
+        paint.text[3] *= 0.48f;
+    }
+    return paint;
+}
+
+private size_t buttonStateIndex(ref JSONValue item)
+{
+    if (normalState(item))
+    {
+        return 0;
+    }
+    string name = stringOf(member(item, "state"));
+    foreach (index, state; buttonStates)
+    {
+        if (name == state)
+        {
+            return index;
+        }
+    }
+    return size_t.max;
+}
+
 /// Control kinds the palette inserts, as interface definition files spell them.
 enum string[] paletteKinds = ["button", "label", "textField", "checkbox", "row", "column"];
 
@@ -320,6 +430,151 @@ final class InterfaceDocument
         if (place.orderedObject.length == 0)
         {
             removeMember(*control, "placement");
+        }
+        return true;
+    }
+
+    package bool isButton(size_t row) const
+    {
+        return row < nodes.length && nodes[row].kind == "button";
+    }
+
+    package bool hasButtonArtwork(size_t row)
+    {
+        if (!isButton(row))
+        {
+            return false;
+        }
+        auto control = controlAt(row);
+        auto skins = member(*control, "skins");
+        return stringOf(member(*control, "skin")).length != 0 ||
+            (skins !is null && skins.type == JSONType.array && skins.array.length != 0);
+    }
+
+    package ButtonAppearance buttonAppearance(size_t row)
+    {
+        ButtonAppearance result;
+        if (!isButton(row))
+        {
+            return result;
+        }
+        auto style = member(*controlAt(row), "style");
+        if (style is null)
+        {
+            return result;
+        }
+        if (auto variant = member(*style, "variant"))
+        {
+            result.variant = stringOf(variant);
+        }
+        auto states = member(*style, "states");
+        if (states !is null && states.type == JSONType.array)
+        {
+            foreach (ref item; states.array)
+            {
+                size_t index = buttonStateIndex(item);
+                if (index == size_t.max)
+                {
+                    continue;
+                }
+                foreach (column, field; buttonColors)
+                {
+                    if (auto color = member(item, buttonColorKey(buttonStates[index], field)))
+                    {
+                        result.colors[index][column] = textColor(color);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    package bool setButtonAppearance(size_t row, const ButtonAppearance value, out string error)
+    {
+        auto before = buttonAppearance(row);
+        if (!isButton(row) || before == value)
+        {
+            return false;
+        }
+        auto control = controlAt(row);
+        auto style = member(*control, "style");
+        if (style is null)
+        {
+            setMember(*control, "style", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+            style = member(*control, "style");
+        }
+        auto states = member(*style, "states");
+        if (style.type != JSONType.object || (states !is null && states.type != JSONType.array))
+        {
+            error = "This button has an invalid style or states list.";
+            return false;
+        }
+        JSONValue[] entries = states is null ? null : states.array;
+        foreach (index, name; buttonStates)
+        {
+            if (before.colors[index] == value.colors[index])
+            {
+                continue;
+            }
+            size_t target = size_t.max;
+            foreach (position, ref item; entries)
+            {
+                if (buttonStateIndex(item) == index)
+                {
+                    target = position;
+                }
+            }
+            if (target == size_t.max)
+            {
+                auto entry = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+                setMember(entry, "state", JSONValue(name));
+                target = entries.length;
+                entries ~= entry;
+            }
+            foreach (column, field; buttonColors)
+            {
+                string color = value.colors[index][column];
+                if (color == before.colors[index][column])
+                {
+                    continue;
+                }
+                string key = buttonColorKey(name, field);
+                if (color.length)
+                {
+                    setMember(entries[target], key, JSONValue(color));
+                }
+                else
+                {
+                    removeMember(entries[target], key);
+                }
+            }
+            if (entries[target].orderedObject.length == (member(entries[target], "state") is null ? 0 : 1))
+            {
+                entries = entries[0 .. target] ~ entries[target + 1 .. $];
+            }
+        }
+        if (before.variant != value.variant)
+        {
+            if (value.variant == "standard")
+            {
+                removeMember(*style, "variant");
+            }
+            else
+            {
+                setMember(*style, "variant", JSONValue(value.variant));
+            }
+        }
+        if (entries.length)
+        {
+            setMember(*style, "states", JSONValue(entries));
+        }
+        else
+        {
+            removeMember(*style, "states");
+        }
+        if (style.orderedObject.length == 0)
+        {
+            removeMember(*control, "style");
         }
         return true;
     }
@@ -1105,14 +1360,15 @@ struct PreviewBox
     bool hasTextColor;
     float[4] background = [0, 0, 0, 0];
     bool hasBackground;
-    bool flat;
+    ButtonPaint button;
     bool icon;
     /// The `icon` or `image` resource, as the file writes it (`content://@asset:...`).
     string iconResource;
     /// True for an `image`, which fills the control; an `icon` keeps its icon size.
     bool image;
-    /// SVG or image skins the file gives the control's resting look, in drawing order.
+    /// SVG or image skins for the previewed state, in drawing order.
     PreviewSkin[] skins;
+    PreviewSkin focusSkin;
     /// The style's font resource; empty for the theme font.
     string font;
     bool hasTextShadow;
@@ -1131,7 +1387,7 @@ struct PreviewBox
     bool allRevealed;
 }
 
-/// One skin of a control at rest: SVG (or image) artwork drawn over part of the control.
+/// SVG or image artwork drawn over part of a control.
 struct PreviewSkin
 {
     /// `background`, `track`, `trackContent`, `indicator`, `thumb` or another artwork layer.
@@ -1144,7 +1400,7 @@ struct PreviewSkin
     double[4] nineSlice = [0, 0, 0, 0];
 }
 
-/// The skin layers the preview draws; hover, pressed, focus and popup artwork never shows at rest.
+/// Skin layers drawn at rest.
 private enum string[] restingLayers = ["background", "track", "trackContent", "indicator", "thumb"];
 
 /// The file a `content://@category:path` reference names beneath the project's source root, the
@@ -1255,9 +1511,10 @@ private PreviewPlacement readPlacement(ref JSONValue control)
 /// space left on the main axis. Hidden controls take no space unless the selection is inside them.
 /// Returns one box a row of `document.nodes`.
 PreviewBox[] layoutInterface(InterfaceDocument document, size_t selected, TextMeasure measure,
-    bool showHidden = false)
+    bool showHidden = false, size_t buttonPreview = 0)
 {
     auto layout = PreviewLayout(document, selected, measure);
+    layout.buttonPreview = buttonPreview;
     layout.showHidden = showHidden;
     return layout.run();
 }
@@ -1268,6 +1525,7 @@ private struct PreviewLayout
     size_t selected;
     TextMeasure measure;
     bool showHidden;
+    size_t buttonPreview;
     PreviewBox[] boxes;
     PreviewPlacement[] placements;
     size_t[][] children;
@@ -1364,6 +1622,13 @@ private struct PreviewLayout
         box.icon = iconPath.length != 0 || imagePath.length != 0;
         box.image = iconPath.length == 0 && imagePath.length != 0;
         box.iconResource = iconPath.length != 0 ? iconPath : imagePath;
+        size_t stateIndex = row == selected && box.kind == "button" && buttonPreview < buttonStates.length ?
+            buttonPreview : 0;
+        if (row != selected && box.kind == "button" && !boolOr(member(control, "enabled"), true))
+        {
+            stateIndex = buttonStates.length - 1;
+        }
+        string previewState = buttonStates[stateIndex];
         if (JSONValue* skins = member(control, "skins"))
         {
             if (skins.type == JSONType.array)
@@ -1374,8 +1639,10 @@ private struct PreviewLayout
                     entry.layer = stringOf(member(skin, "layer"));
                     entry.layer = entry.layer.length == 0 ? "background" : entry.layer;
                     string appearance = stringOf(member(skin, "appearance"));
-                    if (!restingLayers.canFind(entry.layer) || (appearance.length != 0 && appearance != "normal") ||
-                        boolOr(member(skin, "selected"), false))
+                    bool activeSkin = stateIndex != 0 && entry.layer == "background" && appearance == previewState;
+                    bool focusSkin = previewState == "focus" && entry.layer == "focus";
+                    if ((!focusSkin && !activeSkin && (!restingLayers.canFind(entry.layer) ||
+                        (appearance.length != 0 && appearance != "normal"))) || boolOr(member(skin, "selected"), false))
                     {
                         continue;
                     }
@@ -1390,13 +1657,24 @@ private struct PreviewLayout
                     }
                     if (entry.resource.length != 0)
                     {
-                        box.skins ~= entry;
+                        if (activeSkin)
+                        {
+                            box.skins = [entry];
+                        }
+                        else if (focusSkin)
+                        {
+                            box.focusSkin = entry;
+                        }
+                        else if (box.kind != "button" || box.skins.length == 0)
+                        {
+                            box.skins ~= entry;
+                        }
                     }
                 }
             }
         }
         string skin = stringOf(member(control, "skin"));
-        if (skin.length != 0)
+        if (skin.length != 0 && (box.kind != "button" || box.skins.length == 0))
         {
             PreviewSkin entry;
             entry.resource = skin;
@@ -1411,7 +1689,6 @@ private struct PreviewLayout
         box.iconHeight = numberOr(member(control, "iconHeight"), box.iconWidth);
         if (JSONValue* style = member(control, "style"))
         {
-            box.flat = stringOf(member(*style, "variant")) == "flat";
             JSONValue* states = member(*style, "states");
             if (states !is null && states.type == JSONType.array)
             {
@@ -1436,6 +1713,13 @@ private struct PreviewLayout
                         box.hasBackground;
                 }
             }
+        }
+        if (box.kind == "button")
+        {
+            auto appearance = document.buttonAppearance(row);
+            box.button = buttonPaint(appearance, stateIndex);
+            box.textColor = box.button.text;
+            box.hasTextColor = true;
         }
         box.centered = box.kind == "button";
         boxes[row] = box;
@@ -1797,6 +2081,6 @@ interface InterfaceCanvas
     void setListener(InterfaceCanvasListener listener);
     /// Shows `document` (or nothing for null) with `selected` outlined, and every hidden control
     /// when `showHidden` is set. Call again after every edit.
-    void show(InterfaceDocument document, size_t selected, bool showHidden);
+    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0);
     void setVisible(bool visible);
 }

@@ -661,6 +661,14 @@ private class FakeUi : BlackHole!UiCapability
         return choice.itemId == 0 ? UiStatus.controlNotFound : UiStatus.success;
     }
 
+    UiStyle[string] styles;
+
+    override UiStatus setStyle(UiControlHandle control, const UiStyle style)
+    {
+        styles[nameOf(control)] = UiStyle(style.variant, style.states.dup);
+        return UiStatus.success;
+    }
+
     ulong[string] chosenItem;
 
     override UiStatus selectCollectionItem(UiControlHandle control, ulong itemId, bool isSelected)
@@ -2292,9 +2300,119 @@ unittest
     PreviewBox go = boxes[skinnedDocument.findIdentifier("go")];
     assert(go.skins.length == 1 && go.skins[0].elementId == "normal" && go.skins[0].sizing == "nineSlice");
     assert(go.skins[0].nineSlice == [18.0, 14, 18, 16]);
+    auto hovered = layoutInterface(skinnedDocument, 1, &measure, false, 1)[1];
+    assert(skinnedDocument.hasButtonArtwork(1));
+    assert(hovered.skins.length == 1 && hovered.skins[0].elementId == "hovered");
+    auto focused = layoutInterface(skinnedDocument, 1, &measure, false, 2)[1];
+    assert(focused.skins[0].elementId == "normal" && focused.focusSkin.elementId == "focus");
     assert(go.font == "content://@font:a.ttf" && go.hasTextShadow && go.shadowY == 2 && go.shadowColor[3] > 0.49);
     PreviewBox logo = boxes[skinnedDocument.findIdentifier("logo")];
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
+}
+
+unittest
+{
+    string root = scratchDirectory("button-appearance");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    assert(menu.insert(0, "button", error) == 2);
+    menu.setText(1, "Start dive");
+    assert(menu.setTypography(1, Typography(boldFont, 22, null), error), error);
+    assert(menu.setBinding(1, "script:play", error), error);
+    assert(menu.save(error), error);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    assert(!ui.modals.get(buttonStyleDialog, false));
+    controller.canvasSelected(1);
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    assert(ui.modals[buttonStyleDialog]);
+    string original = readText(menu.path);
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    assert(readText(menu.path) == original);
+    UiEvent preview;
+    preview.kind = UiEventKind.dropdownSelectionChanged;
+    preview.controlIdentifier = buttonStatePreview;
+    preview.itemId = 3;
+    controller.onUiEvent(preview);
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    assert(ui.dropdownChoice[buttonStatePreview] == 3 && readText(menu.path) == original);
+    ui.dropdownChoice[buttonStyleVariant] = 2;
+    ui.texts[buttonStylePrefix ~ "normal.background"] = "#00726c";
+    ui.texts[buttonStylePrefix ~ "normal.border"] = "#70fff0";
+    ui.texts[buttonStylePrefix ~ "hovered.background"] = "#098984";
+    ui.texts[buttonStylePrefix ~ "pressed.background"] = "#083860";
+    ui.texts[buttonStylePrefix ~ "disabled.text"] = "#b0c6cb";
+    foreach (bad; ["#ff000000", "wrong", "#12gg34"])
+    {
+        ui.texts[buttonStylePrefix ~ "focus.border"] = bad;
+        controller.onUiEvent(dialogEvent(buttonStyleDialog));
+        assert(ui.modals[buttonStyleDialog] && ui.texts[buttonStyleError].length && readText(menu.path) == original);
+    }
+    ui.texts[buttonStylePrefix ~ "focus.border"] = "#ffdb55";
+    UiEvent changed;
+    changed.kind = UiEventKind.textChanged;
+    changed.controlIdentifier = buttonStylePrefix ~ "focus.border";
+    controller.onUiEvent(changed);
+    assert(ui.styles[buttonStylePrefix ~ "focus.sample"].states[0].border == UiColor(1, 0xdb / 255.0f, 0x55 / 255.0f, 1));
+    assert(readText(menu.path) == original);
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    auto saved = InterfaceDocument.load(menu.path, error);
+    assert(saved !is null && saved.buttonAppearance(1).variant == "suggested", error);
+    assert(saved.buttonAppearance(2) == ButtonAppearance.init && !saved.hasButtonArtwork(1));
+    assert(saved.typography(1).font == boldFont && saved.typography(1).size == 22 && saved.binding(1) == "script:play");
+    auto normal = layoutInterface(saved, 1, null)[1].button;
+    assert(normal.fill[1] == 0x72 / 255.0f && normal.edge[1] == 1);
+    auto hover = layoutInterface(saved, 1, null, false, 1)[1].button;
+    assert(hover.fill[1] == 0x89 / 255.0f && hover.edge == normal.edge);
+    auto focus = layoutInterface(saved, 1, null, false, 2)[1].button;
+    assert(focus.focused && focus.fill == normal.fill && focus.edge[1] == 0xdb / 255.0f);
+    auto pressed = layoutInterface(saved, 1, null, false, 3)[1].button;
+    assert(pressed.fill[2] == 0x60 / 255.0f);
+    assert(focus.unfocusedBorder == normal.edge);
+    auto disabled = layoutInterface(saved, 1, null, false, 4);
+    assert(disabled[1].button.disabled && disabled[1].textColor[3] == 0.48f && !disabled[2].button.disabled);
+    string styled = readText(menu.path);
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    assert(ui.texts[buttonStylePrefix ~ "focus.border"] == "#ffdb55" && ui.dropdownChoice[buttonStyleVariant] == 2);
+    controller.onUiEvent(buttonEvent(buttonStyleReset));
+    assert(readText(menu.path) == styled);
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    assert(readText(menu.path) == original);
+    assert(controller.undo() && readText(menu.path) == styled);
+    assert(controller.redo() && readText(menu.path) == original);
+}
+
+unittest
+{
+    string root = scratchDirectory("button-preservation");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "ui.json");
+    write(path, `{"root":{"kind":"button","style":{"variant":"pill","states":[
+        {"background":[0,0,1],"paddingX":8},{"state":"selected","background":"#ff0000"},
+        {"state":"hovered","text":"#eeeeee"}]}}}`);
+    string error;
+    auto document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    auto appearance = document.buttonAppearance(0);
+    assert(appearance.colors[0][0] == "#0000FF" && appearance.colors[1][2] == "#eeeeee");
+    appearance.colors[1][1] = "#123456";
+    assert(document.setButtonAppearance(0, appearance, error), error);
+    assert(document.save(error), error);
+    auto states = parseJSON(readText(path))["root"]["style"]["states"];
+    assert(states[0]["background"].type == JSONType.array && states[0]["paddingX"].integer == 8);
+    assert(states[1]["state"].str == "selected" && states[1]["background"].str == "#ff0000");
+    assert(states[2]["text"].str == "#eeeeee" && states[2]["border"].str == "#123456");
 }
 
 unittest
@@ -2728,11 +2846,21 @@ unittest
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
-        typographyButton, layoutButton, designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier,
+        typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, designerChooseBackgroundIdentifier,
+        designerClearBackgroundIdentifier,
         designerMoveUpIdentifier,
         designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])
     {
         assert(findDescription(interfaceRoot, id).placement.height == height, id);
+    }
+    foreach (state; buttonStates)
+    {
+        auto sample = findDescription(interfaceRoot, buttonStylePrefix ~ state ~ ".sample");
+        assert(sample.hasFocusable && !sample.focusable && sample.placement.height == height);
+        foreach (field; buttonColors)
+        {
+            assert(findDescription(interfaceRoot, buttonStylePrefix ~ state ~ "." ~ field).placement.height == height);
+        }
     }
     assert(findDescription(interfaceRoot, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
     assert(findDescription(interfaceRoot, designerCanvasIdentifier).placement.height.mode == UiSizeMode.fill);

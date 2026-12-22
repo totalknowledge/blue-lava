@@ -3,7 +3,7 @@
 
 module bluelava.designer.pages;
 
-import bluelava.designer.interface_designer : kindLabel, paletteKinds;
+import bluelava.designer.interface_designer : kindLabel, paletteKinds, buttonStates, buttonColors;
 import bluelava.designer.script_languages : ScriptToken;
 import std.uni : toLower;
 import bluelava.designer.projects : PropertyEditor;
@@ -47,6 +47,16 @@ enum designerMoveUpIdentifier = "designer.ui.move-up";
 enum designerMoveDownIdentifier = "designer.ui.move-down";
 enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
+enum buttonStyleRow = "designer.ui.button-style";
+enum buttonStyleEdit = buttonStyleRow ~ ".edit";
+enum buttonStatePreview = buttonStyleRow ~ ".preview";
+enum buttonStyleDialog = "designer.dialog.button-style";
+enum buttonStyleVariant = buttonStyleDialog ~ ".variant";
+enum buttonStyleReset = buttonStyleDialog ~ ".reset";
+enum buttonStyleError = buttonStyleDialog ~ ".error";
+enum buttonStyleHint = buttonStyleDialog ~ ".hint";
+enum buttonStylePrefix = buttonStyleDialog ~ ".state.";
+enum buttonStateLabels = ["Normal", "Hover", "Focused", "Pressed", "Disabled"];
 enum layoutButton = "designer.ui.layout";
 enum layoutDialog = "designer.dialog.layout";
 enum layoutWidth = layoutDialog ~ ".width";
@@ -399,6 +409,30 @@ private UiControlDescription designerPage()
             designerButton(layoutButton, "Layout", "Edit dimensions, alignment, spacing and padding"),
         ],
     };
+    UiControlDescription preview = {
+        kind: UiControlKind.dropdown,
+        identifier: buttonStatePreview,
+        dropdownKind: UiDropdownKind.select,
+        selectedItemId: 1,
+        accessibilityName: "Preview button state on canvas",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    designerControl(preview);
+    foreach (index, label; buttonStateLabels)
+    {
+        preview.dropdownItems ~= UiDropdownItem(index + 1, 0, index + 1, label);
+    }
+    UiControlDescription buttonStyle = {
+        kind: UiControlKind.row,
+        identifier: buttonStyleRow,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            designerButton(buttonStyleEdit, "Button style", "Edit fill, border and caption colors"),
+            preview,
+        ],
+    };
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
         background,
@@ -407,6 +441,7 @@ private UiControlDescription designerPage()
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         designerField(designerTextField, "Text", "Label, button or placeholder text"),
         appearance,
+        buttonStyle,
         designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
         problem,
         spacer,
@@ -463,6 +498,50 @@ private UiControlDescription select(string identifier, string label)
     input.kind = UiControlKind.dropdown;
     input.dropdownKind = UiDropdownKind.select;
     return group;
+}
+
+UiControlDescription[] buttonStyleFields()
+{
+    auto variant = select(buttonStyleVariant, "Base style");
+    foreach (index, name; ["Standard", "Primary", "Destructive", "Flat", "Pill", "Circular"])
+    {
+        variant.children[1].dropdownItems ~= UiDropdownItem(index + 1, 0, index + 1, name);
+    }
+    UiControlDescription[] body = [variant];
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    enum headings = ["Fill", "Border / ring", "Text"];
+    foreach (title; ["Preview"] ~ headings)
+    {
+        auto heading = wrappedLabel(null, title);
+        designerLabel(heading);
+        row.children ~= heading;
+    }
+    body ~= row;
+    foreach (index, state; buttonStates)
+    {
+        string prefix = buttonStylePrefix ~ state ~ ".";
+        auto sample = designerButton(prefix ~ "sample", buttonStateLabels[index], buttonStateLabels[index]);
+        sample.hasAcceptsInput = true;
+        sample.acceptsInput = false;
+        sample.hasFocusable = true;
+        sample.focusable = false;
+        row.children = [sample];
+        foreach (column, key; buttonColors)
+        {
+            string label = buttonStateLabels[index] ~ " " ~ headings[column];
+            auto field = designerField(prefix ~ key, label, "Default");
+            row.children ~= field.children[1];
+        }
+        body ~= row;
+    }
+    body ~= wrappedLabel(buttonStyleHint, "");
+    body ~= designerButton(buttonStyleReset, "Restore defaults", "Reset the base style and all state colors");
+    body ~= wrappedLabel(buttonStyleError, "");
+    return body;
 }
 
 UiControlDescription[] layoutFields()

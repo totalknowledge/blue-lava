@@ -22,6 +22,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputStatus;
 import bluelava.modules.ui.api;
+import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
 import std.array : replace;
 import std.conv : to;
@@ -327,6 +328,9 @@ UiControlDescription designerInterface(string versionText = "")
         children: [projects, form],
     };
 
+    auto styleDialog = dialogShell(buttonStyleDialog, "Button style", "Apply", UiModalTone.information,
+        buttonStyleFields());
+    styleDialog.minWidth = 580;
     UiControlDescription root = {
         kind: UiControlKind.column,
         identifier: "designer.root",
@@ -383,6 +387,7 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
+            styleDialog,
             dialogShell(layoutDialog, "Layout", "Apply", UiModalTone.information, layoutFields()),
             dialogShell(typographyDialog, "Typography", "Apply", UiModalTone.information, typographyFields()),
             aboutDialog(versionText),
@@ -725,6 +730,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private DomainViewport viewport;
     private InterfaceCanvas canvas;
     private InterfaceDocument uiDocument;
+    private size_t buttonPreview;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -1244,6 +1250,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
+                return;
+            case buttonStyleDialog:
+                applyButtonStyle();
                 return;
             case layoutDialog:
                 applyLayout();
@@ -3020,7 +3029,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (canvas !is null)
         {
             canvas.setListener(this);
-            canvas.show(uiDocument, uiSelected, uiShowHidden);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
             updateViewportVisibility();
         }
     }
@@ -3197,6 +3206,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             row = size_t.max;
         }
+        if (row != uiSelected)
+        {
+            buttonPreview = 0;
+        }
         uiSelected = row;
         if (!fromTree && row != size_t.max)
         {
@@ -3209,7 +3222,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showInterfaceInspector();
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
         }
     }
 
@@ -3231,6 +3244,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerIdentifierField, identifier);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
+        bool button = uiDocument !is null && uiDocument.isButton(uiSelected);
+        cast(void) ui.setVisible(ui.findControl(buttonStyleRow), button);
+        if (button)
+        {
+            cast(void) ui.selectDropdownItem(ui.findControl(buttonStatePreview), buttonPreview + 1);
+        }
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
             uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
@@ -3282,7 +3301,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshTreeLabel(uiSelected);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
         }
     }
 
@@ -3343,7 +3362,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerProblemIdentifier, problem);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
         }
     }
 
@@ -3397,6 +3416,121 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (error.length == 0 && done.length != 0)
         {
             showStatus(done);
+        }
+    }
+
+    private void showButtonStyle(ButtonAppearance appearance)
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        ulong choice = 1;
+        foreach (index, name; buttonVariants)
+        {
+            if (name == appearance.variant)
+            {
+                choice = index + 1;
+                break;
+            }
+        }
+        cast(void) ui.selectDropdownItem(ui.findControl(buttonStyleVariant), choice);
+        foreach (index, state; buttonStates)
+        {
+            foreach (column, field; buttonColors)
+            {
+                setField(buttonStylePrefix ~ state ~ "." ~ field, appearance.colors[index][column]);
+            }
+        }
+        setField(buttonStyleError, "");
+        previewButtonStyle(appearance);
+    }
+
+    private void previewButtonStyle(const ref ButtonAppearance appearance)
+    {
+        static UiColor color(float[4] channels)
+        {
+            return UiColor(channels[0], channels[1], channels[2], channels[3]);
+        }
+
+        foreach (index, state; buttonStates)
+        {
+            auto paint = buttonPaint(appearance, index);
+            UiStyleStateOverride sample;
+            sample.fields = UiStyleField.background | UiStyleField.border | UiStyleField.text |
+                UiStyleField.radius | UiStyleField.padding | UiStyleField.fontSize;
+            sample.background = color(paint.fill);
+            sample.border = color(paint.edge);
+            sample.text = color(paint.text);
+            sample.radius = paint.radius;
+            sample.fontSize = 12;
+            auto handle = ui.findControl(buttonStylePrefix ~ state ~ ".sample");
+            cast(void) ui.setStyle(handle, UiStyle(UiStyleVariant.standard, [sample]));
+        }
+    }
+
+    private static bool validStyleColor(string value)
+    {
+        import std.algorithm.searching : all;
+        import std.ascii : isHexDigit;
+        return !value.length || ((value.length == 7 || value.length == 9) &&
+            value[0] == '#' && value[1 .. $].all!isHexDigit);
+    }
+
+    private bool readButtonStyle(out ButtonAppearance appearance)
+    {
+        ulong choice = layoutChoice(buttonStyleVariant);
+        if (choice == 0 || choice > buttonVariants.length)
+        {
+            setField(buttonStyleError, "Choose a base style.");
+            return false;
+        }
+        appearance.variant = buttonVariants[choice - 1];
+        foreach (index, state; buttonStates)
+        {
+            foreach (column, field; buttonColors)
+            {
+                string value = fieldText(buttonStylePrefix ~ state ~ "." ~ field).strip;
+                if (!validStyleColor(value))
+                {
+                    setField(buttonStyleError, buttonStateLabels[index] ~ " " ~ field ~
+                        " needs #RRGGBB or #RRGGBBAA.");
+                    return false;
+                }
+                if (state == "focus" && field == "border" && value.length == 9 && value[$ - 2 .. $] == "00")
+                {
+                    setField(buttonStyleError, "Use a visible focus ring or leave it blank.");
+                    return false;
+                }
+                appearance.colors[index][column] = value;
+            }
+        }
+        setField(buttonStyleError, "");
+        previewButtonStyle(appearance);
+        return true;
+    }
+
+    private void applyButtonStyle()
+    {
+        ButtonAppearance appearance;
+        if (uiDocument is null || !uiDocument.isButton(uiSelected) || !readButtonStyle(appearance))
+        {
+            return;
+        }
+        string error;
+        bool changed = uiDocument.setButtonAppearance(uiSelected, appearance, error);
+        if (error.length)
+        {
+            setField(buttonStyleError, error);
+            return;
+        }
+        closeDialog(buttonStyleDialog);
+        if (changed)
+        {
+            uiDirty = true;
+            saveInterface("Change button style");
+            if (canvas !is null)
+            {
+                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            }
         }
     }
 
@@ -3720,8 +3854,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         import std.math : isFinite;
         import std.conv : ConvException;
-        import std.algorithm.searching : all;
-        import std.ascii : isHexDigit;
 
         Typography value;
         string size = fieldText(typographySize).strip;
@@ -3742,8 +3874,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         value.color = fieldText(typographyColor).strip;
-        if (value.color.length != 0 && ((value.color.length != 7 && value.color.length != 9) ||
-            value.color[0] != '#' || !value.color[1 .. $].all!isHexDigit))
+        if (!validStyleColor(value.color))
         {
             setField(typographyError, "Enter #RRGGBB or #RRGGBBAA, or leave the color empty.");
             return;
@@ -3860,12 +3991,29 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             uiShowHidden = event.value == 1;
             if (canvas !is null)
             {
-                canvas.show(uiDocument, uiSelected, uiShowHidden);
+                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
             }
+            return true;
+        }
+        if (!applyingFields && ((event.kind == UiEventKind.textChanged &&
+            event.controlIdentifier.startsWith(buttonStylePrefix)) ||
+            (event.kind == UiEventKind.dropdownSelectionChanged && event.controlIdentifier == buttonStyleVariant)))
+        {
+            ButtonAppearance draft;
+            readButtonStyle(draft);
             return true;
         }
         if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId != 0 && !applyingFields)
         {
+            if (event.controlIdentifier == buttonStatePreview && event.itemId <= buttonStates.length)
+            {
+                buttonPreview = cast(size_t) event.itemId - 1;
+                if (canvas !is null)
+                {
+                    canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                }
+                return true;
+            }
             if (event.controlIdentifier == layoutWidth || event.controlIdentifier == layoutHeight)
             {
                 enableLayoutValue(event.controlIdentifier, cast(UiSizeKind) (event.itemId - 1));
@@ -3920,6 +4068,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case buttonStyleEdit:
+                if (uiDocument !is null && uiDocument.isButton(uiSelected))
+                {
+                    commitInterfaceFields();
+                    string hint = "Use #RRGGBB or #RRGGBBAA. Leave blank to inherit. " ~
+                        "Focused sets the keyboard ring.";
+                    if (uiDocument.hasButtonArtwork(uiSelected))
+                    {
+                        hint = "Use #RRGGBB or #RRGGBBAA. Existing skins override fills and borders.";
+                    }
+                    setField(buttonStyleHint, hint);
+                    showButtonStyle(uiDocument.buttonAppearance(uiSelected));
+                    openDialog(buttonStyleDialog);
+                }
+                return true;
+            case buttonStyleReset: showButtonStyle(ButtonAppearance.init); return true;
             case layoutButton: beginLayout(); return true;
             case typographyButton:
                 if (uiDocument !is null && uiDocument.supportsTypography(uiSelected))
