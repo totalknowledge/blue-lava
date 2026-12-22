@@ -422,7 +422,7 @@ final class InterfaceDocument
         {
             return true;
         }
-        if (nodes[row].artwork)
+        if (nodes[row].artwork && stringOf(member(*control, "icon")).length != 0)
         {
             if (value.width != before.width && value.width.kind == UiSizeKind.fixed)
             {
@@ -835,10 +835,49 @@ final class InterfaceDocument
             "toggleSwitch", "dropdown"].canFind(nodes[row].kind);
     }
 
-    /// Artwork uses a label for its icon, with no text surface to edit.
+    /// Artwork uses a label for its icon or image, with no text surface to edit.
     bool supportsLabelBackground(size_t row) const
     {
         return row < nodes.length && nodes[row].kind == "label" && !nodes[row].artwork;
+    }
+
+    bool isImage(size_t row) const
+    {
+        return row < nodes.length && nodes[row].artwork;
+    }
+
+    string imageSource(size_t row)
+    {
+        if (!isImage(row))
+        {
+            return null;
+        }
+        auto control = controlAt(row);
+        string icon = stringOf(member(*control, "icon"));
+        return icon.length != 0 ? icon : stringOf(member(*control, "image"));
+    }
+
+    bool setImageSource(size_t row, string resource, out string error)
+    {
+        if (!isImage(row))
+        {
+            error = "Select an image to replace.";
+            return false;
+        }
+        if (resource.length == 0)
+        {
+            error = "Choose a PNG or SVG image.";
+            return false;
+        }
+        auto control = controlAt(row);
+        string key = stringOf(member(*control, "icon")).length != 0 ? "icon" : "image";
+        if (stringOf(member(*control, key)) == resource)
+        {
+            return false;
+        }
+        setMember(*control, key, JSONValue(resource));
+        reindex();
+        return true;
     }
 
     Typography typography(size_t row)
@@ -997,7 +1036,8 @@ final class InterfaceDocument
         node.kind = stringOf(member(control, "kind"));
         node.identifier = stringOf(member(control, "identifier"));
         node.text = displayText(control);
-        node.artwork = node.kind == "label" && !node.text.length && stringOf(member(control, "icon")).length != 0;
+        node.artwork = node.kind == "label" && !node.text.length &&
+            (stringOf(member(control, "icon")).length != 0 || stringOf(member(control, "image")).length != 0);
         node.container = containerKinds.canFind(node.kind);
         JSONValue* visible = member(control, "visible");
         node.hidden = visible !is null && visible.type == JSONType.false_;
