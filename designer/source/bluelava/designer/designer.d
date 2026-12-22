@@ -16,6 +16,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
+    projectButtonActions,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -731,6 +732,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private InterfaceCanvas canvas;
     private InterfaceDocument uiDocument;
     private size_t buttonPreview;
+    private ButtonAction[] buttonActions;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -3300,16 +3302,74 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerTextField, text);
         setField(designerBindingField, binding);
         bool button = uiDocument !is null && uiDocument.isButton(uiSelected);
+        setField(designerProblemIdentifier, "");
+        cast(void) ui.setVisible(ui.findControl(buttonActionField ~ ".group"), button);
         cast(void) ui.setVisible(ui.findControl(buttonStyleRow), button);
         if (button)
         {
+            showButtonAction();
             cast(void) ui.selectDropdownItem(ui.findControl(buttonStatePreview), buttonPreview + 1);
         }
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
             uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
             uiDocument !is null && uiDocument.supportsTypography(uiSelected));
-        setField(designerProblemIdentifier, "");
+    }
+
+    private void showButtonAction()
+    {
+        buttonActions = projectButtonActions(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), uiFiles);
+        auto saved = uiDocument.buttonAction(uiSelected);
+        UiDropdownItem[] items;
+        ulong selected;
+        foreach (index, action; buttonActions)
+        {
+            ulong id = index + 1;
+            items ~= UiDropdownItem(id, 0, id, action.label());
+            if (saved == action)
+            {
+                selected = id;
+            }
+        }
+        if (selected == 0)
+        {
+            selected = items.length + 1;
+            items ~= UiDropdownItem(selected, 0, selected, "Missing: " ~ saved.label());
+            setField(designerProblemIdentifier, "Choose an available action or None.");
+        }
+        auto control = ui.findControl(buttonActionField);
+        cast(void) ui.setDropdownItems(control, items);
+        cast(void) ui.selectDropdownItem(control, selected);
+    }
+
+    private void changeButtonAction(ulong id)
+    {
+        if (uiDocument is null || !uiDocument.isButton(uiSelected) || id == 0 || id > buttonActions.length)
+        {
+            return;
+        }
+        ButtonAction action = buttonActions[id - 1];
+        if (action == uiDocument.buttonAction(uiSelected))
+        {
+            return;
+        }
+        commitInterfaceFields();
+        import std.algorithm.searching : canFind;
+        string error;
+        if (!buttonActions.canFind(action))
+        {
+            error = "The action target is no longer available.";
+        }
+        else if (uiDocument.setButtonAction(uiSelected, action, error))
+        {
+            uiDirty = true;
+            saveInterface("Change button action");
+        }
+        showInterfaceInspector();
+        if (error.length != 0)
+        {
+            setField(designerProblemIdentifier, error);
+        }
     }
 
     private bool isInterfaceField(string identifier)
@@ -4060,6 +4120,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId != 0 && !applyingFields)
         {
+            if (event.controlIdentifier == buttonActionField)
+            {
+                changeButtonAction(event.itemId);
+                return true;
+            }
             if (event.controlIdentifier == buttonStatePreview && event.itemId <= buttonStates.length)
             {
                 buttonPreview = cast(size_t) event.itemId - 1;

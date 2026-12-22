@@ -795,6 +795,10 @@ public bool parseScriptDefinitionJson(string jsonText, string fallbackId,
         def.language = jStr(root, "language", "javascript");
         def.compiled = jBool(root, "compiled", false);
         def.resources = jStrList(root, "resources");
+        if (!readOptStrArray(root, "handlers", def.handlers, error))
+        {
+            return false;
+        }
         if (auto eps = "entryPoints" in root)
         {
             if (eps.type == JSONType.object)
@@ -2220,6 +2224,8 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
                 UiDefinitionAction a;
                 if (!readOptStr(ad, "controlIdentifier", a.controlIdentifier, error, "control") ||
                     !readOptStr(ad, "actionIdentifier", a.actionIdentifier, error, "action") ||
+                    !readOptEnum!UiActionKind(ad, "kind", a.kind, error) ||
+                    !readOptStr(ad, "screen", a.screen, error) ||
                     !readOptEnum!UiEventKind(ad, "triggerEvent", a.triggerEvent, error, "event") ||
                     !readOptDouble(ad, "scalarValue", a.scalarValue, error, "val") ||
                     !readOptUlong(ad, "owner", a.owner, error) ||

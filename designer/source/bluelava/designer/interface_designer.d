@@ -235,6 +235,27 @@ private string toUpper(string text)
     return text.toUpper();
 }
 
+/// One button activation, independent of control value bindings and gameplay input mappings.
+struct ButtonAction
+{
+    string kind;
+    string target;
+    string handler;
+
+    string label() const
+    {
+        switch (kind)
+        {
+            case "showScreen":
+                enum prefix = "content://@ui:";
+                return "Show " ~ (target.startsWith(prefix) ? target[prefix.length .. $] : target);
+            case "handler": return "Call " ~ target ~ "." ~ handler;
+            case "quit": return "Quit game";
+            default: return "None";
+        }
+    }
+}
+
 final class InterfaceDocument
 {
     /// Absolute path of the file.
@@ -864,7 +885,7 @@ final class InterfaceDocument
         *children = JSONValue(kept);
         foreach (identifier; removed)
         {
-            setBindingEntry(identifier, null);
+            updateWiring(identifier, null);
         }
         reindex();
         if (position < kept.length)
@@ -972,18 +993,7 @@ final class InterfaceDocument
         }
         string previous = nodes[row].identifier;
         setMember(*controlAt(row), "identifier", JSONValue(identifier));
-        JSONValue* bindings = member(document, "bindings");
-        if (previous.length != 0 && bindings !is null && bindings.type == JSONType.array)
-        {
-            foreach (ref binding; bindings.array)
-            {
-                JSONValue* control = member(binding, "controlIdentifier");
-                if (control !is null && control.type == JSONType.string && control.str == previous)
-                {
-                    *control = JSONValue(identifier);
-                }
-            }
-        }
+        updateWiring(previous, identifier);
         reindex();
         return true;
     }
@@ -1027,6 +1037,176 @@ final class InterfaceDocument
             setMember(*control, "text", JSONValue(text));
         }
         reindex();
+    }
+
+    private static JSONValue* wiringField(ref JSONValue entry, string name, string aliasName)
+    {
+        auto field = member(entry, name);
+        return field is null ? member(entry, aliasName) : field;
+    }
+
+    private static ButtonAction activation(string group, ref JSONValue entry, string identifier)
+    {
+        if (identifier.length == 0 ||
+            stringOf(wiringField(entry, "controlIdentifier", "control")) != identifier)
+        {
+            return ButtonAction.init;
+        }
+        auto trigger = wiringField(entry, "triggerEvent", "event");
+        if (trigger !is null && stringOf(trigger) != "activated")
+        {
+            return ButtonAction.init;
+        }
+        if (group != "actions")
+        {
+            return ButtonAction("handler", stringOf(wiringField(entry, "scriptIdentifier", "script")),
+                stringOf(wiringField(entry, "handlerFunction", "handler")));
+        }
+        string kind = stringOf(member(entry, "kind"));
+        if (kind == "quit" || kind == "showScreen")
+        {
+            return ButtonAction(kind, stringOf(member(entry, "screen")));
+        }
+        return ButtonAction.init;
+    }
+
+    ButtonAction buttonAction(size_t row)
+    {
+        if (!isButton(row))
+        {
+            return ButtonAction.init;
+        }
+        foreach (group; ["actions", "scriptHandlers", "handlers"])
+        {
+            auto entries = member(document, group);
+            if (entries !is null && entries.type == JSONType.array)
+            {
+                foreach (ref entry; entries.array)
+                {
+                    auto action = activation(group, entry, nodes[row].identifier);
+                    if (action.kind.length != 0)
+                    {
+                        return action;
+                    }
+                }
+            }
+        }
+        return ButtonAction.init;
+    }
+
+    bool setButtonAction(size_t row, ButtonAction action, out string error)
+    {
+        if (!isButton(row) || nodes[row].identifier.length == 0)
+        {
+            error = "Give the button an identifier first.";
+            return false;
+        }
+        string identifier = nodes[row].identifier;
+        foreach (group; ["actions", "scriptHandlers", "handlers"])
+        {
+            auto entries = member(document, group);
+            if (entries !is null && entries.type != JSONType.array)
+            {
+                error = "Expected an array for " ~ group ~ ".";
+                return false;
+            }
+        }
+        string destination = "actions";
+        if (action.kind == "handler")
+        {
+            destination = member(document, "scriptHandlers") is null && member(document, "handlers") !is null ?
+                "handlers" : "scriptHandlers";
+        }
+        foreach (group; ["actions", "scriptHandlers", "handlers"])
+        {
+            auto entries = member(document, group);
+            JSONValue[] kept;
+            if (entries !is null)
+            {
+                foreach (ref entry; entries.array)
+                {
+                    if (activation(group, entry, identifier).kind.length == 0)
+                    {
+                        kept ~= entry;
+                    }
+                }
+            }
+            if (action.kind.length != 0 && group == destination)
+            {
+                auto entry = parseJSON("{}", JSONOptions.preserveObjectOrder);
+                setMember(entry, "controlIdentifier", JSONValue(identifier));
+                if (group == "actions")
+                {
+                    setMember(entry, "kind", JSONValue(action.kind));
+                    if (action.kind == "showScreen")
+                    {
+                        setMember(entry, "screen", JSONValue(action.target));
+                    }
+                }
+                else
+                {
+                    setMember(entry, "scriptIdentifier", JSONValue(action.target));
+                    setMember(entry, "handlerFunction", JSONValue(action.handler));
+                }
+                kept ~= entry;
+            }
+            if (kept.length != 0)
+            {
+                setMember(document, group, JSONValue(kept));
+            }
+            else if (entries !is null && entries.array.length != 0)
+            {
+                removeMember(document, group);
+            }
+        }
+        return true;
+    }
+
+    private void updateWiring(string previous, string identifier, bool duplicate = false)
+    {
+        if (previous.length == 0)
+        {
+            return;
+        }
+        foreach (group; ["bindings", "actions", "scriptHandlers", "handlers"])
+        {
+            auto entries = member(document, group);
+            if (entries is null || entries.type != JSONType.array)
+            {
+                continue;
+            }
+            JSONValue[] updated;
+            foreach (ref entry; entries.array)
+            {
+                auto control = wiringField(entry, "controlIdentifier", "control");
+                if (stringOf(control) == previous)
+                {
+                    if (identifier.length == 0)
+                    {
+                        continue;
+                    }
+                    if (duplicate && group != "bindings" && activation(group, entry, previous).kind.length != 0)
+                    {
+                        auto copy = parseJSON(prettyJson(entry), JSONOptions.preserveObjectOrder);
+                        *wiringField(copy, "controlIdentifier", "control") = JSONValue(identifier);
+                        updated ~= copy;
+                    }
+                    else if (!duplicate)
+                    {
+                        *control = JSONValue(identifier);
+                    }
+                }
+                updated ~= entry;
+            }
+            if (updated.length == 0 && entries.array.length != 0)
+            {
+                removeMember(document, group);
+            }
+            else
+            {
+                *entries = JSONValue(updated);
+            }
+        }
     }
 
     /// The binding of `row` as the Property Inspector shows it: `setting:<id>` for a setting,
@@ -1263,6 +1443,7 @@ final class InterfaceDocument
         if (identifier !is null && identifier.type == JSONType.string && identifier.str.length != 0)
         {
             string fresh = uniqueIdentifier(identifier.str ~ "-copy");
+            updateWiring(identifier.str, fresh, true);
             *identifier = JSONValue(fresh);
             nodes ~= InterfaceNode(size_t.max, 0, null, null, fresh);
         }

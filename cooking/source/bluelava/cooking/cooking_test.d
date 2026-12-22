@@ -289,7 +289,9 @@ unittest
             ]
         },
         "actions": [
-            { "controlIdentifier": "jump_btn", "actionIdentifier": "jump", "triggerEvent": "activated", "scalarValue": 1.0 }
+            { "controlIdentifier": "jump_btn", "actionIdentifier": "jump", "triggerEvent": "activated", "scalarValue": 1.0 },
+            { "control": "jump_btn", "kind": "showScreen", "screen": "content://@ui:menu" },
+            { "control": "jump_btn", "kind": "quit" }
         ]
     }`);
     write(buildPath(gameDir, "ui", "badge.txt"), "non-json-ui-asset");
@@ -338,6 +340,7 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         }
     }`);
     write(buildPath(gameDir, "script", "pkg_query.js"), `
+        function show_count() { return arguments.length === 0 && bluelava.package_count() >= 3; }
         function on_init() {
             var count = bluelava.package_count();
             var active = bluelava.package_active_count();
@@ -356,6 +359,7 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         "language": "javascript",
         "compiled": false,
         "entryPoints": { "initialize": "on_init" },
+        "handlers": ["show_count"],
         "requiredSurfaces": ["packages"]
     }`);
 
@@ -585,7 +589,10 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(skins[0].sizing == UiSkinSizing.nineSlice);
         assert(skins[0].nineSlice.left == 6 && skins[0].nineSlice.top == 4 &&
             skins[0].nineSlice.right == 0 && skins[0].nineSlice.bottom == 0);
-        assert(cookedUi.actions.length == 1 && cookedUi.actions[0].actionIdentifier == "jump");
+        assert(cookedUi.actions.length == 3 && cookedUi.actions[0].actionIdentifier == "jump");
+        assert(cookedUi.actions[1].kind == UiActionKind.showScreen &&
+            cookedUi.actions[1].screen == "content://@ui:menu");
+        assert(cookedUi.actions[2].kind == UiActionKind.quit);
 
         CutsceneDefinition cookedCutscene;
         assert(reader.loadCutsceneDefinition("intro", cookedCutscene, readErr), readErr);
@@ -695,6 +702,9 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
     GameplayScripting gs;
     string gsErr;
     assert(GameplayScripting.start(ctx, scriptMan, "game", gs, gsErr), gsErr);
+    assert(gs.callGameHandler("pkg_query", "show_count", gsErr), gsErr);
+    assert(!gs.callGameHandler("pkg_query", "on_init", gsErr));
+    assert(!gs.callGameHandler("other", "show_count", gsErr));
     gs.finish();
 
     // Verify GameplayScripting rejects an unauthorized mod script ("enhanced-weather://@script:storm")!

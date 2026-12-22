@@ -12,6 +12,7 @@ import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, 
 version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
 import bluelava.modules.ui.api : uiCapability;
+import bluelava.designer.interface_designer : ButtonAction, contentPath;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
     expandTilde, isAbsolute, pathSplitter, relativePath, stripExtension;
@@ -2102,6 +2103,78 @@ string modScriptAccessLabel(ModScriptAccess access)
         case ModScriptAccess.allowed:
             return "allowed";
     }
+}
+
+/// Actions the open screen can use, with only other screens and declared game callbacks as targets.
+ButtonAction[] projectButtonActions(string sourceRoot, string currentFile, const string[] files)
+{
+    ButtonAction[] choices = [ButtonAction.init];
+    string error;
+    string current = interfaceResource(sourceRoot, currentFile, error);
+    foreach (file; files)
+    {
+        if (file == currentFile)
+        {
+            continue;
+        }
+        auto target = interfaceResource(sourceRoot, file, error);
+        if (target.length != 0 && target != current)
+        {
+            choices ~= ButtonAction("showScreen", target);
+        }
+    }
+    choices ~= gameHandlerActions(sourceRoot);
+    choices ~= ButtonAction("quit");
+    return choices;
+}
+
+private ButtonAction[] gameHandlerActions(string sourceRoot)
+{
+    JSONValue manifest;
+    string error;
+    string folder = buildPath(sourceRoot, "script");
+    if (!exists(folder) || !isDir(folder) || !readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    {
+        return null;
+    }
+    string[] scripts = jsonTexts(manifest, "scripts");
+    if (scripts.length == 0)
+    {
+        return null;
+    }
+    ButtonAction[] handlers;
+    foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        JSONValue script;
+        if (!entry.isFile || !readJsonObject(entry.name, script, error))
+        {
+            continue;
+        }
+        string identifier = jsonText(script, "identifier",
+            stripExtension(relativePath(entry.name, folder)).replace("\\", "/"));
+        string reference = "@script:" ~ identifier;
+        if (!scripts.canFind(reference) && !scripts.canFind("game://" ~ reference) &&
+            !scripts.canFind("content://" ~ reference))
+        {
+            continue;
+        }
+        string program = jsonText(script, "resource", "");
+        if (program.startsWith("game://"))
+        {
+            program = program["game://".length .. $];
+        }
+        string path = contentPath(sourceRoot, program);
+        if (path.length == 0 || !exists(path) || !isFile(path))
+        {
+            continue;
+        }
+        foreach (name; jsonTexts(script, "handlers"))
+        {
+            handlers ~= ButtonAction("handler", identifier, name);
+        }
+    }
+    handlers.sort!((a, b) => a.target == b.target ? a.handler < b.handler : a.target < b.target);
+    return handlers;
 }
 
 private enum startupInstance = "bluelava.designer.startup";

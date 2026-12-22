@@ -1800,6 +1800,7 @@ package BsonValue encodeScriptRecord(string pointer, const ref ScriptDefinition 
         BsonEntry("language", BsonValue.fromString(script.language)),
         BsonEntry("compiled", BsonValue.fromBool(script.compiled)),
         BsonEntry("entryPoints", entryPoints),
+        BsonEntry("handlers", encodeStringList(script.handlers)),
         BsonEntry("configuration", configuration),
         BsonEntry("requiredSurfaces", encodeStringList(surfaces)),
         BsonEntry("resources", encodeStringList(script.resources)),
@@ -1822,6 +1823,15 @@ package bool decodeScriptRecord(const ref BsonValue record, out ScriptDefinition
             return false;
         }
         script.compiled = field.boolValue;
+    }
+    if (record.tryGet("handlers", field))
+    {
+        script.handlers = decodeStringList(field);
+        if (field.kind != BsonKind.array || script.handlers.length != field.arrayValues.length)
+        {
+            error = "handlers must be an array of names";
+            return false;
+        }
     }
     if (record.tryGet("entryPoints", field))
     {

@@ -191,6 +191,8 @@ struct ScriptDefinition
     string[] requiredNamedSurfaces;
     string[] resources;
     ScriptSystemDefinition[] systems;
+    /// Public game callbacks that authored content may invoke by name.
+    string[] handlers;
 }
 
 interface ScriptDefinitionProvider
@@ -272,6 +274,16 @@ bool validateScriptDefinition(const ref ScriptDefinition definition, out string 
             return false;
         }
         systemIdentifiers[system.descriptor.identifier] = true;
+    }
+    bool[string] declared;
+    foreach (handler; definition.handlers)
+    {
+        if (!validIdentifier(handler) || handler.canFind('\0') || handler in declared)
+        {
+            error = "Invalid or duplicate game handler '" ~ handler ~ "'.";
+            return false;
+        }
+        declared[handler] = true;
     }
     foreach (member; __traits(allMembers, ScriptEntryPoints))
     {

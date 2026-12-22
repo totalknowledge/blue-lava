@@ -2139,6 +2139,30 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         return true;
     }
 
+    /// Invokes a declared, zero-argument callback on an already authorized game script.
+    bool callGameHandler(string identifier, string handler, out string error)
+    {
+        foreach (script; gameScripts)
+        {
+            if ((script.definition.identifier != identifier && script.reference != identifier) ||
+                !script.loaded || !script.active || !script.runtime.callbacksEnabled ||
+                !script.definition.handlers.canFind(handler))
+            {
+                continue;
+            }
+            sulfur_embed_diagnostic diagnostic;
+            auto status = script.callEntry(handler, 0, diagnostic, false);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                error = describeScriptFailure(status, &diagnostic);
+                return false;
+            }
+            return true;
+        }
+        error = "Game handler '" ~ identifier ~ "." ~ handler ~ "' is not declared by an active game script.";
+        return false;
+    }
+
     private bool invoke(GameplayScript[] scripts, string phase, ulong delta = 0)
     {
         foreach (script; scripts)
@@ -2558,7 +2582,8 @@ private final class GameplayScript
         return status;
     }
 
-    sulfur_status callEntry(string entry, ulong delta, out sulfur_embed_diagnostic diagnostic)
+    sulfur_status callEntry(string entry, ulong delta, out sulfur_embed_diagnostic diagnostic,
+        bool lifecycle = true)
     {
         sulfur_embed_value[3] arguments;
         foreach (index, value; [domain, entity, delta])
@@ -2569,8 +2594,11 @@ private final class GameplayScript
         sulfur_embed_request request;
         request.operation = SULFUR_EMBED_CALL;
         request.as.call.name = entry.toStringz;
-        request.as.call.arguments = arguments.ptr;
-        request.as.call.count = arguments.length;
+        if (lifecycle)
+        {
+            request.as.call.arguments = arguments.ptr;
+            request.as.call.count = arguments.length;
+        }
         sulfur_embed_value result;
         sulfur_status status = runtime.execute(request, &result, diagnostic);
         scope (exit) sulfur_embed_value_release(&result);
