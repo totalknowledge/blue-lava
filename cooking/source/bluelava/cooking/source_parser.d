@@ -2253,6 +2253,8 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
                     !readOptStr(ad, "actionIdentifier", a.actionIdentifier, error, "action") ||
                     !readOptEnum!UiActionKind(ad, "kind", a.kind, error) ||
                     !readOptStr(ad, "screen", a.screen, error) ||
+                    !readOptStr(ad, "target", a.target, error) ||
+                    !readOptStr(ad, "value", a.value, error) ||
                     !readOptEnum!UiEventKind(ad, "triggerEvent", a.triggerEvent, error, "event") ||
                     !readOptDouble(ad, "scalarValue", a.scalarValue, error, "val") ||
                     !readOptUlong(ad, "owner", a.owner, error) ||

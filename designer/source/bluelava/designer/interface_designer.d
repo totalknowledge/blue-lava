@@ -244,22 +244,142 @@ private string toUpper(string text)
 }
 
 /// One button activation, independent of control value bindings and gameplay input mappings.
+enum string[] flowActionKinds = [
+    "loadScene",
+    "pushOverlay",
+    "popOverlay",
+    "back",
+    "showControl",
+    "hideControl",
+    "toggleControl",
+    "enableControl",
+    "disableControl",
+    "playAnimation",
+    "stopAnimation",
+    "resetAnimation",
+    "playSound",
+    "setState",
+    "toggleState",
+    "resetState",
+];
+
+bool actionUsesScreen(string kind)
+{
+    return kind == "showScreen" || kind == "pushOverlay" || kind == "popOverlay";
+}
+
+bool actionUsesTargetDropdown(string kind)
+{
+    switch (kind)
+    {
+        case "loadScene":
+        case "pushOverlay":
+        case "popOverlay":
+        case "showControl":
+        case "hideControl":
+        case "toggleControl":
+        case "enableControl":
+        case "disableControl":
+        case "playAnimation":
+        case "stopAnimation":
+        case "resetAnimation":
+        case "playSound":
+        case "setState":
+        case "toggleState":
+        case "resetState":
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool actionTargetsControl(string kind)
+{
+    switch (kind)
+    {
+        case "showControl":
+        case "hideControl":
+        case "toggleControl":
+        case "enableControl":
+        case "disableControl":
+        case "playAnimation":
+        case "stopAnimation":
+        case "resetAnimation":
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool actionTargetsAnimation(string kind)
+{
+    return kind == "playAnimation" || kind == "stopAnimation" || kind == "resetAnimation";
+}
+
+bool actionTargetsState(string kind)
+{
+    return kind == "setState" || kind == "toggleState" || kind == "resetState";
+}
+
 struct ButtonAction
 {
     string kind;
     string target;
     string handler;
+    string value;
 
     string label() const
     {
+        enum uiPrefix = "content://@ui:";
+        enum audioPrefix = "content://@audio:";
+        string shortUi = target.startsWith(uiPrefix) ? target[uiPrefix.length .. $] : target;
+        string shortAudio = target.startsWith(audioPrefix) ? target[audioPrefix.length .. $] : target;
         switch (kind)
         {
-            case "showScreen":
-                enum prefix = "content://@ui:";
-                return "Show " ~ (target.startsWith(prefix) ? target[prefix.length .. $] : target);
+            case "showScreen": return "Show " ~ shortUi;
             case "handler": return "Call " ~ target ~ "." ~ handler;
             case "quit": return "Quit game";
+            case "loadScene": return target.length != 0 ? "Load scene: " ~ target : "Load scene…";
+            case "pushOverlay": return target.length != 0 ? "Push overlay: " ~ shortUi : "Push overlay…";
+            case "popOverlay": return target.length != 0 ? "Pop overlay: " ~ shortUi : "Pop overlay";
+            case "back": return "Back";
+            case "showControl": return target.length != 0 ? "Show element: " ~ target : "Show element…";
+            case "hideControl": return target.length != 0 ? "Hide element: " ~ target : "Hide element…";
+            case "toggleControl": return target.length != 0 ? "Toggle element: " ~ target : "Toggle element…";
+            case "enableControl": return target.length != 0 ? "Enable control: " ~ target : "Enable control…";
+            case "disableControl": return target.length != 0 ? "Disable control: " ~ target : "Disable control…";
+            case "playAnimation": return target.length != 0 ? "Play animation: " ~ target : "Play animation…";
+            case "stopAnimation": return target.length != 0 ? "Stop animation: " ~ target : "Stop animation…";
+            case "resetAnimation": return target.length != 0 ? "Reset animation: " ~ target : "Reset animation…";
+            case "playSound": return target.length != 0 ? "Play sound: " ~ shortAudio : "Play sound…";
+            case "setState": return target.length != 0 ? "Set state: " ~ target : "Set state…";
+            case "toggleState": return target.length != 0 ? "Toggle state: " ~ target : "Toggle state…";
+            case "resetState": return target.length != 0 ? "Reset state: " ~ target : "Reset state…";
             default: return "None";
+        }
+    }
+
+    string kindLabel() const
+    {
+        switch (kind)
+        {
+            case "loadScene": return "Load scene…";
+            case "pushOverlay": return "Push overlay…";
+            case "popOverlay": return "Pop overlay";
+            case "back": return "Back";
+            case "showControl": return "Show element…";
+            case "hideControl": return "Hide element…";
+            case "toggleControl": return "Toggle element…";
+            case "enableControl": return "Enable control…";
+            case "disableControl": return "Disable control…";
+            case "playAnimation": return "Play animation…";
+            case "stopAnimation": return "Stop animation…";
+            case "resetAnimation": return "Reset animation…";
+            case "playSound": return "Play sound…";
+            case "setState": return "Set state…";
+            case "toggleState": return "Toggle state…";
+            case "resetState": return "Reset state…";
+            default: return label();
         }
     }
 }
@@ -1405,9 +1525,17 @@ final class InterfaceDocument
                 stringOf(wiringField(entry, "handlerFunction", "handler")));
         }
         string kind = stringOf(member(entry, "kind"));
-        if (kind == "quit" || kind == "showScreen")
+        if (kind == "quit" || kind == "back")
+        {
+            return ButtonAction(kind);
+        }
+        if (actionUsesScreen(kind))
         {
             return ButtonAction(kind, stringOf(member(entry, "screen")));
+        }
+        if (flowActionKinds.canFind(kind))
+        {
+            return ButtonAction(kind, stringOf(member(entry, "target")), "", stringOf(member(entry, "value")));
         }
         return ButtonAction.init;
     }
@@ -1480,9 +1608,20 @@ final class InterfaceDocument
                 if (group == "actions")
                 {
                     setMember(entry, "kind", JSONValue(action.kind));
-                    if (action.kind == "showScreen")
+                    if (actionUsesScreen(action.kind))
                     {
-                        setMember(entry, "screen", JSONValue(action.target));
+                        if (action.target.length != 0)
+                        {
+                            setMember(entry, "screen", JSONValue(action.target));
+                        }
+                    }
+                    else if (action.kind != "quit" && action.kind != "back" && action.target.length != 0)
+                    {
+                        setMember(entry, "target", JSONValue(action.target));
+                    }
+                    if (action.kind == "setState")
+                    {
+                        setMember(entry, "value", JSONValue(action.value));
                     }
                 }
                 else
@@ -1520,6 +1659,15 @@ final class InterfaceDocument
             JSONValue[] updated;
             foreach (ref entry; entries.array)
             {
+                if (group == "actions" && !duplicate)
+                {
+                    string actionKind = stringOf(member(entry, "kind"));
+                    auto target = member(entry, "target");
+                    if (actionTargetsControl(actionKind) && target !is null && stringOf(target) == previous)
+                    {
+                        *target = JSONValue(identifier);
+                    }
+                }
                 auto control = wiringField(entry, "controlIdentifier", "control");
                 if (stringOf(control) == previous)
                 {

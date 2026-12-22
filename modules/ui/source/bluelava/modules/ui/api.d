@@ -1211,6 +1211,57 @@ enum UiActionKind
     gameplay,
     showScreen,
     quit,
+    loadScene,
+    pushOverlay,
+    popOverlay,
+    back,
+    showControl,
+    hideControl,
+    toggleControl,
+    enableControl,
+    disableControl,
+    playAnimation,
+    stopAnimation,
+    resetAnimation,
+    playSound,
+    setState,
+    toggleState,
+    resetState,
+}
+
+/// Returns true when `kind` targets a UI control identifier inside the same interface.
+bool isControlFlowAction(UiActionKind kind)
+{
+    switch (kind)
+    {
+        case UiActionKind.showControl:
+        case UiActionKind.hideControl:
+        case UiActionKind.toggleControl:
+        case UiActionKind.enableControl:
+        case UiActionKind.disableControl:
+        case UiActionKind.playAnimation:
+        case UiActionKind.stopAnimation:
+        case UiActionKind.resetAnimation:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Returns true when `kind` targets a control's motion playback.
+bool isAnimationFlowAction(UiActionKind kind)
+{
+    return kind == UiActionKind.playAnimation ||
+        kind == UiActionKind.stopAnimation ||
+        kind == UiActionKind.resetAnimation;
+}
+
+/// Returns true when `kind` targets a state variable, setting, or component property.
+bool isStateFlowAction(UiActionKind kind)
+{
+    return kind == UiActionKind.setState ||
+        kind == UiActionKind.toggleState ||
+        kind == UiActionKind.resetState;
 }
 
 struct UiDefinitionAction
@@ -1223,6 +1274,12 @@ struct UiDefinitionAction
     bool useControlValue;
     UiActionKind kind;
     string screen;
+    /// Target identifier or resource for declarative UI Flow actions (control ID, scene/domain,
+    /// audio resource, or state target such as `setting:<id>`, `state:<key>`, `domain:<id>:<prop>`,
+    /// or `entity:<domain>:<name>:<component>:<prop>`).
+    string target;
+    /// String-encoded parameter value for `setState`.
+    string value;
 }
 
 struct UiDefinitionHandler
@@ -1359,6 +1416,8 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
     {
         return status;
     }
+    bool[string] animatedControls;
+    collectAnimatedControls(definition.root, animatedControls);
     foreach (ref action; definition.actions)
     {
         if (action.kind == UiActionKind.gameplay)
@@ -1369,10 +1428,11 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
         if (kind is null || *kind != UiControlKind.button || action.triggerEvent != UiEventKind.activated)
         {
             failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
-                "a screen or quit action requires an existing button and the activated event");
+                "a UI flow or quit action requires an existing button and the activated event");
             return failure.status;
         }
-        if (action.kind == UiActionKind.showScreen)
+        if (action.kind == UiActionKind.showScreen || action.kind == UiActionKind.pushOverlay ||
+            (action.kind == UiActionKind.popOverlay && action.screen.length != 0))
         {
             import std.string : indexOf;
             auto marker = action.screen.indexOf("@ui:");
@@ -1384,8 +1444,79 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
                 return failure.status;
             }
         }
+        else if (action.kind == UiActionKind.loadScene)
+        {
+            import std.string : indexOf;
+            if (action.target.length == 0 || action.target.indexOf('\0') >= 0 || action.target.indexOf("..") >= 0)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "a loadScene action requires a valid domain or scene target");
+                return failure.status;
+            }
+        }
+        else if (isControlFlowAction(action.kind))
+        {
+            if (action.target.length == 0 || (action.target in controls) is null)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "flow action target control '" ~ action.target ~ "' does not exist");
+                return failure.status;
+            }
+            if (isAnimationFlowAction(action.kind) && (action.target in animatedControls) is null)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "animation action target control '" ~ action.target ~ "' has no motion configured");
+                return failure.status;
+            }
+        }
+        else if (action.kind == UiActionKind.playSound)
+        {
+            import std.string : indexOf;
+            auto marker = action.target.indexOf("@audio:");
+            if (marker < 0 || marker + 7 == action.target.length || action.target.indexOf('\0') >= 0 ||
+                action.target.indexOf("..") >= 0)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "a playSound action requires a valid @audio: resource");
+                return failure.status;
+            }
+        }
+        else if (isStateFlowAction(action.kind))
+        {
+            import std.string : indexOf;
+            if (action.target.length == 0 || action.target.indexOf('\0') >= 0)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "a state action requires a target field");
+                return failure.status;
+            }
+        }
     }
     return UiStatus.success;
+}
+
+private void collectAnimatedControls(const UiControlDescription description, ref bool[string] animated)
+{
+    if (description.identifier.length != 0 && description.motion.enabled)
+    {
+        animated[description.identifier] = true;
+    }
+    foreach (ref child; description.children)
+    {
+        collectAnimatedControls(child, animated);
+    }
+    foreach (ref child; description.modalHeader)
+    {
+        collectAnimatedControls(child, animated);
+    }
+    foreach (ref child; description.modalBody)
+    {
+        collectAnimatedControls(child, animated);
+    }
+    foreach (ref child; description.modalFooter)
+    {
+        collectAnimatedControls(child, animated);
+    }
 }
 
 private UiStatus validateUiControl(const UiControlDescription description, ref UiControlKind[string] identifiers,
@@ -1737,4 +1868,18 @@ interface UiCapability
     // Progress operations
     UiStatus configureProgress(UiControlHandle progressControl, const UiProgressConfig config);
     UiStatus progressConfig(UiControlHandle progressControl, out UiProgressConfig config);
+}
+
+enum UiMotionCommand
+{
+    play,
+    stop,
+    reset,
+}
+
+/// Optional provider interface for controlling per-control motion playback without affecting global
+/// animation settings.
+interface UiControlMotion
+{
+    UiStatus controlMotion(UiControlHandle control, UiMotionCommand command);
 }
