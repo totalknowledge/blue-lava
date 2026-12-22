@@ -39,6 +39,8 @@ enum designerFileIdentifier = "designer.ui.file";
 enum designerStartupIdentifier = "designer.ui.startup";
 enum designerClearMissingStartup = "designer.ui.clear-missing-startup";
 enum designerNewIdentifier = "designer.ui.new";
+enum designerRenameIdentifier = "designer.ui.rename";
+enum designerDeleteInterfaceIdentifier = "designer.ui.delete-interface";
 enum soundsButton = "designer.ui.sounds";
 enum soundDialog = "designer.dialog.sound";
 enum soundBubble = soundDialog ~ ".bubble";
@@ -123,7 +125,15 @@ enum typographyReset = typographyDialog ~ ".reset";
 enum typographyError = typographyDialog ~ ".error";
 enum designerNewDialogIdentifier = "designer.dialog.designer-new";
 enum designerNewNameIdentifier = "designer.dialog.designer-new.name";
+enum designerNewPreviewIdentifier = "designer.dialog.designer-new.preview";
 enum designerNewErrorIdentifier = "designer.dialog.designer-new.error";
+enum designerRenameDialogIdentifier = "designer.dialog.designer-rename";
+enum designerRenameNameIdentifier = "designer.dialog.designer-rename.name";
+enum designerRenamePreviewIdentifier = "designer.dialog.designer-rename.preview";
+enum designerRenameErrorIdentifier = "designer.dialog.designer-rename.error";
+enum designerDeleteDialogIdentifier = "designer.dialog.designer-delete";
+enum designerDeleteMessageIdentifier = "designer.dialog.designer-delete.message";
+enum designerDeleteErrorIdentifier = "designer.dialog.designer-delete.error";
 enum modelerSelectionIdentifier = "designer.modeler.selection";
 enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
 enum modelerViewportIdentifier = "designer.modeler.viewport-label";
@@ -377,6 +387,14 @@ private UiControlDescription designerPage()
     UiControlDescription newButton = designerButton(designerNewIdentifier, "New", "Create an interface file");
     newButton.placement.width = UiSize(UiSizeMode.content);
     newButton.minWidth = 64;
+    UiControlDescription renameButton = designerButton(designerRenameIdentifier, "Rename",
+        "Rename this interface file");
+    renameButton.placement.width = UiSize(UiSizeMode.content);
+    renameButton.minWidth = 72;
+    UiControlDescription deleteButton = designerButton(designerDeleteInterfaceIdentifier, "Delete",
+        "Delete this interface file");
+    deleteButton.placement.width = UiSize(UiSizeMode.content);
+    deleteButton.minWidth = 68;
     auto sounds = designerButton(soundsButton, "Sounds", "Create or import a sound effect");
     sounds.placement.width = UiSize(UiSizeMode.content);
     UiControlDescription startup = checkbox(designerStartupIdentifier, "Show at startup");
@@ -398,7 +416,7 @@ private UiControlDescription designerPage()
         identifier: "designer.ui.file-row",
         gap: 6,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [file, newButton, sounds, startup, clearMissing, showHidden],
+        children: [file, newButton, renameButton, deleteButton, sounds, startup, clearMissing, showHidden],
     };
     // The canvas draws into this label's image, over the status text, so dropdown lists and
     // dialogs open over the canvas like over any other control.

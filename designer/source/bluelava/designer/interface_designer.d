@@ -215,6 +215,120 @@ string[] projectInterfaceFiles(string sourceRoot)
     return files;
 }
 
+/// Scans every interface file under `sourceRoot/ui` (optionally excluding `excludeFile`) for
+/// navigation actions (`showScreen`, `pushOverlay`, `popOverlay`) targeting `resource`.
+string[] findInterfaceNavigationReferences(string sourceRoot, string resource, string excludeFile = null)
+{
+    if (sourceRoot.length == 0 || resource.length == 0)
+    {
+        return null;
+    }
+    string[] references;
+    foreach (file; projectInterfaceFiles(sourceRoot))
+    {
+        if (excludeFile.length != 0 && file == excludeFile)
+        {
+            continue;
+        }
+        string fullPath = buildPath(sourceRoot, file);
+        try
+        {
+            JSONValue parsed = parseJSON(readText(fullPath), JSONOptions.preserveObjectOrder);
+            if (parsed.type != JSONType.object)
+            {
+                continue;
+            }
+            auto actions = member(parsed, "actions");
+            if (actions is null || actions.type != JSONType.array)
+            {
+                continue;
+            }
+            foreach (ref entry; actions.array)
+            {
+                if (entry.type != JSONType.object)
+                {
+                    continue;
+                }
+                string kind = stringOf(member(entry, "kind"));
+                string screen = stringOf(member(entry, "screen"));
+                if (actionUsesScreen(kind) && screen == resource)
+                {
+                    string control = stringOf(member(entry, "controlIdentifier"));
+                    if (control.length == 0)
+                    {
+                        control = stringOf(member(entry, "control"));
+                    }
+                    references ~= control.length != 0
+                        ? file ~ " '" ~ control ~ "' (" ~ kind ~ ")"
+                        : file ~ " (" ~ kind ~ ")";
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+    return references;
+}
+
+/// Rewrites every navigation action (`showScreen`, `pushOverlay`, `popOverlay`) targeting
+/// `oldResource` to `newResource` across all interface files in `sourceRoot/ui`.
+bool updateInterfaceNavigationReferences(string sourceRoot, string oldResource, string newResource,
+    out size_t updatedCount, out string error)
+{
+    updatedCount = 0;
+    if (sourceRoot.length == 0 || oldResource.length == 0 || newResource.length == 0 ||
+        oldResource == newResource)
+    {
+        return true;
+    }
+    foreach (file; projectInterfaceFiles(sourceRoot))
+    {
+        string fullPath = buildPath(sourceRoot, file);
+        try
+        {
+            string text = readText(fullPath);
+            JSONValue parsed = parseJSON(text, JSONOptions.preserveObjectOrder);
+            if (parsed.type != JSONType.object)
+            {
+                continue;
+            }
+            auto actions = member(parsed, "actions");
+            if (actions is null || actions.type != JSONType.array)
+            {
+                continue;
+            }
+            size_t fileUpdates;
+            foreach (ref entry; actions.array)
+            {
+                if (entry.type != JSONType.object)
+                {
+                    continue;
+                }
+                string kind = stringOf(member(entry, "kind"));
+                auto screen = member(entry, "screen");
+                if (actionUsesScreen(kind) && screen !is null && stringOf(screen) == oldResource)
+                {
+                    *screen = JSONValue(newResource);
+                    fileUpdates++;
+                }
+            }
+            if (fileUpdates != 0)
+            {
+                auto fileLayout = JsonLayout.of(text);
+                write(fullPath, prettyJson(parsed, "", &fileLayout) ~ "\n");
+                updatedCount += fileUpdates;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = "Could not update navigation references in " ~ file ~ ": " ~ ex.msg;
+            return false;
+        }
+    }
+    return true;
+}
+
 /// The tree row text for a control: its kind, then its identifier or text.
 string interfaceNodeLabel(const InterfaceNode node)
 {
@@ -476,18 +590,59 @@ final class InterfaceDocument
         }
     }
 
-    /// Writes a new interface definition `ui/<name>.json` beneath `sourceRoot`, with a full-screen
-    /// root column, and reads it back. Refuses a name already in use.
-    static InterfaceDocument create(string sourceRoot, string name, out string error)
+    /// Normalizes a user-typed interface name into its file stem and identifier, preserving all
+    /// valid characters and rejecting empty names, folders, or leading dots.
+    static string normalizeName(string name, out string error)
     {
         string identifier = name.strip.toLower.replace(" ", "-");
         if (identifier.endsWith(".json"))
         {
             identifier = identifier[0 .. $ - 5];
         }
-        if (identifier.length == 0 || identifier.canFind('/') || identifier.canFind('\\') || identifier.startsWith("."))
+        if (identifier.length == 0 || identifier.canFind('/') || identifier.canFind('\\') ||
+            identifier.startsWith(".") || identifier == "..")
         {
             error = "Give the interface a file name without folders.";
+            return null;
+        }
+        return identifier;
+    }
+
+    /// Describes the exact file path and resource identifier that `name` will write to before
+    /// creating or renaming an interface file.
+    static string destinationPreview(string sourceRoot, string name, string currentPath = null)
+    {
+        if (name.strip.length == 0)
+        {
+            return "Destination: ui/<name>.json";
+        }
+        string error;
+        string identifier = normalizeName(name, error);
+        if (identifier.length == 0)
+        {
+            return "Destination: — (" ~ error ~ ")";
+        }
+        string relative = "ui/" ~ identifier ~ ".json";
+        string preview = "Destination: " ~ relative ~ " (content://@ui:" ~ identifier ~ ")";
+        if (sourceRoot.length != 0)
+        {
+            string target = buildPath(sourceRoot, "ui", identifier ~ ".json");
+            bool sameFile = currentPath.length != 0 && target == currentPath;
+            if (exists(target) && !sameFile)
+            {
+                return preview ~ " — already exists";
+            }
+        }
+        return preview;
+    }
+
+    /// Writes a new interface definition `ui/<name>.json` beneath `sourceRoot`, with a full-screen
+    /// root column, and reads it back. Refuses a name already in use.
+    static InterfaceDocument create(string sourceRoot, string name, out string error)
+    {
+        string identifier = normalizeName(name, error);
+        if (identifier.length == 0)
+        {
             return null;
         }
         string path = buildPath(sourceRoot, "ui", identifier ~ ".json");
@@ -512,6 +667,97 @@ final class InterfaceDocument
             return null;
         }
         return load(path, error);
+    }
+
+    /// Returns this interface's logical identifier (the `identifier`/`id` member, or file stem).
+    string identifier() const
+    {
+        auto id = "identifier" in document;
+        if (id is null)
+        {
+            id = "id" in document;
+        }
+        if (id !is null && id.type == JSONType.string && id.str.length != 0)
+        {
+            return id.str;
+        }
+        return stripExtension(baseName(path));
+    }
+
+    /// Returns this interface's resource URI (`content://@ui:<identifier>`).
+    string resourceIdentifier() const
+    {
+        return "content://@ui:" ~ identifier();
+    }
+
+    /// Safely renames this interface to `ui/<newName>.json`, updating its `identifier` member
+    /// and refusing collisions with existing files.
+    bool renameTo(string sourceRoot, string newName, out string oldResource, out string newResource,
+        out string error)
+    {
+        import std.file : rename;
+
+        string nextId = normalizeName(newName, error);
+        if (nextId.length == 0)
+        {
+            return false;
+        }
+        string nextPath = buildPath(sourceRoot, "ui", nextId ~ ".json");
+        bool samePath = nextPath == path;
+        if (!samePath && exists(nextPath))
+        {
+            error = "ui/" ~ nextId ~ ".json already exists.";
+            return false;
+        }
+        oldResource = resourceIdentifier();
+        newResource = "content://@ui:" ~ nextId;
+        string oldPath = path;
+        JSONValue previousDocument = parseJSON(source(), JSONOptions.preserveObjectOrder);
+        string previousId = identifier();
+        setMember(document, "identifier", JSONValue(nextId));
+        try
+        {
+            mkdirRecurse(dirName(nextPath));
+            if (!samePath)
+            {
+                rename(oldPath, nextPath);
+            }
+            path = nextPath;
+            write(path, source());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (!samePath && exists(nextPath) && !exists(oldPath))
+            {
+                try { rename(nextPath, oldPath); } catch (Exception) {}
+            }
+            document = previousDocument;
+            setMember(document, "identifier", JSONValue(previousId));
+            path = oldPath;
+            error = "Could not rename " ~ baseName(oldPath) ~ ": " ~ ex.msg;
+            return false;
+        }
+    }
+
+    /// Removes this interface file from disk.
+    bool removeFile(out string error)
+    {
+        import std.file : remove;
+
+        try
+        {
+            if (exists(path))
+            {
+                remove(path);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "Could not delete " ~ baseName(path) ~ ": " ~ ex.msg;
+            return false;
+        }
     }
 
     /// The file's text as it is written: two-space indentation, members in their order.
