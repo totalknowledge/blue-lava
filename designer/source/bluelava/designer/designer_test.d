@@ -2529,6 +2529,39 @@ unittest
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
 
     // Context-appropriate target and value fields appear for declarative UI Flow actions.
+    choose(17); // A missing sound must not overwrite Quit with a broken action.
+    assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
+    controller.onUiEvent(buttonEvent(soundsButton));
+    assert(ui.modals[soundDialog] && ui.texts[soundName] == "bubbly-click");
+    controller.onUiEvent(dialogEvent(soundDialog));
+    assert(!ui.modals[soundDialog], ui.texts[soundError]);
+    choose(17);
+    assert(InterfaceDocument.load(path, error).buttonAction(1) ==
+        ButtonAction("playSound", "content://@audio:bubbly-click.wav"));
+    controller.onUiEvent(buttonEvent(soundsButton));
+    controller.onUiEvent(dialogEvent(soundDialog));
+    assert(ui.modals[soundDialog] && ui.texts[soundError].canFind("already exists"));
+    controller.onUiEvent(buttonEvent(soundWhale));
+    controller.onUiEvent(dialogEvent(soundDialog));
+    assert(ui.dropdownLabels[buttonActionTargetField] == ["bubbly-click.wav", "whale-call.wav"]);
+    string click = buildPath(game, "audio", "bubbly-click.wav");
+    string call = buildPath(game, "audio", "whale-call.wav");
+    import std.file : getSize;
+    assert(getSize(click) == 44 + 24000 && getSize(call) == 44 + 192000);
+    controller.onUiEvent(buttonEvent(soundsButton));
+    controller.onUiEvent(buttonEvent(soundImport));
+    closeSelector(ui, controller, call);
+    ui.texts[soundName] = "imported";
+    controller.onUiEvent(dialogEvent(soundDialog));
+    assert(!ui.modals[soundDialog], ui.texts[soundError]);
+    assert(projectAudioResources(game).length == 3);
+    string invalid = buildPath(root, "bad.wav");
+    write(invalid, "bad audio");
+    assert(!saveProjectSound(game, "bad", invalid, false, error).length && error.length);
+    assert(!saveProjectSound(game, "../escape", "", false, error).length && error.length);
+    assert(projectAudioResources(game).length == 3);
+    assert(parseJSON(readText(buildPath(game, "manifest.json")))["optionalCapabilities"].array
+        .canFind(JSONValue("bluelava.audio")));
     choose(8); // Back
     assert(!ui.visible[buttonActionTargetField ~ ".group"]);
     assert(!ui.visible[buttonActionValueField ~ ".group"]);

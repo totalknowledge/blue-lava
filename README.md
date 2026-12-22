@@ -82,6 +82,8 @@ Select a label, button or other text control and open **Typography** in the Prop
 
 Enter the size in pixels at the screen's reference resolution and a text color such as `#FFD65B` or `#FFD65BCC` with alpha. Leave either field blank to inherit its default. Labels stay transparent by default. Set **Label background** with a hex color or choose **Midnight blue** (`#191970`). Clear the field and click **Apply** to remove the override. **Restore defaults** followed by **Apply** clears the normal text overrides and keeps other styling and imported files.
 
+In **UI Designer**, open **Sounds** to generate a **Bubbly click** (0.25 seconds) or **Whale call** (2 seconds), or use **Import audio** to select a WAV, OGG, FLAC, Opus or MP3 file. Give the effect a unique name and choose **Save sound**. Designer stores it in the game’s `audio/` folder and enables audio in the manifest. Select a button, choose **Play sound** under **Click action**, then pick the sound under **Target**. This replaces the current click action. Use **Build and Run** to try it.
+
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.
 
 ```bash

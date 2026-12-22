@@ -644,6 +644,15 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 return status;
             voice.feed = true;
         }
+        // The shared output clock keeps advancing during silence between menu clicks.
+        if (voice.domain is mediaRouteDomain)
+        {
+            sulfur_audio_clock clock;
+            auto status = sulfur_audio_stream_get_clock(mediaRouteDomain.playback, &clock);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            return sulfur_audio_sound_start(voice.sound, clock.write_frame);
+        }
         return sulfur_audio_sound_start(voice.sound, voice.domain.frame);
     }
 
@@ -938,6 +947,62 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         return masterMutedFlag;
     }
 
+    private sulfur_status ensureMediaOutput()
+    {
+        if (mediaRouteDomain is null)
+        {
+            auto created = new DomainAudio();
+            created.name = "__media";
+            auto st = sulfur_audio_renderer_create(&layout, outputRate, voiceCapacity, &created.renderer);
+            if (st != SULFUR_STATUS_SUCCESS)
+                return st;
+            st = sulfur_audio_renderer_set_output_gain(created.renderer, effectiveMasterGain());
+            if (st == SULFUR_STATUS_SUCCESS)
+                st = startOutput(created);
+            if (st != SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_audio_renderer_destroy(created.renderer);
+                return st;
+            }
+            mediaRouteDomain = created;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private SoundHandle[] uiSounds;
+
+    AudioStatus playUiSound(string resource)
+    {
+        if (contextRetired || !engine.isOwnerThread() || !resource.length)
+            return AudioStatus.invalid;
+        auto status = ensureMediaOutput();
+        if (status != SULFUR_STATUS_SUCCESS)
+            return statusOf(status);
+        SoundSourceComponent description;
+        description.resource = resource;
+        description.group = "ui";
+        description.autoplay = true;
+        SoundHandle handle;
+        auto result = createVoice(mediaRouteDomain, description, EntityReference.init, handle);
+        if (result == AudioStatus.success)
+            uiSounds ~= handle;
+        return result;
+    }
+
+    private void releaseFinishedEffects()
+    {
+        size_t kept;
+        foreach (handle; uiSounds)
+        {
+            SoundState current;
+            if (state(handle, current) != AudioStatus.success || current.ended)
+                cast(void) destroySound(handle);
+            else
+                uiSounds[kept++] = handle;
+        }
+        uiSounds.length = kept;
+    }
+
     sulfur_status acquireAudioRoute(string domain, string group,
         out sulfur_audio_renderer* renderer, out sulfur_audio_gain_bus* bus, out void delegate() release)
     {
@@ -955,23 +1020,9 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         }
         if (target is null)
         {
-            if (mediaRouteDomain is null)
-            {
-                auto created = new DomainAudio();
-                created.name = "__media";
-                auto st = sulfur_audio_renderer_create(&layout, outputRate, voiceCapacity, &created.renderer);
-                if (st != SULFUR_STATUS_SUCCESS)
-                    return st;
-                st = sulfur_audio_renderer_set_output_gain(created.renderer, effectiveMasterGain());
-                if (st == SULFUR_STATUS_SUCCESS)
-                    st = startOutput(created);
-                if (st != SULFUR_STATUS_SUCCESS)
-                {
-                    sulfur_audio_renderer_destroy(created.renderer);
-                    return st;
-                }
-                mediaRouteDomain = created;
-            }
+            auto status = ensureMediaOutput();
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
             target = mediaRouteDomain;
         }
 
@@ -1504,6 +1555,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 outputQueueFrames, &rendered);
             if (status != SULFUR_STATUS_SUCCESS)
                 return status;
+            if (module_.uiSounds.length)
+                module_.releaseFinishedEffects();
         }
         foreach (audio; module_.domains)
         {
@@ -1569,7 +1622,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
 
         foreach (vid, voice; voices)
         {
-            if (voice is null || voice.domain is null) continue;
+            if (voice is null || voice.domain is null || voice.domain is mediaRouteDomain) continue;
             string domName = voice.domain.name;
             if (!context.permitsDomain(domName)) continue;
             if (voice.entity.isValid() && voice.domain.domain !is null)
