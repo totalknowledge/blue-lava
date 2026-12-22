@@ -655,6 +655,12 @@ private class FakeUi : BlackHole!UiCapability
         return UiStatus.success;
     }
 
+    override UiStatus dropdownSelection(UiControlHandle control, out UiDropdownChoice choice)
+    {
+        choice.itemId = dropdownChoice.get(nameOf(control), 0);
+        return choice.itemId == 0 ? UiStatus.controlNotFound : UiStatus.success;
+    }
+
     ulong[string] chosenItem;
 
     override UiStatus selectCollectionItem(UiControlHandle control, ulong itemId, bool isSelected)
@@ -2291,6 +2297,130 @@ unittest
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
 }
 
+unittest
+{
+    string root = scratchDirectory("layout-fields");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    assert(menu.insert(0, "button", error) == 2);
+    menu.setText(1, "Start dive");
+    menu.setText(2, "Quit");
+    assert(menu.save(error), error);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+
+    void openLayout(size_t row)
+    {
+        controller.canvasSelected(row);
+        assert(ui.enabled[layoutButton]);
+        controller.onUiEvent(buttonEvent(layoutButton));
+        assert(ui.modals[layoutDialog]);
+    }
+
+    string original = readText(menu.path);
+    openLayout(0);
+    assert(ui.texts[layoutWidth ~ ".value"] == "100" && ui.texts[layoutPadding] == "24");
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(readText(menu.path) == original);
+    openLayout(0);
+    ui.dropdownChoice[layoutHorizontal] = 2;
+    ui.dropdownChoice[layoutVertical] = 2;
+    ui.texts[layoutPadding] = "32";
+    foreach (invalid; ["-1", "nan", "invalid", "2147483648"])
+    {
+        ui.texts[layoutGap] = invalid;
+        controller.onUiEvent(dialogEvent(layoutDialog));
+        assert(ui.modals[layoutDialog] && ui.texts[layoutError].length && readText(menu.path) == original);
+    }
+    ui.texts[layoutGap] = "20";
+    ui.texts[layoutWidth ~ ".value"] = "101";
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(ui.modals[layoutDialog] && readText(menu.path) == original);
+    ui.texts[layoutWidth ~ ".value"] = "100";
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(!ui.modals[layoutDialog]);
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened.controlLayout(0).padding == 32 && reopened.controlLayout(0).gap == 20);
+    auto boxes = layoutInterface(reopened, 0, null);
+    assert(boxes[1].text == "Start dive" && boxes[2].text == "Quit");
+    assert(boxes[1].x + boxes[1].width / 2 == 640 && boxes[2].x + boxes[2].width / 2 == 640);
+    assert(abs(boxes[1].y + boxes[2].y + boxes[2].height - 720) < 0.001);
+    assert(abs(boxes[2].y - boxes[1].y - boxes[1].height - 20) < 0.001);
+    string centered = readText(menu.path);
+    assert(controller.undo() && readText(menu.path) == original);
+    assert(controller.redo() && readText(menu.path) == centered);
+
+    openLayout(1);
+    assert(ui.dropdownChoice[layoutInParent] == 5 && !ui.enabled[layoutWidth ~ ".value"]);
+    ui.dropdownChoice[layoutWidth] = 4;
+    ui.texts[layoutWidth ~ ".value"] = "0";
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(ui.modals[layoutDialog] && readText(menu.path) == centered);
+    ui.dropdownChoice[layoutWidth] = 3;
+    ui.texts[layoutWidth ~ ".value"] = "50";
+    ui.dropdownChoice[layoutHeight] = 2;
+    ui.texts[layoutHeight ~ ".value"] = "56";
+    ui.dropdownChoice[layoutInParent] = 3;
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    reopened = InterfaceDocument.load(menu.path, error);
+    boxes = layoutInterface(reopened, 1, null);
+    assert(boxes[1].height == 56 && boxes[1].width == 608 && boxes[1].x == 640);
+    assert(boxes[2].x + boxes[2].width / 2 == 640);
+    openLayout(1);
+    assert(ui.dropdownChoice[layoutInParent] == 3 && ui.texts[layoutHeight ~ ".value"] == "56");
+    ui.dropdownChoice[layoutInParent] = 5;
+    ui.dropdownChoice[layoutWidth] = 1;
+    ui.dropdownChoice[layoutHeight] = 1;
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(readText(menu.path) == centered);
+}
+
+unittest
+{
+    string root = scratchDirectory("row-placement");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "row.json");
+    write(path, `{"root":{"kind":"row","gap":20,"padding":10,"paneHorizontal":"end","paneVertical":"center",
+        "placement":{"width":1000,"height":300},"children":[
+        {"kind":"button","text":"Play","placement":{"w":{"mode":"percent","value":50},"h":60,"av":"end","shrink":1}},
+        {"kind":"button","text":"Quit","placement":{"width":120,"height":40}}]}}`);
+    string error;
+    auto document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    auto boxes = layoutInterface(document, 0, null);
+    assert(boxes[1].width == 480 && boxes[1].x == 370 && boxes[1].y == 230);
+    assert(boxes[2].x == 870 && boxes[2].y == 130);
+    auto change = document.controlLayout(1);
+    change.width = PreviewSize(UiSizeKind.fill, 2);
+    change.vertical = null;
+    assert(document.setLayout(1, change, error), error);
+    assert(document.save(error), error);
+    auto place = parseJSON(readText(path))["root"]["children"][0]["placement"];
+    assert("w" !in place && "av" !in place && place["h"].integer == 60 && place["shrink"].integer == 1);
+    auto saved = InterfaceDocument.load(path, error);
+    assert(saved.controlLayout(1) == change);
+    boxes = layoutInterface(saved, 1, null);
+    assert(boxes[1].x == 10 && boxes[1].width == 840 && boxes[1].y == 120);
+    auto row = saved.controlLayout(0);
+    row.paneVertical = "stretch";
+    change.height = PreviewSize.init;
+    assert(saved.setLayout(0, row, error), error);
+    assert(saved.setLayout(1, change, error), error);
+    boxes = layoutInterface(saved, 1, null);
+    assert(boxes[1].y == 10 && boxes[1].height == 280);
+    assert(boxes[2].y == 10 && boxes[2].height == 40);
+}
+
 // Typography edits the normal state and respects unrelated fields, explicit variants and state overrides.
 unittest
 {
@@ -2598,7 +2728,8 @@ unittest
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
-        typographyButton, designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier, designerMoveUpIdentifier,
+        typographyButton, layoutButton, designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier,
+        designerMoveUpIdentifier,
         designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])
     {
         assert(findDescription(interfaceRoot, id).placement.height == height, id);

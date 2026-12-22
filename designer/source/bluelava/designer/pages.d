@@ -47,6 +47,18 @@ enum designerMoveUpIdentifier = "designer.ui.move-up";
 enum designerMoveDownIdentifier = "designer.ui.move-down";
 enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
+enum layoutButton = "designer.ui.layout";
+enum layoutDialog = "designer.dialog.layout";
+enum layoutWidth = layoutDialog ~ ".width";
+enum layoutHeight = layoutDialog ~ ".height";
+enum layoutInParent = layoutDialog ~ ".parent";
+enum layoutChildren = layoutDialog ~ ".children";
+enum layoutHorizontal = layoutDialog ~ ".horizontal";
+enum layoutVertical = layoutDialog ~ ".vertical";
+enum layoutSpacing = layoutDialog ~ ".spacing";
+enum layoutGap = layoutDialog ~ ".gap";
+enum layoutPadding = layoutDialog ~ ".padding";
+enum layoutError = layoutDialog ~ ".error";
 enum typographyButton = "designer.ui.typography";
 enum typographyDialog = "designer.dialog.typography";
 enum typographyFont = typographyDialog ~ ".font";
@@ -377,6 +389,16 @@ private UiControlDescription designerPage()
         identifier: "designer.ui.inspector.spacer",
         placement: fill(),
     };
+    UiControlDescription appearance = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.appearance",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            designerButton(typographyButton, "Typography", "Edit font, weight, size and text color"),
+            designerButton(layoutButton, "Layout", "Edit dimensions, alignment, spacing and padding"),
+        ],
+    };
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
         background,
@@ -384,7 +406,7 @@ private UiControlDescription designerPage()
         selection,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         designerField(designerTextField, "Text", "Label, button or placeholder text"),
-        designerButton(typographyButton, "Typography", "Edit font, weight, size and text color"),
+        appearance,
         designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
         problem,
         spacer,
@@ -434,17 +456,53 @@ private UiControlDescription designerField(string identifier, string name, strin
     return group;
 }
 
+private UiControlDescription select(string identifier, string label)
+{
+    auto group = designerField(identifier, label, null);
+    auto input = &group.children[1];
+    input.kind = UiControlKind.dropdown;
+    input.dropdownKind = UiDropdownKind.select;
+    return group;
+}
+
+UiControlDescription[] layoutFields()
+{
+    UiControlDescription pair(string identifier, UiControlDescription left, UiControlDescription right)
+    {
+        UiControlDescription row = {
+            kind: UiControlKind.row,
+            identifier: identifier,
+            gap: 8,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: [left, right],
+        };
+        return row;
+    }
+    UiControlDescription dimension(string identifier, string label)
+    {
+        auto mode = select(identifier, label);
+        foreach (index, name; ["Content", "Fixed (px)", "Percent", "Fill (weight)"])
+        {
+            mode.children[1].dropdownItems ~= UiDropdownItem(index + 1, 0, index + 1, name);
+        }
+        return pair(identifier ~ ".row", mode, designerField(identifier ~ ".value", label ~ " value", "Auto"));
+    }
+    auto position = select(layoutInParent, "Alignment in parent");
+    position.identifier = layoutInParent ~ ".group";
+    return [
+        dimension(layoutWidth, "Width"),
+        dimension(layoutHeight, "Height"),
+        position,
+        pair(layoutChildren, select(layoutHorizontal, "Children horizontally"),
+            select(layoutVertical, "Children vertically")),
+        pair(layoutSpacing, designerField(layoutGap, "Gap between children (px)", "0"),
+            designerField(layoutPadding, "Padding (px)", "0")),
+        wrappedLabel(layoutError, ""),
+    ];
+}
+
 UiControlDescription[] typographyFields()
 {
-    UiControlDescription select(string identifier, string label)
-    {
-        auto group = designerField(identifier, label, null);
-        auto input = &group.children[1];
-        input.kind = UiControlKind.dropdown;
-        input.dropdownKind = UiDropdownKind.select;
-        return group;
-    }
-
     UiControlDescription browse = designerButton(typographyBrowse, "Choose TTF", "Choose a TrueType font");
     browse.placement.width = UiSize(UiSizeMode.fixed, 116);
     browse.placement.vertical = UiAlignment.end;

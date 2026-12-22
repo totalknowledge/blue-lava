@@ -1586,6 +1586,8 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
         !readOptBool(obj, "selected", c.selected, error) ||
         !readOptDouble(obj, "gap", c.gap, error) ||
         !readOptDouble(obj, "padding", c.padding, error) ||
+        !readOptEnum!UiAlignment(obj, "paneHorizontal", c.paneHorizontal, error) ||
+        !readOptEnum!UiAlignment(obj, "paneVertical", c.paneVertical, error) ||
         !readOptDouble(obj, "minimum", c.minimum, error, "min") ||
         !readOptDouble(obj, "maximum", c.maximum, error, "max") ||
         !readOptDouble(obj, "step", c.step, error) ||
