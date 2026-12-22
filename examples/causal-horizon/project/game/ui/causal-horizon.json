@@ -1283,6 +1283,14 @@
             }
           },
           {
+            "kind": "pane",
+            "identifier": "help-gap",
+            "placement": {
+              "width": 1,
+              "height": 36
+            }
+          },
+          {
             "kind": "label",
             "identifier": "help-move",
             "text": "Turn A D \u00b7 Thrust W \u00b7 Fire Space \u00b7 Pulse Shift",
