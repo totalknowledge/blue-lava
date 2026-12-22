@@ -16,7 +16,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
-    projectAudioResources, projectButtonActions, projectGameHandlers, projectSceneDomains, projectStateTargets,
+    projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
+    projectSceneDomains, projectStateTargets,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
@@ -394,6 +395,7 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
+            dialogShell(soundDialog, "Add sound", "Save sound", UiModalTone.information, soundFields()),
             scriptNewDialog(),
             styleDialog,
             dialogShell(motionDialog, "Motion", "Apply", UiModalTone.information, motionFields()),
@@ -1317,6 +1319,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case typographyDialog:
                 applyTypography();
                 return;
+            case soundDialog:
+                confirmSound();
+                return;
             case designerNewDialogIdentifier:
                 confirmNewInterface();
                 return;
@@ -1777,7 +1782,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return true;
         }
-        foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, motionDialog,
+        foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, soundDialog, motionDialog,
             layoutDialog, buttonStyleDialog, typographyDialog])
         {
             if (ui.isModalOpen(ui.findControl(identifier)))
@@ -3380,6 +3385,35 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private string soundPath;
+    private bool whaleCall;
+
+    private void chooseSound(string path, bool whale)
+    {
+        soundPath = path;
+        whaleCall = whale;
+        setField(soundSource, path.length ? "Import " ~ baseName(path) :
+            whale ? "Whale call · 2 seconds" : "Bubbly click · 0.25 seconds");
+        setField(soundName, path.length ? stripExtension(baseName(path)).replace(" ", "-") :
+            whale ? "whale-call" : "bubbly-click");
+        setField(soundError, "");
+    }
+
+    private void confirmSound()
+    {
+        string problem;
+        auto resource = saveProjectSound(interfaceSourceRoot(), fieldText(soundName), soundPath, whaleCall, problem);
+        if (!resource.length)
+        {
+            setField(soundError, problem);
+            return;
+        }
+        closeDialog(soundDialog);
+        showInterfaceInspector();
+        setField(designerProblemIdentifier, "Saved " ~ resource["content://@audio:".length .. $] ~
+            ". Choose Play sound on a button to use it.");
+    }
+
     private void beginNewInterface()
     {
         if (interfaceSourceRoot().length == 0)
@@ -3757,6 +3791,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 string[] labels;
                 string[] options = flowActionTargetOptions(action.kind, labels);
+                if (action.kind == "playSound" && !options.length)
+                {
+                    showInterfaceInspector();
+                    setField(designerProblemIdentifier, "Use Sounds to add an effect first.");
+                    return;
+                }
                 if (options.length != 0)
                 {
                     action.target = options[0];
@@ -5132,6 +5172,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         switch (identifier)
         {
+            case soundsButton:
+                if (!interfaceSourceRoot().length)
+                    showStatus("Open a project before adding sounds.");
+                else
+                {
+                    chooseSound(null, false);
+                    openDialog(soundDialog);
+                }
+                return true;
+            case soundBubble: chooseSound(null, false); return true;
+            case soundWhale: chooseSound(null, true); return true;
+            case soundImport:
+                openSelector("Import audio", UiFileSelectorMode.file, buildPath(interfaceSourceRoot(), "audio"),
+                    soundExtensions, (string path) { chooseSound(path, false); });
+                return true;
             case designerNewIdentifier: beginNewInterface(); return true;
             case scriptNewIdentifier: beginNewScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;

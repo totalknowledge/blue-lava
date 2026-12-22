@@ -57,6 +57,8 @@ struct PlaybackEvent
 
 interface AudioCapability
 {
+    /// Plays a non-spatial effect on the UI bus and releases it on completion, even outside a game.
+    AudioStatus playUiSound(string resource);
     AudioStatus createSound(string domain, SoundSourceComponent description, out SoundHandle sound);
     AudioStatus destroySound(SoundHandle sound);
     AudioStatus soundFor(EntityReference entity, out SoundHandle sound);

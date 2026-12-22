@@ -2219,6 +2219,158 @@ string[] projectSceneDomains(string sourceRoot)
     return result;
 }
 
+/// Formats accepted by both the sound picker and the Play sound target list.
+enum soundExtensions = [".wav", ".ogg", ".flac", ".opus", ".mp3"];
+
+/// Generates a short mono PCM effect with a smooth envelope at both ends.
+private ubyte[] soundWave(bool whale)
+{
+    import std.math : PI, sin, exp;
+    import std.bitmanip : nativeToLittleEndian;
+
+    enum rate = 48_000;
+    uint frames = whale ? 2 * rate : rate / 4;
+    ubyte[] bytes = cast(ubyte[]) "RIFF".dup;
+    void put(T)(T n) { bytes ~= nativeToLittleEndian(n); }
+    put(36u + 2 * frames);
+    bytes ~= cast(const(ubyte)[]) "WAVEfmt ";
+    put(16u);
+    put(cast(ushort) 1); // PCM
+    put(cast(ushort) 1); // mono
+    put(cast(uint) rate);
+    put(cast(uint) (rate * 2));
+    put(cast(ushort) 2);
+    put(cast(ushort) 16);
+    bytes ~= cast(const(ubyte)[]) "data";
+    put(frames * 2);
+    bytes.reserve(44 + frames * 2);
+    double phase = 0;
+    static immutable frequencies = [510, 365, 735];
+    foreach (i; 0 .. frames)
+    {
+        double t = cast(double) i / rate;
+        double sample = 0;
+        if (whale)
+        {
+            // A gliding fundamental with soft, slightly wavering harmonics.
+            double arc = sin(PI * t / 2);
+            phase += 2 * PI * (245 + 182 * arc - 52 * t + 5 * sin(28 * t)) / rate;
+            sample = arc * arc * (0.38 * sin(phase) + 0.13 * sin(2 * phase) + 0.05 * sin(3 * phase));
+        }
+        else
+        {
+            // Three overlapping upward chirps, each decaying before the next pop.
+            foreach (j, start; [0.0, 0.052, 0.112])
+            {
+                double age = t - start;
+                if (age < 0 || age >= 0.138)
+                    continue;
+                double cycles = age * (frequencies[j] + 3300 * age);
+                sample += 0.55 * (1 - exp(-900 * age)) * exp(-44 * age) * sin(2 * PI * cycles);
+            }
+        }
+        put(cast(short) (sample * 32767));
+    }
+    return bytes;
+}
+
+/// Saves an imported or synthesized effect and enables audio for menu-only projects.
+string saveProjectSound(string root, string name, string source, bool whale, out string error)
+{
+    import bluelava.modules.audio.api : audioCapability;
+    import bluelava.sulfur.native;
+    import std.path : extension;
+    import std.file : getSize, remove;
+    import std.ascii : isAlphaNum;
+
+    name = name.strip;
+    if (!root.length || !name.length || name.length > 100)
+    {
+        error = "Enter a sound name of 1 to 100 characters.";
+        return null;
+    }
+    foreach (c; name)
+    {
+        if (!isAlphaNum(c) && c != '-' && c != '_')
+        {
+            error = "Use letters, digits, hyphens or underscores for the sound name.";
+            return null;
+        }
+    }
+    string ext = source.length ? extension(source).toLower : ".wav";
+    string folder = buildPath(root, "audio");
+    string file = name ~ ext;
+    string path = buildPath(folder, file);
+    string manifestPath = buildPath(root, "manifest.json");
+    try
+    {
+        if (exists(folder) && isSymlink(folder))
+        {
+            error = "The audio folder must be inside the project.";
+            return null;
+        }
+        if (exists(path))
+        {
+            error = "That sound already exists. Choose another name.";
+            return null;
+        }
+        const(ubyte)[] bytes;
+        if (source.length)
+        {
+            if (!soundExtensions.canFind(ext) || !isFile(source) || getSize(source) > 128 * 1024 * 1024)
+            {
+                error = "Choose a supported audio file up to 128 MiB.";
+                return null;
+            }
+            bytes = cast(const(ubyte)[]) read(source);
+            sulfur_audio_decoder* decoder;
+            if (!bytes.length || sulfur_audio_load_memory(bytes.ptr, bytes.length, &decoder) != SULFUR_STATUS_SUCCESS)
+            {
+                error = "Cannot decode this audio file.";
+                return null;
+            }
+            scope (exit) sulfur_audio_decoder_destroy(decoder);
+            sulfur_audio_decoder_info info;
+            sulfur_audio_resource* resource;
+            if (sulfur_audio_decoder_get_info(decoder, &info) != SULFUR_STATUS_SUCCESS ||
+                sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
+                    &resource) != SULFUR_STATUS_SUCCESS)
+            {
+                error = "Cannot decode this sound within the player memory limit.";
+                return null;
+            }
+            sulfur_audio_resource_destroy(resource);
+        }
+        else
+            bytes = soundWave(whale);
+
+        JSONValue manifest;
+        JsonLayout layout;
+        bool enable;
+        if (!readEditableManifest(manifestPath, manifest, error, &layout) ||
+            !ensureCapability(manifest, audioCapability, enable, error))
+            return null;
+        mkdirRecurse(folder);
+        import std.stdio : File;
+        auto output = File(path, "wbx");
+        scope (failure)
+        {
+            output.close();
+            remove(path);
+        }
+        output.rawWrite(bytes);
+        output.close();
+        if (enable)
+            write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
+        return "content://@audio:" ~ file;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+}
+
 /// Audio asset references (`content://@audio:...`) available beneath `sourceRoot/audio`.
 string[] projectAudioResources(string sourceRoot)
 {
@@ -2236,7 +2388,7 @@ string[] projectAudioResources(string sourceRoot)
             continue;
         }
         string ext = entry.name.extension.toLower;
-        if (ext == ".wav" || ext == ".ogg" || ext == ".flac" || ext == ".opus" || ext == ".mp3")
+        if (soundExtensions.canFind(ext))
         {
             string rel = relativePath(entry.name, folder).replace("\\", "/");
             result ~= "content://@audio:" ~ rel;
@@ -2821,10 +2973,8 @@ string interfaceResource(string sourceRoot, string file, out string error)
     return "content://@ui:" ~ name;
 }
 
-private bool startupManifest(string path, out JSONValue manifest, out size_t selected, out string error,
-    JsonLayout* layout = null)
+private bool readEditableManifest(string path, out JSONValue manifest, out string error, JsonLayout* layout)
 {
-    selected = size_t.max;
     try
     {
         string text = readText(path);
@@ -2844,6 +2994,34 @@ private bool startupManifest(string path, out JSONValue manifest, out size_t sel
         error = "Expected a JSON object in " ~ path ~ ".";
         return false;
     }
+    return true;
+}
+
+private bool ensureCapability(ref JSONValue manifest, string capability, out bool changed, out string error)
+{
+    if (jsonTexts(manifest, "requiredCapabilities").canFind(capability) ||
+        jsonTexts(manifest, "optionalCapabilities").canFind(capability))
+        return true;
+
+    auto optional = member(manifest, "optionalCapabilities");
+    if (optional !is null && optional.type != JSONType.array)
+    {
+        error = "Expected optionalCapabilities to be an array.";
+        return false;
+    }
+    JSONValue[] capabilities = optional is null ? null : optional.array;
+    capabilities ~= JSONValue(capability);
+    setMember(manifest, "optionalCapabilities", JSONValue(capabilities));
+    changed = true;
+    return true;
+}
+
+private bool startupManifest(string path, out JSONValue manifest, out size_t selected, out string error,
+    JsonLayout* layout = null)
+{
+    selected = size_t.max;
+    if (!readEditableManifest(path, manifest, error, layout))
+        return false;
     auto entries = member(manifest, "startupInterfaces");
     if (entries is null)
     {
@@ -2922,19 +3100,9 @@ bool writeStartupInterface(string projectRoot, string resource, out string error
         setMember(entries[selected], "interfaceIdentifier", JSONValue(resource));
         setMember(entries[selected], "visible", JSONValue(true));
 
-        if (!jsonTexts(manifest, "requiredCapabilities").canFind(uiCapability) &&
-            !jsonTexts(manifest, "optionalCapabilities").canFind(uiCapability))
-        {
-            auto optional = member(manifest, "optionalCapabilities");
-            if (optional !is null && optional.type != JSONType.array)
-            {
-                error = "Expected optionalCapabilities to be an array in " ~ path ~ ".";
-                return false;
-            }
-            JSONValue[] capabilities = optional is null ? null : optional.array;
-            capabilities ~= JSONValue(uiCapability);
-            setMember(manifest, "optionalCapabilities", JSONValue(capabilities));
-        }
+        bool changed;
+        if (!ensureCapability(manifest, uiCapability, changed, error))
+            return false;
     }
     if (entries.length == 0)
     {

@@ -39,6 +39,14 @@ enum designerFileIdentifier = "designer.ui.file";
 enum designerStartupIdentifier = "designer.ui.startup";
 enum designerClearMissingStartup = "designer.ui.clear-missing-startup";
 enum designerNewIdentifier = "designer.ui.new";
+enum soundsButton = "designer.ui.sounds";
+enum soundDialog = "designer.dialog.sound";
+enum soundBubble = soundDialog ~ ".bubble";
+enum soundWhale = soundDialog ~ ".whale";
+enum soundImport = soundDialog ~ ".import";
+enum soundSource = soundDialog ~ ".source";
+enum soundName = soundDialog ~ ".name";
+enum soundError = soundDialog ~ ".error";
 enum designerShowHiddenIdentifier = "designer.ui.show-hidden";
 enum designerToolPrefix = "designer.ui.tool.";
 enum designerIdentifierField = "designer.ui.identifier";
@@ -352,6 +360,8 @@ private UiControlDescription designerPage()
     UiControlDescription newButton = designerButton(designerNewIdentifier, "New", "Create an interface file");
     newButton.placement.width = UiSize(UiSizeMode.content);
     newButton.minWidth = 64;
+    auto sounds = designerButton(soundsButton, "Sounds", "Create or import a sound effect");
+    sounds.placement.width = UiSize(UiSizeMode.content);
     UiControlDescription startup = checkbox(designerStartupIdentifier, "Show at startup");
     startup.accessibilityName = "Show this interface when the game starts";
     smallText(startup);
@@ -371,7 +381,7 @@ private UiControlDescription designerPage()
         identifier: "designer.ui.file-row",
         gap: 6,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [file, newButton, startup, clearMissing, showHidden],
+        children: [file, newButton, sounds, startup, clearMissing, showHidden],
     };
     // The canvas draws into this label's image, over the status text, so dropdown lists and
     // dialogs open over the canvas like over any other control.
@@ -697,6 +707,18 @@ UiControlDescription[] layoutFields()
         pair(layoutSpacing, designerField(layoutGap, "Gap between children (px)", "0"),
             designerField(layoutPadding, "Padding (px)", "0")),
         wrappedLabel(layoutError, ""),
+    ];
+}
+
+UiControlDescription[] soundFields()
+{
+    return [
+        pair(soundDialog ~ ".presets", designerButton(soundBubble, "Bubbly click", "Generate a short gurgle"),
+            designerButton(soundWhale, "Whale call", "Generate a two-second whale call")),
+        designerButton(soundImport, "Import audio…", "Choose WAV, OGG, FLAC, Opus or MP3"),
+        wrappedLabel(soundSource, ""),
+        designerField(soundName, "Sound name", "Name without extension"),
+        wrappedLabel(soundError, ""),
     ];
 }
 

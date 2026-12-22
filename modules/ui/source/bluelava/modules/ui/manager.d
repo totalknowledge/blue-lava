@@ -754,7 +754,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 runControlMotion(event.interfaceHandle, action.target, UiMotionCommand.reset);
                 return;
             case UiActionKind.playSound:
-                playSoundEffect(event.interfaceHandle, action.target);
+                playSoundEffect(action.target);
                 return;
             case UiActionKind.setState:
                 applyStateAction(action.target, action.value, UiActionKind.setState);
@@ -1015,46 +1015,22 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         }
     }
 
-    private void playSoundEffect(UiInterfaceHandle iface, string resource)
+    private void playSoundEffect(string resource)
     {
         if (engine is null || engine.isDestroyed())
         {
             return;
         }
-        import bluelava.modules.audio.api : AudioCapability, AudioStatus, SoundHandle, SoundSourceComponent,
-            audioCapability;
+        import bluelava.modules.audio.api : AudioCapability, AudioStatus, audioCapability;
         auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
         if (audio is null)
         {
             stderr.writeln("UI playSound skipped: audio capability is inactive");
             return;
         }
-        string domainId;
-        if (auto inst = iface.value in instances)
-        {
-            domainId = inst.domainIdentifier;
-        }
-        if (domainId.length == 0 && engine.domains().count() != 0)
-        {
-            foreach (dom; engine.domains().enumerate())
-            {
-                domainId = dom.identifier();
-                break;
-            }
-        }
-        SoundSourceComponent soundDesc;
-        soundDesc.resource = resource;
-        soundDesc.group = "ui";
-        soundDesc.spatial = false;
-        soundDesc.looping = false;
-        soundDesc.autoplay = false;
-        SoundHandle sound;
-        if (audio.createSound(domainId, soundDesc, sound) != AudioStatus.success)
-        {
-            stderr.writeln("UI playSound failed to load '", resource, "'");
-            return;
-        }
-        cast(void) audio.play(sound);
+        auto status = audio.playUiSound(resource);
+        if (status != AudioStatus.success)
+            stderr.writeln("UI playSound failed for '", resource, "': ", status);
     }
 
     private void applyStateAction(string target, string rawValue, UiActionKind kind)
