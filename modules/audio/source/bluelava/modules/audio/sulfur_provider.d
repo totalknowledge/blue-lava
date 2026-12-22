@@ -970,6 +970,18 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     }
 
     private SoundHandle[] uiSounds;
+    private ulong uiDrainFrame;
+
+    bool uiSoundPending()
+    {
+        if (uiSounds.length)
+            return true;
+        if (!uiDrainFrame || mediaRouteDomain is null)
+            return false;
+        sulfur_audio_clock clock;
+        return sulfur_audio_stream_get_clock(mediaRouteDomain.playback, &clock) == SULFUR_STATUS_SUCCESS &&
+            clock.rendered_frames < uiDrainFrame;
+    }
 
     AudioStatus playUiSound(string resource)
     {
@@ -1001,6 +1013,12 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 uiSounds[kept++] = handle;
         }
         uiSounds.length = kept;
+        if (!kept)
+        {
+            sulfur_audio_clock clock;
+            if (sulfur_audio_stream_get_clock(mediaRouteDomain.playback, &clock) == SULFUR_STATUS_SUCCESS)
+                uiDrainFrame = clock.write_frame;
+        }
     }
 
     sulfur_status acquireAudioRoute(string domain, string group,

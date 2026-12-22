@@ -15,6 +15,8 @@ import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingMod
 import std.stdio : stderr;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api : InputActionValue, InputCapability, InputOwnerId, inputCapability;
+import bluelava.modules.audio.api : AudioCapability, AudioStatus, audioCapability;
+import core.time : MonoTime, msecs;
 import bluelava.modules.ui.api;
 import bluelava.modules.ui.binding;
 import bluelava.modules.ui.events;
@@ -631,11 +633,15 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 break;
             }
         }
+        bool quit;
         foreach (ref wiring; actions)
         {
             if (wiring.control == ev.control && wiring.action.triggerEvent == ev.kind)
             {
-                triggerAction(wiring.action, stamped);
+                if (wiring.action.kind == UiActionKind.quit)
+                    quit = true;
+                else
+                    triggerAction(wiring.action, stamped);
             }
         }
         foreach (ref handler; handlers)
@@ -643,19 +649,18 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             if (handler.controlIdentifier == stamped.controlIdentifier && handler.triggerEvent == ev.kind &&
                 engine !is null && !engine.isDestroyed())
             {
-                auto scripting = cast(GameplayScripting)
-                    engine.modules().activeModule(gameplayScriptingModuleIdentifier);
-                string error;
-                if (scripting is null ||
-                    !scripting.callGameHandler(handler.scriptIdentifier, handler.handlerFunction, error))
-                {
-                    stderr.writeln("UI handler ", handler.scriptIdentifier, ".", handler.handlerFunction, ": ",
-                        scripting is null ? "game scripting is inactive" : error);
-                }
+                callHandler(handler.scriptIdentifier, handler.handlerFunction);
             }
         }
         if (engine !is null && !engine.isDestroyed())
         {
+            if (quit && !exitPending)
+            {
+                // Finish the activation even if Quit precedes Play sound. Never block the UI thread.
+                exitPending = true;
+                exitDeadline = MonoTime.currTime + msecs(750);
+                updatePendingExit();
+            }
             auto payload = UiEventPayload.fromEvent(engine.id(), stamped);
             cast(void) engine.emitEvent(&uiEventType, &payload);
         }
@@ -697,6 +702,37 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         }
     }
 
+    private bool exitPending;
+    private MonoTime exitDeadline;
+
+    /// Let short UI sounds drain, with a deadline for long clips or stalled devices.
+    void updatePendingExit()
+    {
+        if (!exitPending || engine is null || engine.isDestroyed())
+            return;
+        auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+        if (MonoTime.currTime < exitDeadline && audio !is null && audio.uiSoundPending())
+            return;
+        exitPending = false;
+        if (engine.session() !is null)
+        {
+            auto result = engine.session().requestExit();
+            if (!result.ok())
+                stderr.writeln("UI quit failed: ", result.error);
+        }
+    }
+
+    private void callHandler(string script, string name)
+    {
+        if (engine is null || engine.isDestroyed())
+            return;
+        auto scripting = cast(GameplayScripting) engine.modules().activeModule(gameplayScriptingModuleIdentifier);
+        string error;
+        if (scripting is null || !scripting.callGameHandler(script, name, error))
+            stderr.writeln("UI handler ", script, ".", name, ": ",
+                scripting is null ? "game scripting is inactive" : error);
+    }
+
     private void triggerAction(const UiDefinitionAction action, const UiEvent event)
     {
         final switch (action.kind)
@@ -708,14 +744,9 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 showScreen(event.interfaceHandle, action.screen);
                 return;
             case UiActionKind.quit:
-                if (engine !is null && !engine.isDestroyed() && engine.session() !is null)
-                {
-                    auto result = engine.session().requestExit();
-                    if (!result.ok())
-                    {
-                        stderr.writeln("UI quit failed: ", result.error);
-                    }
-                }
+                return; // Processed after the full activation.
+            case UiActionKind.handler:
+                callHandler(action.target, action.value);
                 return;
             case UiActionKind.loadScene:
                 loadScene(action.target);
@@ -1021,7 +1052,6 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         {
             return;
         }
-        import bluelava.modules.audio.api : AudioCapability, AudioStatus, audioCapability;
         auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
         if (audio is null)
         {

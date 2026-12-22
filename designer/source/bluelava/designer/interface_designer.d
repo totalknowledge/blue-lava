@@ -1531,6 +1531,8 @@ final class InterfaceDocument
                 stringOf(wiringField(entry, "handlerFunction", "handler")));
         }
         string kind = stringOf(member(entry, "kind"));
+        if (kind == "handler")
+            return ButtonAction(kind, stringOf(member(entry, "target")), stringOf(member(entry, "value")));
         if (kind == "quit" || kind == "back")
         {
             return ButtonAction(kind);
@@ -1546,33 +1548,85 @@ final class InterfaceDocument
         return ButtonAction.init;
     }
 
-    ButtonAction buttonAction(size_t row)
+    private struct ClickEntry
     {
-        if (!isButton(row))
-        {
-            return ButtonAction.init;
-        }
+        ButtonAction action;
+        JSONValue raw;
+        string group;
+    }
+
+    // Legacy handlers run after the actions array. Preserve the original entry when moving it.
+    private ClickEntry[] clickEntries(size_t row)
+    {
+        ClickEntry[] result;
+        if (!isButton(row) || !nodes[row].identifier.length)
+            return result;
         foreach (group; ["actions", "scriptHandlers", "handlers"])
         {
             auto entries = member(document, group);
-            if (entries !is null && entries.type == JSONType.array)
+            if (entries is null || entries.type != JSONType.array)
+                continue;
+            foreach (ref entry; entries.array)
             {
-                foreach (ref entry; entries.array)
-                {
-                    auto action = activation(group, entry, nodes[row].identifier);
-                    if (action.kind.length != 0)
-                    {
-                        return action;
-                    }
-                }
+                auto action = activation(group, entry, nodes[row].identifier);
+                if (action.kind.length)
+                    result ~= ClickEntry(action, entry, group);
             }
         }
-        return ButtonAction.init;
+        return result;
     }
 
-    bool setButtonAction(size_t row, ButtonAction action, out string error)
+    /// Number of editable activations, excluding gameplay inputs and other events.
+    size_t buttonActionCount(size_t row)
     {
-        if (!isButton(row) || nodes[row].identifier.length == 0)
+        return clickEntries(row).length;
+    }
+
+    ButtonAction buttonAction(size_t row, size_t index = 0)
+    {
+        auto entries = clickEntries(row);
+        return index < entries.length ? entries[index].action : ButtonAction.init;
+    }
+
+    /// Replace or remove one step. The position past the last step appends a new action.
+    bool setButtonAction(size_t row, ButtonAction action, out string error, size_t index = 0)
+    {
+        import std.algorithm.mutation : remove;
+        auto entries = clickEntries(row);
+        if (index > entries.length)
+            return false;
+        if (!action.kind.length)
+        {
+            if (index == entries.length)
+                return false;
+            entries = entries.remove(index);
+        }
+        else if (index == entries.length)
+            entries ~= ClickEntry(action);
+        else
+            entries[index] = ClickEntry(action);
+        return writeClickEntries(row, entries, error);
+    }
+
+    /// Move a single activation without modifying bindings or other event wiring.
+    bool moveButtonAction(size_t row, size_t index, size_t destination, out string error)
+    {
+        import std.algorithm.mutation : swap;
+        auto entries = clickEntries(row);
+        if (index >= entries.length || destination >= entries.length || index == destination)
+            return false;
+        while (index != destination)
+        {
+            size_t next = index < destination ? index + 1 : index - 1;
+            swap(entries[index], entries[next]);
+            index = next;
+        }
+        return writeClickEntries(row, entries, error);
+    }
+
+    private bool writeClickEntries(size_t row, ClickEntry[] steps, out string error)
+    {
+        if (!isButton(row) || !nodes[row].identifier.length)
         {
             error = "Give the button an identifier first.";
             return false;
@@ -1587,64 +1641,58 @@ final class InterfaceDocument
                 return false;
             }
         }
-        string destination = "actions";
-        if (action.kind == "handler")
+
+        string legacy = member(document, "scriptHandlers") is null && member(document, "handlers") !is null ?
+            "handlers" : "scriptHandlers";
+        foreach (ref step; steps)
         {
-            destination = member(document, "scriptHandlers") is null && member(document, "handlers") !is null ?
-                "handlers" : "scriptHandlers";
+            // A handler inside a sequence needs a position in the same ordered array as UI Flow.
+            bool separate = steps.length == 1 && step.action.kind == "handler" && step.group != "actions";
+            string destination = separate ? legacy : "actions";
+            if (step.group == destination)
+                continue;
+            auto action = step.action;
+            auto entry = parseJSON("{}", JSONOptions.preserveObjectOrder);
+            setMember(entry, "controlIdentifier", JSONValue(identifier));
+            if (separate)
+            {
+                setMember(entry, "scriptIdentifier", JSONValue(action.target));
+                setMember(entry, "handlerFunction", JSONValue(action.handler));
+            }
+            else
+            {
+                setMember(entry, "kind", JSONValue(action.kind));
+                if (action.target.length)
+                    setMember(entry, actionUsesScreen(action.kind) ? "screen" : "target", JSONValue(action.target));
+                if (action.kind == "setState" || action.kind == "handler")
+                    setMember(entry, "value", JSONValue(action.kind == "handler" ? action.handler : action.value));
+            }
+            step.raw = entry;
+            step.group = destination;
         }
+
         foreach (group; ["actions", "scriptHandlers", "handlers"])
         {
             auto entries = member(document, group);
             JSONValue[] kept;
+            size_t cursor;
             if (entries !is null)
             {
                 foreach (ref entry; entries.array)
                 {
-                    if (activation(group, entry, identifier).kind.length == 0)
-                    {
+                    if (!activation(group, entry, identifier).kind.length)
                         kept ~= entry;
-                    }
+                    else if (cursor < steps.length && steps[cursor].group == group)
+                        kept ~= steps[cursor++].raw;
                 }
             }
-            if (action.kind.length != 0 && group == destination)
-            {
-                auto entry = parseJSON("{}", JSONOptions.preserveObjectOrder);
-                setMember(entry, "controlIdentifier", JSONValue(identifier));
-                if (group == "actions")
-                {
-                    setMember(entry, "kind", JSONValue(action.kind));
-                    if (actionUsesScreen(action.kind))
-                    {
-                        if (action.target.length != 0)
-                        {
-                            setMember(entry, "screen", JSONValue(action.target));
-                        }
-                    }
-                    else if (action.kind != "quit" && action.kind != "back" && action.target.length != 0)
-                    {
-                        setMember(entry, "target", JSONValue(action.target));
-                    }
-                    if (action.kind == "setState")
-                    {
-                        setMember(entry, "value", JSONValue(action.value));
-                    }
-                }
-                else
-                {
-                    setMember(entry, "scriptIdentifier", JSONValue(action.target));
-                    setMember(entry, "handlerFunction", JSONValue(action.handler));
-                }
-                kept ~= entry;
-            }
-            if (kept.length != 0)
-            {
+            foreach (step; steps[cursor .. $])
+                if (step.group == group)
+                    kept ~= step.raw;
+            if (kept.length)
                 setMember(document, group, JSONValue(kept));
-            }
-            else if (entries !is null && entries.array.length != 0)
-            {
+            else if (entries !is null && entries.array.length)
                 removeMember(document, group);
-            }
         }
         return true;
     }

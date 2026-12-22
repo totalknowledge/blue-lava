@@ -59,6 +59,13 @@ enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
 enum buttonStyleRow = "designer.ui.button-style";
 enum buttonActionField = "designer.ui.button-action";
+enum actionCaption = buttonActionField ~ ".caption";
+enum actionTools = buttonActionField ~ ".tools";
+enum actionPrevious = buttonActionField ~ ".previous";
+enum actionNext = buttonActionField ~ ".next";
+enum actionAdd = buttonActionField ~ ".add";
+enum actionEarlier = buttonActionField ~ ".earlier";
+enum actionLater = buttonActionField ~ ".later";
 enum buttonActionTargetField = "designer.ui.button-action-target";
 enum buttonActionValueField = "designer.ui.button-action-value";
 enum buttonStyleEdit = buttonStyleRow ~ ".edit";
@@ -496,6 +503,23 @@ private UiControlDescription designerPage()
     };
     auto action = select(buttonActionField, "Click action");
     action.identifier = buttonActionField ~ ".group";
+    action.children[0].identifier = actionCaption;
+    UiControlDescription steps = {
+        kind: UiControlKind.row,
+        identifier: actionTools,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            designerButton(actionPrevious, "<", "Previous click action"),
+            designerButton(actionNext, ">", "Next click action"),
+            designerButton(actionAdd, "+ Add", "Add a click action"),
+            designerButton(actionEarlier, "Up", "Run this action earlier"),
+            designerButton(actionLater, "Down", "Run this action later"),
+        ],
+    };
+    foreach (index, width; [34, 34, 56, 40, 56])
+        steps.children[index].placement.width = UiSize(UiSizeMode.fixed, width);
     action.visible = false;
     auto actionTarget = select(buttonActionTargetField, "Target");
     actionTarget.identifier = buttonActionTargetField ~ ".group";
@@ -537,6 +561,7 @@ private UiControlDescription designerPage()
             designerButton(motionPreview, "Preview", "Play or stop all motion on this screen")),
         buttonStyle,
         action,
+        steps,
         actionTarget,
         actionValue,
         bindingFieldGroup,

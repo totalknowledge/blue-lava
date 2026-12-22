@@ -1227,6 +1227,7 @@ enum UiActionKind
     setState,
     toggleState,
     resetState,
+    handler,
 }
 
 /// Returns true when `kind` targets a UI control identifier inside the same interface.
@@ -1278,7 +1279,7 @@ struct UiDefinitionAction
     /// audio resource, or state target such as `setting:<id>`, `state:<key>`, `domain:<id>:<prop>`,
     /// or `entity:<domain>:<name>:<component>:<prop>`).
     string target;
-    /// String-encoded parameter value for `setState`.
+    /// String-encoded parameter for `setState`, or function name for an ordered script handler.
     string value;
 }
 
@@ -1466,6 +1467,15 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
             {
                 failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
                     "animation action target control '" ~ action.target ~ "' has no motion configured");
+                return failure.status;
+            }
+        }
+        else if (action.kind == UiActionKind.handler)
+        {
+            if (!action.target.length || !action.value.length)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "a handler action requires a script and function");
                 return failure.status;
             }
         }
