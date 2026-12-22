@@ -418,7 +418,8 @@ final class InterfaceDocument
             setMember(*control, "paneVertical", JSONValue(value.paneVertical));
         }
         if (value.width == before.width && value.height == before.height &&
-            value.horizontal == before.horizontal && value.vertical == before.vertical)
+            value.horizontal == before.horizontal && value.vertical == before.vertical &&
+            value.x == before.x && value.y == before.y)
         {
             return true;
         }
@@ -467,11 +468,49 @@ final class InterfaceDocument
         {
             update("vertical", "av", value.vertical.length ? JSONValue(value.vertical) : JSONValue.init);
         }
+        if (value.x != before.x)
+        {
+            update("x", "x", value.x == 0 ? JSONValue.init : JSONValue(value.x));
+        }
+        if (value.y != before.y)
+        {
+            update("y", "y", value.y == 0 ? JSONValue.init : JSONValue(value.y));
+        }
         if (place.orderedObject.length == 0)
         {
             removeMember(*control, "placement");
         }
         return true;
+    }
+
+    package bool isAbsolute(size_t row)
+    {
+        return row < nodes.length && row != 0 && controlLayout(row).absolute;
+    }
+
+    /// Updates an absolutely positioned control's base X/Y without reparenting or touching siblings.
+    package bool setPosition(size_t row, double x, double y, out string error)
+    {
+        import std.math : isFinite;
+
+        if (!isFinite(x) || !isFinite(y))
+        {
+            error = "Enter finite numbers for X and Y.";
+            return false;
+        }
+        if (!isAbsolute(row))
+        {
+            error = "Select an absolutely positioned control to set its X and Y.";
+            return false;
+        }
+        auto value = controlLayout(row);
+        if (value.x == x && value.y == y)
+        {
+            return false;
+        }
+        value.x = x;
+        value.y = y;
+        return setLayout(row, value, error);
     }
 
     package bool isButton(size_t row) const
@@ -2579,10 +2618,89 @@ private double max(double a, double b)
     return a > b ? a : b;
 }
 
+enum MotionHandle { none, start, end }
+
+struct MotionEndpoint
+{
+    MotionHandle handle;
+    double x;
+    double y;
+    double width;
+    double height;
+    double tagX;
+    double tagY;
+    double tagWidth;
+    double tagHeight;
+}
+
+/// Computes the canvas rectangles and handle tags for a control's motion Start and End offsets
+/// relative to its base layout box (`box.x`, `box.y`).
+MotionEndpoint[] motionEndpoints(const PreviewBox box, const UiMotion path, double scale)
+{
+    double safeScale = scale > 0.01 ? scale : 0.01;
+    double tagHeight = 16 / safeScale;
+    double startTagWidth = 42 / safeScale;
+    double endTagWidth = 34 / safeScale;
+    double startX = box.x + path.startX;
+    double startY = box.y + path.startY;
+    double endX = box.x + path.endX;
+    double endY = box.y + path.endY;
+    // Place Start above its box and End below (or to the side when overlapping) so both tags stay distinct.
+    double startTagY = startY - tagHeight;
+    double endTagY = endY + box.height;
+    return [
+        MotionEndpoint(MotionHandle.start, startX, startY, box.width, box.height,
+            startX, startTagY, startTagWidth, tagHeight),
+        MotionEndpoint(MotionHandle.end, endX, endY, box.width, box.height,
+            endX, endTagY, endTagWidth, tagHeight),
+    ];
+}
+
+/// Hit-tests motion endpoint tags first, then endpoint boxes that are offset away from the base box.
+/// Coordinates are in reference space and are not clamped to the screen frame so offscreen handles work.
+MotionHandle hitMotionHandle(const MotionEndpoint[] endpoints, const PreviewBox baseBox, double x, double y)
+{
+    static bool inside(double px, double py, double rx, double ry, double rw, double rh)
+    {
+        return px >= rx && py >= ry && px < rx + rw && py < ry + rh;
+    }
+
+    foreach_reverse (endpoint; endpoints)
+    {
+        if (inside(x, y, endpoint.tagX, endpoint.tagY, endpoint.tagWidth, endpoint.tagHeight))
+        {
+            return endpoint.handle;
+        }
+    }
+    foreach_reverse (endpoint; endpoints)
+    {
+        if (inside(x, y, endpoint.x, endpoint.y, endpoint.width, endpoint.height) &&
+            (endpoint.x != baseBox.x || endpoint.y != baseBox.y) &&
+            !inside(x, y, baseBox.x, baseBox.y, baseBox.width, baseBox.height))
+        {
+            return endpoint.handle;
+        }
+    }
+    return MotionHandle.none;
+}
+
+/// Describes the canvas coordinates of a motion's Start and End endpoints relative to its base position.
+string motionPositionSummary(double baseX, double baseY, const UiMotion path)
+{
+    import std.format : format;
+
+    return format!"Start at (%.15g, %.15g) px · End at (%.15g, %.15g) px"(
+        baseX + path.startX, baseY + path.startY, baseX + path.endX, baseY + path.endY);
+}
+
 /// What the UI Designer's canvas reports. Rows are rows of the document it last showed.
 interface InterfaceCanvasListener
 {
     void canvasSelected(size_t row);
+    /// A drag moved an absolutely positioned control to (`x`, `y`) without reparenting.
+    void canvasMove(size_t row, double x, double y);
+    /// A drag adjusted a control's motion Start or End offsets on the canvas.
+    void canvasMotionChanged(size_t row, UiMotion motion);
     /// A drag dropped `row` onto the container at row `container`.
     void canvasMoveInto(size_t row, size_t container);
     void canvasCommand(CanvasCommand command);

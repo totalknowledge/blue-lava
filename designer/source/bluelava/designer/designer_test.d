@@ -3186,6 +3186,137 @@ unittest
     assert(controller.openInterface().background() == "content://@asset:backdrop.png");
 }
 
+// Position images without reparenting or shifting siblings, edit motion endpoints (including offscreen),
+// and keep two independent images separated across Stop, undo, save, and reopen.
+unittest
+{
+    string root = scratchDirectory("position-motion-canvas");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    menu.setText(1, "Play");
+    assert(menu.insert(0, "label", error, "content://@asset:fish.svg") == 2);
+    assert(menu.setIdentifier(2, "fish", error), error);
+    assert(menu.insert(0, "label", error, "content://@asset:star.svg") == 3);
+    assert(menu.setIdentifier(3, "star", error), error);
+    assert(menu.save(error), error);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+
+    auto beforeBoxes = layoutInterface(controller.openInterface(), 1, null);
+    auto buttonBefore = beforeBoxes[1];
+
+    // Layout hides X/Y for flow controls and shows them for absolute images.
+    controller.canvasSelected(1);
+    controller.onUiEvent(buttonEvent(layoutButton));
+    assert(!ui.visible[layoutPosition]);
+    controller.onUiEvent(dialogEvent(layoutDialog));
+
+    controller.canvasSelected(2);
+    assert(ui.texts[designerImagePositionIdentifier] == "Position: 0, 0 px");
+    controller.onUiEvent(buttonEvent(layoutButton));
+    assert(ui.visible[layoutPosition]);
+    assert(ui.texts[layoutX] == "0" && ui.texts[layoutY] == "0");
+    ui.texts[layoutX] = "140";
+    ui.texts[layoutY] = "220";
+    controller.onUiEvent(dialogEvent(layoutDialog));
+    assert(!ui.modals[layoutDialog]);
+    assert(ui.texts[designerImagePositionIdentifier] == "Position: 140, 220 px");
+
+    // Dragging/moving the second image via canvasMove updates only its own X/Y, with no reparenting.
+    controller.canvasSelected(3);
+    controller.canvasMove(3, 640, -20);
+    assert(ui.texts[designerImagePositionIdentifier] == "Position: 640, -20 px");
+    auto afterMove = controller.openInterface();
+    assert(afterMove.nodes[2].parent == 0 && afterMove.nodes[3].parent == 0);
+    assert(afterMove.controlLayout(2).x == 140 && afterMove.controlLayout(2).y == 220);
+    assert(afterMove.controlLayout(3).x == 640 && afterMove.controlLayout(3).y == -20);
+    auto afterBoxes = layoutInterface(afterMove, 3, null);
+    // Sibling flow button stayed exactly where it was (root padding = 24).
+    assert(afterBoxes[1].x == buttonBefore.x && afterBoxes[1].y == buttonBefore.y &&
+        afterBoxes[1].width == buttonBefore.width && afterBoxes[1].height == buttonBefore.height);
+    assert(afterBoxes[2].x == 164 && afterBoxes[2].y == 244);
+    assert(afterBoxes[3].x == 664 && afterBoxes[3].y == 4);
+
+    // No-op move does not push an undo step; undo restores previous position.
+    controller.canvasMove(3, 640, -20);
+    assert(controller.undo());
+    assert(controller.openInterface().controlLayout(3).x == 0 &&
+        controller.openInterface().controlLayout(3).y == 0);
+    assert(controller.redo());
+    assert(controller.openInterface().controlLayout(3).x == 640 &&
+        controller.openInterface().controlLayout(3).y == -20);
+
+    // Motion dialog clarifies base position and live resulting Start/End coordinates.
+    controller.canvasSelected(2);
+    controller.onUiEvent(buttonEvent(motionButton));
+    assert(ui.texts[motionBase] == "Base position: (164, 244) px.");
+    assert(ui.texts[motionRange] == "Start at (164, 244) px · End at (264, 244) px");
+    ui.texts[motionStartX] = "-220";
+    UiEvent edited;
+    edited.kind = UiEventKind.textChanged;
+    edited.controlIdentifier = motionStartX;
+    controller.onUiEvent(edited);
+    assert(ui.texts[motionRange] == "Start at (-56, 244) px · End at (264, 244) px");
+    ui.texts[motionStartY] = "10";
+    ui.texts[motionEndX] = "320";
+    ui.texts[motionEndY] = "-30";
+    ui.texts[motionDuration] = "4";
+    ui.dropdownChoice[motionRepeat] = 2;
+    controller.onUiEvent(dialogEvent(motionDialog));
+    assert(!ui.modals[motionDialog]);
+
+    // Canvas endpoint helpers expose partially offscreen Start and End handles and hit-test them.
+    auto fishBox = layoutInterface(controller.openInterface(), 2, null)[2];
+    auto fishMotion = controller.openInterface().motion(2);
+    auto endpoints = motionEndpoints(fishBox, fishMotion, 1.0);
+    assert(endpoints[0].handle == MotionHandle.start && endpoints[0].x == -56 && endpoints[0].y == 254);
+    assert(endpoints[1].handle == MotionHandle.end && endpoints[1].x == 484 && endpoints[1].y == 214);
+    assert(hitMotionHandle(endpoints, fishBox, -40, 270) == MotionHandle.start);
+    assert(hitMotionHandle(endpoints, fishBox, 500, 240) == MotionHandle.end);
+    assert(hitMotionHandle(endpoints, fishBox, fishBox.x + 10, fishBox.y + 10) == MotionHandle.none);
+    // Tag hit-testing stays reachable even when Start and End sit at offset (0, 0).
+    auto zeroEndpoints = motionEndpoints(fishBox, UiMotion(true, 0, 0, 0, 0, 1, UiMotionRepeat.loop), 1.0);
+    assert(hitMotionHandle(zeroEndpoints, fishBox, zeroEndpoints[0].tagX + 5, zeroEndpoints[0].tagY + 5) ==
+        MotionHandle.start);
+    assert(hitMotionHandle(zeroEndpoints, fishBox, zeroEndpoints[1].tagX + 5, zeroEndpoints[1].tagY + 5) ==
+        MotionHandle.end);
+
+    // Canvas endpoint drag commits one undo step and leaves the second image untouched.
+    fishMotion.endX = 400;
+    fishMotion.endY = -40;
+    controller.canvasMotionChanged(2, fishMotion);
+    assert(controller.openInterface().motion(2).endX == 400);
+    assert(controller.openInterface().controlLayout(2).x == 140 &&
+        controller.openInterface().controlLayout(2).y == 220);
+    assert(controller.undo() && controller.openInterface().motion(2).endX == 320);
+    assert(controller.redo() && controller.openInterface().motion(2).endX == 400);
+
+    // Independent motion on the second image; Stop/reopen keeps both images at their own base X/Y.
+    UiMotion starMotion = UiMotion(true, 0, -100, 0, 500, 3, UiMotionRepeat.loop);
+    controller.canvasMotionChanged(3, starMotion);
+
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened !is null, error);
+    assert(reopened.controlLayout(2).x == 140 && reopened.controlLayout(2).y == 220);
+    assert(reopened.controlLayout(3).x == 640 && reopened.controlLayout(3).y == -20);
+    assert(reopened.motion(2).startX == -220 && reopened.motion(2).endX == 400);
+    assert(reopened.motion(3).startY == -100 && reopened.motion(3).endY == 500);
+    auto reopenedBoxes = layoutInterface(reopened, 2, null);
+    assert(reopenedBoxes[2].x == 164 && reopenedBoxes[2].y == 244);
+    assert(reopenedBoxes[3].x == 664 && reopenedBoxes[3].y == 4);
+}
+
 unittest
 {
     string root = scratchDirectory("startup-interface");

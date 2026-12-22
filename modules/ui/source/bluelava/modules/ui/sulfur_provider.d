@@ -3914,6 +3914,52 @@ unittest
     assert(provider.destroyControl(handle));
     assert(provider.motions.length == 0);
 
+    // Two independent absolute images move relative to their own base positions and return there on Stop.
+    import std.math : abs;
+    assert(provider.setAnimationsEnabled(true) == UiStatus.success);
+    UiControlDescription fishImg;
+    fishImg.identifier = "fish-art";
+    fishImg.kind = UiControlKind.label;
+    fishImg.icon = "content://@asset:sea.svg";
+    fishImg.iconWidth = 60;
+    fishImg.iconHeight = 40;
+    fishImg.placement = UiPlacement(UiSize(UiSizeMode.fixed, 60), UiSize(UiSizeMode.fixed, 40));
+    fishImg.placement.absolute = true;
+    fishImg.placement.x = 140;
+    fishImg.placement.y = 120;
+    fishImg.motion = UiMotion(true, -200, 10, 100, -10, 2, UiMotionRepeat.loop);
+    UiControlDescription starImg = fishImg;
+    starImg.identifier = "star-art";
+    starImg.placement.x = 400;
+    starImg.placement.y = 40;
+    starImg.motion = UiMotion(true, 0, -60, 0, 140, 2, UiMotionRepeat.loop);
+    root.children = [fishImg, starImg];
+    assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
+    assert(sulfur_pane_arrange(provider.defaultPane, sulfur_layout_rect(0, 0, 640, 360)) == SULFUR_STATUS_SUCCESS);
+    auto fishControl = provider.controls[provider.findControl("fish-art").value].nativeControl();
+    auto starControl = provider.controls[provider.findControl("star-art").value].nativeControl();
+    sulfur_ui_rect fishBounds, starBounds;
+    assert(sulfur_ui_control_get_bounds(fishControl, &fishBounds) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_control_get_bounds(starControl, &starBounds) == SULFUR_STATUS_SUCCESS);
+    // Root has 24 px padding, so base positions are (164, 144) and (424, 64).
+    assert(abs(fishBounds.x - (164 - 200)) < 0.01 && abs(fishBounds.y - (144 + 10)) < 0.01);
+    assert(abs(starBounds.x - 424) < 0.01 && abs(starBounds.y - (64 - 60)) < 0.01);
+    auto motionStart = MonoTime.currTime;
+    provider.updateMotions(motionStart);
+    provider.updateMotions(motionStart + msecs(1000));
+    assert(sulfur_ui_control_get_bounds(fishControl, &fishBounds) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_control_get_bounds(starControl, &starBounds) == SULFUR_STATUS_SUCCESS);
+    assert(abs(fishBounds.x - (164 - 50)) < 0.01 && abs(fishBounds.y - 144) < 0.01);
+    assert(abs(starBounds.x - 424) < 0.01 && abs(starBounds.y - (64 + 40)) < 0.01);
+    assert(provider.setAnimationsEnabled(false) == UiStatus.success);
+    provider.updateMotions(motionStart + msecs(1100));
+    assert(sulfur_ui_control_get_bounds(fishControl, &fishBounds) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_control_get_bounds(starControl, &starBounds) == SULFUR_STATUS_SUCCESS);
+    assert(abs(fishBounds.x - 164) < 0.01 && abs(fishBounds.y - 144) < 0.01);
+    assert(abs(starBounds.x - 424) < 0.01 && abs(starBounds.y - 64) < 0.01);
+    assert(provider.destroyControl(handle));
+    assert(provider.motions.length == 0);
+
     // Keep the Designer preview fixture in sync with the native centered menu layout.
     import std.math : abs;
     root.gap = 12;

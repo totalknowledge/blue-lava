@@ -63,10 +63,13 @@ enum buttonStateLabels = ["Normal", "Hover", "Focused", "Pressed", "Disabled"];
 enum designerAddImage = "designer.ui.addImage";
 enum designerImageGroupIdentifier = "designer.ui.image";
 enum designerImageSourceIdentifier = "designer.ui.image.source";
+enum designerImagePositionIdentifier = "designer.ui.image.position";
 enum designerReplaceImageIdentifier = "designer.ui.image.replace";
 enum motionButton = "designer.ui.motion";
 enum motionPreview = "designer.ui.motionPreview";
 enum motionDialog = "designer.dialog.motion";
+enum motionBase = motionDialog ~ ".base";
+enum motionRange = motionDialog ~ ".range";
 enum motionStartX = motionDialog ~ ".startX";
 enum motionStartY = motionDialog ~ ".startY";
 enum motionEndX = motionDialog ~ ".endX";
@@ -78,6 +81,9 @@ enum layoutButton = "designer.ui.layout";
 enum layoutDialog = "designer.dialog.layout";
 enum layoutWidth = layoutDialog ~ ".width";
 enum layoutHeight = layoutDialog ~ ".height";
+enum layoutPosition = layoutDialog ~ ".position";
+enum layoutX = layoutDialog ~ ".x";
+enum layoutY = layoutDialog ~ ".y";
 enum layoutInParent = layoutDialog ~ ".parent";
 enum layoutChildren = layoutDialog ~ ".children";
 enum layoutHorizontal = layoutDialog ~ ".horizontal";
@@ -470,6 +476,8 @@ private UiControlDescription designerPage()
     textFieldGroup.identifier = designerTextField ~ ".group";
     UiControlDescription imageSourceLabel = wrappedLabel(designerImageSourceIdentifier, "");
     designerLabel(imageSourceLabel);
+    UiControlDescription imagePositionLabel = wrappedLabel(designerImagePositionIdentifier, "");
+    designerLabel(imagePositionLabel);
     UiControlDescription imageSource = {
         kind: UiControlKind.column,
         identifier: designerImageGroupIdentifier,
@@ -478,6 +486,7 @@ private UiControlDescription designerPage()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
             imageSourceLabel,
+            imagePositionLabel,
             designerButton(designerReplaceImageIdentifier, "Replace image",
                 "Replace this image with a PNG or SVG file"),
         ],
@@ -627,11 +636,15 @@ UiControlDescription[] motionFields()
         repeat.children[1].dropdownItems ~= UiDropdownItem(index + 1, 0, index + 1, name);
     }
     return [
-        wrappedLabel(motionDialog ~ ".hint", "Offsets from layout in pixels. Positive X moves right and positive Y moves down."),
-        pair(motionDialog ~ ".start", designerField(motionStartX, "Start X", "0"),
-            designerField(motionStartY, "Start Y", "0")),
-        pair(motionDialog ~ ".end", designerField(motionEndX, "End X", "0"),
-            designerField(motionEndY, "End Y", "0")),
+        wrappedLabel(motionDialog ~ ".hint",
+            "Start and End are pixel offsets from the control's base position (+X right, +Y down). " ~
+            "Drag Start or End on the canvas to adjust."),
+        wrappedLabel(motionBase, ""),
+        pair(motionDialog ~ ".start", designerField(motionStartX, "Start X offset (px)", "0"),
+            designerField(motionStartY, "Start Y offset (px)", "0")),
+        pair(motionDialog ~ ".end", designerField(motionEndX, "End X offset (px)", "0"),
+            designerField(motionEndY, "End Y offset (px)", "0")),
+        wrappedLabel(motionRange, ""),
         pair(motionDialog ~ ".time", designerField(motionDuration, "Seconds per trip", "1"), repeat),
         wrappedLabel(motionError, ""),
     ];
@@ -653,6 +666,8 @@ UiControlDescription[] layoutFields()
     return [
         dimension(layoutWidth, "Width"),
         dimension(layoutHeight, "Height"),
+        pair(layoutPosition, designerField(layoutX, "X (px)", "0"),
+            designerField(layoutY, "Y (px)", "0")),
         position,
         pair(layoutChildren, select(layoutHorizontal, "Children horizontally"),
             select(layoutVertical, "Children vertically")),
