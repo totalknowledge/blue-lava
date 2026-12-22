@@ -66,5 +66,47 @@
     ],
     "startInMainMenu": true,
     "allowScriptSessionControl": true
+  },
+  "persistence": {
+    "defaultActiveScopes": [
+      "causal-horizon"
+    ],
+    "scopes": [
+      {
+        "identifier": "causal-horizon",
+        "providerIdentifier": "saves",
+        "authority": "authoritativeServer",
+        "allowScriptRead": true,
+        "allowScriptWrite": true,
+        "allowScriptSave": true,
+        "allowScriptRestore": true,
+        "policyIdentifiers": [
+          "causal-horizon-leaderboard"
+        ]
+      }
+    ],
+    "policies": [
+      {
+        "identifier": "causal-horizon-leaderboard",
+        "mode": "checkpoint",
+        "scopes": [
+          "causal-horizon"
+        ],
+        "domainRules": [
+          {
+            "target": "menu",
+            "include": false
+          },
+          {
+            "target": "field",
+            "include": false
+          }
+        ],
+        "includeSystems": false,
+        "includeGameData": true,
+        "includeCapabilities": false,
+        "maxRetainedSaves": 1
+      }
+    ]
   }
 }

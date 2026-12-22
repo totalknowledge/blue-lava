@@ -10,6 +10,7 @@
     "scripting.api.entity": true,
     "scripting.api.event": true,
     "scripting.api.input": true,
+    "scripting.api.persistence": true,
     "scripting.api.scene": true,
     "scripting.api.session": true,
     "scripting.api.ui": true,
