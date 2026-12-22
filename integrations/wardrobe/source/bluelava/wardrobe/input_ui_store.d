@@ -1058,6 +1058,19 @@ package BsonValue encodeUiDefinitionRecord(string pointer, const UiDefinition de
             BsonEntry("referenceHeight", BsonValue.fromDouble(def.scaling.referenceHeight)),
             BsonEntry("mode", BsonValue.fromString(to!string(def.scaling.mode))),
         ]));
+    if (def.ambientSounds.length != 0)
+    {
+        BsonValue[] arr;
+        foreach (ref ambient; def.ambientSounds)
+        {
+            arr ~= BsonValue.makeDocument([
+                BsonEntry("resource", BsonValue.fromString(ambient.resource)),
+                BsonEntry("minIntervalSeconds", BsonValue.fromDouble(ambient.minIntervalSeconds)),
+                BsonEntry("maxIntervalSeconds", BsonValue.fromDouble(ambient.maxIntervalSeconds)),
+            ]);
+        }
+        doc.set("ambientSounds", BsonValue.fromArray(arr));
+    }
     if (def.scripts.length != 0) doc.set("scripts", encodeStringList(def.scripts));
     if (def.selectionGroups.length != 0)
     {
@@ -1191,6 +1204,17 @@ package bool decodeUiDefinitionRecord(const BsonValue record, out UiDefinition d
         def.scaling.referenceWidth = bsonFloat(field, "referenceWidth", 0);
         def.scaling.referenceHeight = bsonFloat(field, "referenceHeight", 0);
         def.scaling.mode = parseEnum!UiScaleMode(bsonStr(field, "mode"), UiScaleMode.fit);
+    }
+    if (record.tryGet("ambientSounds", field) && field.kind == BsonKind.array)
+    {
+        foreach (ref item; field.arrayValues)
+        {
+            UiAmbientSound sound;
+            sound.resource = bsonStr(item, "resource");
+            sound.minIntervalSeconds = bsonFloat(item, "minIntervalSeconds", 5.0);
+            sound.maxIntervalSeconds = bsonFloat(item, "maxIntervalSeconds", 15.0);
+            def.ambientSounds ~= sound;
+        }
     }
     if (record.tryGet("root", field))
         def.root = decodeUiControl(field);

@@ -59,6 +59,9 @@ interface AudioCapability
 {
     /// Plays a non-spatial effect on the UI bus and releases it on completion, even outside a game.
     AudioStatus playUiSound(string resource);
+    /// Creates a non-spatial sound on the UI bus (even outside a game) owned by the caller so it
+    /// can observe state, stop playback, and release it with `destroySound`.
+    AudioStatus createUiSound(string resource, out SoundHandle sound);
     /// True while an effect is playing or its final samples are queued for output.
     bool uiSoundPending();
     AudioStatus createSound(string domain, SoundSourceComponent description, out SoundHandle sound);

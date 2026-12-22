@@ -1300,6 +1300,14 @@ struct UiDefinitionHandler
     string handlerFunction;
 }
 
+/// Ambient sound scheduled randomly while a UI screen instance is visible.
+struct UiAmbientSound
+{
+    string resource;
+    double minIntervalSeconds = 5.0;
+    double maxIntervalSeconds = 15.0;
+}
+
 /// Structured game-defined UI definition stored in Wardrobe at `@ui:<identifier>`.
 struct UiDefinition
 {
@@ -1317,6 +1325,8 @@ struct UiDefinition
     string presentationIdentifier;
     /// Optional reference size and scale mode the interface is laid out and presented with.
     UiScaling scaling;
+    /// Occasional non-overlapping ambient sounds active only while this screen is visible.
+    UiAmbientSound[] ambientSounds;
 }
 
 /// Reads structured UI definitions from a storage provider (implemented by Wardrobe).
@@ -1375,6 +1385,24 @@ struct UiFailure
     }
 }
 
+/// Whether `resource` names a safe `@audio:` resource identifier.
+bool validUiAudioResource(string resource)
+{
+    import std.string : indexOf;
+    auto marker = resource.indexOf("@audio:");
+    return marker >= 0 && marker + 7 < resource.length && resource.indexOf('\0') < 0 &&
+        resource.indexOf("..") < 0;
+}
+
+/// Whether an ambient sound references a valid `@audio:` resource and finite non-degenerate interval.
+bool validUiAmbientSound(const UiAmbientSound sound)
+{
+    return validUiAudioResource(sound.resource) &&
+        isFinite(sound.minIntervalSeconds) && isFinite(sound.maxIntervalSeconds) &&
+        sound.minIntervalSeconds >= 0.0 && sound.maxIntervalSeconds >= sound.minIntervalSeconds &&
+        sound.maxIntervalSeconds > 0.0;
+}
+
 /// Whether `scaling` is disabled or has a finite, positive reference size.
 bool validUiScaling(const UiScaling scaling)
 {
@@ -1402,6 +1430,15 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
         failure = UiFailure(UiStatus.invalidDescription, definition.identifier,
             "UI scaling needs a finite, positive reference width and height");
         return failure.status;
+    }
+    foreach (ref ambient; definition.ambientSounds)
+    {
+        if (!validUiAmbientSound(ambient))
+        {
+            failure = UiFailure(UiStatus.invalidDescription, definition.identifier,
+                "an ambient sound requires a valid @audio: resource and finite interval with 0 <= min <= max and max > 0");
+            return failure.status;
+        }
     }
     bool[string] groups;
     foreach (ref g; definition.selectionGroups)
@@ -1490,10 +1527,7 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
         }
         else if (action.kind == UiActionKind.playSound)
         {
-            import std.string : indexOf;
-            auto marker = action.target.indexOf("@audio:");
-            if (marker < 0 || marker + 7 == action.target.length || action.target.indexOf('\0') >= 0 ||
-                action.target.indexOf("..") >= 0)
+            if (!validUiAudioResource(action.target))
             {
                 failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
                     "a playSound action requires a valid @audio: resource");

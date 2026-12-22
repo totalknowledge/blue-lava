@@ -15,8 +15,10 @@ import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingMod
 import std.stdio : stderr;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api : InputActionValue, InputCapability, InputOwnerId, inputCapability;
-import bluelava.modules.audio.api : AudioCapability, AudioStatus, audioCapability;
+import bluelava.modules.audio.api : AudioCapability, AudioStatus, PlaybackState, SoundHandle,
+    SoundState, audioCapability;
 import core.time : MonoTime, msecs;
+import std.random : uniform01;
 import bluelava.modules.ui.api;
 import bluelava.modules.ui.binding;
 import bluelava.modules.ui.events;
@@ -71,6 +73,22 @@ struct UiInstantiateOptions
     bool enabled = true;
 }
 
+/// Converts a randomized interval range `[minSeconds, maxSeconds]` and a `[0, 1]` sample into a
+/// positive Sulfur event-loop delay in nanoseconds.
+package ulong ambientDelayNanoseconds(double minSeconds, double maxSeconds, double unitSample)
+{
+    import std.algorithm.comparison : clamp;
+    import std.math : isFinite, round;
+    double sample = isFinite(unitSample) ? clamp(unitSample, 0.0, 1.0) : 0.0;
+    double seconds = minSeconds + (maxSeconds - minSeconds) * sample;
+    double nanoseconds = round(seconds * 1_000_000_000.0);
+    if (!isFinite(nanoseconds) || nanoseconds < 1.0)
+    {
+        return 1;
+    }
+    return cast(ulong) nanoseconds;
+}
+
 /// Optional provider interface exposing a shared library-neutral `UiInterfaceManager`.
 interface UiManagerAccess
 {
@@ -86,6 +104,17 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     {
         UiControlHandle control;
         UiDefinitionAction action;
+    }
+
+    private static final class AmbientSoundState
+    {
+        UiInterfaceManager manager;
+        UiInterfaceHandle iface;
+        UiAmbientSound spec;
+        sulfur_event_timer timer;
+        SoundHandle activeSound;
+        bool active;
+        bool warnedLoadFailure;
     }
 
     private static struct InterfaceInstance
@@ -105,6 +134,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         UiBindingHandle[] ownedBindings;
         ActionWiring[] actionWirings;
         UiDefinitionHandler[] scriptHandlers;
+        AmbientSoundState[] ambientSounds;
         bool[string] controlVisibility;
         bool visible = true;
         bool enabled = true;
@@ -431,10 +461,22 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 instance.actionWirings ~= ActionWiring(*ctrl, defAct);
         }
         instance.scriptHandlers = definition.scriptHandlers.dup;
+        foreach (ref ambient; definition.ambientSounds)
+        {
+            auto state = new AmbientSoundState();
+            state.manager = this;
+            state.iface = instance.handle;
+            state.spec = ambient;
+            instance.ambientSounds ~= state;
+        }
 
         instances[rawHandle] = instance;
         instancesByName[instId] = instance.handle;
         handle = instance.handle;
+        if (options.visible)
+        {
+            startAmbientSounds(handle);
+        }
         return UiStatus.success;
     }
 
@@ -492,6 +534,10 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             InterfaceInstance moved = instances[recreated.value];
             instances.remove(recreated.value);
             moved.handle = handle;
+            foreach (ambient; moved.ambientSounds)
+            {
+                ambient.iface = handle;
+            }
             instances[handle.value] = moved;
             instancesByName[moved.instanceIdentifier] = handle;
         }
@@ -594,7 +640,16 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         auto status = ui.setVisible(found.root, visible);
         if (status == UiStatus.success)
         {
+            bool wasVisible = found.visible;
             found.visible = visible;
+            if (visible && !wasVisible)
+            {
+                startAmbientSounds(handle);
+            }
+            else if (!visible && wasVisible)
+            {
+                stopAmbientSounds(handle);
+            }
         }
         return status;
     }
@@ -1213,6 +1268,173 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             stderr.writeln("UI playSound failed for '", resource, "': ", status);
     }
 
+    private void startAmbientSounds(UiInterfaceHandle iface)
+    {
+        if (destroyed || engine is null || engine.isDestroyed())
+        {
+            return;
+        }
+        auto inst = iface.value in instances;
+        if (inst is null || !inst.visible || inst.ambientSounds.length == 0)
+        {
+            return;
+        }
+        auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+        if (audio is null)
+        {
+            return;
+        }
+        foreach (state; inst.ambientSounds)
+        {
+            if (state.active)
+            {
+                continue;
+            }
+            state.active = true;
+            state.warnedLoadFailure = false;
+            scheduleAmbientSound(state);
+        }
+    }
+
+    private void stopAmbientSounds(UiInterfaceHandle iface)
+    {
+        auto inst = iface.value in instances;
+        if (inst is null)
+        {
+            return;
+        }
+        stopAmbientSoundList(inst.ambientSounds);
+    }
+
+    private void stopAmbientSoundList(AmbientSoundState[] states)
+    {
+        auto loop = (engine !is null && !engine.isDestroyed()) ? engine.eventLoop() : null;
+        auto audio = (engine !is null && !engine.isDestroyed())
+            ? cast(AudioCapability) engine.modules().capabilityProvider(audioCapability)
+            : null;
+        foreach (state; states)
+        {
+            state.active = false;
+            if (state.timer != 0 && loop !is null)
+            {
+                cast(void) sulfur_event_loop_cancel_timer(loop, state.timer);
+            }
+            state.timer = 0;
+            if (state.activeSound.value != 0 && audio !is null)
+            {
+                cast(void) audio.stop(state.activeSound);
+                cast(void) audio.destroySound(state.activeSound);
+            }
+            state.activeSound = SoundHandle.init;
+        }
+    }
+
+    private void scheduleAmbientSound(AmbientSoundState state)
+    {
+        if (destroyed || !state.active || engine is null || engine.isDestroyed())
+        {
+            return;
+        }
+        auto loop = engine.eventLoop();
+        if (loop is null)
+        {
+            return;
+        }
+        if (state.timer != 0)
+        {
+            cast(void) sulfur_event_loop_cancel_timer(loop, state.timer);
+            state.timer = 0;
+        }
+        ulong delayNs = ambientDelayNanoseconds(
+            state.spec.minIntervalSeconds,
+            state.spec.maxIntervalSeconds,
+            uniform01());
+        if (sulfur_event_loop_after(loop, delayNs, &onAmbientTimer, cast(void*) state,
+            &state.timer) != SULFUR_STATUS_SUCCESS)
+        {
+            state.timer = 0;
+            state.active = false;
+            stderr.writeln("UI ambientSound failed to schedule '", state.spec.resource, "'");
+        }
+    }
+
+    private void fireAmbientSound(AmbientSoundState state)
+    {
+        if (destroyed || !state.active || engine is null || engine.isDestroyed())
+        {
+            return;
+        }
+        auto inst = state.iface.value in instances;
+        if (inst is null || !inst.visible)
+        {
+            stopAmbientSoundList([state]);
+            return;
+        }
+        auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+        if (audio is null)
+        {
+            state.active = false;
+            return;
+        }
+        if (state.activeSound.value != 0)
+        {
+            SoundState current;
+            AudioStatus st = audio.state(state.activeSound, current);
+            if (st == AudioStatus.success &&
+                (current.state == PlaybackState.playing ||
+                 current.state == PlaybackState.scheduled ||
+                 current.state == PlaybackState.paused))
+            {
+                scheduleAmbientSound(state);
+                return;
+            }
+            cast(void) audio.destroySound(state.activeSound);
+            state.activeSound = SoundHandle.init;
+        }
+        SoundHandle sound;
+        AudioStatus created = audio.createUiSound(state.spec.resource, sound);
+        if (created != AudioStatus.success)
+        {
+            if (!state.warnedLoadFailure)
+            {
+                state.warnedLoadFailure = true;
+                stderr.writeln("UI ambientSound failed to load '", state.spec.resource, "': ", created);
+            }
+            state.active = false;
+            return;
+        }
+        if (audio.play(sound) == AudioStatus.success)
+        {
+            state.activeSound = sound;
+        }
+        else
+        {
+            cast(void) audio.destroySound(sound);
+        }
+        scheduleAmbientSound(state);
+    }
+
+    private static extern(C) void onAmbientTimer(void* user)
+    {
+        try
+        {
+            auto state = cast(AmbientSoundState) user;
+            if (state is null)
+            {
+                return;
+            }
+            state.timer = 0;
+            if (state.manager is null)
+            {
+                return;
+            }
+            state.manager.fireAmbientSound(state);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private void applyStateAction(string target, string rawValue, UiActionKind kind)
     {
         import std.algorithm.searching : startsWith;
@@ -1599,6 +1821,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
     private void rollbackInstance(ref InterfaceInstance instance)
     {
+        stopAmbientSoundList(instance.ambientSounds);
+        instance.ambientSounds = null;
         if (bindings !is null)
         {
             foreach (bh; instance.ownedBindings)
