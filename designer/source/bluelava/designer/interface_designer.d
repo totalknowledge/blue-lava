@@ -273,6 +273,12 @@ final class InterfaceDocument
     /// How the file was laid out when it was read; unchanged parts are written the same way.
     private JsonLayout layout;
 
+    /// Returns the current in-memory JSON document (including unsaved edits) for the Sulfur preview.
+    string toJsonText() const
+    {
+        return document.toString();
+    }
+
     /// Reads the interface definition at `path`. Returns null with `error` when it cannot be read
     /// or has no root control.
     static InterfaceDocument load(string path, out string error)
@@ -2724,4 +2730,6 @@ interface InterfaceCanvas
     void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0);
     void setVisible(bool visible);
     void previewMotion(bool playing);
+    /// Returns the laid-out bounds of `row` in reference coordinates when a live preview is active.
+    bool controlBounds(size_t row, out double x, out double y, out double width, out double height);
 }

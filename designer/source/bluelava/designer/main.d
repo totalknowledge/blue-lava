@@ -246,7 +246,8 @@ private int runDesigner(const DesignerOptions options)
         (int status) { controller.buildFinished(status); });
     scope (exit) process.cancel();
     controller = new DesignerController(ui, process, cliExecutable, projects);
-    SulfurDomainViewport viewport = startViewport(context, ui);
+    ProjectSourceProvider source;
+    SulfurDomainViewport viewport = startViewport(context, ui, source);
     scope (exit)
     {
         if (viewport !is null)
@@ -261,7 +262,7 @@ private int runDesigner(const DesignerOptions options)
         stderr.writeln(applicationName, ": warning: a 'preview' resource provider is already registered.");
     }
     controller.attachSkinPreview(skinPreview);
-    auto canvas = new SulfurInterfaceCanvas(context, ui);
+    auto canvas = new SulfurInterfaceCanvas(context, ui, source);
     scope (exit) canvas.close();
     if (canvas.available())
     {
@@ -503,7 +504,8 @@ package void followWindow(ref WindowGeometry geometry, uint width, uint height, 
 /// Activates scene presentation for the Domain Modeler's viewport and serves the open project's
 /// source content to it. Returns null with a warning when the providers cannot start, and the
 /// Designer runs without the live viewport.
-private SulfurDomainViewport startViewport(EngineContext context, UiCapability ui)
+private SulfurDomainViewport startViewport(EngineContext context, UiCapability ui,
+    out ProjectSourceProvider source)
 {
     ModuleActivationFailure activation;
     if (context.modules().activateCapabilities([graphicsCapability, sceneCapability, scenePresentationCapability],
@@ -513,7 +515,7 @@ private SulfurDomainViewport startViewport(EngineContext context, UiCapability u
             activation.describe(), ".");
         return null;
     }
-    auto source = new ProjectSourceProvider();
+    source = new ProjectSourceProvider();
     if (!context.resources().add("game", source))
     {
         stderr.writeln(applicationName, ": warning: a 'game' resource provider is already registered.");

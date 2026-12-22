@@ -4160,9 +4160,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         commitInterfaceFields();
-        auto boxes = layoutInterface(uiDocument, uiSelected, null, uiShowHidden, buttonPreview);
-        motionBaseX = uiSelected < boxes.length ? boxes[uiSelected].x : 0;
-        motionBaseY = uiSelected < boxes.length ? boxes[uiSelected].y : 0;
+        double width, height;
+        if (canvas is null || !canvas.controlBounds(uiSelected, motionBaseX, motionBaseY, width, height))
+        {
+            auto boxes = layoutInterface(uiDocument, uiSelected, null, uiShowHidden, buttonPreview);
+            motionBaseX = uiSelected < boxes.length ? boxes[uiSelected].x : 0;
+            motionBaseY = uiSelected < boxes.length ? boxes[uiSelected].y : 0;
+        }
         auto value = uiDocument.motion(uiSelected);
         if (!value.enabled)
         {
