@@ -544,12 +544,15 @@ UiControlDescription[] buttonStyleFields()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
     };
     enum headings = ["Fill", "Border / ring", "Text"];
-    foreach (title; ["Preview"] ~ headings)
+    foreach (title; ["Preview"] ~ headings ~ ["SVG skin"])
     {
         auto heading = wrappedLabel(null, title);
         designerLabel(heading);
         row.children ~= heading;
     }
+    auto space = wrappedLabel(null, "");
+    space.placement.width = UiSize(UiSizeMode.fixed, 64);
+    row.children ~= space;
     body ~= row;
     foreach (index, state; buttonStates)
     {
@@ -566,6 +569,10 @@ UiControlDescription[] buttonStyleFields()
             auto field = designerField(prefix ~ key, label, "Default");
             row.children ~= field.children[1];
         }
+        row.children ~= designerButton(prefix ~ "skin", "Choose SVG", "Choose " ~ buttonStateLabels[index] ~ " skin");
+        auto clear = designerButton(prefix ~ "clear", "Clear", "Clear " ~ buttonStateLabels[index] ~ " skin");
+        clear.placement.width = space.placement.width;
+        row.children ~= clear;
         body ~= row;
     }
     body ~= wrappedLabel(buttonStyleHint, "");
