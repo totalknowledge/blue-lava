@@ -69,6 +69,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private size_t selected = size_t.max;
     private bool showHidden;
     private PreviewBox[] boxes;
+    private string screenBackground;
     private double[2] reference = [1280, 720];
 
     private bool pressing;
@@ -149,8 +150,12 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         else
         {
             reference = document.referenceSize();
-            if (artwork.sourceRoot != document.sourceRoot())
+            string background = document.background();
+            if (artwork.sourceRoot != document.sourceRoot() || screenBackground != background)
+            {
                 artwork.reset(graphicsAccess.nativeGraphics(), document.sourceRoot());
+                screenBackground = background;
+            }
             boxes = layoutInterface(document, selected, &measureText, showHidden);
         }
         redraw();
@@ -868,7 +873,7 @@ private struct SkinArtwork
         if (path.length == 0 || graphics is null || w < 1 || h < 1)
             return false;
         if (extension(path).toLower != ".svg")
-            return drawImage(target, skin.resource, x, y, w, h);
+            return drawImage(target, skin.resource, x, y, w, h, skin.sizing == "cover");
         double pixels = s * density;
         if (skin.sizing != "nineSlice")
         {
@@ -921,9 +926,11 @@ private struct SkinArtwork
 
     /// Draws the image (PNG, JPEG or SVG) `reference` names over the rectangle. False when it
     /// cannot be read.
-    bool drawImage(sulfur_graphics_target* target, string reference, float x, float y, float w, float h)
+    bool drawImage(sulfur_graphics_target* target, string reference, float x, float y, float w, float h,
+        bool cover = false)
     {
-        import std.math : ceil;
+        import std.algorithm.comparison : max, min;
+        import std.math : ceil, round;
         import std.path : extension;
         import std.uni : toLower;
 
@@ -952,7 +959,27 @@ private struct SkinArtwork
             if (texture is null)
                 missing[path] = true;
         }
-        return texture !is null && drawTexture(target, texture, null, x, y, w, h);
+        if (texture is null)
+        {
+            return false;
+        }
+        if (cover)
+        {
+            sulfur_graphics_texture_info info;
+            if (sulfur_graphics_texture_get_info(texture, &info) != SULFUR_STATUS_SUCCESS)
+            {
+                return false;
+            }
+            // Crop at the source, keeping the image inside the root even when the root is inset.
+            double scale = min(info.width / cast(double) w, info.height / cast(double) h);
+            sulfur_graphics_image_region region;
+            region.width = max(1U, cast(uint) round(w * scale));
+            region.height = max(1U, cast(uint) round(h * scale));
+            region.x = (info.width - region.width) / 2;
+            region.y = (info.height - region.height) / 2;
+            return drawTexture(target, texture, &region, x, y, w, h);
+        }
+        return drawTexture(target, texture, null, x, y, w, h);
     }
 
     /// Draws `region` of `texture` (all of it for null) stretched over the rectangle.

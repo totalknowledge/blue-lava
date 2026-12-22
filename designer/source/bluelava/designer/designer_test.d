@@ -2291,6 +2291,86 @@ unittest
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
 }
 
+// Screen artwork uses a root skin and leaves controls, bindings and selection in place.
+unittest
+{
+    string root = scratchDirectory("screen-art");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string assets = buildPath(game, "asset");
+    mkdirRecurse(assets);
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    assert(menu.setBinding(1, "script:go", error));
+    assert(menu.save(error), error);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.canvasSelected(1);
+
+    void choose(string file)
+    {
+        controller.onUiEvent(buttonEvent(designerChooseBackgroundIdentifier));
+        auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
+        assert(picker.mode == UiFileSelectorMode.file);
+        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.svg") && !picker.acceptsFile("a.jpg"));
+        closeSelector(ui, controller, file);
+    }
+
+    assert(ui.enabled[designerChooseBackgroundIdentifier] && !ui.enabled[designerClearBackgroundIdentifier]);
+    string original = readText(menu.path);
+    choose(null);
+    assert(readText(menu.path) == original);
+    string svg = buildPath(root, "sea floor.SVG");
+    string artwork = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"/></svg>`;
+    write(svg, artwork);
+    choose(svg);
+    string reference = "content://@asset:backgrounds/sea floor.SVG";
+    string imported = buildPath(assets, "backgrounds", "sea floor.SVG");
+    assert(readText(imported) == artwork);
+    assert(controller.openInterface().background() == reference);
+    assert(ui.enabled[designerClearBackgroundIdentifier] && ui.texts[designerIdentifierField] == "button");
+    string saved = readText(menu.path);
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened.background() == reference && reopened.binding(1) == "script:go");
+    auto boxes = layoutInterface(reopened, 1, (string text, double size, string font) => 20.0);
+    assert(boxes.length == 2 && boxes[0].skins[0].resource == reference);
+    assert(boxes[0].width == 1280 && boxes[0].height == 720 && previewHit(boxes, 25, 25) == 1);
+
+    choose(null);
+    assert(readText(menu.path) == saved);
+    string broken = buildPath(root, "broken.png");
+    write(broken, "invalid");
+    choose(broken);
+    assert(ui.texts[designerProblemIdentifier].length != 0 && readText(menu.path) == saved);
+    write(broken, artwork);
+    choose(broken);
+    assert(ui.texts[designerProblemIdentifier].length != 0 && readText(menu.path) == saved);
+    assert(!exists(buildPath(assets, "backgrounds", "broken.png")));
+    write(svg, artwork ~ "\n");
+    choose(svg);
+    assert(controller.openInterface().background() == "content://@asset:backgrounds/sea floor-2.SVG");
+    assert(readText(imported) == artwork);
+
+    import std.file : copy;
+    string png = buildPath(assets, "fish.png");
+    copy("resources/branding/icon.png", png);
+    choose(png);
+    assert(controller.openInterface().background() == "content://@asset:fish.png");
+    assert(!exists(buildPath(assets, "backgrounds", "fish.png")));
+    controller.onUiEvent(buttonEvent(designerClearBackgroundIdentifier));
+    assert(readText(menu.path) == original && exists(png));
+    assert(controller.undo() && controller.openInterface().background() == "content://@asset:fish.png");
+    assert(controller.redo() && readText(menu.path) == original);
+}
+
 // The UI Designer page: file switcher, palette, Property Inspector write-back and New.
 unittest
 {
@@ -2390,8 +2470,30 @@ unittest
 
     // The page: a compact palette and inspector, and the canvas between them takes the rest.
     UiControlDescription interfaceRoot = designerInterface();
-    assert(findDescription(interfaceRoot, "designer.ui.palette").placement.width.value <= 216);
-    assert(findDescription(interfaceRoot, "designer.ui.inspector").placement.width.value == 252);
+    // Allow space for nested labels such as "Button: how-to-play".
+    assert(findDescription(interfaceRoot, "designer.ui.palette").placement.width.value == 264);
+    auto inspector = findDescription(interfaceRoot, "designer.ui.inspector");
+    assert(inspector.placement.width.value == 252);
+    string[] labels;
+    foreach (group; inspector.children)
+    {
+        if (group.kind == UiControlKind.column && group.children.length == 2 &&
+            group.children[1].kind == UiControlKind.textField)
+        {
+            assert(group.children[0].placement.width.mode == UiSizeMode.fill);
+            assert(group.children[1].placement.width.mode == UiSizeMode.fill);
+            labels ~= group.children[0].text;
+        }
+    }
+    assert(labels == ["Identifier", "Text", "Binding"]);
+    auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
+    assert(height.mode == UiSizeMode.fixed && height.value == 34);
+    foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
+        designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier, designerMoveUpIdentifier,
+        designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])
+    {
+        assert(findDescription(interfaceRoot, id).placement.height == height, id);
+    }
     assert(findDescription(interfaceRoot, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
     assert(findDescription(interfaceRoot, designerCanvasIdentifier).placement.height.mode == UiSizeMode.fill);
     // The canvas is drawn into a label of the interface, so dropdown lists open over it.

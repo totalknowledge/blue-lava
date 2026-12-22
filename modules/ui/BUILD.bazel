@@ -61,7 +61,7 @@ d_library(
     deps = SULFUR_UI_DEPS,
 )
 
-# Exercise Sulfur's real modal event loop without creating a native window.
+# Exercise screen artwork and the selector's modal event loop without creating a native window.
 d_test(
     name = "file_selector_test",
     srcs = ["source/bluelava/modules/ui/sulfur_provider.d"],

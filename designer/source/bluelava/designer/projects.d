@@ -1646,6 +1646,47 @@ string importProjectIcon(const ProjectComposition composition, string path, out 
     return pointer.length == 0 ? null : "content://" ~ pointer;
 }
 
+/// Validate with the same decoders used for the canvas before copying anything into the game.
+string importScreenBackground(const ProjectComposition composition, string path, out string error)
+{
+    import bluelava.sulfur.native : sulfur_visual, sulfur_visual_load_memory, sulfur_visual_destroy,
+        sulfur_visual_get_svg, sulfur_visual_get_image, sulfur_image_get_png_info, sulfur_image_png_info,
+        SULFUR_STATUS_SUCCESS;
+    import std.path : extension;
+
+    string suffix = extension(path).toLower();
+    if (suffix != ".png" && suffix != ".svg")
+    {
+        error = "Choose a PNG or SVG image.";
+        return null;
+    }
+    try
+    {
+        auto bytes = read(path);
+        sulfur_visual* visual;
+        if (sulfur_visual_load_memory(bytes.ptr, bytes.length, null, &visual) != SULFUR_STATUS_SUCCESS)
+        {
+            error = "Cannot decode " ~ baseName(path) ~ ".";
+            return null;
+        }
+        scope (exit) sulfur_visual_destroy(visual);
+        sulfur_image_png_info png;
+        if ((suffix == ".svg" && sulfur_visual_get_svg(visual) is null) ||
+            (suffix == ".png" && sulfur_image_get_png_info(sulfur_visual_get_image(visual), &png) != SULFUR_STATUS_SUCCESS))
+        {
+            error = "Image contents do not match " ~ suffix ~ ".";
+            return null;
+        }
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+    string pointer = importProjectFile(composition, path, "asset", "backgrounds", error);
+    return pointer.length == 0 ? null : "content://" ~ pointer;
+}
+
 private string importProjectFile(const ProjectComposition composition, string path, string category,
     string subfolder, out string error)
 {
