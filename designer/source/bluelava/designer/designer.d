@@ -3335,6 +3335,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             string source = formatImageSource(uiDocument.imageSource(uiSelected));
             setField(designerImageSourceIdentifier, source.length == 0 ? "Source: none" : "Source: " ~ source);
+            auto placement = uiDocument.controlLayout(uiSelected);
+            setField(designerImagePositionIdentifier, placement.absolute ?
+                "Position: " ~ layoutText(placement.x) ~ ", " ~ layoutText(placement.y) ~ " px" : "");
         }
         bool button = uiDocument !is null && uiDocument.isButton(uiSelected);
         setField(designerProblemIdentifier, "");
@@ -3992,6 +3995,46 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(motionPreview, playing ? "Stop" : "Preview");
     }
 
+    private double motionBaseX;
+    private double motionBaseY;
+
+    private void updateMotionSummary()
+    {
+        import std.conv : ConvException;
+        import std.math : isFinite;
+
+        UiMotion draft;
+        static bool parseOffset(string text, ref double value)
+        {
+            try
+            {
+                double parsed = text.strip.to!double;
+                if (!isFinite(parsed))
+                {
+                    return false;
+                }
+                value = parsed;
+                return true;
+            }
+            catch (ConvException)
+            {
+                return false;
+            }
+        }
+
+        if (parseOffset(fieldText(motionStartX), draft.startX) &&
+            parseOffset(fieldText(motionStartY), draft.startY) &&
+            parseOffset(fieldText(motionEndX), draft.endX) &&
+            parseOffset(fieldText(motionEndY), draft.endY))
+        {
+            setField(motionRange, motionPositionSummary(motionBaseX, motionBaseY, draft));
+        }
+        else
+        {
+            setField(motionRange, "");
+        }
+    }
+
     private void beginMotion()
     {
         if (uiDocument is null || !uiDocument.supportsMotion(uiSelected))
@@ -3999,16 +4042,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         commitInterfaceFields();
+        auto boxes = layoutInterface(uiDocument, uiSelected, null, uiShowHidden, buttonPreview);
+        motionBaseX = uiSelected < boxes.length ? boxes[uiSelected].x : 0;
+        motionBaseY = uiSelected < boxes.length ? boxes[uiSelected].y : 0;
         auto value = uiDocument.motion(uiSelected);
         if (!value.enabled)
         {
             value.endX = 100;
         }
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        setField(motionBase, "Base position: (" ~ layoutText(motionBaseX) ~ ", " ~ layoutText(motionBaseY) ~ ") px.");
         setField(motionStartX, layoutText(value.startX));
         setField(motionStartY, layoutText(value.startY));
         setField(motionEndX, layoutText(value.endX));
         setField(motionEndY, layoutText(value.endY));
         setField(motionDuration, layoutText(value.duration));
+        updateMotionSummary();
         cast(void) ui.selectDropdownItem(ui.findControl(motionRepeat), cast(ulong) value.repeat + 1);
         setField(motionError, "");
         openDialog(motionDialog);
@@ -4067,6 +4117,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         scope (exit) applyingFields = false;
         showDimension(layoutWidth, value.width);
         showDimension(layoutHeight, value.height);
+        cast(void) ui.setVisible(ui.findControl(layoutPosition), value.absolute);
+        setField(layoutX, layoutText(value.x));
+        setField(layoutY, layoutText(value.y));
         cast(void) ui.setVisible(ui.findControl(layoutInParent ~ ".group"), parent.length != 0);
         if (parent.length)
         {
@@ -4178,6 +4231,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         auto value = uiDocument.controlLayout(uiSelected);
         if (!readDimension(layoutWidth, "Width", value.width) ||
             !readDimension(layoutHeight, "Height", value.height))
+        {
+            return;
+        }
+        if (value.absolute && (!layoutNumber(layoutX, "X", value.x, layoutError, true) ||
+            !layoutNumber(layoutY, "Y", value.y, layoutError, true)))
         {
             return;
         }
@@ -4576,6 +4634,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return true;
         }
         if (event.kind == UiEventKind.textChanged && !applyingFields &&
+            (event.controlIdentifier == motionStartX || event.controlIdentifier == motionStartY ||
+            event.controlIdentifier == motionEndX || event.controlIdentifier == motionEndY))
+        {
+            updateMotionSummary();
+            return true;
+        }
+        if (event.kind == UiEventKind.textChanged && !applyingFields &&
             (event.controlIdentifier == designerTextField || event.controlIdentifier == designerIdentifierField))
         {
             previewInterfaceField(event.controlIdentifier);
@@ -4689,6 +4754,32 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         commitInterfaceFields();
         selectInterfaceRow(row, false);
+    }
+
+    void canvasMove(size_t row, double x, double y)
+    {
+        if (uiDocument is null || !uiDocument.isAbsolute(row))
+        {
+            return;
+        }
+        editInterface((out string error) {
+            return uiDocument.setPosition(row, x, y, error) ? row : size_t.max;
+        }, "Moved the control.");
+    }
+
+    void canvasMotionChanged(size_t row, UiMotion value)
+    {
+        if (uiDocument is null || !uiDocument.supportsMotion(row))
+        {
+            return;
+        }
+        if (uiDocument.motion(row) == value)
+        {
+            return;
+        }
+        editInterface((out string error) {
+            return uiDocument.setMotion(row, value, error) ? row : size_t.max;
+        }, "Saved motion.");
     }
 
     void canvasMoveInto(size_t row, size_t container)

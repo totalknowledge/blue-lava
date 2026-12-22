@@ -24,7 +24,7 @@ import bluelava.sulfur.native;
 import core.time : MonoTime;
 import bluelava.modules.ui.api : UiMotion, UiMotionRepeat;
 import std.file : exists, isFile, read;
-import std.math : abs, floor;
+import std.math : abs, floor, round;
 import std.string : toStringz;
 
 /// The input pane sits above the Designer interface but draws nothing, so the interface (and any
@@ -86,9 +86,15 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private string screenBackground;
     private double[2] reference = [1280, 720];
 
+    private enum DragMode { none, reparent, move, motionStart, motionEnd }
+
     private bool pressing;
-    private bool dragging;
+    private DragMode dragMode;
     private double pressX, pressY;
+    private double dragStartX, dragStartY;
+    private double dragBaseX, dragBaseY;
+    private double dragPlacementX, dragPlacementY;
+    private UiMotion dragMotion;
     private size_t dropTarget = size_t.max;
 
     this(EngineContext context, UiCapability ui)
@@ -151,7 +157,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         if (!visible)
         {
             pressing = false;
-            dragging = false;
+            dragMode = DragMode.none;
         }
         updatePane();
     }
@@ -417,7 +423,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             if (box.shown)
                 drawBox(target, row, box, at, s);
         }
-        if (dragging && dropTarget < boxes.length)
+        if (dragMode == DragMode.reparent && dropTarget < boxes.length)
             outline(target, boxes[dropTarget], at, s, rgba(0.35f, 0.85f, 0.5f, 1), 2);
         if (selected < boxes.length && boxes[selected].shown)
         {
@@ -440,6 +446,45 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             text(target, tag, tagX + 5, tagTop, tagWidth, 16, 11, rgba(1, 1, 1, 1), false);
         }
         cast(void) sulfur_graphics_set_clip_mapped(target, 0, 0, width, height);
+        // Draw motion endpoints outside the frame clip so partially offscreen positions remain visible.
+        if (previewStart == MonoTime.init && selected < boxes.length && boxes[selected].shown)
+        {
+            UiMotion path = (dragMode == DragMode.motionStart || dragMode == DragMode.motionEnd) ?
+                dragMotion : document.motion(selected);
+            if (path.enabled)
+                drawMotionOverlay(target, boxes[selected], path, at, s);
+        }
+    }
+
+    private void drawMotionOverlay(sulfur_graphics_target* target, const PreviewBox box, const UiMotion path,
+        const double[2] at, double s)
+    {
+        auto endpoints = motionEndpoints(box, path, s);
+        auto start = endpoints[0];
+        auto end = endpoints[1];
+        float startCx = cast(float) (at[0] + (start.x + start.width / 2) * s);
+        float startCy = cast(float) (at[1] + (start.y + start.height / 2) * s);
+        float endCx = cast(float) (at[0] + (end.x + end.width / 2) * s);
+        float endCy = cast(float) (at[1] + (end.y + end.height / 2) * s);
+        cast(void) sulfur_graphics_stroke_line(target, startCx, startCy, endCx, endCy, 2,
+            rgba(0.95f, 0.78f, 0.35f, 0.85f));
+        foreach (endpoint; endpoints)
+        {
+            bool isStart = endpoint.handle == MotionHandle.start;
+            auto color = isStart ? rgba(0.25f, 0.82f, 0.55f, 0.95f) : rgba(0.96f, 0.68f, 0.25f, 0.95f);
+            float ex = cast(float) (at[0] + endpoint.x * s);
+            float ey = cast(float) (at[1] + endpoint.y * s);
+            float ew = cast(float) (endpoint.width * s);
+            float eh = cast(float) (endpoint.height * s);
+            cast(void) sulfur_graphics_stroke_rect(target, ex, ey, ew, eh, 1.5f, color);
+            float tx = cast(float) (at[0] + endpoint.tagX * s);
+            float ty = cast(float) (at[1] + endpoint.tagY * s);
+            float tw = cast(float) (endpoint.tagWidth * s);
+            float th = cast(float) (endpoint.tagHeight * s);
+            string label = isStart ? "Start" : "End";
+            cast(void) sulfur_graphics_fill_rect(target, tx, ty, tw, th, color);
+            text(target, label, tx + 4, ty, tw, th, 11, rgba(0.08f, 0.09f, 0.11f, 1), false);
+        }
     }
 
     private string fileLabel()
@@ -734,10 +779,30 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 result.consumed = true;
                 result.capture = true;
                 pressing = true;
-                dragging = false;
+                dragMode = DragMode.none;
                 pressX = x;
                 pressY = y;
                 double[2] point = toReference(x, y);
+                if (previewStart == MonoTime.init && document !is null && selected < boxes.length &&
+                    boxes[selected].shown)
+                {
+                    auto path = document.motion(selected);
+                    if (path.enabled)
+                    {
+                        auto handle = hitMotionHandle(motionEndpoints(boxes[selected], path, scale()),
+                            boxes[selected], point[0], point[1]);
+                        if (handle != MotionHandle.none)
+                        {
+                            dragMode = handle == MotionHandle.start ? DragMode.motionStart : DragMode.motionEnd;
+                            dragStartX = point[0];
+                            dragStartY = point[1];
+                            dragBaseX = handle == MotionHandle.start ? path.startX : path.endX;
+                            dragBaseY = handle == MotionHandle.start ? path.startY : path.endY;
+                            dragMotion = path;
+                            return;
+                        }
+                    }
+                }
                 size_t hit = previewHit(boxes, point[0], point[1]);
                 if (hit != selected && listener !is null)
                     listener.canvasSelected(hit == size_t.max ? 0 : hit);
@@ -746,10 +811,53 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 if (!pressing)
                     return;
                 result.consumed = true;
-                if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5) && selected < boxes.length &&
-                    selected != 0)
-                    dragging = true;
-                if (dragging)
+                double[2] point = toReference(x, y);
+                if (dragMode == DragMode.motionStart || dragMode == DragMode.motionEnd)
+                {
+                    double nextX = round(dragBaseX + (point[0] - dragStartX));
+                    double nextY = round(dragBaseY + (point[1] - dragStartY));
+                    if (dragMode == DragMode.motionStart)
+                    {
+                        dragMotion.startX = nextX;
+                        dragMotion.startY = nextY;
+                    }
+                    else
+                    {
+                        dragMotion.endX = nextX;
+                        dragMotion.endY = nextY;
+                    }
+                    redraw();
+                    return;
+                }
+                if (dragMode == DragMode.none && (abs(x - pressX) > 5 || abs(y - pressY) > 5) &&
+                    selected < boxes.length && selected != 0 && previewStart == MonoTime.init)
+                {
+                    if (document !is null && document.isAbsolute(selected))
+                    {
+                        dragMode = DragMode.move;
+                        double[2] start = toReference(pressX, pressY);
+                        dragStartX = start[0];
+                        dragStartY = start[1];
+                        dragBaseX = boxes[selected].x;
+                        dragBaseY = boxes[selected].y;
+                        auto placement = document.controlLayout(selected);
+                        dragPlacementX = placement.x;
+                        dragPlacementY = placement.y;
+                    }
+                    else
+                    {
+                        dragMode = DragMode.reparent;
+                    }
+                }
+                if (dragMode == DragMode.move)
+                {
+                    double dx = round(point[0] - dragStartX);
+                    double dy = round(point[1] - dragStartY);
+                    boxes[selected].x = dragBaseX + dx;
+                    boxes[selected].y = dragBaseY + dy;
+                    redraw();
+                }
+                else if (dragMode == DragMode.reparent)
                 {
                     size_t target = dropContainerAt(x, y);
                     if (target != dropTarget)
@@ -764,9 +872,26 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     return;
                 result.consumed = true;
                 pressing = false;
-                if (dragging)
+                auto mode = dragMode;
+                dragMode = DragMode.none;
+                if (mode == DragMode.motionStart || mode == DragMode.motionEnd)
                 {
-                    dragging = false;
+                    auto updated = dragMotion;
+                    redraw();
+                    if (listener !is null)
+                        listener.canvasMotionChanged(selected, updated);
+                }
+                else if (mode == DragMode.move)
+                {
+                    double[2] point = toReference(x, y);
+                    double newX = dragPlacementX + round(point[0] - dragStartX);
+                    double newY = dragPlacementY + round(point[1] - dragStartY);
+                    redraw();
+                    if (listener !is null)
+                        listener.canvasMove(selected, newX, newY);
+                }
+                else if (mode == DragMode.reparent)
+                {
                     size_t target = dropTarget;
                     dropTarget = size_t.max;
                     redraw();
