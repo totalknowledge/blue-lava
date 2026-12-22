@@ -245,6 +245,12 @@ private string toUpper(string text)
 
 /// One button activation, independent of control value bindings and gameplay input mappings.
 enum string[] flowActionKinds = [
+    "newGame",
+    "continueGame",
+    "returnToMainMenu",
+    "pauseGame",
+    "resumeGame",
+    "togglePause",
     "loadScene",
     "pushOverlay",
     "popOverlay",
@@ -261,7 +267,26 @@ enum string[] flowActionKinds = [
     "setState",
     "toggleState",
     "resetState",
+    "applySettings",
+    "discardSettings",
+    "resetSettings",
 ];
+
+bool actionIsSessionFlow(string kind)
+{
+    switch (kind)
+    {
+        case "newGame":
+        case "continueGame":
+        case "returnToMainMenu":
+        case "pauseGame":
+        case "resumeGame":
+        case "togglePause":
+            return true;
+        default:
+            return false;
+    }
+}
 
 bool actionUsesScreen(string kind)
 {
@@ -287,6 +312,7 @@ bool actionUsesTargetDropdown(string kind)
         case "setState":
         case "toggleState":
         case "resetState":
+        case "resetSettings":
             return true;
         default:
             return false;
@@ -339,6 +365,15 @@ struct ButtonAction
             case "showScreen": return "Show " ~ shortUi;
             case "handler": return "Call " ~ target ~ "." ~ handler;
             case "quit": return "Quit game";
+            case "newGame": return "New game";
+            case "continueGame": return "Continue game";
+            case "returnToMainMenu": return "Return to menu";
+            case "pauseGame": return "Pause game";
+            case "resumeGame": return "Resume game";
+            case "togglePause": return "Toggle pause";
+            case "applySettings": return "Apply options";
+            case "discardSettings": return "Discard options";
+            case "resetSettings": return target.length != 0 ? "Reset options: " ~ target : "Reset options";
             case "loadScene": return target.length != 0 ? "Load scene: " ~ target : "Load scene…";
             case "pushOverlay": return target.length != 0 ? "Push overlay: " ~ shortUi : "Push overlay…";
             case "popOverlay": return target.length != 0 ? "Pop overlay: " ~ shortUi : "Pop overlay";
@@ -363,6 +398,15 @@ struct ButtonAction
     {
         switch (kind)
         {
+            case "newGame": return "New game";
+            case "continueGame": return "Continue game";
+            case "returnToMainMenu": return "Return to menu";
+            case "pauseGame": return "Pause game";
+            case "resumeGame": return "Resume game";
+            case "togglePause": return "Toggle pause";
+            case "applySettings": return "Apply options";
+            case "discardSettings": return "Discard options";
+            case "resetSettings": return "Reset options…";
             case "loadScene": return "Load scene…";
             case "pushOverlay": return "Push overlay…";
             case "popOverlay": return "Pop overlay";
@@ -1662,7 +1706,8 @@ final class InterfaceDocument
             else
             {
                 setMember(entry, "kind", JSONValue(action.kind));
-                if (action.target.length)
+                if (action.target.length && (actionUsesScreen(action.kind) ||
+                    actionUsesTargetDropdown(action.kind) || action.kind == "handler"))
                     setMember(entry, actionUsesScreen(action.kind) ? "screen" : "target", JSONValue(action.target));
                 if (action.kind == "setState" || action.kind == "handler")
                     setMember(entry, "value", JSONValue(action.kind == "handler" ? action.handler : action.value));

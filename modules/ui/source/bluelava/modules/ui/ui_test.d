@@ -1706,3 +1706,161 @@ unittest
     motionUi.emitTyped(quitEv);
     assert(fixture.context.session().exitRequested());
 }
+
+// Common UI Flow actions: New Game, Pause/Resume/Toggle Pause, Return to Menu (resetting gameplay
+// state on restart), Quit, and Apply/Discard/Reset options with zero scripts.
+unittest
+{
+    import bluelava.core.configuration : ConfigurationScope, settingAudioMasterMuted,
+        settingWindowFullscreen;
+    import bluelava.core.domain : Domain;
+    import bluelava.core.domain_types : DomainConfig;
+    import bluelava.core.manifest : ManifestStatus;
+    import bluelava.core.session : SessionStatus;
+
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+
+    DomainConfig menuDomain;
+    menuDomain.identifier = "menu";
+    menuDomain.name = "Menu";
+    menuDomain.description = "Menu domain";
+    DomainConfig worldDomain;
+    worldDomain.identifier = "world";
+    worldDomain.name = "World";
+    worldDomain.description = "World domain";
+    SessionConfig sessionCfg;
+    sessionCfg.domains = [menuDomain, worldDomain];
+    sessionCfg.policy.menuDomains = ["menu"];
+    sessionCfg.policy.gameplayDomains = ["world"];
+    sessionCfg.policy.startInMainMenu = true;
+    string cfgError;
+    fixture.context.persistence().setLocalAuthority(true);
+    assert(fixture.context.session().configure(sessionCfg, cfgError) == SessionStatus.success, cfgError);
+    assert(fixture.context.session().enterMainMenu().ok());
+
+    auto provider = new InMemoryUiDefProvider();
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiDefinitionAction makeAction(string ctrl, UiActionKind kind, string target = null)
+    {
+        UiDefinitionAction a;
+        a.controlIdentifier = ctrl;
+        a.kind = kind;
+        a.target = target;
+        return a;
+    }
+
+    UiDefinition menuDef;
+    menuDef.identifier = "main-menu";
+    menuDef.root = UiControlDescription(UiControlKind.column, "root");
+    menuDef.root.children = [
+        UiControlDescription(UiControlKind.button, "new-game"),
+        UiControlDescription(UiControlKind.button, "pause-game"),
+        UiControlDescription(UiControlKind.button, "resume-game"),
+        UiControlDescription(UiControlKind.button, "toggle-pause"),
+        UiControlDescription(UiControlKind.button, "to-menu"),
+        UiControlDescription(UiControlKind.button, "apply-opts"),
+        UiControlDescription(UiControlKind.button, "discard-opts"),
+        UiControlDescription(UiControlKind.button, "reset-audio"),
+        UiControlDescription(UiControlKind.button, "reset-all"),
+        UiControlDescription(UiControlKind.button, "quit-btn"),
+    ];
+    menuDef.actions = [
+        makeAction("new-game", UiActionKind.newGame),
+        makeAction("pause-game", UiActionKind.pauseGame),
+        makeAction("resume-game", UiActionKind.resumeGame),
+        makeAction("toggle-pause", UiActionKind.togglePause),
+        makeAction("to-menu", UiActionKind.returnToMainMenu),
+        makeAction("apply-opts", UiActionKind.applySettings),
+        makeAction("discard-opts", UiActionKind.discardSettings),
+        makeAction("reset-audio", UiActionKind.resetSettings, "audio"),
+        makeAction("reset-all", UiActionKind.resetSettings),
+        makeAction("quit-btn", UiActionKind.quit),
+    ];
+    provider.defs["main-menu"] = menuDef;
+
+    UiFailure failure;
+    assert(validateUiDefinition(menuDef, failure) == UiStatus.success, failure.describe());
+    UiDefinition bad = menuDef;
+    bad.actions = [makeAction("reset-all", UiActionKind.resetSettings, "bad\0cat")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+
+    UiInterfaceHandle menu;
+    assert(manager.instantiateResource("game://@ui:main-menu", UiInstantiateOptions.init, menu, failure) ==
+        UiStatus.success, failure.describe());
+
+    void click(string localId)
+    {
+        UiEvent ev;
+        ev.control = manager.findControlInInterface(menu, localId);
+        assert(ev.control.isValid(), localId);
+        ev.kind = UiEventKind.activated;
+        ev.source = UiActivationSource.pointer;
+        fixture.ui.emitTyped(ev);
+    }
+
+    // New Game starts a fresh gameplay session; mutating gameplay state and restarting resets it.
+    assert(fixture.context.session().state() == SessionState.mainMenu);
+    click("new-game");
+    assert(fixture.context.session().state() == SessionState.active);
+    ulong firstGen = fixture.context.session().sessionGeneration();
+    Domain world;
+    assert(fixture.context.domains().lookup("world", world));
+    import bluelava.core.entity_model : Entity, EntityConfig;
+    EntityConfig playerCfg;
+    playerCfg.name = "player";
+    Entity player;
+    assert(world.entities().create(playerCfg, player) == EntityStatus.success);
+    assert(world.entities().count() == 1);
+
+    // Pause, resume, and togglePause control gameplay session state cleanly.
+    click("pause-game");
+    assert(fixture.context.session().state() == SessionState.paused);
+    click("resume-game");
+    assert(fixture.context.session().state() == SessionState.active);
+    click("toggle-pause");
+    assert(fixture.context.session().state() == SessionState.paused);
+    click("toggle-pause");
+    assert(fixture.context.session().state() == SessionState.active);
+
+    // Returning to menu tears down gameplay domains; New Game starts cleanly with reset state.
+    click("to-menu");
+    assert(fixture.context.session().state() == SessionState.mainMenu);
+    assert(!fixture.context.domains().lookup("world", world));
+
+    click("new-game");
+    assert(fixture.context.session().state() == SessionState.active);
+    assert(fixture.context.session().sessionGeneration() > firstGen);
+    assert(fixture.context.domains().lookup("world", world));
+    assert(world.entities().count() == 0);
+
+    // Common game option functions: discard, apply, category reset, and full reset.
+    auto config = fixture.context.configuration();
+    PropertyValue val;
+    assert(config.stageUserPreference(settingAudioMasterMuted,
+        PropertyValue(PropertyValueKind.boolean, true)) == ManifestStatus.success);
+    click("discard-opts");
+    assert(config.get(settingAudioMasterMuted, val) && !val.booleanValue);
+
+    assert(config.stageUserPreference(settingAudioMasterMuted,
+        PropertyValue(PropertyValueKind.boolean, true)) == ManifestStatus.success);
+    assert(config.stageUserPreference(settingWindowFullscreen,
+        PropertyValue(PropertyValueKind.boolean, true)) == ManifestStatus.success);
+    click("apply-opts");
+    assert(config.get(settingAudioMasterMuted, val) && val.booleanValue);
+    assert(config.get(settingWindowFullscreen, val) && val.booleanValue);
+
+    click("reset-audio");
+    assert(config.get(settingAudioMasterMuted, val) && !val.booleanValue);
+    assert(config.get(settingWindowFullscreen, val) && val.booleanValue);
+
+    click("reset-all");
+    assert(config.get(settingWindowFullscreen, val) && !val.booleanValue);
+
+    // Quit requests application exit cleanly.
+    click("quit-btn");
+    assert(fixture.context.session().exitRequested());
+}

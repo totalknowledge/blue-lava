@@ -14,7 +14,7 @@ import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson
 import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
     languageForPath, validHandlerName;
 import bluelava.modules.ui.api : uiCapability;
-import bluelava.designer.interface_designer : ButtonAction, contentPath;
+import bluelava.designer.interface_designer : ButtonAction, actionIsSessionFlow, contentPath;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
     expandTilde, isAbsolute, pathSplitter, relativePath, stripExtension;
@@ -2160,15 +2160,108 @@ ButtonAction[] projectButtonActions(string sourceRoot, string currentFile, const
     choices ~= gameHandlerActions(sourceRoot);
     choices ~= ButtonAction("quit");
     foreach (kind; [
+        "newGame", "continueGame", "returnToMainMenu", "pauseGame", "resumeGame", "togglePause",
         "loadScene", "pushOverlay", "popOverlay", "back",
         "showControl", "hideControl", "toggleControl", "enableControl", "disableControl",
         "playAnimation", "stopAnimation", "resetAnimation", "playSound",
         "setState", "toggleState", "resetState",
+        "applySettings", "discardSettings", "resetSettings",
     ])
     {
         choices ~= ButtonAction(kind);
     }
     return choices;
+}
+
+/// Validates `manifest.json` prerequisites for built-in session UI Flow actions and returns
+/// actionable author guidance when configuration is missing, or empty when ready.
+string sessionActionPrerequisite(string sourceRoot, string kind)
+{
+    if (!actionIsSessionFlow(kind))
+    {
+        return null;
+    }
+    JSONValue manifest;
+    string error;
+    if (sourceRoot.length == 0 || !readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    {
+        return "Add manifest.json with domains and session settings before using " ~
+            ButtonAction(kind).label() ~ ".";
+    }
+    string[] declaredDomains;
+    if (auto domains = "domains" in manifest)
+    {
+        if (domains.type == JSONType.array)
+        {
+            foreach (ref entry; domains.array)
+            {
+                if (entry.type == JSONType.object)
+                {
+                    string id = jsonText(entry, "identifier", "");
+                    if (id.length != 0 && !declaredDomains.canFind(id))
+                    {
+                        declaredDomains ~= id;
+                    }
+                }
+            }
+        }
+    }
+    string[] menuDomains;
+    string[] gameplayDomains;
+    if (auto session = "session" in manifest)
+    {
+        if (session.type == JSONType.object)
+        {
+            menuDomains = jsonTexts(*session, "menuDomains");
+            gameplayDomains = jsonTexts(*session, "gameplayDomains");
+        }
+    }
+    if (kind == "returnToMainMenu")
+    {
+        if (menuDomains.length == 0)
+        {
+            return "Add a menu domain to manifest.json session.menuDomains before using Return to menu.";
+        }
+        foreach (id; menuDomains)
+        {
+            if (!declaredDomains.canFind(id))
+            {
+                return "Menu domain '" ~ id ~
+                    "' in manifest.json session.menuDomains is missing from domains.";
+            }
+        }
+        return null;
+    }
+    foreach (id; gameplayDomains)
+    {
+        if (!declaredDomains.canFind(id))
+        {
+            return "Gameplay domain '" ~ id ~
+                "' in manifest.json session.gameplayDomains is missing from domains.";
+        }
+    }
+    string[] effectiveGameplay = gameplayDomains;
+    if (effectiveGameplay.length == 0)
+    {
+        foreach (id; declaredDomains)
+        {
+            if (!menuDomains.canFind(id))
+            {
+                effectiveGameplay ~= id;
+            }
+        }
+    }
+    if (effectiveGameplay.length == 0)
+    {
+        if (declaredDomains.length == 0)
+        {
+            return "Add a gameplay domain in manifest.json (domains / session.gameplayDomains) before using " ~
+                ButtonAction(kind).label() ~ ".";
+        }
+        return "Configure at least one gameplay domain in manifest.json session.gameplayDomains " ~
+            "(distinct from menuDomains) before using " ~ ButtonAction(kind).label() ~ ".";
+    }
+    return null;
 }
 
 /// Domain identifiers declared in `manifest.json` for `loadScene`.
@@ -2403,7 +2496,30 @@ string[] projectAudioResources(string sourceRoot)
 /// referenced by the project.
 string[] projectStateTargets(string sourceRoot)
 {
-    string[] result;
+    string[] result = [
+        "setting:audio.masterVolume",
+        "setting:audio.masterMuted",
+        "setting:audio.group.music",
+        "setting:audio.group.effects",
+        "setting:audio.group.voice",
+        "setting:audio.group.ambient",
+        "setting:audio.group.ui",
+        "setting:window.fullscreen",
+        "setting:window.maximized",
+        "setting:graphics.vsync",
+        "setting:graphics.renderScale",
+        "setting:graphics.shadowsEnabled",
+        "setting:graphics.qualityPreset",
+        "setting:runtime.frameRateLimit",
+        "setting:ui.theme",
+        "setting:ui.scale",
+        "setting:ui.textScale",
+        "setting:ui.reducedMotion",
+        "setting:ui.animationsEnabled",
+        "setting:accessibility.subtitles",
+        "setting:accessibility.captions",
+        "setting:accessibility.subtitleScale",
+    ];
     JSONValue manifest;
     string error;
     if (sourceRoot.length != 0 && readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))

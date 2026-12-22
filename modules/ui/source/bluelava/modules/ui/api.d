@@ -1228,6 +1228,15 @@ enum UiActionKind
     toggleState,
     resetState,
     handler,
+    newGame,
+    continueGame,
+    returnToMainMenu,
+    pauseGame,
+    resumeGame,
+    togglePause,
+    applySettings,
+    discardSettings,
+    resetSettings,
 }
 
 /// Returns true when `kind` targets a UI control identifier inside the same interface.
@@ -1498,6 +1507,16 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
             {
                 failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
                     "a state action requires a target field");
+                return failure.status;
+            }
+        }
+        else if (action.kind == UiActionKind.resetSettings)
+        {
+            import std.string : indexOf;
+            if (action.target.indexOf('\0') >= 0)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "a resetSettings action requires a valid category name or empty target");
                 return failure.status;
             }
         }
