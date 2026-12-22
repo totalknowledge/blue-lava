@@ -1671,6 +1671,9 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
 
     if (auto style = "style" in obj)
     {
+        // A style with just text overrides must retain Sulfur's default label variant.
+        if (c.kind == UiControlKind.label)
+            c.style.variant = UiStyleVariant.flat;
         if (!parseUiStyleJson(*style, "style", c.style, error))
             return false;
         c.hasStyle = true;

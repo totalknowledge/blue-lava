@@ -462,7 +462,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             return;
         }
         if (box.hasBackground)
-            cast(void) sulfur_graphics_fill_rounded_rect(target, x, y, w, h, cast(float) (4 * s), rgba(box.background));
+        {
+            // Sulfur reserves a one-pixel border on labels even when the border is transparent.
+            float inset = box.kind == "label" ? cast(float) s : 0;
+            float radius = cast(float) ((box.kind == "label" ? 6 : 4) * s);
+            if (w > 2 * inset && h > 2 * inset)
+                cast(void) sulfur_graphics_fill_rounded_rect(target, x + inset, y + inset, w - 2 * inset,
+                    h - 2 * inset, radius - inset, rgba(box.background));
+        }
         if (box.skins.length != 0 && drawSkinned(target, box, x, y, w, h, s, ink))
             return;
         switch (box.kind)
@@ -540,7 +547,13 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         float iconWidth = box.icon ? cast(float) (box.iconWidth * s) : 0;
         float iconHeight = box.icon ? cast(float) (box.iconHeight * s) : 0;
         float textWidth = box.text.length == 0 ? 0 : cast(float) (measureText(box.text, box.fontSize, box.font) * s);
-        float gap = box.icon && box.text.length != 0 ? cast(float) (8 * s) : 0;
+        if (box.kind == "label" && box.text.length && !box.image)
+        {
+            float inset = cast(float) (box.paddingX * s);
+            x += inset;
+            w -= 2 * inset;
+        }
+        float gap = box.icon && box.text.length != 0 ? cast(float) (box.iconGap * s) : 0;
         float total = iconWidth + gap + textWidth;
         float start = centered && total < w ? x + (w - total) / 2 : x;
         if (box.image && artwork.drawImage(target, box.iconResource, x, y, w, h))

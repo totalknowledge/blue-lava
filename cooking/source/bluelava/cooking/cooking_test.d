@@ -259,7 +259,7 @@ unittest
             "children": [
                 { "kind": "label", "identifier": "status_label", "text": "Frontier Ready",
                   "icon": "content://@asset:badge.png", "iconWidth": 64, "iconHeight": 32,
-                  "style": { "variant": "flat", "states": [ { "state": "normal", "font": "content://@font:title.ttf",
+                  "style": { "states": [ { "state": "normal", "font": "content://@font:title.ttf",
                     "fontSize": 48, "text": "#ffffff80",
                     "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
                 { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
@@ -287,7 +287,11 @@ unittest
                   "dropdown": { "items": [ { "id": 1, "label": "Small" } ],
                     "itemStyle": { "states": [
                       { "state": "normal", "text": "#fff4d6", "fontSize": 20, "paddingX": 14, "paddingY": 6 },
-                      { "state": "hovered", "background": "#986634" } ] } } }
+                      { "state": "hovered", "background": "#986634" } ] } } },
+                { "kind": "label", "identifier": "panel", "text": "Panel",
+                  "style": { "variant": "standard", "states": [
+                    { "background": "#191970", "paddingX": 8, "paddingY": 2 }
+                  ] } }
             ]
         },
         "actions": [
@@ -465,6 +469,23 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(p.reused && p.cookedCount == 0 && p.deletedCount == 0);
     }
 
+    // Legacy state used the raw source hash. Upgrade the cached definition once, without a clean build.
+    {
+        import std.json : JSONValue, parseJSON;
+        import std.file : readText;
+        import bluelava.cooking.cooker : sha256HexString;
+
+        string statePath = buildPath(projRoot, "build", ".cook-state", "frontier.json");
+        auto state = parseJSON(readText(statePath));
+        auto source = cast(const(ubyte)[]) read(buildPath(gameDir, "ui", "hud.json"));
+        state["fileHashes"]["ui/hud.json"] = JSONValue(sha256HexString(source));
+        write(statePath, state.toString());
+        auto upgrade = cooker.cookProject(projRoot, cookOpts);
+        assert(upgrade.ok);
+        foreach (ref pkg; upgrade.packages)
+            assert(pkg.cookedCount == (pkg.packageIdentifier == "frontier" ? 1 : 0));
+    }
+
     // 3. Incremental edit + addition + deletion -> cooks ONLY changed files!
     write(buildPath(gameDir, "asset", "sky.txt"), "base-sky-v2");
     write(buildPath(gameDir, "asset", "added.txt"), "newly-added");
@@ -539,7 +560,7 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         UiDefinition cookedUi;
         assert(reader.loadUiDefinition("hud", cookedUi, readErr), readErr);
         assert(cookedUi.identifier == "hud" && cookedUi.theme == "dark");
-        assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 5);
+        assert(cookedUi.root.kind == UiControlKind.column && cookedUi.root.children.length == 6);
         assert(cookedUi.scaling.enabled && cookedUi.scaling.referenceWidth == 1280 &&
             cookedUi.scaling.referenceHeight == 720 && cookedUi.scaling.mode == UiScaleMode.height);
         assert(cookedUi.root.paneHorizontal == UiAlignment.center && cookedUi.root.paneVertical == UiAlignment.end);
@@ -550,6 +571,10 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(labelStyle.style.states[0].fields ==
             (UiStyleField.font | UiStyleField.fontSize | UiStyleField.text | UiStyleField.textShadow));
         assert(labelStyle.style.variant == UiStyleVariant.flat);
+        auto panel = cookedUi.root.children[5].style;
+        assert(panel.variant == UiStyleVariant.standard);
+        assert(panel.states[0].background == UiColor(25 / 255.0f, 25 / 255.0f, 112 / 255.0f, 1));
+        assert(panel.states[0].paddingX == 8 && panel.states[0].paddingY == 2);
         assert(labelStyle.style.states[0].textShadowColor == UiColor(0.0f, 0.0f, 0.0f, 0x60 / 255.0f));
         assert(labelStyle.style.states[0].textShadowOffsetX == 2 && labelStyle.style.states[0].textShadowOffsetY == 3 &&
             labelStyle.style.states[0].textShadowBlur == 4);

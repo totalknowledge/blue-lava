@@ -80,7 +80,7 @@ The samples update as you edit. Click **Apply**, then use the dropdown beside **
 
 Select a label, button or other text control and open **Typography** in the Property Inspector. Choose Liberation Sans for regular and bold weights, or use **Choose TTF** to select a TrueType face. The weight list also offers matching files such as `Ocean-Regular.ttf` and `Ocean-Bold.ttf` in the same folder. **Apply** copies only the selected external face to `asset/fonts/`. Use a font you can distribute with your game.
 
-Enter the size in pixels at the screen's reference resolution and a text color such as `#FFD65B` or `#FFD65BCC` with alpha. Leave either field blank to inherit its default. **Restore defaults** followed by **Apply** clears the normal text overrides and keeps other styling and imported files.
+Enter the size in pixels at the screen's reference resolution and a text color such as `#FFD65B` or `#FFD65BCC` with alpha. Leave either field blank to inherit its default. Labels stay transparent by default. Set **Label background** with a hex color or choose **Midnight blue** (`#191970`). Clear the field and click **Apply** to remove the override. **Restore defaults** followed by **Apply** clears the normal text overrides and keeps other styling and imported files.
 
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.
 

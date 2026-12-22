@@ -90,6 +90,9 @@ enum typographyBrowse = typographyDialog ~ ".browse";
 enum typographyWeight = typographyDialog ~ ".weight";
 enum typographySize = typographyDialog ~ ".size";
 enum typographyColor = typographyDialog ~ ".color";
+enum typographySurface = typographyDialog ~ ".surface";
+enum typographyBackground = typographyDialog ~ ".background";
+enum typographyMidnight = typographyDialog ~ ".midnight";
 enum typographyReset = typographyDialog ~ ".reset";
 enum typographyError = typographyDialog ~ ".error";
 enum designerNewDialogIdentifier = "designer.dialog.designer-new";
@@ -658,8 +661,13 @@ UiControlDescription[] typographyFields()
             designerField(typographyColor, "Text color", "#RRGGBB or #RRGGBBAA"),
         ],
     };
+    auto midnight = designerButton(typographyMidnight, "Midnight blue", "Set the label background to #191970");
+    midnight.placement.width = UiSize(UiSizeMode.fixed, 136);
+    midnight.placement.vertical = UiAlignment.end;
+    midnight.placement.alignVertical = true;
     return [
         fonts, attributes,
+        pair(typographySurface, designerField(typographyBackground, "Label background", "Transparent"), midnight),
         designerButton(typographyReset, "Restore defaults", "Reset all four text properties"),
         wrappedLabel(typographyError, ""),
     ];

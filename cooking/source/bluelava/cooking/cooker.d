@@ -1828,6 +1828,9 @@ final class ContentCooker
                 item.absolutePath = entry.name;
                 item.category = rel[0 .. slash];
                 item.sha256Hex = sha256HexString(cast(const(ubyte)[]) read(entry.name));
+                // Recompile UI definitions cached before labels inherited the flat style.
+                if (item.category == "ui" && extension(rel).toLower() == ".json")
+                    item.sha256Hex = sha256HexString(cast(const(ubyte)[]) ("ui-v2:" ~ item.sha256Hex));
                 files ~= item;
             }
         }

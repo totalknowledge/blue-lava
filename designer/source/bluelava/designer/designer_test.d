@@ -2257,7 +2257,7 @@ unittest
     size_t hint = document.findIdentifier("hint");
     boxes = layoutInterface(document, hint, &measure);
     assert(boxes[side].shown && boxes[side].revealed && boxes[hint].shown && boxes[side].width == 200);
-    assert(boxes[hint].width == 40 && boxes[hint].x == boxes[side].x);
+    assert(boxes[hint].width == 64 && boxes[hint].x == boxes[side].x);
     assert(previewHit(boxes, boxes[hint].x + 1, boxes[hint].y + 1) == hint);
     assert(!boxes[0].allRevealed);
 
@@ -2730,6 +2730,37 @@ unittest
     assert(boxes[2].y == 10 && boxes[2].height == 40);
 }
 
+// The same centered stack is arranged by Sulfur in the provider test.
+unittest
+{
+    string root = scratchDirectory("label-layout");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "menu.json");
+    write(path, `{"scaling":{"referenceWidth":1280,"referenceHeight":720},
+        "root":{"kind":"column","identifier":"menu","padding":24,"gap":12,
+          "paneHorizontal":"center","paneVertical":"center",
+          "placement":{"width":{"mode":"percent","value":100},"height":{"mode":"percent","value":100}},
+          "children":[
+            {"kind":"label","identifier":"title","text":"Title","style":{"states":[{"fontSize":39}]}},
+            {"kind":"label","identifier":"name","text":"Name","style":{"states":[{"fontSize":82}]}},
+            {"kind":"label","identifier":"tag","text":"Tag","style":{"states":[{"fontSize":20}]}},
+            {"kind":"button","identifier":"play","text":"Play","placement":{"width":320,"height":64}},
+            {"kind":"button","identifier":"help","text":"Help","placement":{"width":320,"height":64}},
+            {"kind":"button","identifier":"quit","text":"Quit","placement":{"width":320,"height":64}}
+          ]}}`);
+    string error;
+    auto document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    auto boxes = layoutInterface(document, 0, (string text, double size, string font) => 300.0);
+    foreach (i, top; [124.35, 199.05, 329.65, 379.65, 455.65, 531.65])
+    {
+        auto box = boxes[i + 1];
+        assert(abs(box.y - top) < 0.01 && box.x + box.width / 2 == 640);
+        if (i < 3)
+            assert(!box.hasBackground && box.width == 324);
+    }
+}
+
 // Typography edits the normal state and respects unrelated fields, explicit variants and state overrides.
 unittest
 {
@@ -2737,20 +2768,24 @@ unittest
     scope (exit) rmdirRecurse(root);
     string path = buildPath(root, "menu.json");
     write(path, `{"identifier":"menu","root":{"kind":"label","identifier":"title","text":"Menu",
-        "style":{"variant":"flat","states":[{"text":[1,0,0.5],"paddingX":10},
+        "style":{"variant":"flat","states":[{"text":[1,0,0.5],"paddingX":10,"background":[0,0.5,1,0.75]},
         {"state":"hovered","fontSize":28,"text":"#ffffff"}]}}}`);
     string error;
     auto document = InterfaceDocument.load(path, error);
     assert(document !is null, error);
     auto style = document.typography(0);
-    assert(style.color == "#FF0080");
+    assert(style.color == "#FF0080" && style.background == "#0080FFBF");
     style.size = 24.5;
     style.font = regularFont;
     assert(document.setTypography(0, style, error), error);
     assert(document.save(error), error);
     document = InterfaceDocument.load(path, error);
     assert(document.typography(0) == style);
-    assert(parseJSON(readText(path))["root"]["style"]["states"][0]["text"].type == JSONType.array);
+    auto state = parseJSON(readText(path))["root"]["style"]["states"][0];
+    assert(state["text"].type == JSONType.array && state["background"].type == JSONType.array);
+    auto box = layoutInterface(document, 0, (string text, double size, string font) => 80.0)[0];
+    assert(box.paddingX == 10 && box.paddingY == 0);
+    assert(box.hasBackground && abs(box.background[3] - 0.75f) < 0.002);
     assert(document.setTypography(0, Typography.init, error), error);
     assert(document.save(error), error);
     auto saved = parseJSON(readText(path))["root"]["style"];
@@ -2772,6 +2807,7 @@ unittest
     auto menu = InterfaceDocument.create(game, "menu", error);
     assert(menu !is null, error);
     assert(menu.insert(0, "button", error) == 1);
+    assert(menu.insert(0, "label", error) == 2);
     string caption = "Start a new dive into the Mariana Trench";
     menu.setText(1, caption);
     assert(menu.save(error), error);
@@ -2787,6 +2823,7 @@ unittest
     string original = readText(menu.path);
     controller.onUiEvent(buttonEvent(typographyButton));
     assert(ui.modals[typographyDialog]);
+    assert(!ui.visible[typographySurface]);
     ui.texts[typographySize] = "nan";
     controller.onUiEvent(dialogEvent(typographyDialog));
     assert(ui.modals[typographyDialog] && readText(menu.path) == original);
@@ -2813,6 +2850,23 @@ unittest
     assert(readText(menu.path) == original);
     assert(controller.undo() && controller.openInterface().typography(1).font == boldFont);
     assert(controller.redo() && readText(menu.path) == original);
+
+    controller.canvasSelected(2);
+    controller.onUiEvent(buttonEvent(typographyButton));
+    assert(ui.visible[typographySurface] && !ui.texts[typographyBackground].length);
+    ui.texts[typographyBackground] = "#bad";
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(ui.modals[typographyDialog] && readText(menu.path) == original);
+    controller.onUiEvent(buttonEvent(typographyMidnight));
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened.typography(2).background == "#191970");
+    controller.onUiEvent(buttonEvent(typographyButton));
+    controller.onUiEvent(buttonEvent(typographyReset));
+    assert(ui.texts[typographyBackground] == "#191970");
+    ui.texts[typographyBackground] = "";
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(readText(menu.path) == original);
 
     controller.canvasSelected(1);
     controller.onUiEvent(buttonEvent(typographyButton));

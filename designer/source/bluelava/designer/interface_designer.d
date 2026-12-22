@@ -24,6 +24,7 @@ struct Typography
     string font;
     double size = 0;
     string color;
+    string background;
 }
 
 enum regularFont = "builtin://fonts/LiberationSans-Regular.ttf";
@@ -790,6 +791,12 @@ final class InterfaceDocument
             "toggleSwitch", "dropdown"].canFind(nodes[row].kind);
     }
 
+    /// Artwork uses a label for its icon, with no text surface to edit.
+    bool supportsLabelBackground(size_t row) const
+    {
+        return row < nodes.length && nodes[row].kind == "label" && !nodes[row].artwork;
+    }
+
     Typography typography(size_t row)
     {
         Typography result;
@@ -808,6 +815,11 @@ final class InterfaceDocument
                 result.size = numberOr(member(state, "fontSize"), result.size);
                 if (auto color = member(state, "text"))
                     result.color = textColor(color);
+                if (auto background = member(state, "background"))
+                {
+                    if (supportsLabelBackground(row))
+                        result.background = textColor(background);
+                }
             }
         }
         return result;
@@ -818,6 +830,8 @@ final class InterfaceDocument
     {
         if (!supportsTypography(row))
             return false;
+        if (!supportsLabelBackground(row))
+            value.background = null;
         auto previous = typography(row);
         if (previous == value)
             return false;
@@ -863,6 +877,8 @@ final class InterfaceDocument
                 change("font", value.font != previous.font, value.font.length != 0, JSONValue(value.font));
                 change("fontSize", value.size != previous.size, value.size > 0, JSONValue(value.size));
                 change("text", value.color != previous.color, value.color.length != 0, JSONValue(value.color));
+                change("background", value.background != previous.background, value.background.length != 0,
+                    JSONValue(value.background));
                 if (entry.orderedObject.length == (member(entry, "state") is null ? 0 : 1))
                     continue;
             }
@@ -1739,6 +1755,9 @@ struct PreviewBox
     string kind;
     string text;
     double fontSize = 16;
+    double paddingX = 0;
+    double paddingY = 0;
+    double iconGap = 8;
     /// RGBA, from the style's normal state; `hasTextColor` and `hasBackground` say whether set.
     float[4] textColor = [0.92f, 0.93f, 0.96f, 1];
     bool hasTextColor;
@@ -1999,6 +2018,14 @@ private struct PreviewLayout
     {
         PreviewBox box;
         box.kind = document.nodes[row].kind;
+        // Sulfur's flat labels still have the theme's content insets and minimum size.
+        if (box.kind == "label")
+        {
+            box.fontSize = 14;
+            box.paddingX = 12;
+            box.paddingY = 6;
+            box.iconGap = 6;
+        }
         box.text = document.nodes[row].text;
         visible[row] = showHidden || boolOr(member(control, "visible"), true);
         string iconPath = stringOf(member(control, "icon"));
@@ -2083,6 +2110,12 @@ private struct PreviewLayout
                         continue;
                     }
                     box.fontSize = numberOr(member(state, "fontSize"), box.fontSize);
+                    if (box.kind == "label" && (member(state, "paddingX") !is null ||
+                        member(state, "paddingY") !is null))
+                    {
+                        box.paddingX = numberOr(member(state, "paddingX"), 0);
+                        box.paddingY = numberOr(member(state, "paddingY"), 0);
+                    }
                     string font = stringOf(member(state, "font"));
                     box.font = font.length != 0 ? font : box.font;
                     if (JSONValue* shadow = member(state, "textShadow"))
@@ -2093,7 +2126,7 @@ private struct PreviewLayout
                         box.shadowBlur = numberOr(member(*shadow, "blur"), 0);
                     }
                     box.hasTextColor = parseColor(textColor(member(state, "text")), box.textColor) || box.hasTextColor;
-                    box.hasBackground = parseColor(stringOf(member(state, "background")), box.background) ||
+                    box.hasBackground = parseColor(textColor(member(state, "background")), box.background) ||
                         box.hasBackground;
                 }
             }
@@ -2137,10 +2170,10 @@ private struct PreviewLayout
     double contentWidth(size_t row)
     {
         PreviewBox box = boxes[row];
-        double icon = box.icon ? box.iconWidth + (box.text.length != 0 ? 8 : 0) : 0;
+        double icon = box.icon ? box.iconWidth + (box.text.length != 0 ? box.iconGap : 0) : 0;
         switch (box.kind)
         {
-            case "label": return textWidth(row) + icon;
+            case "label": return max(34.0, textWidth(row) + icon + 2 * box.paddingX);
             case "button": return max(textWidth(row) + icon + 28, 32);
             case "textField": return max(textWidth(row) + 16, 180);
             case "checkbox":
@@ -2165,7 +2198,7 @@ private struct PreviewLayout
         double icon = box.icon ? box.iconHeight : 0;
         switch (box.kind)
         {
-            case "label": return max(text, icon);
+            case "label": return max(34.0, max(text, icon) + 2 * box.paddingY);
             case "button":
             case "textField":
             case "dropdown": return max(max(text, icon) + 12, 32);
