@@ -87,6 +87,7 @@ function updateSession(next) {
             api.ui_set_text(control("last-score"), "Last score " + score);
             visible("last-score", true);
         }
+        restoreLeaderboard();
         if (page === "leaderboard") showLeaderboard();
     }
     if (inMenu || paused) {
@@ -123,6 +124,7 @@ function handle(id) {
             break;
         case "leaderboard":
             page = "leaderboard";
+            restoreLeaderboard();
             updateSession(state);
             break;
         case "board-back":

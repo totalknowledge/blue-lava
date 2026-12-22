@@ -722,7 +722,7 @@
               "width": 1,
               "height": {
                 "mode": "fill",
-                "value": 2
+                "value": 4
               }
             }
           }
@@ -1312,7 +1312,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1337,7 +1338,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1362,7 +1364,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1387,7 +1390,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1412,7 +1416,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1437,7 +1442,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1462,7 +1468,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1487,7 +1494,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1512,7 +1520,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1537,7 +1546,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {
@@ -1562,7 +1572,8 @@
             },
             "visible": false,
             "placement": {
-              "horizontal": "center"
+              "horizontal": "center",
+              "height": 28
             }
           },
           {

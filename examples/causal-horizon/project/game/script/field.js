@@ -476,9 +476,20 @@ function beginInitials() {
     initialThrustHeld = held("thrust");
     initialFireHeld = held("fire");
     initialPulseHeld = held("pulse");
+    visible("banner", false);
+    visible("banner-detail", false);
+    bannerUntil = 0;
     visible("initials", true);
     text("initials-help", "A D change letter · W previous · Space next · Shift save");
     showInitials();
+}
+
+function restoreLeaderboard() {
+    try {
+        api.persistence_restore(boardScope, boardSave);
+    } catch (error) {
+        // The first finished game has no saved leaderboard yet.
+    }
 }
 
 function readLeaderboard() {
@@ -493,6 +504,7 @@ function readLeaderboard() {
 }
 
 function saveLeaderboard() {
+    restoreLeaderboard();
     const entries = readLeaderboard();
     entries.push({ initials: currentInitials(), score });
     entries.sort((left, right) => Number(right.score) - Number(left.score));
@@ -600,8 +612,11 @@ function on_update(domainId, entityId, deltaNs) {
         gameOverAt = 0;
         beginInitials();
     }
-    if (enteringInitials) updateInitials();
-    else if (ship.alive) steer(delta);
+    if (enteringInitials) {
+        updateInitials();
+        // Saving returns to the menu and drops this domain, so stop before present().
+        if (initialsSaved) return;
+    } else if (ship.alive) steer(delta);
     else if (lives > 0 && time >= ship.respawnAt && respawnClear()) respawn();
 
     for (const shot of shots) {
