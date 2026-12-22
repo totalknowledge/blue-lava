@@ -389,6 +389,7 @@ UiControlDescription designerInterface(string versionText = "")
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
             styleDialog,
+            dialogShell(motionDialog, "Motion", "Apply", UiModalTone.information, motionFields()),
             dialogShell(layoutDialog, "Layout", "Apply", UiModalTone.information, layoutFields()),
             dialogShell(typographyDialog, "Typography", "Apply", UiModalTone.information, typographyFields()),
             aboutDialog(versionText),
@@ -732,6 +733,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private InterfaceCanvas canvas;
     private InterfaceDocument uiDocument;
     private size_t buttonPreview;
+    private bool previewingMotion;
     private ButtonAction[] buttonActions;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
@@ -1255,6 +1257,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case buttonStyleDialog:
                 applyButtonStyle();
+                return;
+            case motionDialog:
+                applyMotion();
                 return;
             case layoutDialog:
                 applyLayout();
@@ -2734,6 +2739,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (canvas !is null)
         {
+            if (shownPage != designerPageIdentifier || openModals.length != 0)
+            {
+                setMotionPreview(false);
+            }
             canvas.setVisible(shownPage == designerPageIdentifier && openModals.length == 0);
         }
     }
@@ -3216,6 +3225,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Rebuilds the control tree and selects row `select` in it, the canvas and the Property Inspector.
     private void showInterface(size_t select)
     {
+        setMotionPreview(false);
+        cast(void) ui.setEnabled(ui.findControl(designerAddImage), uiDocument !is null);
+        cast(void) ui.setEnabled(ui.findControl(motionPreview), uiDocument !is null && uiDocument.hasMotion());
         UiControlHandle tree = ui.findControl(designerTreeIdentifier);
         foreach (id; uiTreeIds)
         {
@@ -3292,7 +3304,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (uiDocument !is null && uiSelected < uiDocument.nodes.length)
         {
             InterfaceNode node = uiDocument.nodes[uiSelected];
-            selection = kindLabel(node.kind) ~ (node.parent == size_t.max ? " (root)" : "");
+            selection = node.displayKind() ~ (node.parent == size_t.max ? " (root)" : "");
             identifier = node.identifier;
             text = uiDocument.text(uiSelected);
             binding = uiDocument.binding(uiSelected);
@@ -3310,6 +3322,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showButtonAction();
             cast(void) ui.selectDropdownItem(ui.findControl(buttonStatePreview), buttonPreview + 1);
         }
+        cast(void) ui.setEnabled(ui.findControl(motionButton),
+            uiDocument !is null && uiDocument.supportsMotion(uiSelected));
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
             uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
@@ -3715,6 +3729,77 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return kind == "column" || kind == "row" ? kind : null;
     }
 
+    private void setMotionPreview(bool playing)
+    {
+        if (previewingMotion == playing || canvas is null)
+        {
+            return;
+        }
+        previewingMotion = playing;
+        canvas.previewMotion(playing);
+        setField(motionPreview, playing ? "Stop" : "Preview");
+    }
+
+    private void beginMotion()
+    {
+        if (uiDocument is null || !uiDocument.supportsMotion(uiSelected))
+        {
+            return;
+        }
+        commitInterfaceFields();
+        auto value = uiDocument.motion(uiSelected);
+        if (!value.enabled)
+        {
+            value.endX = 100;
+        }
+        setField(motionStartX, layoutText(value.startX));
+        setField(motionStartY, layoutText(value.startY));
+        setField(motionEndX, layoutText(value.endX));
+        setField(motionEndY, layoutText(value.endY));
+        setField(motionDuration, layoutText(value.duration));
+        cast(void) ui.selectDropdownItem(ui.findControl(motionRepeat), cast(ulong) value.repeat + 1);
+        setField(motionError, "");
+        openDialog(motionDialog);
+    }
+
+    private void applyMotion()
+    {
+        if (uiDocument is null || !uiDocument.supportsMotion(uiSelected))
+        {
+            closeDialog(motionDialog);
+            return;
+        }
+        ulong choice = layoutChoice(motionRepeat);
+        if (choice < 1 || choice > 4)
+        {
+            setField(motionError, "Choose a playback mode.");
+            return;
+        }
+        UiMotion value;
+        if (choice != 4)
+        {
+            value.enabled = true;
+            value.repeat = cast(UiMotionRepeat) (choice - 1);
+            if (!layoutNumber(motionStartX, "Start X", value.startX, motionError, true) ||
+                !layoutNumber(motionStartY, "Start Y", value.startY, motionError, true) ||
+                !layoutNumber(motionEndX, "End X", value.endX, motionError, true) ||
+                !layoutNumber(motionEndY, "End Y", value.endY, motionError, true) ||
+                !layoutNumber(motionDuration, "Duration", value.duration, motionError))
+            {
+                return;
+            }
+            if (!value.valid())
+            {
+                setField(motionError, "Duration must be greater than zero.");
+                return;
+            }
+        }
+        closeDialog(motionDialog);
+        editInterface((out string error) {
+            return uiDocument.setMotion(uiSelected, value, error) ? uiSelected : size_t.max;
+        }, value.enabled ? "Saved motion." : "Removed motion.");
+    }
+
     private void beginLayout()
     {
         if (uiDocument is null || uiSelected >= uiDocument.nodes.length)
@@ -3760,7 +3845,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return choice.itemId;
     }
 
-    private bool layoutNumber(string identifier, string label, ref double number)
+    private bool layoutNumber(string identifier, string label, ref double number,
+        string problem = layoutError, bool allowNegative = false)
     {
         import std.math : isFinite;
         import std.conv : ConvException;
@@ -3775,12 +3861,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         catch (ConvException)
         {
-            setField(layoutError, "Enter a number for " ~ label.toLower ~ ".");
+            setField(problem, "Enter a number for " ~ label.toLower ~ ".");
             return false;
         }
-        if (!isFinite(number) || number < 0 || number > int.max)
+        if (!isFinite(number) || number < (allowNegative ? -int.max : 0) || number > int.max)
         {
-            setField(layoutError, label ~ " must be between 0 and 2,147,483,647.");
+            setField(problem, label ~ (allowNegative ? " is outside the supported range." :
+                " must be between 0 and 2,147,483,647."));
             return false;
         }
         return true;
@@ -4018,9 +4105,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }, "Changed typography.");
     }
 
-    private void chooseBackground()
+    private void chooseBackground(bool addImage = false)
     {
-        if (uiDocument is null || !uiDocument.supportsBackground())
+        if (uiDocument is null || (!addImage && !uiDocument.supportsBackground()))
         {
             return;
         }
@@ -4031,7 +4118,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             start = buildPath(document.sourceRoot(), "asset");
         }
-        openSelector("Choose screen background", UiFileSelectorMode.file, start, [".png", ".svg"],
+        openSelector(addImage ? "Add image" : "Choose screen background", UiFileSelectorMode.file,
+            start, [".png", ".svg"],
             (string path) {
                 if (uiDocument !is document)
                 {
@@ -4044,7 +4132,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     setField(designerProblemIdentifier, error);
                     return;
                 }
-                changeBackground(resource);
+                if (addImage)
+                {
+                    editInterface((out string issue) => uiDocument.insert(uiSelected, "label", issue, resource),
+                        "Added an image.");
+                }
+                else
+                {
+                    changeBackground(resource);
+                }
             });
     }
 
@@ -4214,6 +4310,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 }
                 return true;
             case buttonStyleReset: showButtonStyle(ButtonAppearance.init); return true;
+            case designerAddImage: chooseBackground(true); return true;
+            case motionButton: beginMotion(); return true;
+            case motionPreview:
+                if (uiDocument !is null && uiDocument.hasMotion())
+                {
+                    setMotionPreview(!previewingMotion);
+                }
+                return true;
             case layoutButton: beginLayout(); return true;
             case typographyButton:
                 if (uiDocument !is null && uiDocument.supportsTypography(uiSelected))

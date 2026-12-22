@@ -900,6 +900,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         copy.icon = src.icon;
         copy.skin = src.skin;
         copy.placement = src.placement;
+        copy.motion = src.motion;
         copy.gap = src.gap;
         copy.padding = src.padding;
         copy.minimum = src.minimum;

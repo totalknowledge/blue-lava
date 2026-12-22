@@ -16,6 +16,7 @@ import bluelava.modules.ui.manager : UiInterfaceManager, UiManagerAccess;
 import bluelava.modules.ui.script : ScriptUiApi, uiScriptEvents;
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
+import core.time : MonoTime;
 import std.algorithm.mutation : remove;
 import std.algorithm.searching : canFind, countUntil;
 import std.conv : to;
@@ -161,6 +162,7 @@ private struct SulfurControl
     bool hasItemStyle;
     UiControlHandle parent;
     UiControlHandle[] children;
+    bool visible;
 
     sulfur_pane* pane;
     sulfur_ui_control* label;
@@ -247,6 +249,15 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private sulfur_event_subscription[11] controlSubscriptions;
     private size_t controlSubscriptionCount;
 
+    private struct MotionPlayback
+    {
+        UiMotion path;
+        MonoTime started;
+        sulfur_layout_item item;
+    }
+
+    private MotionPlayback[ulong] motions;
+    private bool animationsEnabled = true;
     private SulfurControl[ulong] controls;
     private ScreenBackground[ulong] backgrounds;
     private UiControlHandle[ulong] controlsByNativeIdentifier;
@@ -537,6 +548,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (found.image !is null) sulfur_image_destroy(found.image);
         foreach (svg; found.ownedSvgs)
             if (svg !is null) sulfur_svg_destroy(svg);
+        motions.remove(control.value);
         controls.remove(control.value);
         return true;
     }
@@ -569,7 +581,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     UiStatus setAnimationsEnabled(bool enabled)
     {
         if (ui is null) return UiStatus.unavailable;
-        return result(sulfur_ui_set_animations_enabled(ui, enabled));
+        auto status = sulfur_ui_set_animations_enabled(ui, enabled);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            animationsEnabled = enabled;
+            cast(void) context.requestRender();
+        }
+        return result(status);
     }
 
     UiStatus setNaturalScrolling(bool enabled)
@@ -865,6 +883,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             auto status = sulfur_pane_set_visible(found.pane, visible);
             if (status == SULFUR_STATUS_SUCCESS)
             {
+                found.visible = visible;
                 if (auto background = control.value in backgrounds)
                 {
                     background.visible = visible;
@@ -874,7 +893,18 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return result(status);
         }
         if (found.nativeControl() !is null)
-            return result(sulfur_ui_control_set_visible(found.nativeControl(), visible));
+        {
+            auto status = sulfur_ui_control_set_visible(found.nativeControl(), visible);
+            if (status == SULFUR_STATUS_SUCCESS && control.value in motions)
+            {
+                status = sulfur_pane_set_visible(found.pane, visible);
+            }
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                found.visible = visible;
+            }
+            return result(status);
+        }
         return UiStatus.unsupportedOperation;
     }
 
@@ -2157,16 +2187,28 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             const bool alreadyPlaced = description.kind == UiControlKind.splitter ||
                 description.kind == UiControlKind.scrollbar;
-            if (status == SULFUR_STATUS_SUCCESS && !alreadyPlaced)
-                status = sulfur_pane_insert_control(parentPane, native,
-                    sulfur_pane_child_count(parentPane), &item);
+            if (status == SULFUR_STATUS_SUCCESS && !alreadyPlaced && !description.motion.enabled)
+            {
+                status = sulfur_pane_insert_control(parentPane, native, sulfur_pane_child_count(parentPane), &item);
+            }
             if (status == SULFUR_STATUS_SUCCESS)
+            {
                 status = applyCommonProperties(control, native, description);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && description.motion.enabled)
+            {
+                status = attachMotion(control, parentPane, item, description);
+            }
             control.nativeIdentifier = sulfur_ui_control_id(native);
         }
 
         handle = UiControlHandle(nextControl++);
+        control.visible = description.visible;
         controls[handle.value] = control;
+        if (description.motion.enabled && native !is null)
+        {
+            motions[handle.value] = MotionPlayback(description.motion, MonoTime.init, item);
+        }
         if (status == SULFUR_STATUS_SUCCESS && !parent.isValid() && description.skin.length != 0 &&
             (control.kind == UiControlKind.column || control.kind == UiControlKind.row || control.kind == UiControlKind.pane))
         {
@@ -2280,6 +2322,18 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             status = sulfur_ui_control_set_enabled(native, false);
         if (status == SULFUR_STATUS_SUCCESS && !description.visible)
             status = sulfur_ui_control_set_visible(native, false);
+        if (description.kind == UiControlKind.label && (description.motion.enabled ||
+            (description.icon.length != 0 && description.text.length == 0)))
+        {
+            if (status == SULFUR_STATUS_SUCCESS && !description.hasHitTestable)
+            {
+                status = sulfur_ui_control_set_hit_testable(native, false);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && !description.hasFocusable)
+            {
+                status = sulfur_ui_control_set_focusable(native, false);
+            }
+        }
         if (status == SULFUR_STATUS_SUCCESS && description.hasFocusable)
             status = sulfur_ui_control_set_focusable(native, description.focusable);
         if (status == SULFUR_STATUS_SUCCESS && description.hasAcceptsInput)
@@ -3376,6 +3430,100 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return SULFUR_EVENT_CONTINUE;
     }
 
+    /// Reserve the original layout slot and move the native control inside it. Sulfur uses
+    /// this same placement for rendering and input, including when a parent is rearranged.
+    private sulfur_status attachMotion(ref SulfurControl control, sulfur_pane* parent,
+        ref sulfur_layout_item item, const UiControlDescription description)
+    {
+        auto native = control.nativeControl();
+        auto status = createLayoutPane(parent, &control.pane);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        sulfur_pane_layout layout;
+        layout.mode = SULFUR_PANE_LAYOUT_ABSOLUTE;
+        layout.overflow = SULFUR_LAYOUT_VISIBLE;
+        status = sulfur_ui_control_measure(native, &layout.preferred_width, &layout.preferred_height);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        if (description.placement.width.mode == UiSizeMode.content)
+        {
+            item.width.mode = SULFUR_LAYOUT_SIZE_FIXED;
+            item.width.value = layout.preferred_width;
+        }
+        if (description.placement.height.mode == UiSizeMode.content)
+        {
+            item.height.mode = SULFUR_LAYOUT_SIZE_FIXED;
+            item.height.value = layout.preferred_height;
+        }
+        status = sulfur_pane_set_layout(control.pane, &layout);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            status = sulfur_pane_insert_pane(parent, control.pane, sulfur_pane_child_count(parent), &item);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !description.visible)
+        {
+            status = sulfur_pane_set_visible(control.pane, false);
+        }
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            item = layoutItem(UiPlacement(UiSize(UiSizeMode.percent, 100), UiSize(UiSizeMode.percent, 100)));
+            item.x = animationsEnabled ? description.motion.startX : 0;
+            item.y = animationsEnabled ? description.motion.startY : 0;
+            status = sulfur_pane_insert_control(control.pane, native, 0, &item);
+        }
+        return status;
+    }
+
+    private void updateMotions(MonoTime now)
+    {
+        bool active;
+        foreach (id, ref motion; motions)
+        {
+            auto control = id in controls;
+            bool visible = control.visible;
+            for (auto parent = control.parent; visible && parent.isValid(); parent = controls[parent.value].parent)
+            {
+                visible = controls[parent.value].visible;
+            }
+            if (!visible || !animationsEnabled)
+            {
+                motion.started = MonoTime.init;
+            }
+            if (!visible)
+            {
+                continue;
+            }
+            auto next = motion.item;
+            next.x = 0;
+            next.y = 0;
+            if (animationsEnabled)
+            {
+                if (motion.started == MonoTime.init)
+                {
+                    motion.started = now;
+                }
+                double seconds = (now - motion.started).total!"nsecs" / 1.0e9;
+                auto offset = motion.path.offset(seconds);
+                next.x += offset[0];
+                next.y += offset[1];
+                active |= motion.path.repeat != UiMotionRepeat.once || seconds < motion.path.duration;
+            }
+            if ((next.x != motion.item.x || next.y != motion.item.y) &&
+                sulfur_pane_insert_control(control.pane, control.nativeControl(), 0, &next) == SULFUR_STATUS_SUCCESS)
+            {
+                motion.item = next;
+            }
+        }
+        if (active)
+        {
+            cast(void) context.requestRender();
+        }
+    }
+
     private void render(sulfur_graphics_target* windowTarget, double scale)
     {
         sulfur_graphics_target* target;
@@ -3383,6 +3531,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return;
         cast(void) sulfur_graphics_set_orthographic(target, 0.0f, cast(float) logicalWidth,
             0.0f, cast(float) logicalHeight);
+        if (motions.length)
+        {
+            updateMotions(MonoTime.currTime);
+        }
         foreach (id, ref background; backgrounds)
         {
             cast(void) background.arrange(controls[id].pane);
@@ -3667,6 +3819,34 @@ unittest
         assert(provider.destroyControl(handle));
         assert(provider.backgrounds.length == 0);
     }
+
+    import core.time : msecs;
+    root.skin = null;
+    play.motion = UiMotion(true, 0, 0, 200, 0, 1, UiMotionRepeat.pingPong);
+    auto overlay = play;
+    overlay.kind = UiControlKind.label;
+    overlay.identifier = "fish";
+    overlay.motion.startY = -32;
+    overlay.motion.endY = -32;
+    root.children = [play, overlay];
+    assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
+    assert(sulfur_pane_arrange(provider.defaultPane, sulfur_layout_rect(0, 0, 640, 360)) == SULFUR_STATUS_SUCCESS);
+    auto start = MonoTime.currTime;
+    auto button = provider.controls[provider.findControl("play").value].nativeControl();
+    foreach (index, x; [32, 132, 232, 132, 32])
+    {
+        provider.updateMotions(start + msecs(500 * index));
+        sulfur_ui_control* hit;
+        assert(sulfur_ui_hit_test(provider.ui, x, 32, &hit) == SULFUR_STATUS_SUCCESS && hit is button);
+        assert(sulfur_ui_hit_test(provider.ui, x + 100, 32, &hit) == SULFUR_STATUS_SUCCESS && hit is null);
+    }
+    provider.updateMotions(start + msecs(2500));
+    assert(provider.setAnimationsEnabled(false) == UiStatus.success);
+    provider.updateMotions(start + msecs(2600));
+    sulfur_ui_control* resting;
+    assert(sulfur_ui_hit_test(provider.ui, 32, 32, &resting) == SULFUR_STATUS_SUCCESS && resting is button);
+    assert(provider.destroyControl(handle));
+    assert(provider.motions.length == 0);
 }
 
 unittest

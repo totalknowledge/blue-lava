@@ -915,6 +915,56 @@ struct UiPlacement
     bool reserveHidden;
 }
 
+/// How a control moves after reaching the end of its path.
+enum UiMotionRepeat { once, loop, pingPong }
+
+/// Linear offsets in logical pixels from the control's normal layout, timed in seconds per leg.
+struct UiMotion
+{
+    bool enabled;
+    double startX = 0;
+    double startY = 0;
+    double endX = 0;
+    double endY = 0;
+    double duration = 1;
+    UiMotionRepeat repeat;
+
+    bool valid() const
+    {
+        import std.math : abs;
+        return abs(startX) <= int.max && abs(startY) <= int.max && abs(endX) <= int.max &&
+            abs(endY) <= int.max && isFinite(duration) && duration > 0 &&
+            repeat >= UiMotionRepeat.min && repeat <= UiMotionRepeat.max;
+    }
+
+    double[2] offset(double seconds) const
+    {
+        if (!enabled)
+        {
+            return [0.0, 0.0];
+        }
+        double elapsed = seconds > 0 ? seconds : 0;
+        double progress;
+        final switch (repeat)
+        {
+            case UiMotionRepeat.once:
+                progress = elapsed >= duration ? 1 : elapsed / duration;
+                break;
+            case UiMotionRepeat.loop:
+                progress = (elapsed % duration) / duration;
+                break;
+            case UiMotionRepeat.pingPong:
+                progress = (elapsed % (2 * duration)) / duration;
+                if (progress > 1)
+                {
+                    progress = 2 - progress;
+                }
+                break;
+        }
+        return [startX * (1 - progress) + endX * progress, startY * (1 - progress) + endY * progress];
+    }
+}
+
 /// A library-neutral description of a control and its children. Game content and scripts build
 /// interfaces from it; every provider builds the same interface with its own toolkit.
 struct UiControlDescription
@@ -1080,6 +1130,8 @@ struct UiControlDescription
     UiScrollbarConfig scrollbar;
     bool scrollbarVertical = true;
     string scrollbarTarget;
+
+    UiMotion motion;
 }
 
 // -----------------------------------------------------------------------------
@@ -1350,6 +1402,12 @@ private UiStatus validateUiControl(const UiControlDescription description, ref U
         if ((description.identifier in identifiers) !is null)
             return refuse(UiStatus.duplicateIdentifier, "appears more than once");
         identifiers[description.identifier] = description.kind;
+    }
+    if (description.motion.enabled && (!description.motion.valid() ||
+        (description.kind != UiControlKind.label && description.kind != UiControlKind.button &&
+         description.kind != UiControlKind.textField && description.kind != UiControlKind.checkbox)))
+    {
+        return refuse(UiStatus.invalidDescription, "invalid motion or unsupported control");
     }
     const UiPlacement placement = description.placement;
     foreach (number; [placement.width.value, placement.height.value, placement.x, placement.y,

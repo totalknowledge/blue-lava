@@ -1676,6 +1676,30 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
         c.hasStyle = true;
     }
 
+    if (auto motion = "motion" in obj)
+    {
+        if (motion.type != JSONType.object)
+        {
+            error = "Field 'motion' must be a JSON object";
+            return false;
+        }
+        c.motion.enabled = true;
+        if (!readOptDouble(*motion, "startX", c.motion.startX, error) ||
+            !readOptDouble(*motion, "startY", c.motion.startY, error) ||
+            !readOptDouble(*motion, "endX", c.motion.endX, error) ||
+            !readOptDouble(*motion, "endY", c.motion.endY, error) ||
+            !readOptDouble(*motion, "duration", c.motion.duration, error) ||
+            !readOptEnum!UiMotionRepeat(*motion, "repeat", c.motion.repeat, error))
+        {
+            return false;
+        }
+        if (!c.motion.valid())
+        {
+            error = "Motion needs finite positions and a positive duration in seconds";
+            return false;
+        }
+    }
+
     if (auto p = "placement" in obj)
     {
         if (p.type != JSONType.object)

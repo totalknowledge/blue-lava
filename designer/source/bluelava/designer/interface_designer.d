@@ -9,6 +9,7 @@ module bluelava.designer.interface_designer;
 import bluelava.designer.json_text : JsonLayout, member, prettyJson, removeMember, setMember;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
+import bluelava.modules.ui.api : UiMotion, UiMotionRepeat;
 import std.array : join, replace;
 import std.conv : to;
 import std.functional : toDelegate;
@@ -178,6 +179,12 @@ struct InterfaceNode
     bool container;
     /// The file sets `visible` to false.
     bool hidden;
+    bool artwork;
+
+    string displayKind() const
+    {
+        return artwork ? "Image" : kindLabel(kind);
+    }
 }
 
 /// The interface definition files of a project's `ui` folder, as paths relative to the source root,
@@ -210,7 +217,7 @@ string[] projectInterfaceFiles(string sourceRoot)
 /// The tree row text for a control: its kind, then its identifier or text.
 string interfaceNodeLabel(const InterfaceNode node)
 {
-    string kind = kindLabel(node.kind);
+    string kind = node.displayKind();
     string label = node.identifier.length != 0 ? kind ~ ": " ~ node.identifier :
         node.text.length != 0 ? kind ~ " \"" ~ node.text ~ "\"" : kind;
     return node.hidden ? label ~ " (hidden)" : label;
@@ -414,6 +421,17 @@ final class InterfaceDocument
         {
             return true;
         }
+        if (nodes[row].artwork)
+        {
+            if (value.width != before.width && value.width.kind == UiSizeKind.fixed)
+            {
+                setMember(*control, "iconWidth", JSONValue(value.width.value));
+            }
+            if (value.height != before.height && value.height.kind == UiSizeKind.fixed)
+            {
+                setMember(*control, "iconHeight", JSONValue(value.height.value));
+            }
+        }
         place = member(*control, "placement");
         if (place is null)
         {
@@ -600,6 +618,80 @@ final class InterfaceDocument
         return true;
     }
 
+    bool supportsMotion(size_t row) const
+    {
+        return row < nodes.length && ["label", "button", "textField", "checkbox"].canFind(nodes[row].kind);
+    }
+
+    bool hasMotion()
+    {
+        foreach (row; 0 .. nodes.length)
+        {
+            if (motion(row).enabled)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    UiMotion motion(size_t row)
+    {
+        UiMotion result;
+        if (!supportsMotion(row))
+        {
+            return result;
+        }
+        auto value = member(*controlAt(row), "motion");
+        if (value is null || value.type != JSONType.object)
+        {
+            return result;
+        }
+        result.startX = numberOr(member(*value, "startX"), 0);
+        result.startY = numberOr(member(*value, "startY"), 0);
+        result.endX = numberOr(member(*value, "endX"), 0);
+        result.endY = numberOr(member(*value, "endY"), 0);
+        result.duration = numberOr(member(*value, "duration"), 1);
+        string repeat = stringOf(member(*value, "repeat"));
+        foreach (mode; [UiMotionRepeat.once, UiMotionRepeat.loop, UiMotionRepeat.pingPong])
+        {
+            if (repeat == mode.to!string)
+            {
+                result.repeat = mode;
+            }
+        }
+        result.enabled = result.valid();
+        return result;
+    }
+
+    bool setMotion(size_t row, UiMotion value, out string error)
+    {
+        if (!supportsMotion(row) || (value.enabled && !value.valid()))
+        {
+            error = "Choose a supported control, finite offsets and a positive duration.";
+            return false;
+        }
+        auto control = controlAt(row);
+        if (!value.enabled)
+        {
+            removeMember(*control, "motion");
+            return true;
+        }
+        auto path = member(*control, "motion");
+        if (path is null || path.type != JSONType.object)
+        {
+            setMember(*control, "motion", parseJSON("{}", JSONOptions.preserveObjectOrder));
+            path = member(*control, "motion");
+        }
+        setMember(*path, "startX", JSONValue(value.startX));
+        setMember(*path, "startY", JSONValue(value.startY));
+        setMember(*path, "endX", JSONValue(value.endX));
+        setMember(*path, "endY", JSONValue(value.endY));
+        setMember(*path, "duration", JSONValue(value.duration));
+        setMember(*path, "repeat", JSONValue(value.repeat.to!string));
+        return true;
+    }
+
     bool supportsTypography(size_t row) const
     {
         return row < nodes.length && ["label", "button", "textField", "checkbox", "radioButton",
@@ -753,6 +845,7 @@ final class InterfaceDocument
         node.kind = stringOf(member(control, "kind"));
         node.identifier = stringOf(member(control, "identifier"));
         node.text = displayText(control);
+        node.artwork = node.kind == "label" && !node.text.length && stringOf(member(control, "icon")).length != 0;
         node.container = containerKinds.canFind(node.kind);
         JSONValue* visible = member(control, "visible");
         node.hidden = visible !is null && visible.type == JSONType.false_;
@@ -807,7 +900,7 @@ final class InterfaceDocument
     /// Inserts a new control of `kind` (one of `paletteKinds`). It goes into `selected` when that is
     /// a container, after `selected` in its container otherwise, and into the root when nothing is
     /// selected. Returns the new row.
-    size_t insert(size_t selected, string kind, out string error)
+    size_t insert(size_t selected, string kind, out string error, string artwork = null)
     {
         if (!paletteKinds.canFind(kind))
         {
@@ -833,7 +926,25 @@ final class InterfaceDocument
             error = "The root control does not hold children.";
             return size_t.max;
         }
-        JSONValue control = newControl(kind, uniqueIdentifier(kind == "textField" ? "text-field" : kind));
+        string name = kind == "textField" ? "text-field" : kind;
+        if (artwork.length)
+        {
+            name = stripExtension(baseName(contentPath(sourceRoot(), artwork)));
+            if (!name.length)
+            {
+                name = "image";
+            }
+        }
+        JSONValue control = newControl(kind, uniqueIdentifier(name));
+        if (artwork.length)
+        {
+            removeMember(control, "text");
+            setMember(control, "icon", JSONValue(artwork));
+            setMember(control, "iconWidth", JSONValue(96));
+            setMember(control, "iconHeight", JSONValue(96));
+            setMember(control, "placement", parseJSON(`{"absolute":true,"width":96,"height":96}`,
+                JSONOptions.preserveObjectOrder));
+        }
         size_t[] path = nodes[container].path.dup;
         size_t inserted = insertChild(container, position, control);
         reindex();
@@ -2264,4 +2375,5 @@ interface InterfaceCanvas
     /// when `showHidden` is set. Call again after every edit.
     void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0);
     void setVisible(bool visible);
+    void previewMotion(bool playing);
 }
