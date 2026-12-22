@@ -1533,24 +1533,180 @@ bool removeEntity(string prefabPath, string localId, out string error)
     return writeOrderedPrefab(prefabPath, prefab, error);
 }
 
-/// Places the prefab `prefabIdentifier` in the domain `domainIdentifier` at startup, by adding a
-/// startup instance to the manifest at `manifestPath`.
-bool appendStartupInstance(string manifestPath, string domainIdentifier, string prefabIdentifier,
+/// Converts a display name into a lowercase identifier suitable for domains and prefabs.
+string slugIdentifier(string name, string fallback)
+{
+    string result;
+    bool pendingDash;
+    foreach (char ch; name.strip.toLower)
+    {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')
+        {
+            if (pendingDash && result.length != 0)
+            {
+                result ~= '-';
+            }
+            pendingDash = false;
+            result ~= ch;
+        }
+        else if (ch == '-' || ch == ' ')
+        {
+            pendingDash = true;
+        }
+    }
+    return result.length != 0 ? result : fallback;
+}
+
+/// Registers a new domain in `manifest.json` `startupDomains` and `session.gameplayDomains` or
+/// `session.menuDomains`, preserving all unrelated manifest settings and formatting.
+bool appendStartupDomain(string manifestPath, string identifier, string name, bool gameplay,
     out string error)
 {
+    import bluelava.core.types : validIdentifier;
+    if (!validIdentifier(identifier))
+    {
+        error = "Give the domain a valid identifier (letters, digits, '-' or '_').";
+        return false;
+    }
     JSONValue manifest;
+    JsonLayout layout;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout))
+    {
+        return false;
+    }
+    if (manifestDomainIds(manifest).canFind(identifier))
+    {
+        error = "A domain named '" ~ identifier ~ "' already exists.";
+        return false;
+    }
+    JSONValue domain = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(domain, "identifier", JSONValue(identifier));
+    setMember(domain, "name", JSONValue(name.length != 0 ? name : identifier));
+    setMember(domain, "stepMode", JSONValue("fixed"));
+    setMember(domain, "fixedDeltaNanoseconds", JSONValue(16_666_667L));
+
+    JSONValue* domains = member(manifest, "startupDomains");
+    if (domains is null)
+    {
+        setMember(manifest, "startupDomains", JSONValue(JSONValue[].init));
+        domains = member(manifest, "startupDomains");
+    }
+    else if (domains.type != JSONType.array)
+    {
+        error = "Expected startupDomains in manifest.json to be an array.";
+        return false;
+    }
+    domains.array ~= domain;
+
+    JSONValue* session = member(manifest, "session");
+    if (session is null)
+    {
+        setMember(manifest, "session", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+        session = member(manifest, "session");
+    }
+    else if (session.type != JSONType.object)
+    {
+        error = "Expected session in manifest.json to be an object.";
+        return false;
+    }
+    string listKey = gameplay ? "gameplayDomains" : "menuDomains";
+    JSONValue* list = member(*session, listKey);
+    if (list is null)
+    {
+        setMember(*session, listKey, JSONValue(JSONValue[].init));
+        list = member(*session, listKey);
+    }
+    else if (list.type != JSONType.array)
+    {
+        error = "Expected session." ~ listKey ~ " in manifest.json to be an array.";
+        return false;
+    }
+    if (!jsonTexts(*session, listKey).canFind(identifier))
+    {
+        list.array ~= JSONValue(identifier);
+    }
     try
     {
-        manifest = parseJSON(readText(manifestPath), JSONOptions.preserveObjectOrder);
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
     }
     catch (Exception ex)
     {
         error = ex.msg;
         return false;
     }
-    if (manifest.type != JSONType.object)
+    return true;
+}
+
+/// Ensures `capability` is listed in `manifest.json` (required or optional) while preserving all
+/// unrelated manifest settings and formatting.
+bool ensureManifestCapability(string manifestPath, string capability, out string error)
+{
+    JSONValue manifest;
+    JsonLayout layout;
+    bool changed;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout) ||
+        !ensureCapability(manifest, capability, changed, error))
     {
-        error = "Expected a JSON object in " ~ manifestPath ~ ".";
+        return false;
+    }
+    if (!changed)
+    {
+        return true;
+    }
+    try
+    {
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
+/// Creates a new prefab JSON file beneath `sourceRoot/prefab/<identifier>.json`.
+bool createPrefabFile(const ProjectComposition composition, string identifier, string displayName,
+    JSONValue[] initialEntities, out string prefabPath, out string error)
+{
+    import bluelava.core.types : validIdentifier;
+    if (!validIdentifier(identifier))
+    {
+        error = "Give the prefab a valid identifier (letters, digits, '-' or '_').";
+        return false;
+    }
+    string folder = buildPath(composition.sourceRoot, "prefab");
+    prefabPath = buildPath(folder, identifier ~ ".json");
+    if (exists(prefabPath))
+    {
+        error = "A prefab named '" ~ identifier ~ "' already exists.";
+        return false;
+    }
+    JSONValue prefab = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(prefab, "identifier", JSONValue(identifier));
+    setMember(prefab, "displayName", JSONValue(displayName.length != 0 ? displayName : identifier));
+    setMember(prefab, "entities", JSONValue(initialEntities));
+    try
+    {
+        mkdirRecurse(folder);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Places the prefab `prefabIdentifier` in the domain `domainIdentifier` at startup, by adding a
+/// startup instance to the manifest at `manifestPath` while preserving unrelated settings.
+bool appendStartupInstance(string manifestPath, string domainIdentifier, string prefabIdentifier,
+    out string error)
+{
+    JSONValue manifest;
+    JsonLayout layout;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout))
+    {
         return false;
     }
     JSONValue instance = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
@@ -1565,7 +1721,7 @@ bool appendStartupInstance(string manifestPath, string domainIdentifier, string 
     instances.array ~= instance;
     try
     {
-        write(manifestPath, manifest.toPrettyString() ~ "\n");
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
     }
     catch (Exception ex)
     {
@@ -2173,6 +2329,33 @@ ButtonAction[] projectButtonActions(string sourceRoot, string currentFile, const
     return choices;
 }
 
+private string[] manifestDomainIds(const JSONValue manifest)
+{
+    string[] ids;
+    foreach (key; ["startupDomains", "domains"])
+    {
+        if (auto domains = key in manifest)
+        {
+            if (domains.type != JSONType.array)
+            {
+                continue;
+            }
+            foreach (ref entry; domains.array)
+            {
+                if (entry.type == JSONType.object)
+                {
+                    string id = jsonText(entry, "identifier", "");
+                    if (id.length != 0 && !ids.canFind(id))
+                    {
+                        ids ~= id;
+                    }
+                }
+            }
+        }
+    }
+    return ids;
+}
+
 /// Validates `manifest.json` prerequisites for built-in session UI Flow actions and returns
 /// actionable author guidance when configuration is missing, or empty when ready.
 string sessionActionPrerequisite(string sourceRoot, string kind)
@@ -2183,29 +2366,13 @@ string sessionActionPrerequisite(string sourceRoot, string kind)
     }
     JSONValue manifest;
     string error;
-    if (sourceRoot.length == 0 || !readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    string manifestPath = buildPath(sourceRoot, "manifest.json");
+    if (sourceRoot.length == 0 || !exists(manifestPath) || !readJsonObject(manifestPath, manifest, error))
     {
         return "Add manifest.json with domains and session settings before using " ~
             ButtonAction(kind).label() ~ ".";
     }
-    string[] declaredDomains;
-    if (auto domains = "domains" in manifest)
-    {
-        if (domains.type == JSONType.array)
-        {
-            foreach (ref entry; domains.array)
-            {
-                if (entry.type == JSONType.object)
-                {
-                    string id = jsonText(entry, "identifier", "");
-                    if (id.length != 0 && !declaredDomains.canFind(id))
-                    {
-                        declaredDomains ~= id;
-                    }
-                }
-            }
-        }
-    }
+    string[] declaredDomains = manifestDomainIds(manifest);
     string[] menuDomains;
     string[] gameplayDomains;
     if (auto session = "session" in manifest)
@@ -2227,7 +2394,7 @@ string sessionActionPrerequisite(string sourceRoot, string kind)
             if (!declaredDomains.canFind(id))
             {
                 return "Menu domain '" ~ id ~
-                    "' in manifest.json session.menuDomains is missing from domains.";
+                    "' in manifest.json session.menuDomains is missing from startupDomains.";
             }
         }
         return null;
@@ -2237,7 +2404,7 @@ string sessionActionPrerequisite(string sourceRoot, string kind)
         if (!declaredDomains.canFind(id))
         {
             return "Gameplay domain '" ~ id ~
-                "' in manifest.json session.gameplayDomains is missing from domains.";
+                "' in manifest.json session.gameplayDomains is missing from startupDomains.";
         }
     }
     string[] effectiveGameplay = gameplayDomains;
@@ -2255,7 +2422,7 @@ string sessionActionPrerequisite(string sourceRoot, string kind)
     {
         if (declaredDomains.length == 0)
         {
-            return "Add a gameplay domain in manifest.json (domains / session.gameplayDomains) before using " ~
+            return "Add a gameplay domain in the Domain Modeler before using " ~
                 ButtonAction(kind).label() ~ ".";
         }
         return "Configure at least one gameplay domain in manifest.json session.gameplayDomains " ~
@@ -2273,25 +2440,7 @@ string[] projectSceneDomains(string sourceRoot)
     {
         return null;
     }
-    string[] result;
-    if (auto domains = "domains" in manifest)
-    {
-        if (domains.type == JSONType.array)
-        {
-            foreach (ref entry; domains.array)
-            {
-                if (entry.type != JSONType.object)
-                {
-                    continue;
-                }
-                string id = jsonText(entry, "identifier", "");
-                if (id.length != 0 && !result.canFind(id))
-                {
-                    result ~= id;
-                }
-            }
-        }
-    }
+    string[] result = manifestDomainIds(manifest);
     if (auto session = "session" in manifest)
     {
         if (session.type == JSONType.object)

@@ -10,8 +10,10 @@ import bluelava.designer.modeling;
 import bluelava.designer.pages;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
-    appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
-    designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
+    appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
+    compositionLabel, createPrefabFile, duplicateEntity,
+    designerSceneDirectory, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
+    importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
@@ -2974,18 +2976,98 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return null;
     }
 
-    /// Opens the Add dialog for the target prefab, with Empty Entity chosen and the position one
-    /// unit along X from the selected entity.
+    private size_t firstDomain()
+    {
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.domain)
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    private size_t ensureTargetDomain(out string error)
+    {
+        size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+            viewport is null ? size_t.max : viewport.loadedDomain();
+        if (domain == size_t.max)
+        {
+            domain = firstDomain();
+        }
+        if (domain != size_t.max)
+        {
+            return domain;
+        }
+        if (!appendStartupDomain(composition.manifestPath, "world", "World", true, error))
+        {
+            return size_t.max;
+        }
+        composition = readProjectComposition(projects.openProjectPath());
+        return firstDomain();
+    }
+
+    private size_t ensureTargetPrefab(string preferredName, out string error)
+    {
+        size_t prefab = targetPrefab();
+        if (prefab != size_t.max)
+        {
+            return prefab;
+        }
+        size_t domain = ensureTargetDomain(error);
+        if (domain == size_t.max)
+        {
+            return size_t.max;
+        }
+        string domainId = composition.nodes[domain].domainIdentifier;
+        string baseId = slugIdentifier(domainId.length != 0 ? domainId : preferredName, "scene");
+        auto existing = projectPrefabFiles(composition);
+        string prefabId = baseId;
+        size_t suffix = 2;
+        while ((prefabId in existing) !is null ||
+            exists(buildPath(composition.sourceRoot, "prefab", prefabId ~ ".json")))
+        {
+            prefabId = baseId ~ "-" ~ suffix.to!string;
+            ++suffix;
+        }
+        string prefabPath;
+        if (!createPrefabFile(composition, prefabId, composition.nodes[domain].name, null, prefabPath, error) ||
+            !appendStartupInstance(composition.manifestPath, domainId, prefabId, error))
+        {
+            return size_t.max;
+        }
+        composition = readProjectComposition(projects.openProjectPath());
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.prefab && node.prefabPath == prefabPath)
+            {
+                return index;
+            }
+        }
+        error = "Could not locate newly created prefab '" ~ prefabId ~ "'.";
+        return size_t.max;
+    }
+
+    private void selectDomainById(string domainId)
+    {
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.domain && node.domainIdentifier == domainId)
+            {
+                selectNode(index, false);
+                return;
+            }
+        }
+    }
+
+    /// Opens the Add dialog with every domain, prefab, entity, 2D starting point, and model import
+    /// option available, even when the project contains only its manifest.
     private void beginAddEntity()
     {
         if (projects.openProjectPath().length == 0)
         {
             showStatus("Open a project before adding to it.");
-            return;
-        }
-        if (targetPrefab() == size_t.max)
-        {
-            showStatus("Select a prefab to add entities to.");
             return;
         }
         refreshAddKinds();
@@ -3003,16 +3085,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerAddErrorIdentifier, "");
         setField(modelerAddNameIdentifier, "");
         addDefaultName = null;
-        cast(void) ui.selectCollectionItem(ui.findControl(modelerAddKindsIdentifier), addKindIdBase + modelerAddEmpty, true);
-        chooseAddKind(modelerAddEmpty);
+        ulong initial = firstDomain() == size_t.max ? modelerAddGameplayDomain
+            : targetPrefab() == size_t.max ? modelerAddNewPrefab
+            : modelerAddEmpty;
+        cast(void) ui.selectCollectionItem(ui.findControl(modelerAddKindsIdentifier), addKindIdBase + initial, true);
+        chooseAddKind(initial);
         openDialog(modelerAddDialogIdentifier);
     }
 
-    /// Follows the kind chosen in the Add dialog: offers its default name, and the model file only
-    /// for a mesh, and explains what a prefab adds.
+    /// Follows the kind chosen in the Add dialog: offers its default name, enables only the
+    /// relevant fields, and explains what will be created or placed.
     private void chooseAddKind(ulong kind)
     {
         bool prefab = kind >= modelerAddPrefabBase;
+        bool isDomain = kind == modelerAddGameplayDomain || kind == modelerAddMenuDomain;
+        bool isNewPrefab = kind == modelerAddNewPrefab;
+        bool isEntity = !prefab && !isDomain && !isNewPrefab;
         string defaultName = prefab ? null : modelerAddDefaultName(kind);
         addKind = prefab || defaultName !is null ? kind : 0;
         string name = fieldText(modelerAddNameIdentifier);
@@ -3025,26 +3113,48 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
         foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
         {
-            cast(void) ui.setEnabled(ui.findControl(identifier), !prefab);
+            cast(void) ui.setEnabled(ui.findControl(identifier), isEntity);
         }
         cast(void) ui.setEnabled(ui.findControl(modelerAddFileIdentifier), asset);
         cast(void) ui.setEnabled(ui.findControl(modelerAddBrowseIdentifier), asset);
         string hint;
-        if (prefab)
+        size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+            viewport is null ? size_t.max : viewport.loadedDomain();
+        if (domain == size_t.max)
         {
-            size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
-                viewport is null ? size_t.max : viewport.loadedDomain();
-            hint = "Places the whole prefab in " ~ (domain == size_t.max ? "the selected domain" :
-                composition.nodes[domain].name) ~ " at startup.";
+            domain = firstDomain();
+        }
+        if (isDomain)
+        {
+            hint = kind == modelerAddGameplayDomain
+                ? "Creates a gameplay domain and registers it in manifest.json."
+                : "Creates a menu domain and registers it in manifest.json.";
+        }
+        else if (isNewPrefab)
+        {
+            hint = domain == size_t.max
+                ? "Creates a World gameplay domain, a prefab file, and places it at startup."
+                : "Creates a prefab file and places it in " ~ composition.nodes[domain].name ~ " at startup.";
+        }
+        else if (prefab)
+        {
+            hint = domain == size_t.max
+                ? "Creates a World gameplay domain and places the prefab in it at startup."
+                : "Places the whole prefab in " ~ composition.nodes[domain].name ~ " at startup.";
         }
         else if (asset)
         {
-            hint = "A file outside the project's scene folder is copied into scene/models.";
+            size_t target = targetPrefab();
+            hint = target == size_t.max
+                ? "Imports the model file as an entity (creates a domain and prefab if needed)."
+                : "Imports the model file as an entity in " ~ baseName(composition.nodes[target].prefabPath) ~ ".";
         }
         else if (addKind != 0)
         {
             size_t target = targetPrefab();
-            hint = target == size_t.max ? "" : "Adds to " ~ baseName(composition.nodes[target].prefabPath) ~ ".";
+            hint = target == size_t.max
+                ? "Creates a domain and prefab if needed, then adds the entity."
+                : "Adds to " ~ baseName(composition.nodes[target].prefabPath) ~ ".";
         }
         else
         {
@@ -3060,18 +3170,77 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             failDialog(modelerAddErrorIdentifier, "Choose what to add.");
             return;
         }
+        if (addKind == modelerAddGameplayDomain || addKind == modelerAddMenuDomain)
+        {
+            bool gameplay = addKind == modelerAddGameplayDomain;
+            string name = fieldText(modelerAddNameIdentifier).strip;
+            if (name.length == 0)
+            {
+                failDialog(modelerAddErrorIdentifier, "Give the domain a name.");
+                return;
+            }
+            string identifier = slugIdentifier(name, gameplay ? "world" : "menu");
+            string error;
+            FileState[] before = modelerSnapshot();
+            if (!appendStartupDomain(composition.manifestPath, identifier, name, gameplay, error))
+            {
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
+            }
+            recordModeler("Add domain " ~ name, before);
+            closeDialog(modelerAddDialogIdentifier);
+            showStatus("Created " ~ (gameplay ? "gameplay" : "menu") ~ " domain " ~ name ~ ".");
+            reloadComposition(null, null, CompositionNodeKind.domain);
+            selectDomainById(identifier);
+            return;
+        }
+        if (addKind == modelerAddNewPrefab)
+        {
+            string name = fieldText(modelerAddNameIdentifier).strip;
+            if (name.length == 0)
+            {
+                failDialog(modelerAddErrorIdentifier, "Give the prefab a name.");
+                return;
+            }
+            string identifier = slugIdentifier(name, "scene");
+            string error;
+            FileState[] before = modelerSnapshot();
+            size_t domain = ensureTargetDomain(error);
+            if (domain == size_t.max)
+            {
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
+            }
+            string domainId = composition.nodes[domain].domainIdentifier;
+            string prefabPath;
+            if (!createPrefabFile(composition, identifier, name, null, prefabPath, error) ||
+                !appendStartupInstance(composition.manifestPath, domainId, identifier, error))
+            {
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
+            }
+            recordModeler("Add prefab " ~ name, before);
+            closeDialog(modelerAddDialogIdentifier);
+            showStatus("Created prefab " ~ name ~ " in " ~ composition.nodes[domain].name ~ ".");
+            reloadComposition(prefabPath, null, CompositionNodeKind.prefab);
+            return;
+        }
         if (addKind >= modelerAddPrefabBase)
         {
             size_t index = cast(size_t)(addKind - modelerAddPrefabBase);
-            size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
-                viewport is null ? size_t.max : viewport.loadedDomain();
-            if (index >= addPrefabs.length || domain == size_t.max)
+            if (index >= addPrefabs.length)
             {
-                failDialog(modelerAddErrorIdentifier, "Select a domain to place the prefab in.");
+                failDialog(modelerAddErrorIdentifier, "Choose a prefab to place.");
                 return;
             }
             string placeError;
             FileState[] before = modelerSnapshot();
+            size_t domain = ensureTargetDomain(placeError);
+            if (domain == size_t.max)
+            {
+                failDialog(modelerAddErrorIdentifier, placeError);
+                return;
+            }
             if (!appendStartupInstance(composition.manifestPath, composition.nodes[domain].domainIdentifier,
                 addPrefabs[index], placeError))
             {
@@ -3099,6 +3268,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         string scene;
         string error;
+        bool asSceneInstance;
         if (addKind == modelerAddAssetFile)
         {
             string file = fieldText(modelerAddFileIdentifier).strip;
@@ -3117,6 +3287,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         else
         {
             NewEntity kind = newEntityKind(addKind);
+            asSceneInstance = kind == NewEntity.world2D;
             string file = builtinSceneFile(kind);
             if (file.length != 0)
             {
@@ -3129,7 +3300,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
             }
         }
-        if (addEntity(name, scene, position, error))
+        if (addEntity(name, scene, position, error, asSceneInstance))
         {
             closeDialog(modelerAddDialogIdentifier);
         }
@@ -3139,26 +3310,31 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    /// Appends an entity named `name` at `position` to the target prefab, mounting the `@scene:`
-    /// file `scene` when it is not empty.
-    private bool addEntity(string name, string scene, double[3] position, out string error)
+    /// Appends an entity named `name` at `position` to the target prefab (creating the first domain
+    /// and prefab if needed), mounting `scene` or instantiating it as the prefab's scene host.
+    private bool addEntity(string name, string scene, double[3] position, out string error,
+        bool asSceneInstance = false)
     {
-        size_t prefab = targetPrefab();
+        FileState[] before = modelerSnapshot();
+        size_t prefab = ensureTargetPrefab(name, error);
         if (prefab == size_t.max)
         {
-            error = "Select a prefab to add entities to.";
             return false;
         }
-        string host = sceneHost(prefab);
+        string host = asSceneInstance ? null : sceneHost(prefab);
         JSONValue[] components;
         if (scene.length != 0)
         {
             // The scene module resolves `content://` resources through the project's provider.
-            components ~= newComponent("bluelava.scene.mount", "scene", "content://" ~ scene);
+            string componentType = asSceneInstance ? "bluelava.scene.instance" : "bluelava.scene.mount";
+            components ~= newComponent(componentType, "scene", "content://" ~ scene);
+            if (!ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error))
+            {
+                return false;
+            }
         }
         string localId;
         string base = name.toLower.replace(" ", "-");
-        FileState[] before = modelerSnapshot();
         if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
             localId, error))
         {
