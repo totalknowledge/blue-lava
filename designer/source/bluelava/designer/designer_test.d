@@ -2126,13 +2126,28 @@ unittest
             children[item.parentId] ~= item.text;
         }
     }
-    assert(groups == ["Entity", "Shape / Primitive", "Light", "Mesh / 3D Asset", "Prefab"], groups.to!string);
-    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera"]);
+    assert(groups == ["Domain", "Prefab", "Entity", "Shape / Primitive", "Light", "Mesh / 3D Asset"],
+        groups.to!string);
+    assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
+    assert(children[modelerAddPrefabGroup] == ["New Prefab", "crate", "tree"]);
+    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Quad"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
     assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
-    assert(children[modelerAddPrefabGroup] == ["crate", "tree"]);
     UiCollectionItem[] none = modelerAddKinds(null);
-    assert(none[$ - 1].parentId == modelerAddPrefabGroup && none[$ - 1].value == 0);
+    string[] emptyPrefabChildren;
+    foreach (item; none)
+    {
+        if (item.parentId == modelerAddPrefabGroup)
+        {
+            emptyPrefabChildren ~= item.text;
+        }
+    }
+    assert(emptyPrefabChildren == ["New Prefab"]);
+    assert(modelerAddDefaultName(modelerAddGameplayDomain) == "World");
+    assert(modelerAddDefaultName(modelerAddMenuDomain) == "Menu");
+    assert(modelerAddDefaultName(modelerAddNewPrefab) == "Scene");
+    assert(modelerAddDefaultName(modelerAddWorld2D) == "World 2D");
+    assert(modelerAddDefaultName(modelerAddQuad2D) == "Quad");
     assert(modelerAddDefaultName(modelerAddPointLight) == "Point Light");
     assert(modelerAddDefaultName(modelerAddShapeGroup) is null);
     assert(modelerAssetExtensions == [".glb", ".gltf", ".x3d", ".obj", ".fbx"]);
@@ -4330,4 +4345,131 @@ unittest
     saved = parseJSON(readText(uiPath));
     assert(saved["actions"][0]["kind"].str == "resetSettings");
     assert(saved["actions"][0]["target"].str == "audio");
+}
+
+// Creating domains, prefabs, 2D starting points, and imported model entities works even from a
+// manifest-only project, preserving unrelated manifest fields and unlocking Load scene / New game.
+unittest
+{
+    import std.algorithm.searching : canFind;
+
+    string root = scratchDirectory("first-domain-prefab");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "ocean");
+    writeBareProject(project, "ocean", "Ocean");
+    string game = buildPath(project, "project", "game");
+    string manifestPath = buildPath(game, "manifest.json");
+    write(manifestPath, `{
+  "identifier": "ocean",
+  "title": "Ocean",
+  "description": "Preserve this description",
+  "author": "Test Author",
+  "version": "1.0.0",
+  "packageKind": "game",
+  "license": "MIT",
+  "supportedEnvironments": ["client"]
+}
+`);
+    string error;
+    assert(projectSceneDomains(game).length == 0);
+    assert(sessionActionPrerequisite(game, "newGame").canFind("gameplay domain"));
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+
+    void chooseKind(ulong kind)
+    {
+        UiEvent choice;
+        choice.kind = UiEventKind.collectionSelectionChanged;
+        choice.controlIdentifier = modelerAddKindsIdentifier;
+        choice.itemId = 900_000 + kind;
+        controller.onUiEvent(choice);
+    }
+
+    // Add dialog opens even when only the manifest exists, defaulting to Gameplay Domain.
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    assert(ui.modals[modelerAddDialogIdentifier]);
+    assert(ui.texts[modelerAddNameIdentifier] == "World");
+    ui.texts[modelerAddNameIdentifier] = "Deep Dive";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!ui.modals[modelerAddDialogIdentifier], ui.texts[modelerAddErrorIdentifier]);
+
+    // Manifest preserves unrelated fields and registers the new domain for Load scene & New game.
+    auto manifest = parseJSON(readText(manifestPath));
+    assert(manifest["description"].str == "Preserve this description");
+    assert(manifest["author"].str == "Test Author");
+    assert(manifest["startupDomains"][0]["identifier"].str == "deep-dive");
+    assert(manifest["startupDomains"][0]["name"].str == "Deep Dive");
+    assert(manifest["session"]["gameplayDomains"][0].str == "deep-dive");
+    assert(projectSceneDomains(game) == ["deep-dive"]);
+    assert(sessionActionPrerequisite(game, "newGame").length == 0);
+
+    // Duplicate domain names are rejected cleanly.
+    assert(!appendStartupDomain(manifestPath, "deep-dive", "Deep Dive", true, error));
+
+    // Adding a Menu Domain satisfies returnToMainMenu.
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    chooseKind(modelerAddMenuDomain);
+    ui.texts[modelerAddNameIdentifier] = "Title Menu";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!ui.modals[modelerAddDialogIdentifier], ui.texts[modelerAddErrorIdentifier]);
+    assert(sessionActionPrerequisite(game, "returnToMainMenu").length == 0);
+
+    // Adding a 2D Scene directly on a manifest-only project creates the first domain, prefab,
+    // X3D 2D scene, startupInstance, and enables bluelava.scene.presentation automatically.
+    string bareProject = buildPath(root, "bare2d");
+    writeBareProject(bareProject, "bare2d", "Bare 2D");
+    string bareGame = buildPath(bareProject, "project", "game");
+    assert(projects.open(bareProject, error), error);
+    auto bareUi = new FakeUi();
+    auto bareController = new DesignerController(bareUi, new FakeRunner(), "/bin/bluelavacli", projects);
+    bareController.startup(null);
+    bareController.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    bareController.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent pick2D;
+    pick2D.kind = UiEventKind.collectionSelectionChanged;
+    pick2D.controlIdentifier = modelerAddKindsIdentifier;
+    pick2D.itemId = 900_000 + modelerAddWorld2D;
+    bareController.onUiEvent(pick2D);
+    bareController.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!bareUi.modals[modelerAddDialogIdentifier], bareUi.texts[modelerAddErrorIdentifier]);
+    auto bareManifest = parseJSON(readText(buildPath(bareGame, "manifest.json")));
+    assert(bareManifest["startupDomains"][0]["identifier"].str == "world");
+    assert(bareManifest["startupInstances"][0]["domainIdentifier"].str == "world");
+    assert(bareManifest["startupInstances"][0]["prefabIdentifier"].str == "world");
+    assert(bareManifest["optionalCapabilities"].array.canFind(JSONValue("bluelava.scene.presentation")));
+    assert(exists(buildPath(bareGame, "scene", "designer", "world-2d.x3d")));
+    auto prefab = parseJSON(readText(buildPath(bareGame, "prefab", "world.json")));
+    assert(prefab["entities"][0]["components"][0]["typeIdentifier"].str == "bluelava.scene.instance");
+
+    // Importing a model file from a manifest-only project creates the domain/prefab and imports it as an entity.
+    string modelProject = buildPath(root, "baremodel");
+    writeBareProject(modelProject, "baremodel", "Bare Model");
+    string modelGame = buildPath(modelProject, "project", "game");
+    string modelFile = buildPath(root, "sub.glb");
+    write(modelFile, "glb-bytes");
+    assert(projects.open(modelProject, error), error);
+    auto modelUi = new FakeUi();
+    auto modelController = new DesignerController(modelUi, new FakeRunner(), "/bin/bluelavacli", projects);
+    modelController.startup(null);
+    modelController.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    modelController.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent pickModel;
+    pickModel.kind = UiEventKind.collectionSelectionChanged;
+    pickModel.controlIdentifier = modelerAddKindsIdentifier;
+    pickModel.itemId = 900_000 + modelerAddAssetFile;
+    modelController.onUiEvent(pickModel);
+    modelUi.texts[modelerAddNameIdentifier] = "Submarine";
+    modelUi.texts[modelerAddFileIdentifier] = modelFile;
+    modelController.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(!modelUi.modals[modelerAddDialogIdentifier], modelUi.texts[modelerAddErrorIdentifier]);
+    assert(exists(buildPath(modelGame, "scene", "models", "sub.glb")));
+    auto modelPrefab = parseJSON(readText(buildPath(modelGame, "prefab", "world.json")));
+    assert(modelPrefab["entities"][0]["name"].str == "Submarine");
+    assert(modelPrefab["entities"][0]["components"][0]["typeIdentifier"].str == "bluelava.scene.mount");
+    assert(projectSceneDomains(modelGame) == ["world"]);
 }

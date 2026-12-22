@@ -137,6 +137,8 @@ enum NewEntity
 {
     none,
     empty,
+    world2D,
+    quad2D,
     box,
     sphere,
     cylinder,
@@ -152,6 +154,8 @@ NewEntity newEntityKind(ulong item)
     switch (item)
     {
         case modelerAddEmpty: return NewEntity.empty;
+        case modelerAddWorld2D: return NewEntity.world2D;
+        case modelerAddQuad2D: return NewEntity.quad2D;
         case modelerAddBox: return NewEntity.box;
         case modelerAddSphere: return NewEntity.sphere;
         case modelerAddCylinder: return NewEntity.cylinder;
@@ -170,6 +174,8 @@ string builtinSceneFile(NewEntity kind)
     final switch (kind)
     {
         case NewEntity.none, NewEntity.empty: return null;
+        case NewEntity.world2D: return "world-2d.x3d";
+        case NewEntity.quad2D: return "quad-2d.x3d";
         case NewEntity.box: return "box.x3d";
         case NewEntity.sphere: return "sphere.x3d";
         case NewEntity.cylinder: return "cylinder.x3d";
@@ -180,7 +186,8 @@ string builtinSceneFile(NewEntity kind)
     }
 }
 
-/// The X3D scene `builtinSceneFile(kind)` holds: a unit primitive, a light or a viewpoint.
+/// The X3D scene `builtinSceneFile(kind)` holds: a 2D starting scene/quad, a unit primitive, a
+/// light or a viewpoint.
 string builtinSceneText(NewEntity kind)
 {
     enum material = `<Appearance><Material diffuseColor="0.8 0.8 0.8"/></Appearance>`;
@@ -188,6 +195,15 @@ string builtinSceneText(NewEntity kind)
     final switch (kind)
     {
         case NewEntity.none, NewEntity.empty: return null;
+        case NewEntity.world2D:
+            content = `<NavigationInfo headlight="false"/>` ~
+                `<Background skyColor="0.04 0.06 0.1"/>` ~
+                `<Transform translation="0 0 40"><OrthoViewpoint position="0 0 0" fieldOfView="-16 -9 16 9"/></Transform>`;
+            break;
+        case NewEntity.quad2D:
+            content = `<Shape>` ~ material ~
+                `<TriangleSet2D solid="false" vertices="-0.5 -0.5 0.5 -0.5 0.5 0.5 -0.5 -0.5 0.5 0.5 -0.5 0.5"/></Shape>`;
+            break;
         case NewEntity.box: content = `<Shape>` ~ material ~ `<Box size="1 1 1"/></Shape>`; break;
         case NewEntity.sphere: content = `<Shape>` ~ material ~ `<Sphere radius="0.5"/></Shape>`; break;
         case NewEntity.cylinder:

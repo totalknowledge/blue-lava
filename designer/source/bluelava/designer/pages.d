@@ -182,6 +182,12 @@ enum ulong modelerAddLightGroup = 12;
 enum ulong modelerAddNoPrefabs = 13;
 enum ulong modelerAddBasicGroup = 14;
 enum ulong modelerAddAssetGroup = 15;
+enum ulong modelerAddDomainGroup = 16;
+enum ulong modelerAddGameplayDomain = 17;
+enum ulong modelerAddMenuDomain = 18;
+enum ulong modelerAddNewPrefab = 19;
+enum ulong modelerAddWorld2D = 20;
+enum ulong modelerAddQuad2D = 21;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
 immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
@@ -809,7 +815,7 @@ private UiControlDescription modelerPage()
         kind: UiControlKind.button,
         identifier: modelerAddButtonIdentifier,
         text: "+ Add",
-        accessibilityName: "Add to the selected prefab",
+        accessibilityName: "Add a domain, prefab, entity, or model",
     };
     useFlatMenuStyle(addButton);
     UiControlDescription hierarchyTitle = {
@@ -1054,9 +1060,22 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
         return entry;
     }
     UiCollectionItem[] items = [
+        item(modelerAddDomainGroup, 0, "Domain"),
+        item(modelerAddGameplayDomain, modelerAddDomainGroup, "Gameplay Domain"),
+        item(modelerAddMenuDomain, modelerAddDomainGroup, "Menu Domain"),
+        item(modelerAddPrefabGroup, 0, "Prefab"),
+        item(modelerAddNewPrefab, modelerAddPrefabGroup, "New Prefab"),
+    ];
+    foreach (index, prefab; prefabs)
+    {
+        items ~= item(modelerAddPrefabBase + index, modelerAddPrefabGroup, prefab);
+    }
+    items ~= [
         item(modelerAddBasicGroup, 0, "Entity"),
         item(modelerAddEmpty, modelerAddBasicGroup, "Empty Entity"),
         item(modelerAddCamera, modelerAddBasicGroup, "Camera"),
+        item(modelerAddWorld2D, modelerAddBasicGroup, "2D Scene"),
+        item(modelerAddQuad2D, modelerAddBasicGroup, "2D Quad"),
         item(modelerAddShapeGroup, 0, "Shape / Primitive"),
         item(modelerAddBox, modelerAddShapeGroup, "Box"),
         item(modelerAddSphere, modelerAddShapeGroup, "Sphere"),
@@ -1067,17 +1086,7 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
         item(modelerAddPointLight, modelerAddLightGroup, "Point Light"),
         item(modelerAddAssetGroup, 0, "Mesh / 3D Asset"),
         item(modelerAddAssetFile, modelerAddAssetGroup, "Model file…"),
-        item(modelerAddPrefabGroup, 0, "Prefab"),
     ];
-    foreach (index, prefab; prefabs)
-    {
-        items ~= item(modelerAddPrefabBase + index, modelerAddPrefabGroup, prefab);
-    }
-    if (prefabs.length == 0)
-    {
-        items ~= item(modelerAddNoPrefabs, modelerAddPrefabGroup, "No prefabs in this project");
-        items[$ - 1].value = 0;
-    }
     return items;
 }
 
@@ -1086,7 +1095,12 @@ string modelerAddDefaultName(ulong kind)
 {
     switch (kind)
     {
+        case modelerAddGameplayDomain: return "World";
+        case modelerAddMenuDomain: return "Menu";
+        case modelerAddNewPrefab: return "Scene";
         case modelerAddEmpty: return "Entity";
+        case modelerAddWorld2D: return "World 2D";
+        case modelerAddQuad2D: return "Quad";
         case modelerAddCamera: return "Camera";
         case modelerAddBox: return "Box";
         case modelerAddSphere: return "Sphere";
