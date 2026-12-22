@@ -2291,6 +2291,115 @@ unittest
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
 }
 
+// Typography edits the normal state and respects unrelated fields, explicit variants and state overrides.
+unittest
+{
+    string root = scratchDirectory("text-style");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"label","identifier":"title","text":"Menu",
+        "style":{"variant":"flat","states":[{"text":[1,0,0.5],"paddingX":10},
+        {"state":"hovered","fontSize":28,"text":"#ffffff"}]}}}`);
+    string error;
+    auto document = InterfaceDocument.load(path, error);
+    assert(document !is null, error);
+    auto style = document.typography(0);
+    assert(style.color == "#FF0080");
+    style.size = 24.5;
+    style.font = regularFont;
+    assert(document.setTypography(0, style, error), error);
+    assert(document.save(error), error);
+    document = InterfaceDocument.load(path, error);
+    assert(document.typography(0) == style);
+    assert(parseJSON(readText(path))["root"]["style"]["states"][0]["text"].type == JSONType.array);
+    assert(document.setTypography(0, Typography.init, error), error);
+    assert(document.save(error), error);
+    auto saved = parseJSON(readText(path))["root"]["style"];
+    assert(saved["variant"].str == "flat");
+    assert(saved["states"][0].object.length == 1 && saved["states"][0]["paddingX"].integer == 10);
+    assert(saved["states"][1]["fontSize"].integer == 28 && saved["states"][1]["text"].str == "#ffffff");
+}
+
+unittest
+{
+    import std.file : copy;
+
+    string root = scratchDirectory("typography");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1);
+    string caption = "Start a new dive into the Mariana Trench";
+    menu.setText(1, caption);
+    assert(menu.save(error), error);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    assert(!ui.enabled[typographyButton]);
+    controller.canvasSelected(1);
+    assert(ui.enabled[typographyButton]);
+    string original = readText(menu.path);
+    controller.onUiEvent(buttonEvent(typographyButton));
+    assert(ui.modals[typographyDialog]);
+    ui.texts[typographySize] = "nan";
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(ui.modals[typographyDialog] && readText(menu.path) == original);
+    ui.texts[typographySize] = "38";
+    ui.texts[typographyColor] = "#0g0000";
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(ui.modals[typographyDialog] && readText(menu.path) == original);
+    ui.texts[typographyColor] = "#ffd65bcc";
+    UiEvent bold;
+    bold.kind = UiEventKind.dropdownSelectionChanged;
+    bold.controlIdentifier = typographyWeight;
+    bold.itemId = 2;
+    controller.onUiEvent(bold);
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened.typography(1) == Typography(boldFont, 38, "#ffd65bcc"));
+    auto box = layoutInterface(reopened, 1, (string text, double size, string font) => 720.0)[1];
+    assert(box.text == caption && box.font == boldFont && box.fontSize == 38 && box.width >= 720);
+    assert(box.hasTextColor && abs(box.textColor[3] - 0.8f) < 0.001);
+    controller.onUiEvent(buttonEvent(typographyButton));
+    assert(ui.dropdownChoice[typographyWeight] == 2 && ui.texts[typographyColor] == "#ffd65bcc");
+    controller.onUiEvent(buttonEvent(typographyReset));
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(readText(menu.path) == original);
+    assert(controller.undo() && controller.openInterface().typography(1).font == boldFont);
+    assert(controller.redo() && readText(menu.path) == original);
+
+    controller.canvasSelected(1);
+    controller.onUiEvent(buttonEvent(typographyButton));
+    controller.onUiEvent(buttonEvent(typographyBrowse));
+    assert(ui.created[browseDialogIdentifier].modal.fileSelector.acceptsFile("Face.TTF"));
+    string bad = buildPath(root, "invalid.ttf");
+    write(bad, "broken");
+    closeSelector(ui, controller, bad);
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    assert(ui.modals[typographyDialog] && readText(menu.path) == original);
+    assert(!exists(buildPath(game, "asset", "fonts", "invalid.ttf")));
+    string regular = buildPath(root, "Test-Regular.ttf");
+    copy("resources/fonts/LiberationSans-Regular.ttf", regular);
+    copy("resources/fonts/LiberationSans-Bold.ttf", buildPath(root, "Test-Bold.ttf"));
+    controller.onUiEvent(buttonEvent(typographyBrowse));
+    closeSelector(ui, controller, regular);
+    assert(ui.dropdownLabels[typographyWeight] == ["Regular", "Bold"]);
+    controller.onUiEvent(bold);
+    assert(!exists(buildPath(game, "asset", "fonts", "Test-Bold.ttf")));
+    controller.onUiEvent(dialogEvent(typographyDialog));
+    reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened.typography(1).font == "content://@asset:fonts/Test-Bold.ttf");
+    assert(exists(buildPath(game, "asset", "fonts", "Test-Bold.ttf")));
+    assert(!exists(buildPath(game, "asset", "fonts", "Test-Regular.ttf")));
+}
+
 // Screen artwork uses a root skin and leaves controls, bindings and selection in place.
 unittest
 {
@@ -2489,7 +2598,7 @@ unittest
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
-        designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier, designerMoveUpIdentifier,
+        typographyButton, designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier, designerMoveUpIdentifier,
         designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])
     {
         assert(findDescription(interfaceRoot, id).placement.height == height, id);

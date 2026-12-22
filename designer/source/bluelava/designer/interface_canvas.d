@@ -13,6 +13,8 @@ module bluelava.designer.interface_canvas;
 import bluelava.designer.interface_designer;
 import bluelava.designer.pages : designerCanvasIdentifier, designerCanvasImageIdentifier;
 import bluelava.core.context : EngineContext;
+import bluelava.core.resource_cache : ResourceHandle;
+import std.algorithm.searching : startsWith;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
@@ -153,7 +155,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             string background = document.background();
             if (artwork.sourceRoot != document.sourceRoot() || screenBackground != background)
             {
-                artwork.reset(graphicsAccess.nativeGraphics(), document.sourceRoot());
+                artwork.reset(context, graphicsAccess.nativeGraphics(), document.sourceRoot());
                 screenBackground = background;
             }
             boxes = layoutInterface(document, selected, &measureText, showHidden);
@@ -418,14 +420,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     rgba(0.04f, 0.045f, 0.06f, 1));
                 cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, 1, rgba(0.45f, 0.48f, 0.56f, 1));
                 text(target, box.text, x + cast(float) (8 * s), y, w - cast(float) (16 * s), h, size,
-                    box.kind == "textField" ? rgba(0.55f, 0.58f, 0.65f, 1) : ink, false);
+                    box.kind == "textField" && !box.hasTextColor ? rgba(0.55f, 0.58f, 0.65f, 1) : ink, false, box);
                 return;
             case "checkbox":
             case "radioButton":
             case "toggleSwitch":
                 float mark = cast(float) ((box.fontSize - 2) * s);
                 cast(void) sulfur_graphics_stroke_rect(target, x, y + (h - mark) / 2, mark, mark, 1.5f, ink);
-                text(target, box.text, x + mark + cast(float) (8 * s), y, w - mark, h, size, ink, false);
+                text(target, box.text, x + mark + cast(float) (8 * s), y, w - mark - cast(float) (8 * s), h, size, ink, false, box);
                 return;
             case "slider":
             case "progress":
@@ -449,7 +451,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         float textWidth = box.text.length == 0 ? 0 : cast(float) (measureText(box.text, box.fontSize, box.font) * s);
         float gap = box.icon && box.text.length != 0 ? cast(float) (8 * s) : 0;
         float total = iconWidth + gap + textWidth;
-        float start = centered ? x + (w - total) / 2 : x;
+        float start = centered && total < w ? x + (w - total) / 2 : x;
         if (box.image && artwork.drawImage(target, box.iconResource, x, y, w, h))
         {
             if (box.text.length != 0)
@@ -757,9 +759,12 @@ private struct SkinArtwork
     private bool[string] missing;
     private sulfur_graphics_geometry* quad;
 
-    void reset(sulfur_graphics_context* graphics, string sourceRoot)
+    private EngineContext context;
+
+    void reset(EngineContext context, sulfur_graphics_context* graphics, string sourceRoot)
     {
         release();
+        this.context = context;
         this.graphics = graphics;
         this.sourceRoot = sourceRoot;
     }
@@ -794,8 +799,24 @@ private struct SkinArtwork
             return *found;
         if (reference in missing)
             return null;
-        string path = contentPath(sourceRoot, reference);
         sulfur_graphics_font* face;
+        if (reference.startsWith("builtin://"))
+        {
+            ResourceHandle data;
+            if (context.resourceCache().acquireBytes(reference, data) == SULFUR_STATUS_SUCCESS)
+            {
+                scope (exit) data.release();
+                if (sulfur_graphics_font_create(graphics, data.bytes().ptr, data.bytes().length, &face) ==
+                    SULFUR_STATUS_SUCCESS)
+                {
+                    fonts[reference] = face;
+                    return face;
+                }
+            }
+            missing[reference] = true;
+            return null;
+        }
+        string path = contentPath(sourceRoot, reference);
         try
         {
             if (path.length != 0 && exists(path) && isFile(path))

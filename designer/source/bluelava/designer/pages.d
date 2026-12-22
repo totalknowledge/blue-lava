@@ -47,6 +47,15 @@ enum designerMoveUpIdentifier = "designer.ui.move-up";
 enum designerMoveDownIdentifier = "designer.ui.move-down";
 enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
+enum typographyButton = "designer.ui.typography";
+enum typographyDialog = "designer.dialog.typography";
+enum typographyFont = typographyDialog ~ ".font";
+enum typographyBrowse = typographyDialog ~ ".browse";
+enum typographyWeight = typographyDialog ~ ".weight";
+enum typographySize = typographyDialog ~ ".size";
+enum typographyColor = typographyDialog ~ ".color";
+enum typographyReset = typographyDialog ~ ".reset";
+enum typographyError = typographyDialog ~ ".error";
 enum designerNewDialogIdentifier = "designer.dialog.designer-new";
 enum designerNewNameIdentifier = "designer.dialog.designer-new.name";
 enum designerNewErrorIdentifier = "designer.dialog.designer-new.error";
@@ -375,6 +384,7 @@ private UiControlDescription designerPage()
         selection,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         designerField(designerTextField, "Text", "Label, button or placeholder text"),
+        designerButton(typographyButton, "Typography", "Edit font, weight, size and text color"),
         designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
         problem,
         spacer,
@@ -422,6 +432,44 @@ private UiControlDescription designerField(string identifier, string name, strin
     group.children[0].placement.width = UiSize(UiSizeMode.fill, 1);
     designerControl(group.children[1]);
     return group;
+}
+
+UiControlDescription[] typographyFields()
+{
+    UiControlDescription select(string identifier, string label)
+    {
+        auto group = designerField(identifier, label, null);
+        auto input = &group.children[1];
+        input.kind = UiControlKind.dropdown;
+        input.dropdownKind = UiDropdownKind.select;
+        return group;
+    }
+
+    UiControlDescription browse = designerButton(typographyBrowse, "Choose TTF", "Choose a TrueType font");
+    browse.placement.width = UiSize(UiSizeMode.fixed, 116);
+    browse.placement.vertical = UiAlignment.end;
+    browse.placement.alignVertical = true;
+    UiControlDescription fonts = {
+        kind: UiControlKind.row,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [select(typographyFont, "Font"), browse],
+    };
+    UiControlDescription attributes = {
+        kind: UiControlKind.row,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            select(typographyWeight, "Weight"),
+            designerField(typographySize, "Size (px)", "Default"),
+            designerField(typographyColor, "Text color", "#RRGGBB or #RRGGBBAA"),
+        ],
+    };
+    return [
+        fonts, attributes,
+        designerButton(typographyReset, "Restore defaults", "Reset all four text properties"),
+        wrappedLabel(typographyError, ""),
+    ];
 }
 
 private UiControlDescription modelerPage()

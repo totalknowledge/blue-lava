@@ -12,7 +12,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
-    importProjectIcon, importScreenBackground, projectPrefabFiles, removeEntity,
+    importProjectIcon, importInterfaceFont, importScreenBackground, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme,
@@ -383,6 +383,7 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
+            dialogShell(typographyDialog, "Typography", "Apply", UiModalTone.information, typographyFields()),
             aboutDialog(versionText),
         ],
     };
@@ -1242,6 +1243,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
+                return;
+            case typographyDialog:
+                applyTypography();
                 return;
             case designerNewDialogIdentifier:
                 confirmNewInterface();
@@ -3223,6 +3227,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerIdentifierField, identifier);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
+        cast(void) ui.setEnabled(ui.findControl(typographyButton),
+            uiDocument !is null && uiDocument.supportsTypography(uiSelected));
         setField(designerProblemIdentifier, "");
     }
 
@@ -3388,6 +3394,162 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private enum ulong themeFamily = 1, liberationFamily = 2, customFamily = 3;
+    private ulong fontChoice, weightChoice;
+    private string customFont;
+    private bool pickedFont;
+    private string[] customFaces;
+
+    private void populateTypography(Typography value)
+    {
+        setField(typographySize, value.size == 0 ? "" : value.size.to!string);
+        setField(typographyColor, value.color);
+        setField(typographyError, "");
+        showFont(value.font);
+    }
+
+    private void showFont(string font, bool picked = false)
+    {
+        pickedFont = picked;
+        customFont = font == regularFont || font == boldFont ? null : font;
+        UiDropdownItem[] items = [
+            UiDropdownItem(themeFamily, 0, themeFamily, "Theme default"),
+            UiDropdownItem(liberationFamily, 0, liberationFamily, "Liberation Sans"),
+        ];
+        if (customFont.length != 0)
+            items ~= UiDropdownItem(customFamily, 0, customFamily, baseName(customFont));
+        applyingFields = true;
+        cast(void) ui.setDropdownItems(ui.findControl(typographyFont), items);
+        applyingFields = false;
+        ulong family = customFont.length != 0 ? customFamily : font.length == 0 ? themeFamily : liberationFamily;
+        selectFont(family, font == boldFont ? 2 : 1);
+    }
+
+    private void selectFont(ulong choice, ulong weight)
+    {
+        import std.algorithm.searching : endsWith;
+
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        fontChoice = choice;
+        weightChoice = weight;
+        UiDropdownItem[] weights;
+        customFaces = null;
+        if (choice == customFamily)
+        {
+            string path = pickedFont ? customFont : contentPath(composition.sourceRoot, customFont);
+            string stem = path.length == 0 ? null : stripExtension(path);
+            string family = stem;
+            enum faceNames = ["Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold",
+                "Bold", "ExtraBold", "Black"];
+            string current = "As supplied";
+            foreach (name; faceNames)
+            {
+                if (stem.toLower.endsWith("-" ~ name.toLower))
+                {
+                    current = name;
+                    family = stem[0 .. $ - name.length - 1];
+                    break;
+                }
+            }
+            if (stem.length && current == "As supplied" && exists(stem ~ "-Bold.ttf"))
+                current = "Regular";
+            customFaces ~= customFont;
+            weights ~= UiDropdownItem(1, 0, 1, current);
+            foreach (name; faceNames)
+            {
+                if (family.length == 0)
+                    break;
+                string face = family ~ "-" ~ name ~ ".ttf";
+                if (name == "Regular" && !exists(face))
+                    face = family ~ ".ttf";
+                if (name != current && face != path && exists(face) && isFile(face))
+                {
+                    customFaces ~= face;
+                    weights ~= UiDropdownItem(customFaces.length, 0, customFaces.length, name);
+                }
+            }
+        }
+        else
+        {
+            weights = [UiDropdownItem(1, 0, 1, choice == themeFamily ? "Default" : "Regular"),
+                UiDropdownItem(2, 0, 2, "Bold")];
+        }
+        cast(void) ui.selectDropdownItem(ui.findControl(typographyFont), choice);
+        auto handle = ui.findControl(typographyWeight);
+        cast(void) ui.setDropdownItems(handle, weights);
+        cast(void) ui.selectDropdownItem(handle, weight);
+        cast(void) ui.setEnabled(handle, weights.length > 1);
+    }
+
+    private void chooseFont()
+    {
+        string start = pickedFont ? customFont : contentPath(composition.sourceRoot, customFont);
+        if (start.length == 0)
+            start = buildPath(composition.sourceRoot, "asset", "fonts");
+        openSelector("Choose TrueType font", UiFileSelectorMode.file, start, [".ttf"],
+            (string path) {
+                showFont(path, true);
+                setField(typographyError, "");
+            });
+    }
+
+    private void applyTypography()
+    {
+        import std.math : isFinite;
+        import std.conv : ConvException;
+        import std.algorithm.searching : all;
+        import std.ascii : isHexDigit;
+
+        Typography value;
+        string size = fieldText(typographySize).strip;
+        if (size.length != 0)
+        {
+            try
+            {
+                value.size = size.to!double;
+            }
+            catch (ConvException)
+            {
+                value.size = 0;
+            }
+            if (!isFinite(value.size) || value.size <= 0 || value.size > 1024)
+            {
+                setField(typographyError, "Enter a size above 0 and up to 1024 px, or leave it empty.");
+                return;
+            }
+        }
+        value.color = fieldText(typographyColor).strip;
+        if (value.color.length != 0 && ((value.color.length != 7 && value.color.length != 9) ||
+            value.color[0] != '#' || !value.color[1 .. $].all!isHexDigit))
+        {
+            setField(typographyError, "Enter #RRGGBB or #RRGGBBAA, or leave the color empty.");
+            return;
+        }
+        if (fontChoice == liberationFamily)
+            value.font = weightChoice == 2 ? boldFont : regularFont;
+        else if (fontChoice == customFamily)
+        {
+            if (weightChoice == 0 || weightChoice > customFaces.length)
+                return;
+            value.font = customFaces[weightChoice - 1];
+            if (pickedFont || weightChoice != 1)
+            {
+                string problem;
+                value.font = importInterfaceFont(composition, value.font, problem);
+                if (value.font.length == 0)
+                {
+                    setField(typographyError, problem);
+                    return;
+                }
+            }
+        }
+        closeDialog(typographyDialog);
+        editInterface((out string error) {
+            return uiDocument.setTypography(uiSelected, value, error) ? uiSelected : size_t.max;
+        }, "Changed typography.");
+    }
+
     private void chooseBackground()
     {
         if (uiDocument is null || !uiDocument.supportsBackground())
@@ -3480,6 +3642,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return true;
         }
+        if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId != 0 && !applyingFields)
+        {
+            if (event.controlIdentifier == typographyFont)
+            {
+                selectFont(event.itemId, 1);
+                return true;
+            }
+            if (event.controlIdentifier == typographyWeight)
+            {
+                if (fontChoice == themeFamily && event.itemId == 2)
+                    selectFont(liberationFamily, 2);
+                else
+                    weightChoice = event.itemId;
+                return true;
+            }
+        }
         if (event.controlIdentifier == designerFileIdentifier &&
             event.kind == UiEventKind.dropdownSelectionChanged)
         {
@@ -3515,6 +3693,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case typographyButton:
+                if (uiDocument !is null && uiDocument.supportsTypography(uiSelected))
+                {
+                    commitInterfaceFields();
+                    populateTypography(uiDocument.typography(uiSelected));
+                    openDialog(typographyDialog);
+                }
+                return true;
+            case typographyBrowse: chooseFont(); return true;
+            case typographyReset: populateTypography(Typography.init); return true;
             case designerChooseBackgroundIdentifier: chooseBackground(); return true;
             case designerClearBackgroundIdentifier: changeBackground(null); return true;
             case designerDeleteIdentifier: interfaceCommand(CanvasCommand.deleteSelection); return true;
