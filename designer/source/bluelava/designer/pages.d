@@ -243,9 +243,9 @@ private UiControlDescription designerPage()
             gap: 2,
             placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
             children: [
-                modelerButton(designerToolPrefix ~ paletteKinds[pair[0]], kindLabel(paletteKinds[pair[0]]),
+                designerButton(designerToolPrefix ~ paletteKinds[pair[0]], kindLabel(paletteKinds[pair[0]]),
                     "Add a " ~ kindLabel(paletteKinds[pair[0]]).toLower ~ " to the selected row or column"),
-                modelerButton(designerToolPrefix ~ paletteKinds[pair[1]], kindLabel(paletteKinds[pair[1]]),
+                designerButton(designerToolPrefix ~ paletteKinds[pair[1]], kindLabel(paletteKinds[pair[1]]),
                     "Add a " ~ kindLabel(paletteKinds[pair[1]]).toLower ~ " to the selected row or column"),
             ],
         };
@@ -263,7 +263,7 @@ private UiControlDescription designerPage()
     tree.collection.emptyText = "Choose or create an interface file.";
     tree.collection.tree = true;
     UiControlDescription palette = sideColumn("designer.ui.palette", "Palette",
-        paletteRows ~ [controlsTitle, tree], 216);
+        paletteRows ~ [controlsTitle, tree], 264);
     palette.padding = 8;
     palette.gap = 4;
 
@@ -275,10 +275,9 @@ private UiControlDescription designerPage()
     };
     file.dropdownKind = UiDropdownKind.select;
     file.allowEmptySelection = true;
-    compactField(file);
-    UiControlDescription newButton = modelerButton(designerNewIdentifier, "New", "Create an interface file");
-    // As tall as the file switcher beside it.
-    newButton.placement = UiPlacement(UiSize(UiSizeMode.content), UiSize(UiSizeMode.fill, 1));
+    designerControl(file);
+    UiControlDescription newButton = designerButton(designerNewIdentifier, "New", "Create an interface file");
+    newButton.placement.width = UiSize(UiSizeMode.content);
     newButton.minWidth = 64;
     UiControlDescription showHidden = checkbox(designerShowHiddenIdentifier, "Show hidden");
     showHidden.accessibilityName = "Show the controls the file hides";
@@ -327,31 +326,31 @@ private UiControlDescription designerPage()
     };
 
     UiControlDescription background = wrappedLabel(designerBackgroundIdentifier, "Screen background");
-    smallText(background);
+    designerLabel(background);
     UiControlDescription backgroundActions = {
         kind: UiControlKind.row,
         identifier: "designer.ui.background.actions",
         gap: 4,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            modelerButton(designerChooseBackgroundIdentifier, "Choose image", "Choose a PNG or SVG screen background"),
-            modelerButton(designerClearBackgroundIdentifier, "Clear", "Clear the screen background"),
+            designerButton(designerChooseBackgroundIdentifier, "Choose image", "Choose a PNG or SVG screen background"),
+            designerButton(designerClearBackgroundIdentifier, "Clear", "Clear the screen background"),
         ],
     };
     UiControlDescription selection = wrappedLabel(designerSelectionIdentifier, "No control selected.");
-    smallText(selection);
+    designerLabel(selection);
     UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
-    smallText(location);
+    designerLabel(location);
     UiControlDescription problem = wrappedLabel(designerProblemIdentifier, "");
-    smallText(problem);
+    designerLabel(problem);
     UiControlDescription order = {
         kind: UiControlKind.row,
         identifier: "designer.ui.order",
         gap: 2,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            modelerButton(designerMoveUpIdentifier, "Move up", "Move the control up (Alt+Up)"),
-            modelerButton(designerMoveDownIdentifier, "Move down", "Move the control down (Alt+Down)"),
+            designerButton(designerMoveUpIdentifier, "Move up", "Move the control up (Alt+Up)"),
+            designerButton(designerMoveDownIdentifier, "Move down", "Move the control down (Alt+Down)"),
         ],
     };
     UiControlDescription actions = {
@@ -360,8 +359,8 @@ private UiControlDescription designerPage()
         gap: 2,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            modelerButton(designerDuplicateIdentifier, "Duplicate", "Duplicate the control (Ctrl+D)"),
-            modelerButton(designerDeleteIdentifier, "Delete", "Delete the control (Delete)"),
+            designerButton(designerDuplicateIdentifier, "Duplicate", "Duplicate the control (Ctrl+D)"),
+            designerButton(designerDeleteIdentifier, "Delete", "Delete the control (Delete)"),
         ],
     };
     UiControlDescription spacer = {
@@ -374,32 +373,55 @@ private UiControlDescription designerPage()
         background,
         backgroundActions,
         selection,
-        inspectorRow("Identifier", [designerField(designerIdentifierField, "Identifier", "Control identifier")]),
-        inspectorRow("Text", [designerField(designerTextField, "Text", "Label, button or placeholder text")]),
-        inspectorRow("Binding", [designerField(designerBindingField, "Binding",
-            "component.type:property, setting:id or script:name")]),
+        designerField(designerIdentifierField, "Identifier", "Control identifier"),
+        designerField(designerTextField, "Text", "Label, button or placeholder text"),
+        designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
         problem,
         spacer,
         order,
         actions,
     ], 252);
     inspector.padding = 8;
-    inspector.gap = 4;
+    inspector.gap = 6;
     return page(designerPageIdentifier, "UI Designer", [palette, canvas, inspector]);
 }
 
-/// A compact Property Inspector text field of the UI Designer.
+/// Keep captions visually distinct from the fields below them.
+private void designerLabel(ref UiControlDescription label)
+{
+    smallText(label);
+    label.style.variant = UiStyleVariant.flat;
+    label.style.states[0].fields |= UiStyleField.padding | UiStyleField.minSize;
+    label.style.states[0].paddingY = 2;
+    label.style.states[0].paddingX = 4;
+    label.style.states[0].minHeight = 22;
+}
+
+/// Use the same height for the file selector, buttons and text inputs on the UI Designer page.
+private void designerControl(ref UiControlDescription control)
+{
+    compactField(control);
+    control.placement.height = UiSize(UiSizeMode.fixed, 34);
+}
+
+private UiControlDescription designerButton(string identifier, string text, string description)
+{
+    auto button = actionButton(identifier, text);
+    button.accessibilityName = description;
+    button.placement.width = UiSize(UiSizeMode.fill, 1);
+    designerControl(button);
+    return button;
+}
+
+/// Keep the label above the input so both have the full width of the narrow inspector.
 private UiControlDescription designerField(string identifier, string name, string placeholder)
 {
-    UiControlDescription input = {
-        kind: UiControlKind.textField,
-        identifier: identifier,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        accessibilityName: name,
-    };
-    input.textField.placeholder = placeholder;
-    compactField(input);
-    return input;
+    auto group = field(identifier, name, placeholder);
+    group.gap = 2;
+    designerLabel(group.children[0]);
+    group.children[0].placement.width = UiSize(UiSizeMode.fill, 1);
+    designerControl(group.children[1]);
+    return group;
 }
 
 private UiControlDescription modelerPage()

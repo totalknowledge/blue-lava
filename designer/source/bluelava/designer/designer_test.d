@@ -2470,8 +2470,30 @@ unittest
 
     // The page: a compact palette and inspector, and the canvas between them takes the rest.
     UiControlDescription interfaceRoot = designerInterface();
-    assert(findDescription(interfaceRoot, "designer.ui.palette").placement.width.value <= 216);
-    assert(findDescription(interfaceRoot, "designer.ui.inspector").placement.width.value == 252);
+    // Allow space for nested labels such as "Button: how-to-play".
+    assert(findDescription(interfaceRoot, "designer.ui.palette").placement.width.value == 264);
+    auto inspector = findDescription(interfaceRoot, "designer.ui.inspector");
+    assert(inspector.placement.width.value == 252);
+    string[] labels;
+    foreach (group; inspector.children)
+    {
+        if (group.kind == UiControlKind.column && group.children.length == 2 &&
+            group.children[1].kind == UiControlKind.textField)
+        {
+            assert(group.children[0].placement.width.mode == UiSizeMode.fill);
+            assert(group.children[1].placement.width.mode == UiSizeMode.fill);
+            labels ~= group.children[0].text;
+        }
+    }
+    assert(labels == ["Identifier", "Text", "Binding"]);
+    auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
+    assert(height.mode == UiSizeMode.fixed && height.value == 34);
+    foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
+        designerChooseBackgroundIdentifier, designerClearBackgroundIdentifier, designerMoveUpIdentifier,
+        designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])
+    {
+        assert(findDescription(interfaceRoot, id).placement.height == height, id);
+    }
     assert(findDescription(interfaceRoot, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
     assert(findDescription(interfaceRoot, designerCanvasIdentifier).placement.height.mode == UiSizeMode.fill);
     // The canvas is drawn into a label of the interface, so dropdown lists open over it.
