@@ -2467,13 +2467,22 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     SULFUR_STATUS_SUCCESS)
                 {
                     status = sulfur_ui_control_set_image_data(native, control.image);
-                    if (status == SULFUR_STATUS_SUCCESS && control.label !is null &&
-                        !description.hasContentLayout && description.text.length == 0)
-                    {
-                        status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
-                        if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
-                            status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
-                    }
+                }
+                else if (control.icon is null && sulfur_visual_load_memory(bytes.bytes().ptr, bytes.bytes().length,
+                    description.image.toStringz, &control.icon) == SULFUR_STATUS_SUCCESS)
+                {
+                    double width = description.imageWidth > 0 ? description.imageWidth :
+                        (description.placement.width.mode == UiSizeMode.fixed ? description.placement.width.value : 0);
+                    double height = description.imageHeight > 0 ? description.imageHeight :
+                        (description.placement.height.mode == UiSizeMode.fixed ? description.placement.height.value : 0);
+                    status = sulfur_ui_control_set_icon(native, control.icon, width, height);
+                }
+                if (status == SULFUR_STATUS_SUCCESS && (control.image !is null || control.icon !is null) &&
+                    control.label !is null && !description.hasContentLayout && description.text.length == 0)
+                {
+                    status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
+                    if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
+                        status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
                 }
             }
         }
@@ -3857,6 +3866,24 @@ unittest
         assert(sulfur_ui_control_get_accessibility(art.label, &info) == SULFUR_STATUS_SUCCESS && !info.visible);
         assert(provider.destroyControl(handle));
         assert(provider.backgrounds.length == 0);
+    }
+
+    root.skin = null;
+    foreach (source; ["content://@asset:fish.png", "content://@asset:sea.svg"])
+    {
+        UiControlDescription img;
+        img.identifier = "illustration";
+        img.kind = UiControlKind.label;
+        img.image = source;
+        img.placement = UiPlacement(UiSize(UiSizeMode.fixed, 120), UiSize(UiSizeMode.fixed, 80));
+        root.children = [img];
+        assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
+        auto created = provider.controls[provider.findControl("illustration").value];
+        if (source == "content://@asset:fish.png")
+            assert(created.image !is null && created.icon is null);
+        else
+            assert(created.image is null && created.icon !is null);
+        assert(provider.destroyControl(handle));
     }
 
     import core.time : msecs;

@@ -3326,6 +3326,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerIdentifierField, identifier);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
+        bool image = uiDocument !is null && uiDocument.isImage(uiSelected);
+        cast(void) ui.setVisible(ui.findControl(designerImageGroupIdentifier), image);
+        cast(void) ui.setVisible(ui.findControl(designerTextField ~ ".group"), !image);
+        cast(void) ui.setVisible(ui.findControl(designerBindingField ~ ".group"), !image);
+        cast(void) ui.setVisible(ui.findControl(typographyButton), !image);
+        if (image)
+        {
+            string source = formatImageSource(uiDocument.imageSource(uiSelected));
+            setField(designerImageSourceIdentifier, source.length == 0 ? "Source: none" : "Source: " ~ source);
+        }
         bool button = uiDocument !is null && uiDocument.isButton(uiSelected);
         setField(designerProblemIdentifier, "");
         cast(void) ui.setVisible(ui.findControl(buttonActionField ~ ".group"), button);
@@ -3340,7 +3350,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
             uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
-            uiDocument !is null && uiDocument.supportsTypography(uiSelected));
+            !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
     }
 
     private void showButtonAction()
@@ -3480,22 +3490,25 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             problem = error;
         }
-        string text = fieldText(designerTextField);
-        if (text != uiDocument.text(uiSelected))
+        if (!uiDocument.isImage(uiSelected))
         {
-            uiDocument.setText(uiSelected, text);
-            uiDirty = true;
-        }
-        string binding = fieldText(designerBindingField).strip;
-        if (binding != uiDocument.binding(uiSelected))
-        {
-            if (uiDocument.setBinding(uiSelected, binding, error))
+            string text = fieldText(designerTextField);
+            if (text != uiDocument.text(uiSelected))
             {
+                uiDocument.setText(uiSelected, text);
                 uiDirty = true;
             }
-            else
+            string binding = fieldText(designerBindingField).strip;
+            if (binding != uiDocument.binding(uiSelected))
             {
-                problem = problem.length == 0 ? error : problem ~ " " ~ error;
+                if (uiDocument.setBinding(uiSelected, binding, error))
+                {
+                    uiDirty = true;
+                }
+                else
+                {
+                    problem = problem.length == 0 ? error : problem ~ " " ~ error;
+                }
             }
         }
         saveInterface();
@@ -4355,6 +4368,51 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }, "Changed typography.");
     }
 
+    private static string formatImageSource(string resource)
+    {
+        enum assetPrefix = "content://@asset:";
+        return resource.startsWith(assetPrefix) ? resource[assetPrefix.length .. $] : resource;
+    }
+
+    private void chooseImageReplacement()
+    {
+        if (uiDocument is null || !uiDocument.isImage(uiSelected))
+        {
+            return;
+        }
+        commitInterfaceFields();
+        auto document = uiDocument;
+        size_t targetRow = uiSelected;
+        string targetIdentifier = document.nodes[targetRow].identifier;
+        string start = contentPath(document.sourceRoot(), document.imageSource(targetRow));
+        if (start.length == 0 || !exists(start))
+        {
+            start = buildPath(document.sourceRoot(), "asset");
+        }
+        openSelector("Replace image", UiFileSelectorMode.file, start, [".png", ".svg"],
+            (string path) {
+                if (uiDocument !is document)
+                {
+                    return;
+                }
+                size_t row = targetIdentifier.length != 0 ? document.findIdentifier(targetIdentifier) : targetRow;
+                if (!document.isImage(row))
+                {
+                    return;
+                }
+                string error;
+                string resource = importScreenBackground(composition, path, error);
+                if (resource.length == 0)
+                {
+                    setField(designerProblemIdentifier, error);
+                    return;
+                }
+                editInterface((out string issue) {
+                    return document.setImageSource(row, resource, issue) ? row : size_t.max;
+                }, "Replaced image.");
+            });
+    }
+
     private void chooseBackground(bool addImage = false)
     {
         if (uiDocument is null || (!addImage && !uiDocument.supportsBackground()))
@@ -4585,6 +4643,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case buttonStyleReset: showButtonStyle(ButtonAppearance.init); return true;
             case designerAddImage: chooseBackground(true); return true;
+            case designerReplaceImageIdentifier: chooseImageReplacement(); return true;
             case motionButton: beginMotion(); return true;
             case motionPreview:
                 if (uiDocument !is null && uiDocument.hasMotion())

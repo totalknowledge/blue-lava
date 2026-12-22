@@ -3028,6 +3028,164 @@ unittest
     assert(controller.redo() && readText(menu.path) == original);
 }
 
+// Replacing an image control updates only its source, separate from the screen background.
+unittest
+{
+    import std.file : copy;
+    import std.json : JSONOptions;
+
+    string root = scratchDirectory("replace-image");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string assets = buildPath(game, "asset");
+    mkdirRecurse(assets);
+    string bgPath = buildPath(assets, "backdrop.png");
+    copy("resources/branding/icon.png", bgPath);
+    string originalPng = buildPath(assets, "hero.png");
+    copy("resources/branding/icon.png", originalPng);
+    string replacementSvg = buildPath(root, "hero next.svg");
+    string svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24"/></svg>`;
+    write(replacementSvg, svgMarkup);
+    string replacementPng = buildPath(root, "hero-v2.png");
+    copy("resources/branding/icon.png", replacementPng);
+
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    menu.setBackground("content://@asset:backdrop.png");
+    assert(menu.insert(0, "button", error) == 1);
+    assert(menu.insert(0, "column", error) == 2);
+    assert(menu.insert(2, "label", error, "content://@asset:hero.png") == 3);
+    assert(menu.setIdentifier(3, "hero-art", error), error);
+    assert(menu.insert(2, "label", error) == 4);
+    menu.setText(4, "Caption");
+    // Place an image-backed label too, as existing project menus author them.
+    assert(menu.insert(0, "button", error) == 5);
+    assert(menu.save(error), error);
+
+    auto docJson = parseJSON(readText(menu.path), JSONOptions.preserveObjectOrder);
+    auto children = docJson["root"]["children"].array;
+    auto panelChildren = children[1]["children"].array;
+    panelChildren[0]["placement"] = parseJSON(`{"absolute":true,"x":40,"y":60,"width":180,"height":120}`,
+        JSONOptions.preserveObjectOrder);
+    panelChildren[0]["iconWidth"] = JSONValue(180);
+    panelChildren[0]["iconHeight"] = JSONValue(120);
+    panelChildren[0]["motion"] = parseJSON(
+        `{"startX":-10,"startY":5,"endX":30,"endY":-15,"duration":2.5,"repeat":"loop"}`,
+        JSONOptions.preserveObjectOrder);
+    children[2] = parseJSON(`{"kind":"label","identifier":"wordmark","image":"content://@asset:hero.png",` ~
+        `"placement":{"width":200,"height":80}}`, JSONOptions.preserveObjectOrder);
+    write(menu.path, docJson.toPrettyString() ~ "\n");
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+
+    // Selecting a button shows Text/Typography/Binding and hides the image source section.
+    controller.canvasSelected(1);
+    assert(!ui.visible[designerImageGroupIdentifier]);
+    assert(ui.visible[designerTextField ~ ".group"]);
+    assert(ui.visible[designerBindingField ~ ".group"]);
+    assert(ui.visible[typographyButton]);
+
+    // Selecting the Image control shows its source and dedicated replacement picker.
+    controller.canvasSelected(3);
+    assert(ui.texts[designerSelectionIdentifier] == "Image");
+    assert(ui.visible[designerImageGroupIdentifier]);
+    assert(ui.texts[designerImageSourceIdentifier] == "Source: hero.png");
+    assert(!ui.visible[designerTextField ~ ".group"]);
+    assert(!ui.visible[designerBindingField ~ ".group"]);
+    assert(!ui.visible[typographyButton]);
+    assert(!ui.enabled[typographyButton]);
+    assert(ui.enabled[layoutButton] && ui.enabled[motionButton]);
+
+    void pickReplacement(string file)
+    {
+        controller.onUiEvent(buttonEvent(designerReplaceImageIdentifier));
+        auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
+        assert(picker.mode == UiFileSelectorMode.file);
+        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.svg") && !picker.acceptsFile("a.jpg"));
+        closeSelector(ui, controller, file);
+    }
+
+    string before = readText(menu.path);
+    pickReplacement(null);
+    assert(readText(menu.path) == before);
+    assert(!controller.undo());
+
+    // Invalid artwork is refused without modifying the document or copying files.
+    string broken = buildPath(root, "broken.svg");
+    write(broken, "not-an-svg");
+    pickReplacement(broken);
+    assert(ui.texts[designerProblemIdentifier].length != 0);
+    assert(readText(menu.path) == before);
+    assert(!exists(buildPath(assets, "backgrounds", "broken.svg")));
+
+    // Picking the same image leaves the file and undo history untouched.
+    pickReplacement(originalPng);
+    assert(readText(menu.path) == before);
+    assert(!controller.undo());
+
+    // Replace with SVG: preserves identifier, parent, position, size, motion, ordering, and background.
+    pickReplacement(replacementSvg);
+    string expectedSvg = "content://@asset:backgrounds/hero next.svg";
+    assert(readText(buildPath(assets, "backgrounds", "hero next.svg")) == svgMarkup);
+    assert(controller.openInterface().imageSource(3) == expectedSvg);
+    assert(ui.texts[designerImageSourceIdentifier] == "Source: backgrounds/hero next.svg");
+    assert(controller.openInterface().background() == "content://@asset:backdrop.png");
+    assert(controller.openInterface().nodes[3].identifier == "hero-art");
+    assert(controller.openInterface().nodes[3].parent == 2);
+    assert(controller.openInterface().nodes[3].path == [1, 0]);
+    assert(controller.openInterface().nodes[4].identifier == "label");
+
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(reopened !is null, error);
+    assert(reopened.imageSource(3) == expectedSvg);
+    assert(reopened.background() == "content://@asset:backdrop.png");
+    assert(reopened.nodes[3].identifier == "hero-art" && reopened.nodes[3].parent == 2);
+    assert(reopened.nodes[3].path == [1, 0]);
+    auto layout = reopened.controlLayout(3);
+    assert(layout.width.kind == UiSizeKind.fixed && layout.width.value == 180);
+    assert(layout.height.kind == UiSizeKind.fixed && layout.height.value == 120);
+    auto motion = reopened.motion(3);
+    assert(motion.enabled && motion.startX == -10 && motion.startY == 5 &&
+        motion.endX == 30 && motion.endY == -15 && motion.duration == 2.5 &&
+        motion.repeat == UiMotionRepeat.loop);
+    auto boxes = layoutInterface(reopened, 3, (string text, double size, string font) => 20.0);
+    assert(boxes[3].iconResource == expectedSvg && boxes[3].iconWidth == 180 && boxes[3].iconHeight == 120);
+    auto savedJson = parseJSON(readText(menu.path));
+    auto savedPlacement = savedJson["root"]["children"][1]["children"][0]["placement"];
+    assert(savedPlacement["absolute"].boolean && savedPlacement["x"].integer == 40 &&
+        savedPlacement["y"].integer == 60);
+
+    // Undo restores the original image source; redo reapplies the replacement.
+    assert(controller.undo());
+    assert(controller.openInterface().imageSource(3) == "content://@asset:hero.png");
+    assert(ui.texts[designerImageSourceIdentifier] == "Source: hero.png");
+    assert(controller.redo());
+    assert(controller.openInterface().imageSource(3) == expectedSvg);
+    assert(ui.texts[designerImageSourceIdentifier] == "Source: backgrounds/hero next.svg");
+
+    // Existing image-backed labels are also recognized and keep using their "image" member.
+    controller.canvasSelected(5);
+    assert(ui.texts[designerSelectionIdentifier] == "Image");
+    assert(ui.visible[designerImageGroupIdentifier]);
+    assert(ui.texts[designerImageSourceIdentifier] == "Source: hero.png");
+    pickReplacement(replacementPng);
+    auto wordmarkJson = parseJSON(readText(menu.path))["root"]["children"][2];
+    assert(wordmarkJson["image"].str == "content://@asset:backgrounds/hero-v2.png");
+    assert(("icon" in wordmarkJson.object) is null);
+    assert(wordmarkJson["identifier"].str == "wordmark");
+    assert(wordmarkJson["placement"]["width"].integer == 200 &&
+        wordmarkJson["placement"]["height"].integer == 80);
+    assert(controller.openInterface().background() == "content://@asset:backdrop.png");
+}
+
 unittest
 {
     string root = scratchDirectory("startup-interface");
@@ -3257,6 +3415,7 @@ unittest
     assert(findDescription(interfaceRoot, "designer.ui.startup-row") is null);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
         typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, buttonActionField,
+        designerReplaceImageIdentifier,
         designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,
         designerMoveUpIdentifier,

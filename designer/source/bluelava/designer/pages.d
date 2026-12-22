@@ -61,6 +61,9 @@ enum buttonStyleHint = buttonStyleDialog ~ ".hint";
 enum buttonStylePrefix = buttonStyleDialog ~ ".state.";
 enum buttonStateLabels = ["Normal", "Hover", "Focused", "Pressed", "Disabled"];
 enum designerAddImage = "designer.ui.addImage";
+enum designerImageGroupIdentifier = "designer.ui.image";
+enum designerImageSourceIdentifier = "designer.ui.image.source";
+enum designerReplaceImageIdentifier = "designer.ui.image.replace";
 enum motionButton = "designer.ui.motion";
 enum motionPreview = "designer.ui.motionPreview";
 enum motionDialog = "designer.dialog.motion";
@@ -463,19 +466,38 @@ private UiControlDescription designerPage()
     auto action = select(buttonActionField, "Click action");
     action.identifier = buttonActionField ~ ".group";
     action.visible = false;
+    auto textFieldGroup = designerField(designerTextField, "Text", "Label, button or placeholder text");
+    textFieldGroup.identifier = designerTextField ~ ".group";
+    UiControlDescription imageSourceLabel = wrappedLabel(designerImageSourceIdentifier, "");
+    designerLabel(imageSourceLabel);
+    UiControlDescription imageSource = {
+        kind: UiControlKind.column,
+        identifier: designerImageGroupIdentifier,
+        visible: false,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            imageSourceLabel,
+            designerButton(designerReplaceImageIdentifier, "Replace image",
+                "Replace this image with a PNG or SVG file"),
+        ],
+    };
+    auto bindingFieldGroup = designerField(designerBindingField, "Binding", "type:property, setting:id, script:name");
+    bindingFieldGroup.identifier = designerBindingField ~ ".group";
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
         background,
         backgroundActions,
         selection,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
-        designerField(designerTextField, "Text", "Label, button or placeholder text"),
+        textFieldGroup,
+        imageSource,
         appearance,
         pair("designer.ui.motionRow", designerButton(motionButton, "Motion", "Edit motion for this control"),
             designerButton(motionPreview, "Preview", "Play or stop all motion on this screen")),
         buttonStyle,
         action,
-        designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
+        bindingFieldGroup,
         problem,
         spacer,
         order,
