@@ -235,6 +235,10 @@ enum designerUiRootIdentifier = "designer.ui.ui-root";
 enum designerBackgroundIdentifier = "designer.ui.background";
 enum designerChooseBackgroundIdentifier = "designer.ui.background.choose";
 enum designerClearBackgroundIdentifier = "designer.ui.background.clear";
+enum designerAmbientSoundField = "designer.ui.ambient-sound";
+enum designerAmbientIntervalRow = "designer.ui.ambient-sound.interval";
+enum designerAmbientMinField = "designer.ui.ambient-sound.min";
+enum designerAmbientMaxField = "designer.ui.ambient-sound.max";
 
 /// Identifier of a game-script runtime toggle, or one of its permission checkboxes.
 string scriptGameControl(string runtime, string permission = null)
@@ -436,6 +440,12 @@ private UiControlDescription designerPage()
             designerButton(designerClearBackgroundIdentifier, "Clear", "Clear the screen background"),
         ],
     };
+    auto ambientSound = select(designerAmbientSoundField, "Ambient sound");
+    ambientSound.identifier = designerAmbientSoundField ~ ".group";
+    auto ambientInterval = pair(designerAmbientIntervalRow,
+        designerField(designerAmbientMinField, "Min (s)", "5"),
+        designerField(designerAmbientMaxField, "Max (s)", "15"));
+    ambientInterval.visible = false;
     UiControlDescription selection = wrappedLabel(designerSelectionIdentifier, "No control selected.");
     designerLabel(selection);
     UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
@@ -552,6 +562,8 @@ private UiControlDescription designerPage()
         location,
         background,
         backgroundActions,
+        ambientSound,
+        ambientInterval,
         selection,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,

@@ -9,7 +9,7 @@ module bluelava.designer.interface_designer;
 import bluelava.designer.json_text : JsonLayout, member, prettyJson, removeMember, setMember;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
-import bluelava.modules.ui.api : UiMotion, UiMotionRepeat;
+import bluelava.modules.ui.api : UiAmbientSound, UiMotion, UiMotionRepeat, validUiAmbientSound;
 import std.array : join, replace;
 import std.conv : to;
 import std.functional : toDelegate;
@@ -1166,6 +1166,69 @@ final class InterfaceDocument
         {
             setMember(*controlAt(0), "skin", JSONValue(resource));
         }
+    }
+
+    /// The screen's primary ambient sound, or `UiAmbientSound.init` when none is configured.
+    UiAmbientSound ambientSound()
+    {
+        JSONValue* list = member(document, "ambientSounds");
+        if (list is null || list.type != JSONType.array || list.array.length == 0)
+        {
+            return UiAmbientSound.init;
+        }
+        JSONValue* entry = &list.array[0];
+        if (entry.type != JSONType.object)
+        {
+            return UiAmbientSound.init;
+        }
+        UiAmbientSound sound;
+        sound.resource = stringOf(member(*entry, "resource"));
+        sound.minIntervalSeconds = numberOr(member(*entry, "minIntervalSeconds"), sound.minIntervalSeconds);
+        sound.maxIntervalSeconds = numberOr(member(*entry, "maxIntervalSeconds"), sound.maxIntervalSeconds);
+        return sound;
+    }
+
+    /// Sets or clears the screen's primary ambient sound while preserving any additional entries.
+    bool setAmbientSound(UiAmbientSound sound, out string error)
+    {
+        JSONValue* existing = member(document, "ambientSounds");
+        if (existing !is null && existing.type != JSONType.array)
+        {
+            error = "Expected an array for ambientSounds.";
+            return false;
+        }
+        if (sound.resource.length == 0)
+        {
+            if (existing !is null && existing.array.length > 1)
+            {
+                setMember(document, "ambientSounds", JSONValue(existing.array[1 .. $].dup));
+            }
+            else if (existing !is null)
+            {
+                removeMember(document, "ambientSounds");
+            }
+            return true;
+        }
+        if (!validUiAmbientSound(sound))
+        {
+            error = "Choose an @audio: sound and finite interval with 0 <= min <= max and max > 0.";
+            return false;
+        }
+        JSONValue entry = (existing !is null && existing.array.length != 0 &&
+            existing.array[0].type == JSONType.object)
+            ? existing.array[0]
+            : parseJSON("{}", JSONOptions.preserveObjectOrder);
+        setMember(entry, "resource", JSONValue(sound.resource));
+        setMember(entry, "minIntervalSeconds", JSONValue(sound.minIntervalSeconds));
+        setMember(entry, "maxIntervalSeconds", JSONValue(sound.maxIntervalSeconds));
+        JSONValue[] updated;
+        updated ~= entry;
+        if (existing !is null && existing.array.length > 1)
+        {
+            updated ~= existing.array[1 .. $];
+        }
+        setMember(document, "ambientSounds", JSONValue(updated));
+        return true;
     }
 
     /// The file's reference size from `scaling`, or 1280 by 720 when it has none.

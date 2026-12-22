@@ -1706,3 +1706,217 @@ unittest
     motionUi.emitTyped(quitEv);
     assert(fixture.context.session().exitRequested());
 }
+
+// Screen ambient sounds: interval math, validation, visibility gating, non-overlap, exit stop, and revisit restart.
+unittest
+{
+    import bluelava.core.entity_model : EntityReference;
+    import bluelava.core.module_descriptors : EngineModule, ModuleDescriptor,
+        ModuleExecutionEnvironment, ModuleRegistrationStatus, ModuleVersion;
+    import bluelava.core.module_registry : ModuleActivationStatus;
+    import bluelava.modules.audio.api : AudioCapability, AudioListenerComponent, AudioStatus,
+        PlaybackState, SoundHandle, SoundSourceComponent, SoundState, audioCapability;
+    import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
+    import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS, sulfur_event_loop_wait_timeout;
+    import core.time : MonoTime, msecs;
+
+    // Interval conversion helper
+    assert(ambientDelayNanoseconds(5.0, 15.0, 0.0) == 5_000_000_000UL);
+    assert(ambientDelayNanoseconds(5.0, 15.0, 0.5) == 10_000_000_000UL);
+    assert(ambientDelayNanoseconds(5.0, 15.0, 1.0) == 15_000_000_000UL);
+    assert(ambientDelayNanoseconds(0.02, 0.02, 0.7) == 20_000_000UL);
+    assert(ambientDelayNanoseconds(0.0, 0.05, 0.0) == 1UL);
+    assert(ambientDelayNanoseconds(2.0, 4.0, double.nan) == 2_000_000_000UL);
+
+    final class FakeAudio : EngineModule, AudioCapability
+    {
+        ulong nextHandle = 1;
+        PlaybackState[ulong] states;
+        string[] createdResources;
+        ulong[] played;
+        ulong[] stopped;
+        ulong[] destroyed;
+        bool keepPlaying;
+
+        AudioStatus playUiSound(string resource) { return AudioStatus.success; }
+        AudioStatus createUiSound(string resource, out SoundHandle sound)
+        {
+            sound = SoundHandle(nextHandle++);
+            states[sound.value] = PlaybackState.stopped;
+            createdResources ~= resource;
+            return AudioStatus.success;
+        }
+        bool uiSoundPending() { return false; }
+        AudioStatus createSound(string, SoundSourceComponent, out SoundHandle) { return AudioStatus.unavailable; }
+        AudioStatus destroySound(SoundHandle sound)
+        {
+            if ((sound.value in states) is null) return AudioStatus.notFound;
+            states.remove(sound.value);
+            destroyed ~= sound.value;
+            return AudioStatus.success;
+        }
+        AudioStatus soundFor(EntityReference, out SoundHandle) { return AudioStatus.notFound; }
+        AudioStatus play(SoundHandle sound)
+        {
+            if ((sound.value in states) is null) return AudioStatus.notFound;
+            states[sound.value] = keepPlaying ? PlaybackState.playing : PlaybackState.stopped;
+            played ~= sound.value;
+            return AudioStatus.success;
+        }
+        AudioStatus pause(SoundHandle) { return AudioStatus.unavailable; }
+        AudioStatus resume(SoundHandle) { return AudioStatus.unavailable; }
+        AudioStatus stop(SoundHandle sound)
+        {
+            if ((sound.value in states) is null) return AudioStatus.notFound;
+            states[sound.value] = PlaybackState.stopped;
+            stopped ~= sound.value;
+            return AudioStatus.success;
+        }
+        AudioStatus seek(SoundHandle, ulong) { return AudioStatus.unavailable; }
+        AudioStatus setLooping(SoundHandle, bool) { return AudioStatus.unavailable; }
+        AudioStatus setGain(SoundHandle, float) { return AudioStatus.unavailable; }
+        AudioStatus setPitch(SoundHandle, float) { return AudioStatus.unavailable; }
+        AudioStatus pitch(SoundHandle, out float) { return AudioStatus.unavailable; }
+        AudioStatus setPlaybackRate(SoundHandle, float) { return AudioStatus.unavailable; }
+        AudioStatus state(SoundHandle sound, out SoundState outState)
+        {
+            auto found = sound.value in states;
+            if (found is null) return AudioStatus.notFound;
+            outState = SoundState.init;
+            outState.state = *found;
+            outState.ended = *found == PlaybackState.stopped;
+            return AudioStatus.success;
+        }
+        AudioStatus setGroupGain(string, string, float) { return AudioStatus.unavailable; }
+        AudioStatus groupGain(string, string, out float) { return AudioStatus.unavailable; }
+        AudioStatus setGlobalGroupGain(string, float) { return AudioStatus.unavailable; }
+        AudioStatus setMasterGain(float) { return AudioStatus.unavailable; }
+        AudioStatus masterGain(out float) { return AudioStatus.unavailable; }
+        AudioStatus setMasterMuted(bool) { return AudioStatus.unavailable; }
+        bool isMasterMuted() { return false; }
+        AudioStatus setGroup(SoundHandle, string) { return AudioStatus.unavailable; }
+        AudioStatus setListener(string, AudioListenerComponent) { return AudioStatus.unavailable; }
+        AudioStatus setListenerEntity(EntityReference) { return AudioStatus.unavailable; }
+        AudioStatus setSceneListener(string, SceneInstanceHandle, SceneNode, bool) { return AudioStatus.unavailable; }
+        AudioStatus render(string, size_t, out float[]) { return AudioStatus.unavailable; }
+    }
+
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+
+    auto fakeAudio = new FakeAudio();
+    ModuleDescriptor audioDesc;
+    audioDesc.identifier = "test.fake-audio";
+    audioDesc.displayName = "Fake Audio";
+    audioDesc.description = "Fake audio capability for unit tests";
+    audioDesc.semanticVersion = ModuleVersion(1, 0, 0);
+    audioDesc.providedCapabilities = [audioCapability];
+    audioDesc.executionEnvironments = [ModuleExecutionEnvironment.sharedEnvironment];
+    audioDesc.instanceFactory = () => fakeAudio;
+    assert(fixture.context.modules().registerDescriptor(audioDesc) == ModuleRegistrationStatus.success);
+    assert(fixture.context.modules().activateCapabilities([audioCapability]) == ModuleActivationStatus.success);
+
+    auto provider = new InMemoryUiDefProvider();
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiDefinition menuDef;
+    menuDef.identifier = "menu";
+    menuDef.root = UiControlDescription(UiControlKind.column, "menu-root");
+    menuDef.root.children = [UiControlDescription(UiControlKind.button, "open-settings")];
+    UiDefinitionAction toSettings;
+    toSettings.controlIdentifier = "open-settings";
+    toSettings.kind = UiActionKind.showScreen;
+    toSettings.screen = "game://@ui:settings";
+    menuDef.actions = [toSettings];
+    menuDef.ambientSounds = [UiAmbientSound("content://@audio:whale-call.wav", 0.015, 0.025)];
+    provider.defs["menu"] = menuDef;
+
+    UiDefinition settingsDef;
+    settingsDef.identifier = "settings";
+    settingsDef.root = UiControlDescription(UiControlKind.button, "back-btn");
+    UiDefinitionAction goBack;
+    goBack.controlIdentifier = "back-btn";
+    goBack.kind = UiActionKind.back;
+    settingsDef.actions = [goBack];
+    provider.defs["settings"] = settingsDef;
+
+    // Validation catches bad resources, negative min, inverted ranges, zero max, and non-finite values.
+    UiFailure failure;
+    assert(validateUiDefinition(menuDef, failure) == UiStatus.success, failure.describe());
+    foreach (badSound; [
+        UiAmbientSound("whale-call.wav", 1, 2),
+        UiAmbientSound("content://@audio:../secret.wav", 1, 2),
+        UiAmbientSound("content://@audio:whale.wav", -1, 2),
+        UiAmbientSound("content://@audio:whale.wav", 5, 2),
+        UiAmbientSound("content://@audio:whale.wav", 0, 0),
+        UiAmbientSound("content://@audio:whale.wav", double.nan, 2),
+    ])
+    {
+        UiDefinition bad = menuDef;
+        bad.ambientSounds = [badSound];
+        assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+    }
+
+    void waitForLoop(long ms)
+    {
+        auto deadline = MonoTime.currTime + msecs(ms);
+        while (MonoTime.currTime < deadline)
+        {
+            auto st = sulfur_event_loop_wait_timeout(fixture.context.eventLoop(), 5_000_000UL);
+            assert(st == SULFUR_STATUS_SUCCESS);
+        }
+    }
+
+    // Hidden screen must never schedule or play ambient sounds.
+    UiInstantiateOptions hiddenOpts;
+    hiddenOpts.visible = false;
+    UiInterfaceHandle menu;
+    assert(manager.instantiateResource("game://@ui:menu", hiddenOpts, menu, failure) == UiStatus.success,
+        failure.describe());
+    waitForLoop(60);
+    assert(fakeAudio.played.length == 0);
+
+    // Showing the screen starts scheduling and avoids overlapping while the previous call is playing.
+    fakeAudio.keepPlaying = true;
+    assert(manager.setInterfaceVisible(menu, true) == UiStatus.success);
+    waitForLoop(100);
+    assert(fakeAudio.played.length == 1);
+    assert(fakeAudio.createdResources[0] == "content://@audio:whale-call.wav");
+    assert(fakeAudio.states.length == 1);
+
+    // Once the active call finishes, the next timer fire releases it and plays a new call.
+    ulong firstSound = fakeAudio.played[0];
+    fakeAudio.states[firstSound] = PlaybackState.stopped;
+    waitForLoop(60);
+    assert(fakeAudio.played.length == 2);
+    assert(fakeAudio.destroyed.length == 1 && fakeAudio.destroyed[0] == firstSound);
+
+    // Exiting via declarative showScreen stops and destroys the active call and halts future plays.
+    UiEvent navEv;
+    navEv.control = manager.findControlInInterface(menu, "open-settings");
+    navEv.kind = UiEventKind.activated;
+    navEv.source = UiActivationSource.pointer;
+    fixture.ui.emitTyped(navEv);
+    assert(fakeAudio.stopped.length == 1 && fakeAudio.stopped[0] == fakeAudio.played[1]);
+    assert(fakeAudio.states.length == 0);
+    size_t playedBeforeWait = fakeAudio.played.length;
+    waitForLoop(70);
+    assert(fakeAudio.played.length == playedBeforeWait);
+
+    // Revisiting via back restarts ambient sound scheduling cleanly (repeated visits).
+    UiEvent backEv;
+    backEv.control = fixture.ui.findControl("back-btn");
+    backEv.kind = UiEventKind.activated;
+    backEv.source = UiActivationSource.keyboard;
+    fixture.ui.emitTyped(backEv);
+    waitForLoop(60);
+    assert(fakeAudio.played.length == playedBeforeWait + 1);
+
+    // Destroy stops and releases the active sound cleanly.
+    ulong activeOnExit = fakeAudio.played[$ - 1];
+    assert(manager.destroyInterface(menu));
+    assert(fakeAudio.states.length == 0);
+    assert(fakeAudio.stopped[$ - 1] == activeOnExit);
+}
