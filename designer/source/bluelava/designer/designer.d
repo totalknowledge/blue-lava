@@ -331,7 +331,7 @@ UiControlDescription designerInterface(string versionText = "")
 
     auto styleDialog = dialogShell(buttonStyleDialog, "Button style", "Apply", UiModalTone.information,
         buttonStyleFields());
-    styleDialog.minWidth = 580;
+    styleDialog.minWidth = 738;
     UiControlDescription root = {
         kind: UiControlKind.column,
         identifier: "designer.root",
@@ -3548,6 +3548,34 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private string[buttonStates.length] buttonSkins;
+    private bool[buttonStates.length] pickedSkin;
+
+    private void showButtonSkin(size_t index, string path, bool picked)
+    {
+        buttonSkins[index] = path;
+        pickedSkin[index] = picked;
+        string prefix = buttonStylePrefix ~ buttonStates[index] ~ ".";
+        string file = picked ? path : contentPath(composition.sourceRoot, path);
+        setField(prefix ~ "skin", file.length ? baseName(file) : "Choose SVG");
+        cast(void) ui.setEnabled(ui.findControl(prefix ~ "clear"), path.length != 0);
+    }
+
+    private void chooseButtonSkin(size_t index)
+    {
+        string start = pickedSkin[index] ? buttonSkins[index] :
+            contentPath(composition.sourceRoot, buttonSkins[index]);
+        if (!start.length)
+        {
+            start = buildPath(composition.sourceRoot, "asset", "backgrounds");
+        }
+        openSelector("Choose " ~ buttonStateLabels[index].toLower ~ " button skin", UiFileSelectorMode.file,
+            start, [".svg"], (string path) {
+                showButtonSkin(index, path, true);
+                setField(buttonStyleError, "");
+            });
+    }
+
     private void showButtonStyle(ButtonAppearance appearance)
     {
         applyingFields = true;
@@ -3645,11 +3673,28 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         string error;
+        auto resources = buttonSkins;
+        foreach (index, picked; pickedSkin)
+        {
+            if (picked)
+            {
+                resources[index] = importScreenBackground(composition, buttonSkins[index], error);
+                if (!resources[index].length)
+                {
+                    setField(buttonStyleError, error);
+                    return;
+                }
+            }
+        }
         bool changed = uiDocument.setButtonAppearance(uiSelected, appearance, error);
         if (error.length)
         {
             setField(buttonStyleError, error);
             return;
+        }
+        foreach (index, state; buttonStates)
+        {
+            changed |= uiDocument.setButtonSkin(uiSelected, state, resources[index]);
         }
         closeDialog(buttonStyleDialog);
         if (changed)
@@ -4290,6 +4335,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             insertInterfaceControl(identifier[designerToolPrefix.length .. $]);
             return true;
         }
+        foreach (index, state; buttonStates)
+        {
+            string prefix = buttonStylePrefix ~ state ~ ".";
+            if (identifier == prefix ~ "skin")
+            {
+                chooseButtonSkin(index);
+                return true;
+            }
+            if (identifier == prefix ~ "clear")
+            {
+                showButtonSkin(index, null, false);
+                return true;
+            }
+        }
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
@@ -4305,6 +4364,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                         hint = "Use #RRGGBB or #RRGGBBAA. Existing skins override fills and borders.";
                     }
                     setField(buttonStyleHint, hint);
+                    foreach (index, state; buttonStates)
+                    {
+                        showButtonSkin(index, uiDocument.buttonSkin(uiSelected, state), false);
+                    }
                     showButtonStyle(uiDocument.buttonAppearance(uiSelected));
                     openDialog(buttonStyleDialog);
                 }

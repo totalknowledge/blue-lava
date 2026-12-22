@@ -74,7 +74,7 @@ To center a menu, select the column holding the buttons and open **Layout** in t
 
 Select any control and open **Layout** to size it by content, fixed pixels, a percentage of available space, or a weighted share of remaining space (**Fill**). **Alignment in parent** overrides horizontal alignment in a column or vertical alignment in a row. **Stretch** expands content-sized controls across that axis.
 
-Select a button and open **Button style**. Choose **Primary** to highlight the main action, or set the fill, border and caption colors for individual states. The focused border sets the keyboard focus ring. Enter `#RRGGBB` or `#RRGGBBAA`, or leave a field empty to inherit its color. Existing SVG skins take precedence over fills and borders.
+Select a button and open **Button style**. Choose **Primary** to highlight the main action, or set the fill, border and caption colors for individual states. The focused border sets the keyboard focus ring. Enter `#RRGGBB` or `#RRGGBBAA`, or leave a field empty to inherit its color. Use **Choose SVG** on the Normal row to override the button background with a Sulfur skin. Hover, Pressed and Disabled can have their own SVGs. Focused sets the focus artwork. **Clear** removes one override. **Apply** imports external files and updates the button. Skins take precedence over fills and borders.
 
 The samples update as you edit. Click **Apply**, then use the dropdown beside **Button style** to preview Normal, Hover, Focused, Pressed or Disabled on the canvas. Previewing a state leaves the button's behavior unchanged. **Restore defaults** resets the variant and colors while keeping fonts, sizes, artwork and actions.
 

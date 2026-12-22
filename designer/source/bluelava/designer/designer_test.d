@@ -2312,6 +2312,16 @@ unittest
     assert(hovered.skins.length == 1 && hovered.skins[0].elementId == "hovered");
     auto focused = layoutInterface(skinnedDocument, 1, &measure, false, 2)[1];
     assert(focused.skins[0].elementId == "normal" && focused.focusSkin.elementId == "focus");
+    assert(skinnedDocument.buttonSkin(1, "hovered") == "content://@asset:s.svg");
+    assert(skinnedDocument.setButtonSkin(1, "hovered", "content://@asset:hover.svg"));
+    auto replacement = layoutInterface(skinnedDocument, 1, &measure, false, 1)[1];
+    assert(replacement.skins[0].resource == "content://@asset:hover.svg");
+    assert(skinnedDocument.setButtonSkin(1, "hovered", null));
+    auto fallback = layoutInterface(skinnedDocument, 1, &measure, false, 1)[1];
+    assert(fallback.skins[0].elementId == "normal" && fallback.skins[0].nineSlice == go.skins[0].nineSlice);
+    assert(skinnedDocument.setButtonSkin(1, "normal", "content://@asset:new.svg"));
+    focused = layoutInterface(skinnedDocument, 1, &measure, false, 2)[1];
+    assert(focused.skins[0].resource == "content://@asset:new.svg" && focused.focusSkin.elementId == "focus");
     assert(go.font == "content://@font:a.ttf" && go.hasTextShadow && go.shadowY == 2 && go.shadowColor[3] > 0.49);
     PreviewBox logo = boxes[skinnedDocument.findIdentifier("logo")];
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
@@ -2477,6 +2487,37 @@ unittest
     assert(readText(menu.path) == original);
     assert(controller.undo() && readText(menu.path) == styled);
     assert(controller.redo() && readText(menu.path) == original);
+
+    controller.canvasSelected(1);
+    string external = buildPath(root, "dive.svg");
+    string imported = buildPath(game, "asset", "backgrounds", "dive.svg");
+    string reference = "content://@asset:backgrounds/dive.svg";
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
+    auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(picker.acceptsFile("dive.svg") && !picker.acceptsFile("dive.png"));
+    closeSelector(ui, controller, null);
+    assert(!ui.enabled[buttonStylePrefix ~ "normal.clear"]);
+    write(external, "broken");
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
+    closeSelector(ui, controller, external);
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    assert(ui.modals[buttonStyleDialog] && ui.texts[buttonStyleError].length && !exists(imported));
+    write(external, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><circle r="4"/></svg>`);
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
+    closeSelector(ui, controller, external);
+    assert(ui.texts[buttonStylePrefix ~ "normal.skin"] == "dive.svg" && !exists(imported));
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    auto reopened = InterfaceDocument.load(menu.path, error);
+    assert(readText(external) == readText(imported));
+    assert(reopened.buttonSkin(1, "normal") == reference && !reopened.buttonSkin(2, "normal").length);
+    assert(reopened.binding(1) == "script:play" && reopened.typography(1).size == 22);
+    assert(layoutInterface(reopened, 1, null)[1].skins[0].resource == reference);
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.clear"));
+    controller.onUiEvent(dialogEvent(buttonStyleDialog));
+    assert(readText(menu.path) == original && exists(imported));
+    assert(controller.undo() && controller.openInterface().buttonSkin(1, "normal") == reference);
 }
 
 unittest

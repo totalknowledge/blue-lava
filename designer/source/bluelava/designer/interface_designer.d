@@ -490,6 +490,98 @@ final class InterfaceDocument
             (skins !is null && skins.type == JSONType.array && skins.array.length != 0);
     }
 
+    private static bool matchesSkin(ref JSONValue entry, string state)
+    {
+        string layer = stringOf(member(entry, "layer"));
+        string appearance = stringOf(member(entry, "appearance"));
+        if (boolOr(member(entry, "selected"), false))
+        {
+            return false;
+        }
+        if (state == "focus")
+        {
+            return layer == "focus";
+        }
+        return (layer == "" || layer == "background") &&
+            (appearance == state || (state == "normal" && appearance == ""));
+    }
+
+    package string buttonSkin(size_t row, string state)
+    {
+        if (!isButton(row))
+        {
+            return null;
+        }
+        auto button = controlAt(row);
+        auto skins = member(*button, "skins");
+        if (skins !is null && skins.type == JSONType.array)
+        {
+            foreach_reverse (ref entry; skins.array)
+            {
+                if (matchesSkin(entry, state))
+                {
+                    return stringOf(member(entry, "resource"));
+                }
+            }
+        }
+        return state == "normal" ? stringOf(member(*button, "skin")) : null;
+    }
+
+    package bool setButtonSkin(size_t row, string state, string resource)
+    {
+        if (!isButton(row) || !buttonStates.canFind(state) || buttonSkin(row, state) == resource)
+        {
+            return false;
+        }
+        auto button = controlAt(row);
+        auto skins = member(*button, "skins");
+        JSONValue[] kept;
+        if (skins !is null && skins.type == JSONType.array)
+        {
+            foreach (ref entry; skins.array)
+            {
+                if (!matchesSkin(entry, state))
+                {
+                    kept ~= entry;
+                }
+            }
+        }
+        if (state != "normal" && resource.length)
+        {
+            auto entry = parseJSON("{}", JSONOptions.preserveObjectOrder);
+            if (state == "focus")
+            {
+                setMember(entry, "layer", JSONValue("focus"));
+            }
+            else
+            {
+                setMember(entry, "appearance", JSONValue(state));
+            }
+            setMember(entry, "resource", JSONValue(resource));
+            kept ~= entry;
+        }
+        if (kept.length)
+        {
+            setMember(*button, "skins", JSONValue(kept));
+        }
+        else
+        {
+            removeMember(*button, "skins");
+        }
+        if (state == "normal")
+        {
+            if (resource.length)
+            {
+                setMember(*button, "skin", JSONValue(resource));
+            }
+            else
+            {
+                removeMember(*button, "skin");
+            }
+        }
+        return true;
+    }
+
     package ButtonAppearance buttonAppearance(size_t row)
     {
         ButtonAppearance result;
