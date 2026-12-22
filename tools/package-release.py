@@ -188,7 +188,7 @@ def stage(root, package, programs):
         for path in tracked_files("examples"):
             copy(path, root / path)
     if PLAYER[0] in programs or ADMIN[0] in programs:
-        for path in tracked_files("resources/branding"):
+        for path in tracked_files("resources/branding", "resources/fonts"):
             copy(path, root / "share/bluelava" / path)
     programs_dir = root / ("lib" if WINDOWS else "bin")
     if CLI[0] in programs:

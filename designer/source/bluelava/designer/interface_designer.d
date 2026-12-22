@@ -17,6 +17,37 @@ import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, relativePath, stripExtension;
 import std.string : strip, toLower;
 
+/// Empty fields inherit the theme. Weight is part of the actual font face used by Sulfur.
+struct Typography
+{
+    string font;
+    double size = 0;
+    string color;
+}
+
+enum regularFont = "builtin://fonts/LiberationSans-Regular.ttf";
+enum boldFont = "builtin://fonts/LiberationSans-Bold.ttf";
+
+private string textColor(JSONValue* color)
+{
+    import std.format : format;
+    import std.math : round;
+    import std.algorithm.comparison : clamp;
+
+    if (color is null || color.type != JSONType.array || color.array.length < 3 || color.array.length > 4)
+        return stringOf(color);
+    string hex = "#";
+    foreach (ref channel; color.array)
+        hex ~= format!"%02X"(cast(uint) round(clamp(numberOr(&channel, 0), 0.0, 1.0) * 255));
+    return hex;
+}
+
+private bool normalState(ref JSONValue state)
+{
+    string name = stringOf(member(state, "state"));
+    return state.type == JSONType.object && (name.length == 0 || name == "normal");
+}
+
 /// Control kinds the palette inserts, as interface definition files spell them.
 enum string[] paletteKinds = ["button", "label", "textField", "checkbox", "row", "column"];
 
@@ -205,6 +236,99 @@ final class InterfaceDocument
             }
         }
         return dirName(dirName(path));
+    }
+
+    bool supportsTypography(size_t row) const
+    {
+        return row < nodes.length && ["label", "button", "textField", "checkbox", "radioButton",
+            "toggleSwitch", "dropdown"].canFind(nodes[row].kind);
+    }
+
+    Typography typography(size_t row)
+    {
+        Typography result;
+        if (!supportsTypography(row))
+            return result;
+        auto style = member(*controlAt(row), "style");
+        auto states = style is null ? null : member(*style, "states");
+        if (states !is null && states.type == JSONType.array)
+        {
+            foreach (ref state; states.array)
+            {
+                if (!normalState(state))
+                    continue;
+                if (auto font = member(state, "font"))
+                    result.font = stringOf(font);
+                result.size = numberOr(member(state, "fontSize"), result.size);
+                if (auto color = member(state, "text"))
+                    result.color = textColor(color);
+            }
+        }
+        return result;
+    }
+
+    /// Edits normal text properties while preserving other states, padding, shadows and style variants.
+    bool setTypography(size_t row, Typography value, out string error)
+    {
+        if (!supportsTypography(row))
+            return false;
+        auto previous = typography(row);
+        if (previous == value)
+            return false;
+        auto control = controlAt(row);
+        auto style = member(*control, "style");
+        if (style is null)
+        {
+            setMember(*control, "style", parseJSON(`{}`, JSONOptions.preserveObjectOrder));
+            style = member(*control, "style");
+        }
+        auto states = member(*style, "states");
+        if (style.type != JSONType.object || (states !is null && states.type != JSONType.array))
+        {
+            error = "This control has an invalid style or states list.";
+            return false;
+        }
+        JSONValue[] entries = states is null ? null : states.array;
+        size_t target = size_t.max;
+        foreach (index, ref entry; entries)
+        {
+            if (normalState(entry))
+                target = index;
+        }
+        if (target == size_t.max)
+        {
+            target = entries.length;
+            entries ~= parseJSON(`{"state":"normal"}`, JSONOptions.preserveObjectOrder);
+        }
+        JSONValue[] kept;
+        foreach (index, ref entry; entries)
+        {
+            if (normalState(entry))
+            {
+                void change(string key, bool changed, bool present, JSONValue replacement)
+                {
+                    if (!changed)
+                        return;
+                    if (index == target && present)
+                        setMember(entry, key, replacement);
+                    else
+                        removeMember(entry, key);
+                }
+                change("font", value.font != previous.font, value.font.length != 0, JSONValue(value.font));
+                change("fontSize", value.size != previous.size, value.size > 0, JSONValue(value.size));
+                change("text", value.color != previous.color, value.color.length != 0, JSONValue(value.color));
+                if (entry.orderedObject.length == (member(entry, "state") is null ? 0 : 1))
+                    continue;
+            }
+            kept ~= entry;
+        }
+        if (kept.length != 0)
+            setMember(*style, "states", JSONValue(kept));
+        else
+            removeMember(*style, "states");
+        if (style.orderedObject.length == 0)
+            removeMember(*control, "style");
+        return true;
     }
 
     /// The single background skin on a layout root. Leave state-specific skins and child controls alone.
@@ -1176,8 +1300,7 @@ private struct PreviewLayout
             {
                 foreach (ref state; states.array)
                 {
-                    string name = stringOf(member(state, "state"));
-                    if (name.length != 0 && name != "normal")
+                    if (!normalState(state))
                     {
                         continue;
                     }
@@ -1191,7 +1314,7 @@ private struct PreviewLayout
                         box.shadowY = numberOr(member(*shadow, "offsetY"), 0);
                         box.shadowBlur = numberOr(member(*shadow, "blur"), 0);
                     }
-                    box.hasTextColor = parseColor(stringOf(member(state, "text")), box.textColor) || box.hasTextColor;
+                    box.hasTextColor = parseColor(textColor(member(state, "text")), box.textColor) || box.hasTextColor;
                     box.hasBackground = parseColor(stringOf(member(state, "background")), box.background) ||
                         box.hasBackground;
                 }

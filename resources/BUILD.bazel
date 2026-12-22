@@ -9,5 +9,5 @@ filegroup(
 # Built-in resources served under builtin://. Applications add them as runtime data.
 filegroup(
     name = "builtin",
-    srcs = [":branding"],
+    srcs = [":branding"] + glob(["fonts/**"]),
 )

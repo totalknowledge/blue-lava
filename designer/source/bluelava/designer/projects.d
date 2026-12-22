@@ -1640,6 +1640,38 @@ string importSceneAsset(const ProjectComposition composition, string path, out s
     return importProjectFile(composition, path, "scene", importedSceneDirectory, error);
 }
 
+/// Validate before importing. A font already in the project keeps its existing resource path.
+string importInterfaceFont(const ProjectComposition composition, string path, out string error)
+{
+    import bluelava.sulfur.native : sulfur_font, sulfur_font_create, sulfur_font_destroy, SULFUR_STATUS_SUCCESS;
+    import std.path : extension;
+
+    try
+    {
+        import std.file : getSize;
+        if (extension(path).toLower() != ".ttf" || getSize(path) > 16 * 1024 * 1024)
+        {
+            error = "Choose a TrueType font (.ttf) up to 16 MiB.";
+            return null;
+        }
+        sulfur_font* face;
+        auto data = read(path);
+        if (sulfur_font_create(data.ptr, data.length, &face) != SULFUR_STATUS_SUCCESS)
+        {
+            error = "Choose a valid TrueType font (.ttf).";
+            return null;
+        }
+        sulfur_font_destroy(face);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+    string pointer = importProjectFile(composition, path, "asset", "fonts", error);
+    return pointer.length == 0 ? null : "content://" ~ pointer;
+}
+
 string importProjectIcon(const ProjectComposition composition, string path, out string error)
 {
     string pointer = importProjectFile(composition, path, "asset", "icons", error);

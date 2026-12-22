@@ -60,6 +60,10 @@ In the Domain Modeler, select a component and change a value in the Property Ins
 
 In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs follow their viewBox settings. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file. The game must already be configured to display the screen.
 
+Select a label, button or other text control and open **Typography** in the Property Inspector. Choose Liberation Sans for regular and bold weights, or use **Choose TTF** to select a TrueType face. The weight list also offers matching files such as `Ocean-Regular.ttf` and `Ocean-Bold.ttf` in the same folder. **Apply** copies only the selected external face to `asset/fonts/`. Use a font you can distribute with your game.
+
+Enter the size in pixels at the screen's reference resolution and a text color such as `#FFD65B` or `#FFD65BCC` with alpha. Leave either field blank to inherit its default. **Restore defaults** followed by **Apply** clears the normal text overrides and keeps other styling and imported files.
+
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.
 
 ```bash
