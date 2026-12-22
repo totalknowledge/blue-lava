@@ -11,6 +11,8 @@ import bluelava.core.manifest : ConfigurationScope, ConfigurationSettingPolicy, 
 import bluelava.core.persistence;
 import bluelava.core.resource : ResourceId, ResourceProvider;
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
+import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+import std.stdio : stderr;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
 import bluelava.modules.input.api : InputActionValue, InputCapability, InputOwnerId, inputCapability;
 import bluelava.modules.ui.api;
@@ -576,8 +578,12 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         auto found = handle.value in instances;
         if (found is null)
             return UiStatus.controlNotFound;
-        found.visible = visible;
-        return ui.setVisible(found.root, visible);
+        auto status = ui.setVisible(found.root, visible);
+        if (status == UiStatus.success)
+        {
+            found.visible = visible;
+        }
+        return status;
     }
 
     UiStatus setInterfaceEnabled(UiInterfaceHandle handle, bool enabled)
@@ -598,18 +604,43 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         if (destroyed)
             return;
         UiEvent stamped = ev;
+        ActionWiring[] actions;
+        UiDefinitionHandler[] handlers;
         foreach (ref inst; instances.byValue)
         {
             if (auto localName = ev.control.value in inst.localIdByHandle)
             {
                 stamped.interfaceHandle = inst.handle;
                 stamped.controlIdentifier = *localName;
-                foreach (ref wiring; inst.actionWirings)
+                if (inst.visible && inst.enabled)
                 {
-                    if (wiring.control == ev.control && wiring.action.triggerEvent == ev.kind)
-                        triggerGameplayAction(wiring.action, ev);
+                    actions = inst.actionWirings;
+                    handlers = inst.scriptHandlers;
                 }
                 break;
+            }
+        }
+        foreach (ref wiring; actions)
+        {
+            if (wiring.control == ev.control && wiring.action.triggerEvent == ev.kind)
+            {
+                triggerAction(wiring.action, stamped);
+            }
+        }
+        foreach (ref handler; handlers)
+        {
+            if (handler.controlIdentifier == stamped.controlIdentifier && handler.triggerEvent == ev.kind &&
+                engine !is null && !engine.isDestroyed())
+            {
+                auto scripting = cast(GameplayScripting)
+                    engine.modules().activeModule(gameplayScriptingModuleIdentifier);
+                string error;
+                if (scripting is null ||
+                    !scripting.callGameHandler(handler.scriptIdentifier, handler.handlerFunction, error))
+                {
+                    stderr.writeln("UI handler ", handler.scriptIdentifier, ".", handler.handlerFunction, ": ",
+                        scripting is null ? "game scripting is inactive" : error);
+                }
             }
         }
         if (engine !is null && !engine.isDestroyed())
@@ -617,6 +648,73 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             auto payload = UiEventPayload.fromEvent(engine.id(), stamped);
             cast(void) engine.emitEvent(&uiEventType, &payload);
         }
+    }
+
+    private void triggerAction(const UiDefinitionAction action, const UiEvent event)
+    {
+        final switch (action.kind)
+        {
+            case UiActionKind.gameplay:
+                triggerGameplayAction(action, event);
+                return;
+            case UiActionKind.showScreen:
+                showScreen(event.interfaceHandle, action.screen);
+                return;
+            case UiActionKind.quit:
+                if (engine !is null && !engine.isDestroyed() && engine.session() !is null)
+                {
+                    auto result = engine.session().requestExit();
+                    if (!result.ok())
+                    {
+                        stderr.writeln("UI quit failed: ", result.error);
+                    }
+                }
+                return;
+        }
+    }
+
+    private void showScreen(UiInterfaceHandle source, string resource)
+    {
+        UiInterfaceHandle target;
+        foreach (ref instance; instances.byValue)
+        {
+            if (instance.definitionResource == resource && !instance.parent.isValid())
+            {
+                target = instance.handle;
+                break;
+            }
+        }
+        if (target == source)
+        {
+            return;
+        }
+        bool created = !target.isValid();
+        if (created)
+        {
+            UiFailure failure;
+            UiInstantiateOptions options;
+            if (instantiateResource(resource, options, target, failure) != UiStatus.success)
+            {
+                stderr.writeln("Cannot show ", resource, ": ", failure.describe());
+                return;
+            }
+        }
+        bool wasVisible = instances[target.value].visible;
+        if (setInterfaceVisible(target, true) != UiStatus.success ||
+            setInterfaceVisible(source, false) != UiStatus.success)
+        {
+            if (created)
+            {
+                destroyInterface(target);
+            }
+            else if (!wasVisible)
+            {
+                cast(void) setInterfaceVisible(target, false);
+            }
+            stderr.writeln("Cannot switch to interface ", resource);
+            return;
+        }
+        cast(void) ui.focusControl(UiControlHandle.init);
     }
 
     private void triggerGameplayAction(const UiDefinitionAction wiring, const UiEvent ev)

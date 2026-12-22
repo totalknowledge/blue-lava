@@ -871,6 +871,73 @@ private final class InMemoryUiDefProvider : ResourceProvider, UiDefinitionProvid
     }
 }
 
+unittest
+{
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    auto provider = new InMemoryUiDefProvider();
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiDefinition menu;
+    menu.identifier = "menu";
+    menu.root = UiControlDescription(UiControlKind.column, "menu-root");
+    menu.root.children = [UiControlDescription(UiControlKind.button, "help"),
+        UiControlDescription(UiControlKind.button, "quit")];
+    UiDefinitionAction show;
+    show.controlIdentifier = "help";
+    show.kind = UiActionKind.showScreen;
+    show.screen = "game://@ui:rules";
+    UiDefinitionAction quit;
+    quit.controlIdentifier = "quit";
+    quit.kind = UiActionKind.quit;
+    menu.actions = [show, quit];
+    provider.defs["menu"] = menu;
+    UiDefinition rules;
+    rules.identifier = "rules";
+    rules.root = UiControlDescription(UiControlKind.button, "back");
+    show.controlIdentifier = "back";
+    show.screen = "game://@ui:menu";
+    rules.actions = [show];
+    provider.defs["rules"] = rules;
+
+    UiFailure failure;
+    UiDefinition invalid = rules;
+    invalid.actions = rules.actions.dup;
+    invalid.actions[0].screen = "game://@ui:rules";
+    assert(validateUiDefinition(invalid, failure) == UiStatus.invalidDescription);
+    invalid.actions[0].screen = "game://@ui:menu";
+    invalid.actions[0].controlIdentifier = "not-a-button";
+    assert(validateUiDefinition(invalid, failure) == UiStatus.invalidDescription);
+    UiInterfaceHandle first;
+    assert(manager.instantiateResource("game://@ui:menu", UiInstantiateOptions.init, first, failure)
+        == UiStatus.success, failure.describe());
+    auto root = manager.interfaceRoot(first);
+    UiEvent event;
+    event.control = manager.findControlInInterface(first, "help");
+    event.kind = UiEventKind.pressed;
+    fixture.ui.emitTyped(event);
+    assert(manager.listInterfaces().length == 1);
+    event.kind = UiEventKind.activated;
+    foreach (source; [UiActivationSource.pointer, UiActivationSource.keyboard])
+    {
+        event.source = source;
+        event.control = manager.findControlInInterface(first, "help");
+        fixture.ui.emitTyped(event);
+        auto back = fixture.ui.findControl("back");
+        assert(manager.listInterfaces().length == 2 && back.isValid());
+        assert(!fixture.ui.controls[root.value].visible && fixture.ui.controls[back.value].visible);
+        event.control = back;
+        fixture.ui.emitTyped(event);
+        assert(fixture.ui.controls[root.value].visible && !fixture.ui.controls[back.value].visible);
+    }
+    assert(!fixture.context.session().exitRequested());
+    event.control = manager.findControlInInterface(first, "quit");
+    fixture.ui.emitTyped(event);
+    assert(fixture.context.session().exitRequested());
+}
+
 // Complete Milestone 11 test: all control families, multi-instance UiInterfaceManager, deferred
 // entity bindings, domain/config/user-preference/script bindings, UI-generated gameplay actions,
 // modal results, collections/typeahead, pane decorations, domain destruction cleanup, and ScriptUiApi.

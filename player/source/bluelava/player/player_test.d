@@ -1980,6 +1980,7 @@ unittest
         string err;
         GameManifest manifest = startupGameManifest();
         manifest.identifier = "bluelava.demo.input_ui";
+        manifest.scripts = ["@script:button-handler"];
         manifest.title = "Input & UI Complete Verification";
         manifest.optionalCapabilities = [inputCapability, uiCapability];
         manifest.inputDefinitions = ["game://@input:controls"];
@@ -2203,6 +2204,22 @@ unittest
         uiFireAct.triggerEvent = UiEventKind.activated;
         uiFireAct.actionIdentifier = "fire";
         hudUi.actions = [uiFireAct];
+        hudUi.scriptHandlers = [UiDefinitionHandler("fire_btn", UiEventKind.activated, "button-handler", "clicked")];
+        ScriptDefinition handler;
+        handler.identifier = "button-handler";
+        handler.language = "javascript";
+        handler.resource = "@resource:button-handler.js";
+        handler.requiredSurfaces = [ScriptApiSurface.ui];
+        handler.handlers = ["clicked"];
+        assert(builder.upsertScriptDefinition(handler, err), err);
+        const string handlerSource = `
+            let clicks = 0;
+            function clicked() {
+                bluelava.ui_set_text(bluelava.ui_find("hud/fire_btn"), "Fired " + (++clicks));
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(handler.resource), cast(const(ubyte)[]) handlerSource,
+            ResourceMetadata.init, err), err);
         assert(builder.upsertUiDefinition(hudUi, err), err);
 
         // Prefab with DemoHeroComponent + JavaScript gameplay script
@@ -2378,6 +2395,8 @@ unittest
 
         // UI button fires gameplay action "fire" AND delivers ui_event!
         demoUi.userActivate(fireBtn);
+        string caption;
+        assert(demoUi.text(fireBtn, caption) == UiStatus.success && caption == "Fired 1", caption);
 
         // Sync UI bindings -> score should now be 100 + 3*10 = 130!
         demoUi.uiManager().uiBindings().synchronize();

@@ -1154,6 +1154,13 @@ struct UiDefinitionBinding
     UiDefinitionValue activationValue;
 }
 
+enum UiActionKind
+{
+    gameplay,
+    showScreen,
+    quit,
+}
+
 struct UiDefinitionAction
 {
     string controlIdentifier;
@@ -1162,6 +1169,8 @@ struct UiDefinitionAction
     double scalarValue = 1.0;
     ulong owner;
     bool useControlValue;
+    UiActionKind kind;
+    string screen;
 }
 
 struct UiDefinitionHandler
@@ -1258,7 +1267,7 @@ bool validUiScaling(const UiScaling scaling)
 /// identifiers are unique within the description, numbers are finite and control ranges are valid.
 UiStatus validateUiDescription(const UiControlDescription description, out UiFailure failure)
 {
-    bool[string] identifiers;
+    UiControlKind[string] identifiers;
     return validateUiControl(description, identifiers, failure);
 }
 
@@ -1292,10 +1301,42 @@ UiStatus validateUiDefinition(const UiDefinition definition, out UiFailure failu
         }
         groups[g.identifier] = true;
     }
-    return validateUiDescription(definition.root, failure);
+    UiControlKind[string] controls;
+    auto status = validateUiControl(definition.root, controls, failure);
+    if (status != UiStatus.success)
+    {
+        return status;
+    }
+    foreach (ref action; definition.actions)
+    {
+        if (action.kind == UiActionKind.gameplay)
+        {
+            continue;
+        }
+        auto kind = action.controlIdentifier in controls;
+        if (kind is null || *kind != UiControlKind.button || action.triggerEvent != UiEventKind.activated)
+        {
+            failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                "a screen or quit action requires an existing button and the activated event");
+            return failure.status;
+        }
+        if (action.kind == UiActionKind.showScreen)
+        {
+            import std.string : indexOf;
+            auto marker = action.screen.indexOf("@ui:");
+            if (marker < 0 || marker + 4 == action.screen.length || action.screen.indexOf('\0') >= 0 ||
+                action.screen.indexOf("..") >= 0 || action.screen[marker + 4 .. $] == definition.identifier)
+            {
+                failure = UiFailure(UiStatus.invalidDescription, action.controlIdentifier,
+                    "select a different @ui: resource to show");
+                return failure.status;
+            }
+        }
+    }
+    return UiStatus.success;
 }
 
-private UiStatus validateUiControl(const UiControlDescription description, ref bool[string] identifiers,
+private UiStatus validateUiControl(const UiControlDescription description, ref UiControlKind[string] identifiers,
     out UiFailure failure)
 {
     UiStatus refuse(UiStatus status, string reason)
@@ -1308,7 +1349,7 @@ private UiStatus validateUiControl(const UiControlDescription description, ref b
     {
         if ((description.identifier in identifiers) !is null)
             return refuse(UiStatus.duplicateIdentifier, "appears more than once");
-        identifiers[description.identifier] = true;
+        identifiers[description.identifier] = description.kind;
     }
     const UiPlacement placement = description.placement;
     foreach (number; [placement.width.value, placement.height.value, placement.x, placement.y,

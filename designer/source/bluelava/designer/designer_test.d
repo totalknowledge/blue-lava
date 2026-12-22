@@ -2319,6 +2319,85 @@ unittest
 
 unittest
 {
+    string root = scratchDirectory("button-action");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    write(buildPath(game, "manifest.json"), `{"identifier":"arcade","scripts":["@script:game"]}`);
+    mkdirRecurse(buildPath(game, "script"));
+    write(buildPath(game, "script", "game.js"), "function start() {}");
+    write(buildPath(game, "script", "events.json"),
+        `{"identifier":"game","resource":"game://@script:game.js","handlers":["start"]}`);
+    write(buildPath(game, "script", "inactive.json"),
+        `{"resource":"game://@script:other.js","handlers":["ignored"]}`);
+    mkdirRecurse(buildPath(game, "ui"));
+    string path = buildPath(game, "ui", "menu.json");
+    string target = buildPath(game, "ui", "options.json");
+    write(target, `{"identifier":"settings","root":{"kind":"column"}}`);
+    write(path, `{"identifier":"main","root":{"kind":"column","identifier":"root","children":[
+        {"kind":"button","identifier":"play","text":"Play"}]},
+        "bindings":[{"controlIdentifier":"play","targetKind":"userPreference","settingIdentifier":"music"}],
+        "actions":[{"control":"play","action":"jump"},{"control":"play","event":"pressed","action":"hold"}],
+        "scriptHandlers":[{"control":"play","event":"released","script":"game","handler":"up"}]}`);
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    assert(!ui.visible[buttonActionField ~ ".group"]);
+    controller.canvasSelected(1);
+    assert(ui.visible[buttonActionField ~ ".group"]);
+    assert(ui.dropdownLabels[buttonActionField] == ["None", "Show settings", "Call game.start", "Quit game"]);
+    assert(ui.dropdownChoice[buttonActionField] == 1);
+    auto original = parseJSON(readText(path));
+
+    void choose(ulong id)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = buttonActionField;
+        event.itemId = id;
+        controller.onUiEvent(event);
+        assert(parseJSON(readText(path))["bindings"] == original["bindings"]);
+    }
+
+    choose(2);
+    auto loaded = InterfaceDocument.load(path, error);
+    assert(loaded.buttonAction(1) == ButtonAction("showScreen", "content://@ui:settings"));
+    assert(controller.undo() && parseJSON(readText(path)) == original);
+    assert(controller.redo() && ui.dropdownChoice[buttonActionField] == 2);
+    choose(3);
+    loaded = InterfaceDocument.load(path, error);
+    assert(loaded.buttonAction(1) == ButtonAction("handler", "game", "start"));
+    assert(parseJSON(readText(path))["actions"] == original["actions"]);
+    choose(4);
+    assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
+    choose(1);
+    assert(parseJSON(readText(path)) == original);
+    write(target, `{"identifier":"settings"}`);
+    choose(2);
+    assert(ui.texts[designerProblemIdentifier].canFind("no longer available"));
+    assert(parseJSON(readText(path)) == original);
+
+    assert(loaded.setIdentifier(1, "start-game", error), error);
+    assert(loaded.buttonAction(1).handler == "start");
+    auto copy = loaded.duplicate(1, error);
+    assert(loaded.buttonAction(copy) == loaded.buttonAction(1));
+    assert(loaded.binding(copy) is null && loaded.binding(1) == "setting:music");
+    assert(loaded.remove(copy, error) != size_t.max);
+    assert(loaded.remove(1, error) != size_t.max);
+    auto empty = parseJSON(loaded.source());
+    foreach (group; ["bindings", "actions", "scriptHandlers"])
+    {
+        assert((group in empty.object) is null);
+    }
+}
+
+unittest
+{
     string root = scratchDirectory("button-appearance");
     scope (exit) rmdirRecurse(root);
     string project = buildPath(root, "arcade");
@@ -2963,7 +3042,8 @@ unittest
     assert(startup.kind == UiControlKind.checkbox && startup.text == "Show at startup");
     assert(findDescription(interfaceRoot, "designer.ui.startup-row") is null);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
-        typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, designerChooseBackgroundIdentifier,
+        typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, buttonActionField,
+        designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,
         designerMoveUpIdentifier,
         designerMoveDownIdentifier, designerDuplicateIdentifier, designerDeleteIdentifier, designerToolPrefix ~ "button"])

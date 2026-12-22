@@ -50,6 +50,7 @@ enum designerMoveDownIdentifier = "designer.ui.move-down";
 enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
 enum buttonStyleRow = "designer.ui.button-style";
+enum buttonActionField = "designer.ui.button-action";
 enum buttonStyleEdit = buttonStyleRow ~ ".edit";
 enum buttonStatePreview = buttonStyleRow ~ ".preview";
 enum buttonStyleDialog = "designer.dialog.button-style";
@@ -444,6 +445,9 @@ private UiControlDescription designerPage()
             preview,
         ],
     };
+    auto action = select(buttonActionField, "Click action");
+    action.identifier = buttonActionField ~ ".group";
+    action.visible = false;
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
         background,
@@ -453,6 +457,7 @@ private UiControlDescription designerPage()
         designerField(designerTextField, "Text", "Label, button or placeholder text"),
         appearance,
         buttonStyle,
+        action,
         designerField(designerBindingField, "Binding", "type:property, setting:id, script:name"),
         problem,
         spacer,
