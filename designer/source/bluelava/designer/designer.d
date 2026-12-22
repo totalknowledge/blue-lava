@@ -15,7 +15,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     importProjectIcon, importInterfaceFont, importScreenBackground, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
-    readIncludeReadme, writeIncludeReadme,
+    readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -3062,6 +3062,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             items ~= item;
         }
         cast(void) ui.setDropdownItems(ui.findControl(designerFileIdentifier), items);
+        scope (exit) refreshStartupInterface();
         string keep = uiDocument is null || root.length == 0 ? null : relativeInterfacePath(uiDocument.path);
         size_t chosen = size_t.max;
         foreach (index, file; uiFiles)
@@ -3089,6 +3090,60 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             selectInterfaceFileItem(chosen);
         }
+    }
+
+    private void refreshStartupInterface()
+    {
+        string project = projects.openProjectPath();
+        string error;
+        string resource = project.length == 0 ? null : readStartupInterface(project, error);
+        string current = uiDocument is null ? null : relativeInterfacePath(uiDocument.path);
+        string startupFile;
+        if (resource.length != 0)
+        {
+            foreach (file; uiFiles)
+            {
+                string fileError;
+                if (interfaceResource(interfaceSourceRoot(), file, fileError) == resource)
+                {
+                    startupFile = file;
+                    break;
+                }
+            }
+        }
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        setChecked(designerStartupIdentifier, current.length != 0 && current == startupFile);
+        cast(void) ui.setEnabled(ui.findControl(designerStartupIdentifier),
+            error.length == 0 && uiDocument !is null);
+        cast(void) ui.setVisible(ui.findControl(designerClearMissingStartup),
+            resource.length != 0 && startupFile.length == 0);
+        if (error.length != 0)
+        {
+            setField(designerProblemIdentifier, error);
+        }
+    }
+
+    private void changeStartupInterface(bool enabled)
+    {
+        if (projects.openProjectPath().length == 0 || (enabled && uiDocument is null))
+        {
+            return;
+        }
+        string error;
+        string resource;
+        if (enabled)
+        {
+            resource = interfaceResource(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), error);
+        }
+        if (error.length != 0 || !writeStartupInterface(projects.openProjectPath(), resource, error))
+        {
+            refreshStartupInterface();
+            setField(designerProblemIdentifier, error);
+            return;
+        }
+        setField(designerProblemIdentifier, "");
+        refreshStartupInterface();
     }
 
     private string relativeInterfacePath(string path)
@@ -4033,12 +4088,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             }
         }
+        if (event.controlIdentifier == designerStartupIdentifier && event.kind == UiEventKind.checkboxChanged)
+        {
+            if (!applyingFields && uiDocument !is null)
+            {
+                changeStartupInterface(event.value == 1);
+            }
+            return true;
+        }
         if (event.controlIdentifier == designerFileIdentifier &&
             event.kind == UiEventKind.dropdownSelectionChanged)
         {
             if (!applyingFields && event.itemId != 0)
             {
                 openInterfaceFile(cast(size_t) (event.itemId - 1));
+                refreshStartupInterface();
             }
             return true;
         }
@@ -4068,6 +4132,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
                 {

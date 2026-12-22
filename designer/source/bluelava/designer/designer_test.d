@@ -499,6 +499,7 @@ private class FakeUi : BlackHole!UiCapability
     string[string] texts;
     double[string] values;
     bool[string] enabled;
+    bool[string] visible;
     bool[string] modals;
     bool naturalScrolling;
     string chosenTab;
@@ -615,6 +616,12 @@ private class FakeUi : BlackHole!UiCapability
     override UiStatus selectTab(UiControlHandle, UiControlHandle childPane)
     {
         chosenTab = nameOf(childPane);
+        return UiStatus.success;
+    }
+
+    override UiStatus setVisible(UiControlHandle control, bool isVisible)
+    {
+        visible[nameOf(control)] = isVisible;
         return UiStatus.success;
     }
 
@@ -2728,6 +2735,113 @@ unittest
     assert(controller.redo() && readText(menu.path) == original);
 }
 
+unittest
+{
+    string root = scratchDirectory("startup-interface");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    string project;
+    assert(projects.createProject("Arcade", "arcade", root, project, error), error);
+    assert(projects.open(project, error), error);
+    string game = buildPath(project, "project", "game");
+    string path = buildPath(game, "manifest.json");
+    string menu = buildPath(game, "ui", "menu.json");
+    write(menu, `{"identifier":"main","root":{"kind":"column"}}`);
+    mkdirRecurse(buildPath(game, "ui", "panels"));
+    write(buildPath(game, "ui", "panels", "pause.json"), `{"root":{"kind":"row"}}`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    assert(ui.dropdownLabels[designerFileIdentifier] == ["ui/menu.json", "ui/panels/pause.json"]);
+    assert(ui.enabled[designerStartupIdentifier] && ui.values[designerStartupIdentifier] == 0);
+    assert(!ui.visible[designerClearMissingStartup]);
+
+    void openFile(ulong id)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = designerFileIdentifier;
+        event.itemId = id;
+        controller.onUiEvent(event);
+    }
+
+    void showAtStartup(bool checked)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.checkboxChanged;
+        event.controlIdentifier = designerStartupIdentifier;
+        event.value = checked ? 1 : 0;
+        controller.onUiEvent(event);
+    }
+
+    showAtStartup(true);
+    auto manifest = parseJSON(readText(path));
+    assert(ui.values[designerStartupIdentifier] == 1, readText(path));
+    assert(manifest["optionalCapabilities"].array == [JSONValue(uiCapability)]);
+    assert(manifest["startupInterfaces"].array.length == 1);
+    auto startup = manifest["startupInterfaces"][0];
+    assert(startup["visible"].type == JSONType.true_);
+    assert(startup["interfaceIdentifier"].str == "content://@ui:main");
+    openFile(2);
+    assert(ui.values[designerStartupIdentifier] == 0 && parseJSON(readText(path)) == manifest);
+    openFile(1);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    openFile(2);
+    showAtStartup(true);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    assert(readStartupInterface(project, error) == "content://@ui:panels/pause", error);
+    assert(parseJSON(readText(path))["startupInterfaces"].array.length == 1);
+    assert(parseJSON(readText(path))["optionalCapabilities"].array == [JSONValue(uiCapability)]);
+    ui = new FakeUi();
+    controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    assert(controller.openInterface().path == menu && ui.values[designerStartupIdentifier] == 0);
+    openFile(2);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    showAtStartup(false);
+    assert(ui.values[designerStartupIdentifier] == 0);
+    assert(readStartupInterface(project, error) is null && error.length == 0);
+    assert(("startupInterfaces" in parseJSON(readText(path)).object) is null);
+
+    string original = `{"identifier":"arcade","requiredCapabilities":["bluelava.ui"],
+        "startupInterfaces":[{"interfaceIdentifier":"content://@ui:hud","instanceIdentifier":"hud"},
+        {"interfaceIdentifier":"content://@ui:main","visible":false,"enabled":false,"domainIdentifier":"game"}],
+        "startupDomains":[{"identifier":"game"}],"settings":[{"name":"custom","value":42}]}`;
+    write(path, original);
+    openFile(1);
+    showAtStartup(true);
+    manifest = parseJSON(readText(path));
+    assert(manifest["startupInterfaces"].array.length == 3);
+    assert(("optionalCapabilities" in manifest.object) is null);
+    assert(!writeStartupInterface(project, "content://@ui:hud", error) && error.length != 0);
+    assert(parseJSON(readText(path)) == manifest);
+    openFile(2);
+    showAtStartup(true);
+    assert(ui.values[designerStartupIdentifier] == 1);
+    showAtStartup(false);
+    assert(parseJSON(readText(path)) == parseJSON(original));
+
+    write(menu, `{"id":"title","root":{"kind":"column"}}`);
+    openFile(1);
+    showAtStartup(true);
+    assert(readStartupInterface(project, error) == "content://@ui:title", error);
+    write(menu, `{"identifier":"broken"}`);
+    showAtStartup(true);
+    assert(ui.visible[designerClearMissingStartup]);
+    assert(ui.texts[designerProblemIdentifier].canFind("Invalid interface"));
+    assert(readStartupInterface(project, error) == "content://@ui:title", error);
+    controller.onUiEvent(buttonEvent(designerClearMissingStartup));
+    assert(!ui.visible[designerClearMissingStartup]);
+    assert(parseJSON(readText(path)) == parseJSON(original));
+
+    write(path, `{"startupInterfaces":{}}`);
+    openFile(2);
+    showAtStartup(true);
+    assert(readText(path) == `{"startupInterfaces":{}}`);
+    assert(!ui.enabled[designerStartupIdentifier]);
+}
+
 // The UI Designer page: file switcher, palette, Property Inspector write-back and New.
 unittest
 {
@@ -2845,6 +2959,9 @@ unittest
     assert(labels == ["Identifier", "Text", "Binding"]);
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
+    auto startup = findDescription(interfaceRoot, designerStartupIdentifier);
+    assert(startup.kind == UiControlKind.checkbox && startup.text == "Show at startup");
+    assert(findDescription(interfaceRoot, "designer.ui.startup-row") is null);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
         typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,

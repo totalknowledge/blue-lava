@@ -10,7 +10,8 @@ import std.array : join, replace;
 import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, read,
     readText, rename, rmdirRecurse, write, SpanMode;
 version (Posix) import std.file : readLink, symlink;
-import bluelava.designer.json_text : compactJson, member, setMember;
+import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
+import bluelava.modules.ui.api : uiCapability;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
     expandTilde, isAbsolute, pathSplitter, relativePath, stripExtension;
@@ -2100,6 +2101,178 @@ string modScriptAccessLabel(ModScriptAccess access)
             return "sandbox";
         case ModScriptAccess.allowed:
             return "allowed";
+    }
+}
+
+private enum startupInstance = "bluelava.designer.startup";
+
+/// Resolves an interface file to the same identifier the cooker registers.
+string interfaceResource(string sourceRoot, string file, out string error)
+{
+    if (!file.startsWith("ui/"))
+    {
+        error = "Expected an interface file under ui/.";
+        return null;
+    }
+    string path = buildPath(sourceRoot, file);
+    JSONValue document;
+    if (!exists(path) || !isFile(path))
+    {
+        error = "Interface file missing: " ~ file;
+        return null;
+    }
+    if (!readJsonObject(path, document, error))
+    {
+        return null;
+    }
+    auto root = "root" in document;
+    auto identifier = "identifier" in document;
+    if (identifier is null)
+    {
+        identifier = "id" in document;
+    }
+    if (root is null || root.type != JSONType.object ||
+        (identifier !is null && (identifier.type != JSONType.string || identifier.str.length == 0)))
+    {
+        error = "Invalid interface in " ~ file ~ ".";
+        return null;
+    }
+    string name = identifier is null ? stripExtension(file["ui/".length .. $]) : identifier.str;
+    return "content://@ui:" ~ name;
+}
+
+private bool startupManifest(string path, out JSONValue manifest, out size_t selected, out string error,
+    JsonLayout* layout = null)
+{
+    selected = size_t.max;
+    try
+    {
+        string text = readText(path);
+        manifest = parseJSON(text, JSONOptions.preserveObjectOrder);
+        if (layout !is null)
+        {
+            *layout = JsonLayout.of(text);
+        }
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    if (manifest.type != JSONType.object)
+    {
+        error = "Expected a JSON object in " ~ path ~ ".";
+        return false;
+    }
+    auto entries = member(manifest, "startupInterfaces");
+    if (entries is null)
+    {
+        return true;
+    }
+    if (entries.type != JSONType.array)
+    {
+        error = "Expected startupInterfaces to be an array in " ~ path ~ ".";
+        return false;
+    }
+    foreach (index, entry; entries.array)
+    {
+        if (entry.type != JSONType.object)
+        {
+            error = "Invalid startup interface in " ~ path ~ ".";
+            return false;
+        }
+        if (jsonText(entry, "instanceIdentifier", "") == startupInstance)
+        {
+            selected = index;
+        }
+    }
+    return true;
+}
+
+/// Reads the startup resource controlled by UI Designer, independent of other startup instances.
+string readStartupInterface(string projectRoot, out string error)
+{
+    JSONValue manifest;
+    size_t selected;
+    if (!startupManifest(manifestFile(projectRoot), manifest, selected, error) || selected == size_t.max)
+    {
+        return null;
+    }
+    return jsonText(member(manifest, "startupInterfaces").array[selected], "interfaceIdentifier", "");
+}
+
+/// Replaces or clears only the Designer's startup instance in the current manifest.
+bool writeStartupInterface(string projectRoot, string resource, out string error)
+{
+    string path = manifestFile(projectRoot);
+    JSONValue manifest;
+    size_t selected;
+    JsonLayout layout;
+    if (!startupManifest(path, manifest, selected, error, &layout))
+    {
+        return false;
+    }
+    auto startup = member(manifest, "startupInterfaces");
+    JSONValue[] entries = startup is null ? null : startup.array;
+    if (resource.length == 0)
+    {
+        if (selected == size_t.max)
+        {
+            return true;
+        }
+        entries = entries[0 .. selected] ~ entries[selected + 1 .. $];
+    }
+    else
+    {
+        foreach (index, entry; entries)
+        {
+            if (index != selected && jsonText(entry, "interfaceIdentifier", "") == resource &&
+                jsonFlag(entry, "visible", true) && jsonText(entry, "domainIdentifier", "").length == 0)
+            {
+                error = "This interface already opens at startup in another manifest entry.";
+                return false;
+            }
+        }
+        if (selected == size_t.max)
+        {
+            selected = entries.length;
+            entries ~= parseJSON("{}", JSONOptions.preserveObjectOrder);
+            setMember(entries[selected], "instanceIdentifier", JSONValue(startupInstance));
+        }
+        setMember(entries[selected], "interfaceIdentifier", JSONValue(resource));
+        setMember(entries[selected], "visible", JSONValue(true));
+
+        if (!jsonTexts(manifest, "requiredCapabilities").canFind(uiCapability) &&
+            !jsonTexts(manifest, "optionalCapabilities").canFind(uiCapability))
+        {
+            auto optional = member(manifest, "optionalCapabilities");
+            if (optional !is null && optional.type != JSONType.array)
+            {
+                error = "Expected optionalCapabilities to be an array in " ~ path ~ ".";
+                return false;
+            }
+            JSONValue[] capabilities = optional is null ? null : optional.array;
+            capabilities ~= JSONValue(uiCapability);
+            setMember(manifest, "optionalCapabilities", JSONValue(capabilities));
+        }
+    }
+    if (entries.length == 0)
+    {
+        removeMember(manifest, "startupInterfaces");
+    }
+    else
+    {
+        setMember(manifest, "startupInterfaces", JSONValue(entries));
+    }
+    try
+    {
+        write(path, prettyJson(manifest, "", &layout) ~ "\n");
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
     }
 }
 
