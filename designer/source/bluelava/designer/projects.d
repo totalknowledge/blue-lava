@@ -3389,6 +3389,88 @@ bool writeStartupInterface(string projectRoot, string resource, out string error
     }
 }
 
+/// Lists human-readable descriptions of every `startupInterfaces` entry referencing `resource`.
+string[] findStartupInterfaceReferences(string projectRoot, string resource, out string error)
+{
+    if (projectRoot.length == 0 || resource.length == 0)
+    {
+        return null;
+    }
+    JSONValue manifest;
+    size_t selected;
+    if (!startupManifest(manifestFile(projectRoot), manifest, selected, error))
+    {
+        return null;
+    }
+    auto startup = member(manifest, "startupInterfaces");
+    if (startup is null || startup.type != JSONType.array)
+    {
+        return null;
+    }
+    string[] references;
+    foreach (index, entry; startup.array)
+    {
+        if (jsonText(entry, "interfaceIdentifier", "") == resource)
+        {
+            string instance = jsonText(entry, "instanceIdentifier", "");
+            references ~= instance.length != 0
+                ? "manifest.json startupInterfaces (" ~ instance ~ ")"
+                : "manifest.json startupInterfaces[" ~ to!string(index) ~ "]";
+        }
+    }
+    return references;
+}
+
+/// Rewrites every `startupInterfaces` entry referencing `oldResource` to `newResource`, preserving
+/// all unrelated manifest fields and formatting.
+bool renameStartupInterfaceReferences(string projectRoot, string oldResource, string newResource,
+    out size_t updatedCount, out string error)
+{
+    updatedCount = 0;
+    if (projectRoot.length == 0 || oldResource.length == 0 || newResource.length == 0 ||
+        oldResource == newResource)
+    {
+        return true;
+    }
+    string path = manifestFile(projectRoot);
+    JSONValue manifest;
+    size_t selected;
+    JsonLayout layout;
+    if (!startupManifest(path, manifest, selected, error, &layout))
+    {
+        return false;
+    }
+    auto startup = member(manifest, "startupInterfaces");
+    if (startup is null || startup.type != JSONType.array)
+    {
+        return true;
+    }
+    JSONValue[] entries = startup.array;
+    foreach (ref entry; entries)
+    {
+        if (jsonText(entry, "interfaceIdentifier", "") == oldResource)
+        {
+            setMember(entry, "interfaceIdentifier", JSONValue(newResource));
+            updatedCount++;
+        }
+    }
+    if (updatedCount == 0)
+    {
+        return true;
+    }
+    setMember(manifest, "startupInterfaces", JSONValue(entries));
+    try
+    {
+        write(path, prettyJson(manifest, "", &layout) ~ "\n");
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
 /// Reads the manifest, falling back to `project.json` for the name and title.
 ProjectDetails readProjectDetails(string projectRoot)
 {

@@ -501,6 +501,7 @@ private class FakeUi : BlackHole!UiCapability
     bool[string] enabled;
     bool[string] visible;
     bool[string] modals;
+    string focused;
     bool naturalScrolling;
     string chosenTab;
     UiTextRange[][string] textRanges;
@@ -533,6 +534,12 @@ private class FakeUi : BlackHole!UiCapability
     override UiStatus setText(UiControlHandle control, string text)
     {
         texts[nameOf(control)] = text;
+        return UiStatus.success;
+    }
+
+    override UiStatus focusControl(UiControlHandle control)
+    {
+        focused = nameOf(control);
         return UiStatus.success;
     }
 
@@ -4554,4 +4561,157 @@ unittest
     auto playerPt = playerLike.toScreen(280, 140);
     checkClose(designerPt[0] - withOffset.frameX, playerPt[0] - playerLike.frameX);
     checkClose(designerPt[1] - withOffset.frameY, playerPt[1] - playerLike.frameY);
+}
+
+// New interface dialog focuses the name input, previews the exact destination, preserves typed
+// names, and supports safe rename and delete with reference updates/flagging (issue #82).
+unittest
+{
+    string root = scratchDirectory("interface-lifecycle");
+    scope (exit) rmdirRecurse(root);
+
+    string project = buildPath(root, "reef");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    write(buildPath(project, "project.json"), `{"identifier":"reef","title":"Reef"}`);
+    write(buildPath(game, "manifest.json"), `{
+  "identifier": "reef",
+  "startupInterfaces": [
+    {
+      "instanceIdentifier": "bluelava.designer.startup",
+      "interfaceIdentifier": "content://@ui:w-dive",
+      "visible": true
+    },
+    {
+      "instanceIdentifier": "overlay-copy",
+      "interfaceIdentifier": "content://@ui:w-dive",
+      "visible": false
+    }
+  ],
+  "optionalCapabilities": ["bluelava.ui"]
+}
+`);
+    write(buildPath(game, "ui", "w-dive.json"), `{
+  "identifier": "w-dive",
+  "root": {
+    "kind": "column",
+    "identifier": "root",
+    "children": []
+  }
+}
+`);
+    write(buildPath(game, "ui", "menu.json"), `{
+  "identifier": "menu",
+  "actions": [
+    {"controlIdentifier": "play", "kind": "showScreen", "screen": "content://@ui:w-dive"},
+    {"controlIdentifier": "help", "kind": "pushOverlay", "screen": "content://@ui:w-dive"}
+  ],
+  "root": {
+    "kind": "column",
+    "identifier": "root",
+    "children": [
+      {"kind": "button", "identifier": "play", "text": "Play"},
+      {"kind": "button", "identifier": "help", "text": "Help"}
+    ]
+  }
+}
+`);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+
+    // New interface dialog focuses the name field, previews destination live, and preserves "new-dive".
+    controller.onUiEvent(buttonEvent(designerNewIdentifier));
+    assert(ui.modals[designerNewDialogIdentifier]);
+    assert(ui.focused == designerNewNameIdentifier);
+    assert(ui.texts[designerNewPreviewIdentifier] == "Destination: ui/<name>.json");
+
+    ui.texts[designerNewNameIdentifier] = "new-dive";
+    UiEvent typed;
+    typed.kind = UiEventKind.textChanged;
+    typed.controlIdentifier = designerNewNameIdentifier;
+    typed.text = "new-dive";
+    controller.onUiEvent(typed);
+    assert(ui.texts[designerNewPreviewIdentifier] ==
+        "Destination: ui/new-dive.json (content://@ui:new-dive)");
+
+    // Rejects invalid path and existing file collision in preview and on confirm.
+    ui.texts[designerNewNameIdentifier] = "w-dive";
+    controller.onUiEvent(typed);
+    assert(ui.texts[designerNewPreviewIdentifier].canFind("already exists"));
+    controller.onUiEvent(dialogEvent(designerNewDialogIdentifier));
+    assert(ui.modals[designerNewDialogIdentifier] &&
+        ui.texts[designerNewErrorIdentifier].canFind("already exists"));
+
+    ui.texts[designerNewNameIdentifier] = "sub/bad";
+    controller.onUiEvent(typed);
+    assert(ui.texts[designerNewPreviewIdentifier].canFind("without folders"));
+
+    ui.texts[designerNewNameIdentifier] = "new-dive";
+    controller.onUiEvent(dialogEvent(designerNewDialogIdentifier));
+    assert(!ui.modals[designerNewDialogIdentifier]);
+    assert(exists(buildPath(game, "ui", "new-dive.json")));
+    assert(InterfaceDocument.load(buildPath(game, "ui", "new-dive.json"), error).identifier() == "new-dive");
+
+    // Rename w-dive -> dive-scene: refuses collision with new-dive first.
+    UiEvent selectWDive;
+    selectWDive.kind = UiEventKind.dropdownSelectionChanged;
+    selectWDive.controlIdentifier = designerFileIdentifier;
+    selectWDive.itemId = 3; // sorted: menu.json, new-dive.json, w-dive.json
+    controller.onUiEvent(selectWDive);
+    assert(ui.texts[designerUiRootIdentifier] == "File: ui/w-dive.json");
+
+    controller.onUiEvent(buttonEvent(designerRenameIdentifier));
+    assert(ui.modals[designerRenameDialogIdentifier]);
+    assert(ui.focused == designerRenameNameIdentifier);
+    assert(ui.texts[designerRenameNameIdentifier] == "w-dive");
+    assert(ui.texts[designerRenamePreviewIdentifier].canFind("Will update 4 references"));
+
+    ui.texts[designerRenameNameIdentifier] = "new-dive";
+    controller.onUiEvent(dialogEvent(designerRenameDialogIdentifier));
+    assert(ui.modals[designerRenameDialogIdentifier] &&
+        ui.texts[designerRenameErrorIdentifier].canFind("already exists"));
+    assert(exists(buildPath(game, "ui", "w-dive.json")));
+
+    // Rename succeeds and updates filename, identifier, manifest startupInterfaces, and nav actions.
+    ui.texts[designerRenameNameIdentifier] = "dive-scene";
+    UiEvent renameTyped;
+    renameTyped.kind = UiEventKind.textChanged;
+    renameTyped.controlIdentifier = designerRenameNameIdentifier;
+    controller.onUiEvent(renameTyped);
+    assert(ui.texts[designerRenamePreviewIdentifier].canFind("ui/dive-scene.json"));
+    controller.onUiEvent(dialogEvent(designerRenameDialogIdentifier));
+    assert(!ui.modals[designerRenameDialogIdentifier]);
+    assert(!exists(buildPath(game, "ui", "w-dive.json")));
+    assert(exists(buildPath(game, "ui", "dive-scene.json")));
+    assert(InterfaceDocument.load(buildPath(game, "ui", "dive-scene.json"), error).identifier() == "dive-scene");
+
+    // Verify all startup and navigation references survived on disk.
+    auto manifest = parseJSON(readText(buildPath(game, "manifest.json")));
+    assert(manifest["startupInterfaces"][0]["interfaceIdentifier"].str == "content://@ui:dive-scene");
+    assert(manifest["startupInterfaces"][1]["interfaceIdentifier"].str == "content://@ui:dive-scene");
+    assert(manifest["startupInterfaces"][1]["visible"].boolean == false);
+    auto menuJson = parseJSON(readText(buildPath(game, "ui", "menu.json")));
+    assert(menuJson["actions"][0]["screen"].str == "content://@ui:dive-scene");
+    assert(menuJson["actions"][1]["screen"].str == "content://@ui:dive-scene");
+    assert(readStartupInterface(project, error) == "content://@ui:dive-scene");
+
+    // Delete asks for confirmation, flags affected startup and navigation references, and clears view.
+    controller.onUiEvent(buttonEvent(designerDeleteInterfaceIdentifier));
+    assert(ui.modals[designerDeleteDialogIdentifier]);
+    assert(ui.texts[designerDeleteMessageIdentifier].canFind("manifest.json startupInterfaces"));
+    assert(ui.texts[designerDeleteMessageIdentifier].canFind("ui/menu.json"));
+
+    controller.onUiEvent(dialogEvent(designerDeleteDialogIdentifier));
+    assert(!ui.modals[designerDeleteDialogIdentifier]);
+    assert(!exists(buildPath(game, "ui", "dive-scene.json")));
+    assert(ui.visible[designerClearMissingStartup]);
+    assert(ui.texts[designerProblemIdentifier].canFind("content://@ui:dive-scene"));
+    assert(ui.texts[designerProblemIdentifier].canFind("ui/menu.json"));
+    assert(projectInterfaceFiles(game) == ["ui/menu.json", "ui/new-dive.json"]);
 }

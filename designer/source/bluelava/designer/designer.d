@@ -18,6 +18,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
+    findStartupInterfaceReferences, renameStartupInterfaceReferences,
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
@@ -29,7 +30,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
 import bluelava.modules.ui.api;
 import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
-import std.array : replace;
+import std.array : join, replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText;
 import std.json : JSONType, JSONValue;
@@ -395,7 +396,19 @@ UiControlDescription designerInterface(string versionText = "")
                 wrappedLabel("designer.dialog.designer-new.hint",
                     "Creates ui/<name>.json with a full-screen root column."),
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
+                wrappedLabel(designerNewPreviewIdentifier, "Destination: ui/<name>.json"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
+            ]),
+            dialogShell(designerRenameDialogIdentifier, "Rename interface", "Rename", UiModalTone.information, [
+                wrappedLabel("designer.dialog.designer-rename.hint",
+                    "Updates the file name, identifier, startup entries, and screen navigation actions."),
+                dialogField(designerRenameNameIdentifier, "New interface name"),
+                wrappedLabel(designerRenamePreviewIdentifier, ""),
+                wrappedLabel(designerRenameErrorIdentifier, ""),
+            ]),
+            dialogShell(designerDeleteDialogIdentifier, "Delete interface", "Delete", UiModalTone.confirmation, [
+                wrappedLabel(designerDeleteMessageIdentifier, ""),
+                wrappedLabel(designerDeleteErrorIdentifier, ""),
             ]),
             dialogShell(soundDialog, "Add sound", "Save sound", UiModalTone.information, soundFields()),
             scriptNewDialog(),
@@ -1329,6 +1342,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case designerNewDialogIdentifier:
                 confirmNewInterface();
                 return;
+            case designerRenameDialogIdentifier:
+                confirmRenameInterface();
+                return;
+            case designerDeleteDialogIdentifier:
+                confirmDeleteInterface();
+                return;
             case scriptNewDialogIdentifier:
                 confirmNewScript();
                 return;
@@ -1786,8 +1805,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return true;
         }
-        foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, soundDialog, motionDialog,
-            layoutDialog, buttonStyleDialog, typographyDialog])
+        foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, designerRenameDialogIdentifier,
+            designerDeleteDialogIdentifier, soundDialog, motionDialog, layoutDialog, buttonStyleDialog,
+            typographyDialog])
         {
             if (ui.isModalOpen(ui.findControl(identifier)))
             {
@@ -3600,8 +3620,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         setField(designerNewNameIdentifier, "");
+        setField(designerNewPreviewIdentifier, InterfaceDocument.destinationPreview(interfaceSourceRoot(), ""));
         setField(designerNewErrorIdentifier, "");
         openDialog(designerNewDialogIdentifier);
+        cast(void) ui.focusControl(ui.findControl(designerNewNameIdentifier));
+    }
+
+    private void updateNewInterfacePreview()
+    {
+        setField(designerNewPreviewIdentifier,
+            InterfaceDocument.destinationPreview(interfaceSourceRoot(), fieldText(designerNewNameIdentifier)));
+        setField(designerNewErrorIdentifier, "");
     }
 
     private void confirmNewInterface()
@@ -3623,10 +3652,166 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus("Created " ~ relativeInterfacePath(created.path) ~ ".");
     }
 
+    private string[] collectInterfaceReferences(string resource, string excludeFile = null)
+    {
+        string error;
+        string[] refs = findStartupInterfaceReferences(projects.openProjectPath(), resource, error);
+        refs ~= findInterfaceNavigationReferences(interfaceSourceRoot(), resource, excludeFile);
+        return refs;
+    }
+
+    private void updateRenameInterfacePreview()
+    {
+        if (uiDocument is null)
+        {
+            return;
+        }
+        string preview = InterfaceDocument.destinationPreview(interfaceSourceRoot(),
+            fieldText(designerRenameNameIdentifier), uiDocument.path);
+        string[] refs = collectInterfaceReferences(uiDocument.resourceIdentifier());
+        if (refs.length != 0)
+        {
+            preview ~= "\nWill update " ~ to!string(refs.length) ~ " reference" ~
+                (refs.length == 1 ? "" : "s") ~ ": " ~ refs.join(", ");
+        }
+        setField(designerRenamePreviewIdentifier, preview);
+        setField(designerRenameErrorIdentifier, "");
+    }
+
+    private void beginRenameInterface()
+    {
+        if (uiDocument is null || interfaceSourceRoot().length == 0)
+        {
+            showStatus("Choose an interface file before renaming.");
+            return;
+        }
+        commitInterfaceFields();
+        setField(designerRenameNameIdentifier, uiDocument.identifier());
+        setField(designerRenameErrorIdentifier, "");
+        updateRenameInterfacePreview();
+        openDialog(designerRenameDialogIdentifier);
+        cast(void) ui.focusControl(ui.findControl(designerRenameNameIdentifier));
+    }
+
+    private void confirmRenameInterface()
+    {
+        if (uiDocument is null)
+        {
+            closeDialog(designerRenameDialogIdentifier);
+            return;
+        }
+        commitInterfaceFields();
+        string error;
+        if (uiDirty && !uiDocument.save(error))
+        {
+            setField(designerRenameErrorIdentifier, error);
+            return;
+        }
+        string sourceRoot = interfaceSourceRoot();
+        string oldRelative = relativeInterfacePath(uiDocument.path);
+        string oldResource;
+        string newResource;
+        if (!uiDocument.renameTo(sourceRoot, fieldText(designerRenameNameIdentifier),
+            oldResource, newResource, error))
+        {
+            setField(designerRenameErrorIdentifier, error);
+            return;
+        }
+        size_t startupUpdated;
+        size_t navUpdated;
+        string refError;
+        bool refsOk = renameStartupInterfaceReferences(projects.openProjectPath(), oldResource, newResource,
+            startupUpdated, refError);
+        if (refsOk)
+        {
+            refsOk = updateInterfaceNavigationReferences(sourceRoot, oldResource, newResource, navUpdated, refError);
+        }
+        string reloadError;
+        InterfaceDocument reloaded = InterfaceDocument.load(uiDocument.path, reloadError);
+        if (reloaded !is null)
+        {
+            uiDocument = reloaded;
+        }
+        uiDirty = false;
+        closeDialog(designerRenameDialogIdentifier);
+        refreshInterfaces();
+        showInterface(0);
+        size_t totalUpdated = startupUpdated + navUpdated;
+        string message = "Renamed " ~ oldRelative ~ " to " ~ relativeInterfacePath(uiDocument.path);
+        if (totalUpdated != 0)
+        {
+            message ~= " (updated " ~ to!string(totalUpdated) ~ " reference" ~
+                (totalUpdated == 1 ? "" : "s") ~ ")";
+        }
+        message ~= ".";
+        if (!refsOk)
+        {
+            setField(designerProblemIdentifier, refError);
+            message ~= " Warning: " ~ refError;
+        }
+        else
+        {
+            setField(designerProblemIdentifier, "");
+        }
+        showStatus(message);
+    }
+
+    private void beginDeleteInterface()
+    {
+        if (uiDocument is null || interfaceSourceRoot().length == 0)
+        {
+            showStatus("Choose an interface file before deleting.");
+            return;
+        }
+        string relative = relativeInterfacePath(uiDocument.path);
+        string resource = uiDocument.resourceIdentifier();
+        string message = "Delete " ~ relative ~ " (" ~ resource ~ ")? This cannot be undone.";
+        string[] refs = collectInterfaceReferences(resource, relative);
+        if (refs.length != 0)
+        {
+            message ~= "\n\nAffected references that will need updating:\n- " ~ refs.join("\n- ");
+        }
+        setField(designerDeleteMessageIdentifier, message);
+        setField(designerDeleteErrorIdentifier, "");
+        openDialog(designerDeleteDialogIdentifier);
+    }
+
+    private void confirmDeleteInterface()
+    {
+        if (uiDocument is null)
+        {
+            closeDialog(designerDeleteDialogIdentifier);
+            return;
+        }
+        string relative = relativeInterfacePath(uiDocument.path);
+        string resource = uiDocument.resourceIdentifier();
+        string[] refs = collectInterfaceReferences(resource, relative);
+        string error;
+        if (!uiDocument.removeFile(error))
+        {
+            setField(designerDeleteErrorIdentifier, error);
+            return;
+        }
+        closeDialog(designerDeleteDialogIdentifier);
+        uiDocument = null;
+        uiDirty = false;
+        refreshInterfaces();
+        string message = "Deleted " ~ relative ~ ".";
+        if (refs.length != 0)
+        {
+            string warning = "Missing interface " ~ resource ~ " is still referenced by: " ~ refs.join(", ") ~ ".";
+            setField(designerProblemIdentifier, warning);
+            message ~= " " ~ warning;
+        }
+        showStatus(message);
+    }
+
     /// Rebuilds the control tree and selects row `select` in it, the canvas and the Property Inspector.
     private void showInterface(size_t select)
     {
         setMotionPreview(false);
+        cast(void) ui.setEnabled(ui.findControl(designerRenameIdentifier), uiDocument !is null);
+        cast(void) ui.setEnabled(ui.findControl(designerDeleteInterfaceIdentifier), uiDocument !is null);
         cast(void) ui.setEnabled(ui.findControl(designerAddImage), uiDocument !is null);
         cast(void) ui.setEnabled(ui.findControl(motionPreview), uiDocument !is null && uiDocument.hasMotion());
         UiControlHandle tree = ui.findControl(designerTreeIdentifier);
@@ -5517,6 +5702,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return true;
         }
         if (event.kind == UiEventKind.textChanged && !applyingFields &&
+            event.controlIdentifier == designerNewNameIdentifier)
+        {
+            updateNewInterfacePreview();
+            return true;
+        }
+        if (event.kind == UiEventKind.textChanged && !applyingFields &&
+            event.controlIdentifier == designerRenameNameIdentifier)
+        {
+            updateRenameInterfacePreview();
+            return true;
+        }
+        if (event.kind == UiEventKind.textChanged && !applyingFields &&
             (event.controlIdentifier == motionStartX || event.controlIdentifier == motionStartY ||
             event.controlIdentifier == motionEndX || event.controlIdentifier == motionEndY))
         {
@@ -5591,6 +5788,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     soundExtensions, (string path) { chooseSound(path, false); });
                 return true;
             case designerNewIdentifier: beginNewInterface(); return true;
+            case designerRenameIdentifier: beginRenameInterface(); return true;
+            case designerDeleteInterfaceIdentifier: beginDeleteInterface(); return true;
             case scriptNewIdentifier: beginNewScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;
             case scriptHandlerRegisterIdentifier: registerOpenScriptHandler(); return true;
