@@ -63,6 +63,7 @@ d_library(
     imports = ["source"],
     deps = [
         ":designer",
+        "//cooking:bluelava_cooking",
         "//core:bluelava_core",
         "//integrations/sulfur:bluelava_sulfur",
         "//modules/graphics:graphics_api",
@@ -74,6 +75,7 @@ d_library(
         "//modules/scene:scene_presentation_sulfur",
         "//modules/scene:scene_sulfur",
         "//modules/ui:ui_api",
+        "//modules/ui:ui_sulfur",
         "@sulfur_sdk//:sulfur_window",
     ],
 )

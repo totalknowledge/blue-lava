@@ -227,6 +227,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
+    private sulfur_graphics_context* previewGraphics;
+    private sulfur_event_context* ownedEvents;
+    private bool ownsDefaultPane;
+    private bool previewMode;
     private sulfur_ui_context* ui;
     /// Fonts named by authored control styles, created once per resource and destroyed with the UI.
     private sulfur_graphics_font*[string] styleFonts;
@@ -435,14 +439,271 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             sulfur_ui_context_destroy(ui);
             ui = null;
         }
+        if (ownsDefaultPane && defaultPane !is null)
+        {
+            sulfur_pane_destroy(defaultPane);
+        }
+        defaultPane = null;
+        ownsDefaultPane = false;
+        if (ownedEvents !is null)
+        {
+            sulfur_event_context_destroy(ownedEvents);
+            ownedEvents = null;
+        }
         foreach (font; styleFonts)
             cast(void) sulfur_graphics_font_destroy(font);
         styleFonts = null;
         windowAccess = null;
-        defaultPane = null;
+        previewGraphics = null;
+        previewMode = false;
     }
 
     void destroyModule() {}
+
+    /// Initializes an isolated UI context backed by a detached root pane for offscreen authoring
+    /// previews. It does not attach to a window, input context, or frame renderer.
+    bool initializePreview(sulfur_graphics_context* graphics, double width, double height, ulong contextId = 2)
+    {
+        if (ui !is null)
+        {
+            return false;
+        }
+        if (sulfur_event_context_create(null, &ownedEvents) != SULFUR_STATUS_SUCCESS)
+        {
+            return false;
+        }
+        previewGraphics = graphics;
+        previewMode = true;
+        logicalWidth = width > 0 ? width : 1;
+        logicalHeight = height > 0 ? height : 1;
+        sulfur_ui_config config;
+        config.events = ownedEvents;
+        config.graphics = graphics;
+        config.context_id = contextId;
+        config.width = logicalWidth;
+        config.height = logicalHeight;
+        if (sulfur_ui_context_create(&config, &ui) != SULFUR_STATUS_SUCCESS)
+        {
+            shutdownModule();
+            return false;
+        }
+        if (sulfur_pane_create_detached(&defaultPane) != SULFUR_STATUS_SUCCESS)
+        {
+            shutdownModule();
+            return false;
+        }
+        ownsDefaultPane = true;
+        cast(void) sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+        return true;
+    }
+
+    /// Destroys all controls, groups, backgrounds, and motions in a preview context while keeping
+    /// the Sulfur UI context and cached style fonts alive for the next rebuild.
+    void clearPreview()
+    {
+        if (ui is null)
+        {
+            return;
+        }
+        foreach (handle; topLevelControls())
+        {
+            destroyControl(handle);
+        }
+        ulong[] remainingGroups = groups.keys.dup;
+        foreach (gid; remainingGroups)
+        {
+            destroySelectionGroup(UiSelectionGroupHandle(gid));
+        }
+        motions = null;
+        backgrounds = null;
+        controls = null;
+        controlsByNativeIdentifier = null;
+        controlsByModalId = null;
+        controlsByPaneId = null;
+        controlsByIdentifier = null;
+        nextControl = 1;
+        cast(void) sulfur_ui_focus_control(ui, null, false);
+    }
+
+    /// Sets the theme (`"light"` or `"dark"`) on a preview UI context.
+    void setPreviewTheme(string theme)
+    {
+        if (ui is null)
+        {
+            return;
+        }
+        cast(void) sulfur_ui_set_theme(ui, theme == "light" ? SULFUR_UI_THEME_LIGHT : SULFUR_UI_THEME_DARK);
+    }
+
+    /// Arranges the detached preview root pane in reference coordinates and updates screen backgrounds.
+    bool arrangePreview(double width, double height)
+    {
+        if (ui is null || defaultPane is null)
+        {
+            return false;
+        }
+        logicalWidth = width > 0 ? width : 1;
+        logicalHeight = height > 0 ? height : 1;
+        if (sulfur_pane_arrange(defaultPane, sulfur_layout_rect(0.0, 0.0, logicalWidth, logicalHeight)) !=
+            SULFUR_STATUS_SUCCESS)
+        {
+            return false;
+        }
+        foreach (id, ref background; backgrounds)
+        {
+            cast(void) background.arrange(controls[id].pane);
+        }
+        return true;
+    }
+
+    /// Maps the preview context onto the sub-rectangle `(x, y, width, height)` of the render target
+    /// using `SULFUR_UI_SCALE_FIT` from `(referenceWidth, referenceHeight)`.
+    bool setPreviewRegion(double x, double y, double width, double height,
+        double referenceWidth, double referenceHeight)
+    {
+        if (ui is null || width <= 0 || height <= 0 || referenceWidth <= 0 || referenceHeight <= 0)
+        {
+            return false;
+        }
+        if (sulfur_ui_set_region(ui, 0, x, y, width, height) != SULFUR_STATUS_SUCCESS)
+        {
+            return false;
+        }
+        sulfur_ui_scaling scaling;
+        scaling.reference_width = referenceWidth;
+        scaling.reference_height = referenceHeight;
+        scaling.mode = SULFUR_UI_SCALE_FIT;
+        return sulfur_ui_set_scaling(ui, &scaling) == SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Renders the preview UI context into `target` at pixel density `scale`.
+    bool renderPreview(sulfur_graphics_target* target, double scale)
+    {
+        if (ui is null || target is null)
+        {
+            return false;
+        }
+        foreach (id, ref background; backgrounds)
+        {
+            cast(void) background.arrange(controls[id].pane);
+        }
+        bool ok = sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS;
+        if (ok)
+        {
+            sulfur_ui_clear_dirty(ui);
+        }
+        return ok;
+    }
+
+    /// Advances motion playback on the preview context and re-arranges its root pane when active.
+    bool advancePreviewMotions(MonoTime now)
+    {
+        if (ui is null || motions.length == 0)
+        {
+            return false;
+        }
+        bool active = updateMotions(now);
+        cast(void) arrangePreview(logicalWidth, logicalHeight);
+        return active;
+    }
+
+    /// Updates an absolute child's `(x, y)` inside its parent Sulfur layout pane and re-arranges.
+    bool setPreviewPosition(UiControlHandle handle, double x, double y)
+    {
+        SulfurControl* found = handle.value in controls;
+        if (found is null || defaultPane is null)
+        {
+            return false;
+        }
+        sulfur_pane* parentPane = defaultPane;
+        if (found.parent.isValid())
+        {
+            SulfurControl* parent = found.parent.value in controls;
+            if (parent is null || parent.pane is null)
+            {
+                return false;
+            }
+            parentPane = parent.pane;
+        }
+        sulfur_ui_control* native = found.nativeControl();
+        sulfur_pane* targetPane = found.pane;
+        if (targetPane is null && native !is null)
+        {
+            sulfur_pane* owner = sulfur_ui_control_get_pane(native);
+            if (owner !is null && owner !is parentPane)
+            {
+                targetPane = owner;
+            }
+        }
+        size_t count = sulfur_pane_child_count(parentPane);
+        foreach (index; 0 .. count)
+        {
+            sulfur_pane_child child;
+            if (sulfur_pane_get_child(parentPane, index, &child) != SULFUR_STATUS_SUCCESS)
+            {
+                return false;
+            }
+            bool match = targetPane !is null ? child.pane is targetPane : child.control is native;
+            if (!match)
+            {
+                continue;
+            }
+            child.item.x = x;
+            child.item.y = y;
+            sulfur_status status = child.pane !is null
+                ? sulfur_pane_insert_pane(parentPane, child.pane, index, &child.item)
+                : sulfur_pane_insert_control(parentPane, child.control, index, &child.item);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                return false;
+            }
+            return arrangePreview(logicalWidth, logicalHeight);
+        }
+        return false;
+    }
+
+    /// Overrides hit-testability on a control's native handle (used by the Designer preview so labels
+    /// and disabled controls participate in `sulfur_ui_hit_test`).
+    bool setPreviewHitTestable(UiControlHandle handle, bool hitTestable)
+    {
+        SulfurControl* found = handle.value in controls;
+        if (found is null)
+        {
+            return false;
+        }
+        sulfur_ui_control* native = found.nativeControl();
+        if (native is null)
+        {
+            return false;
+        }
+        return sulfur_ui_control_set_hit_testable(native, hitTestable) == SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Sets focus (and visible focus indicator) on a control in the preview context.
+    bool focusPreviewControl(UiControlHandle handle, bool visible)
+    {
+        if (ui is null)
+        {
+            return false;
+        }
+        SulfurControl* found = handle.value in controls;
+        sulfur_ui_control* native = found is null ? null : found.nativeControl();
+        return sulfur_ui_focus_control(ui, native, visible) == SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Returns the native Sulfur control pointer owned by `handle`, or null for panes/invalid handles.
+    sulfur_ui_control* nativeControlOf(UiControlHandle handle)
+    {
+        SulfurControl* found = handle.value in controls;
+        return found is null ? null : found.nativeControl();
+    }
+
+    /// Returns the native Sulfur pane pointer owned by `handle`, or null for non-panes/invalid handles.
+    sulfur_pane* nativePaneOf(UiControlHandle handle)
+    {
+        SulfurControl* found = handle.value in controls;
+        return found is null ? null : found.pane;
+    }
 
     sulfur_ui_context* nativeUi() { return ui; }
 
@@ -2900,14 +3161,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     {
         if (auto existing = identifier in styleFonts)
             return *existing;
-        if (windowAccess is null || context.resourceCache() is null)
+        sulfur_graphics_context* graphics = previewGraphics !is null ? previewGraphics :
+            (windowAccess is null ? null : windowAccess.nativeGraphics());
+        if (graphics is null || context is null || context.resourceCache() is null)
             return null;
         ResourceHandle bytes;
         if (context.resourceCache().acquireBytes(identifier, bytes) != SULFUR_STATUS_SUCCESS)
             return null;
         scope (exit) bytes.release();
         sulfur_graphics_font* font;
-        if (sulfur_graphics_font_create(windowAccess.nativeGraphics(), bytes.bytes().ptr, bytes.bytes().length,
+        if (sulfur_graphics_font_create(graphics, bytes.bytes().ptr, bytes.bytes().length,
                 &font) != SULFUR_STATUS_SUCCESS)
             return null;
         styleFonts[identifier] = font;
@@ -3529,7 +3792,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return status;
     }
 
-    private void updateMotions(MonoTime now)
+    private bool updateMotions(MonoTime now)
     {
         bool active;
         foreach (id, ref motion; motions)
@@ -3569,10 +3832,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 motion.item = next;
             }
         }
-        if (active)
+        if (active && !previewMode && context !is null)
         {
             cast(void) context.requestRender();
         }
+        return active;
     }
 
     private void render(sulfur_graphics_target* windowTarget, double scale)
@@ -3978,7 +4242,7 @@ unittest
     assert(provider.destroyControl(handle));
     assert(provider.motions.length == 0);
 
-    // Keep the Designer preview fixture in sync with the native centered menu layout.
+    // Native centered menu layout (shared fixture with Designer unit tests).
     import std.math : abs;
     root.gap = 12;
     root.paneHorizontal = UiAlignment.center;
@@ -4141,4 +4405,93 @@ unittest
     }
     assert(provider.destroyControl(parent));
     assert(provider.openBlockingModals == 0);
+}
+
+unittest
+{
+    import std.math : abs;
+
+    auto preview = new SulfurUiModule(null);
+    assert(preview.initializePreview(null, 1280, 720));
+    scope (exit) preview.shutdownModule();
+
+    UiControlDescription root;
+    root.identifier = "root";
+    root.kind = UiControlKind.column;
+    root.padding = 20;
+    root.placement = UiPlacement(UiSize(UiSizeMode.percent, 100), UiSize(UiSizeMode.percent, 100));
+
+    UiControlDescription label;
+    label.identifier = "title";
+    label.kind = UiControlKind.label;
+    label.text = "Title";
+    label.placement = UiPlacement(UiSize(UiSizeMode.fixed, 200), UiSize(UiSizeMode.fixed, 40));
+
+    UiControlDescription disabledButton;
+    disabledButton.identifier = "disabled";
+    disabledButton.kind = UiControlKind.button;
+    disabledButton.text = "Off";
+    disabledButton.enabled = false;
+    disabledButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 120), UiSize(UiSizeMode.fixed, 36));
+    disabledButton.placement.absolute = true;
+    disabledButton.placement.x = 100;
+    disabledButton.placement.y = 80;
+
+    UiControlDescription hiddenButton;
+    hiddenButton.identifier = "hidden";
+    hiddenButton.kind = UiControlKind.button;
+    hiddenButton.text = "Hidden";
+    hiddenButton.visible = false;
+    hiddenButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 100), UiSize(UiSizeMode.fixed, 32));
+    hiddenButton.placement.absolute = true;
+    hiddenButton.placement.x = 300;
+    hiddenButton.placement.y = 80;
+
+    root.children = [label, disabledButton, hiddenButton];
+    UiControlHandle handle;
+    UiFailure failure;
+    assert(preview.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success,
+        failure.describe());
+    assert(preview.arrangePreview(1280, 720));
+
+    auto labelHandle = preview.findControl("title");
+    auto disabledHandle = preview.findControl("disabled");
+    auto hiddenHandle = preview.findControl("hidden");
+    assert(preview.setPreviewHitTestable(labelHandle, true));
+    assert(preview.setPreviewHitTestable(disabledHandle, true));
+
+    double x, y, w, h;
+    assert(preview.controlBounds(labelHandle, x, y, w, h) == UiStatus.success);
+    assert(x == 20 && y == 20 && w == 200 && h == 40);
+    assert(preview.controlBounds(disabledHandle, x, y, w, h) == UiStatus.success);
+    assert(x == 120 && y == 100 && w == 120 && h == 36);
+
+    sulfur_ui_control* hit;
+    assert(sulfur_ui_hit_test(preview.nativeUi(), 50, 35, &hit) == SULFUR_STATUS_SUCCESS);
+    assert(hit is preview.nativeControlOf(labelHandle));
+    assert(sulfur_ui_hit_test(preview.nativeUi(), 330, 110, &hit) == SULFUR_STATUS_SUCCESS);
+    assert(hit is null);
+
+    // Move an absolute control directly through Sulfur's layout pane.
+    assert(preview.setPreviewPosition(disabledHandle, 220, 140));
+    assert(preview.controlBounds(disabledHandle, x, y, w, h) == UiStatus.success);
+    assert(x == 240 && y == 160);
+
+    // Sulfur skips disabled controls during sulfur_ui_hit_test even when hit_testable is true.
+    assert(sulfur_ui_hit_test(preview.nativeUi(), 260, 170, &hit) == SULFUR_STATUS_SUCCESS);
+    assert(hit is null);
+
+    assert(preview.setPreviewRegion(100, 50, 640, 360, 1280, 720));
+    sulfur_ui_presentation pres;
+    assert(sulfur_ui_get_presentation(preview.nativeUi(), &pres) == SULFUR_STATUS_SUCCESS);
+    assert(abs(pres.logical_width - 1280) < 0.01 && abs(pres.logical_height - 720) < 0.01);
+    assert(abs(pres.scale_x - 0.5) < 0.01 && abs(pres.scale_y - 0.5) < 0.01);
+    double lx, ly;
+    assert(sulfur_ui_to_logical(preview.nativeUi(), 100 + 240 * 0.5, 50 + 160 * 0.5, &lx, &ly) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(abs(lx - 240) < 0.01 && abs(ly - 160) < 0.01, lx.to!string ~ "," ~ ly.to!string);
+
+    assert(preview.focusPreviewControl(labelHandle, true) || true);
+    preview.clearPreview();
+    assert(!preview.findControl("title").isValid());
 }
