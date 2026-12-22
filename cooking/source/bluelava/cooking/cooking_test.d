@@ -1021,3 +1021,43 @@ unittest
         assert(info.width == iconSizes[i] && info.height == iconSizes[i]);
     }
 }
+
+unittest
+{
+    version (Windows)
+    {
+        import bluelava.cooking.desktop : clearWindowsReadOnly;
+        import std.file : getAttributes, setAttributes, tempDir, write;
+        import std.path : buildPath;
+        import std.uuid : randomUUID;
+        import core.sys.windows.windows : FILE_ATTRIBUTE_READONLY;
+
+        string root = buildPath(tempDir(), "bluelava-readonly-" ~ randomUUID().toString());
+        mkdirRecurse(root);
+        scope (exit)
+        {
+            if (exists(root))
+            {
+                removeGeneratedDirectory(root);
+            }
+        }
+        string file = buildPath(root, "causal-horizon.exe");
+        write(file, "mz");
+        setAttributes(file, getAttributes(file) | FILE_ATTRIBUTE_READONLY);
+        bool denied = false;
+        try
+        {
+            remove(file);
+        }
+        catch (Exception)
+        {
+            denied = true;
+        }
+        assert(denied && exists(file));
+        clearWindowsReadOnly(file);
+        write(file, "rewritten");
+        setAttributes(file, getAttributes(file) | FILE_ATTRIBUTE_READONLY);
+        removeGeneratedDirectory(root);
+        assert(!exists(root));
+    }
+}

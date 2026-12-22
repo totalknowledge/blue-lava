@@ -12,6 +12,27 @@ import std.file : mkdirRecurse, read, write;
 import std.path : buildPath;
 import std.zlib : compress;
 
+/// Bazel marks Windows build outputs read-only, and a file copy keeps that attribute.
+/// Clear it before rewriting an executable or deleting a generated tree.
+void clearWindowsReadOnly(string path)
+{
+    version (Windows)
+    {
+        import core.sys.windows.windows : FILE_ATTRIBUTE_READONLY;
+        import std.file : exists, getAttributes, setAttributes;
+
+        if (path.length == 0 || !exists(path))
+        {
+            return;
+        }
+        uint attributes = getAttributes(path);
+        if ((attributes & FILE_ATTRIBUTE_READONLY) != 0)
+        {
+            setAttributes(path, attributes & ~FILE_ATTRIBUTE_READONLY);
+        }
+    }
+}
+
 private void pngChunk(ref ubyte[] png, string kind, const(ubyte)[] data)
 {
     png ~= nativeToBigEndian(cast(uint) data.length);
@@ -118,6 +139,7 @@ version (Windows)
         import std.windows.syserror : wenforce;
 
         enforce(icons.length == iconSizes.length, "Incomplete executable icon");
+        clearWindowsReadOnly(executable);
         auto update = wenforce(BeginUpdateResourceW(executable.toUTF16z, false), "Open executable for icons");
         scope (failure)
         {
