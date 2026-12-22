@@ -1661,6 +1661,8 @@ interface UiCapability
     UiStatus focusControl(UiControlHandle control);
     UiStatus focusedControl(out UiControlHandle control);
     UiStatus setStyle(UiControlHandle control, const UiStyle style);
+    /// Replaces the control's skins. An empty list removes every skin.
+    UiStatus setSkins(UiControlHandle control, const UiSkinDescription[] skins);
     UiStatus setAccessibility(UiControlHandle control, string name, string description);
     UiStatus getAccessibility(UiControlHandle control, out UiAccessibilityInfo info);
 

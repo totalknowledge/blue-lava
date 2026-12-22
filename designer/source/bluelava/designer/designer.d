@@ -12,7 +12,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
-    importProjectIcon, importInterfaceFont, importScreenBackground, projectPrefabFiles, removeEntity,
+    importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
@@ -331,7 +331,7 @@ UiControlDescription designerInterface(string versionText = "")
 
     auto styleDialog = dialogShell(buttonStyleDialog, "Button style", "Apply", UiModalTone.information,
         buttonStyleFields());
-    styleDialog.minWidth = 738;
+    styleDialog.minWidth = 760;
     UiControlDescription root = {
         kind: UiControlKind.column,
         identifier: "designer.root",
@@ -731,6 +731,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool selectingFromViewport;
     private DomainViewport viewport;
     private InterfaceCanvas canvas;
+    private ButtonSkinPreviewFiles skinPreview;
     private InterfaceDocument uiDocument;
     private size_t buttonPreview;
     private bool previewingMotion;
@@ -3032,6 +3033,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     // --- UI Designer ---
 
+    /// Serves files chosen in Button style before Apply copies them into the project.
+    interface ButtonSkinPreviewFiles
+    {
+        void setPreviewFile(string key, string path);
+    }
+
+    /// Gives Button style a preview provider for files that are not yet project assets.
+    void attachSkinPreview(ButtonSkinPreviewFiles files)
+    {
+        skinPreview = files;
+    }
+
     /// Gives the UI Designer its live canvas. Without one it edits through the control tree and
     /// Property Inspector only.
     void attachCanvas(InterfaceCanvas canvas)
@@ -3550,15 +3563,43 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private string[buttonStates.length] buttonSkins;
     private bool[buttonStates.length] pickedSkin;
+    private PreviewSkin[buttonStates.length] buttonSkinArt;
+    private bool[buttonStates.length] invalidSkin;
 
     private void showButtonSkin(size_t index, string path, bool picked)
     {
         buttonSkins[index] = path;
         pickedSkin[index] = picked;
+        invalidSkin[index] = false;
         string prefix = buttonStylePrefix ~ buttonStates[index] ~ ".";
         string file = picked ? path : contentPath(composition.sourceRoot, path);
         setField(prefix ~ "skin", file.length ? baseName(file) : "Choose SVG");
         cast(void) ui.setEnabled(ui.findControl(prefix ~ "clear"), path.length != 0);
+        if (picked)
+        {
+            buttonSkinArt[index] = PreviewSkin.init;
+            buttonSkinArt[index].resource = path;
+            if (skinPreview !is null)
+            {
+                skinPreview.setPreviewFile(buttonStates[index], path);
+            }
+            string problem;
+            if (path.length != 0 && !validateScreenArtwork(path, problem))
+            {
+                invalidSkin[index] = true;
+                setField(buttonStyleError, problem);
+            }
+        }
+        else if (uiDocument !is null && uiDocument.isButton(uiSelected) && path.length != 0)
+        {
+            buttonSkinArt[index] = uiDocument.buttonSkinArtwork(uiSelected, buttonStates[index]);
+        }
+        else
+        {
+            buttonSkinArt[index] = PreviewSkin.init;
+            buttonSkinArt[index].resource = path;
+        }
+        previewButtonSkins();
     }
 
     private void chooseButtonSkin(size_t index)
@@ -3571,9 +3612,137 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         openSelector("Choose " ~ buttonStateLabels[index].toLower ~ " button skin", UiFileSelectorMode.file,
             start, [".svg"], (string path) {
-                showButtonSkin(index, path, true);
                 setField(buttonStyleError, "");
+                showButtonSkin(index, path, true);
+                ButtonAppearance draft;
+                if (readButtonStyle(draft))
+                {
+                    showSkinErrors();
+                }
             });
+    }
+
+    private UiSkinSizing skinSizing(string sizing)
+    {
+        switch (sizing)
+        {
+            case "contain": return UiSkinSizing.contain;
+            case "cover": return UiSkinSizing.cover;
+            case "natural": return UiSkinSizing.natural;
+            case "nineSlice": return UiSkinSizing.nineSlice;
+            default: return UiSkinSizing.stretch;
+        }
+    }
+
+    private UiSkinDescription sampleSkin(PreviewSkin artwork, UiArtworkLayer layer)
+    {
+        UiSkinDescription skin;
+        skin.layer = layer;
+        skin.resource = artwork.resource;
+        skin.elementId = artwork.elementId;
+        skin.sizing = skinSizing(artwork.sizing);
+        skin.nineSlice = UiInsets(artwork.nineSlice[0], artwork.nineSlice[1], artwork.nineSlice[2],
+            artwork.nineSlice[3]);
+        string preview = samplePreviewResource(artwork.resource);
+        if (preview.length != 0)
+        {
+            skin.resource = preview;
+        }
+        return skin;
+    }
+
+    /// Serves a picked file or an assigned project asset through the preview provider, so the
+    /// samples can load SVG before Apply without depending on the modeler viewport's game root.
+    private string samplePreviewResource(string resource)
+    {
+        string picked = pickedPreviewResource(resource);
+        if (picked.length != 0)
+        {
+            return picked;
+        }
+        if (skinPreview is null || resource.length == 0)
+        {
+            return null;
+        }
+        string path = contentPath(composition.sourceRoot, resource);
+        if (path.length == 0)
+        {
+            return null;
+        }
+        string key = resource.startsWith("content://") ? "assigned/" ~ resource["content://".length .. $] :
+            "assigned/" ~ resource;
+        skinPreview.setPreviewFile(key, path);
+        return "preview://" ~ key;
+    }
+
+    private string pickedPreviewResource(string path)
+    {
+        foreach (index, picked; pickedSkin)
+        {
+            if (picked && buttonSkins[index] == path)
+            {
+                return "preview://" ~ buttonStates[index];
+            }
+        }
+        return null;
+    }
+
+    private bool sampleUsesInvalidArtwork(size_t index)
+    {
+        PreviewSkin background;
+        PreviewSkin focus;
+        buttonSampleArtwork(buttonSkinArt, index, background, focus);
+        foreach (state, artwork; buttonSkinArt)
+        {
+            if (!invalidSkin[state] || artwork.resource.length == 0)
+            {
+                continue;
+            }
+            if (artwork.resource == background.resource || artwork.resource == focus.resource)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void previewButtonSkins()
+    {
+        foreach (index, state; buttonStates)
+        {
+            auto handle = ui.findControl(buttonStylePrefix ~ state ~ ".sample");
+            UiSkinDescription[] skins;
+            if (!sampleUsesInvalidArtwork(index))
+            {
+                PreviewSkin background;
+                PreviewSkin focus;
+                buttonSampleArtwork(buttonSkinArt, index, background, focus);
+                if (background.resource.length != 0)
+                {
+                    skins ~= sampleSkin(background, UiArtworkLayer.background);
+                }
+                if (focus.resource.length != 0)
+                {
+                    // The samples are not focused, so the focus artwork is drawn as an overlay.
+                    skins ~= sampleSkin(focus, UiArtworkLayer.overlay);
+                }
+            }
+            cast(void) ui.setSkins(handle, skins);
+            string caption = buttonStateLabels[index];
+            if (uiDocument !is null && uiDocument.isButton(uiSelected))
+            {
+                string text = uiDocument.nodes[uiSelected].text;
+                if (text.length != 0)
+                {
+                    caption = text;
+                }
+            }
+            if (sampleUsesInvalidArtwork(index))
+            {
+                caption = "Invalid SVG";
+            }
+            cast(void) ui.setText(handle, caption);
+        }
     }
 
     private void showButtonStyle(ButtonAppearance appearance)
@@ -3619,9 +3788,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             sample.text = color(paint.text);
             sample.radius = paint.radius;
             sample.fontSize = 12;
+            if (sampleUsesInvalidArtwork(index))
+            {
+                sample.border = UiColor(0.86f, 0.22f, 0.22f, 1);
+                sample.background = UiColor(0.28f, 0.08f, 0.08f, 1);
+            }
             auto handle = ui.findControl(buttonStylePrefix ~ state ~ ".sample");
             cast(void) ui.setStyle(handle, UiStyle(UiStyleVariant.standard, [sample]));
         }
+        previewButtonSkins();
     }
 
     private static bool validStyleColor(string value)
@@ -3662,7 +3837,26 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         setField(buttonStyleError, "");
         previewButtonStyle(appearance);
+        showSkinErrors();
         return true;
+    }
+
+    private void showSkinErrors()
+    {
+        foreach (index, invalid; invalidSkin)
+        {
+            if (!invalid)
+            {
+                continue;
+            }
+            string problem;
+            cast(void) validateScreenArtwork(buttonSkins[index], problem);
+            if (problem.length != 0)
+            {
+                setField(buttonStyleError, problem);
+                return;
+            }
+        }
     }
 
     private void applyButtonStyle()
@@ -4357,6 +4551,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (identifier == prefix ~ "clear")
             {
                 showButtonSkin(index, null, false);
+                setField(buttonStyleError, "");
+                ButtonAppearance draft;
+                if (readButtonStyle(draft))
+                {
+                    previewButtonStyle(draft);
+                }
                 return true;
             }
         }

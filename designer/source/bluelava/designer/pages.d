@@ -565,6 +565,7 @@ UiControlDescription[] buttonStyleFields()
         sample.acceptsInput = false;
         sample.hasFocusable = true;
         sample.focusable = false;
+        sample.minWidth = 96;
         row.children = [sample];
         foreach (column, key; buttonColors)
         {

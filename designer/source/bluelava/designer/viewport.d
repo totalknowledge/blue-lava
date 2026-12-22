@@ -3,6 +3,7 @@
 
 module bluelava.designer.viewport;
 
+import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.pages : modelerSurfaceIdentifier;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
@@ -150,6 +151,83 @@ final class ProjectSourceProvider : ResourceProvider
 
     void destroy()
     {
+    }
+}
+
+/// Serves SVGs chosen in Button style before they are copied into the project.
+final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.ButtonSkinPreviewFiles
+{
+
+    private string[string] files;
+
+    void setPreviewFile(string key, string path)
+    {
+        if (key.length == 0)
+        {
+            return;
+        }
+        if (path.length == 0)
+        {
+            files.remove(key);
+            return;
+        }
+        files[key] = path;
+    }
+
+    private string filePath(ResourceId identifier)
+    {
+        return files.get(identifier.value, null);
+    }
+
+    bool exists(ResourceId identifier)
+    {
+        string path = filePath(identifier);
+        try
+        {
+            return path.length != 0 && .exists(path) && isFile(path);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    ResourceMetadata metadata(ResourceId identifier)
+    {
+        ResourceMetadata result;
+        result.identifier = identifier;
+        if (exists(identifier))
+            result.typeName = "binary";
+        return result;
+    }
+
+    OwnedResource retrieve(ResourceId identifier)
+    {
+        OwnedResource result;
+        result.identifier = identifier;
+        result.metadata = metadata(identifier);
+        if (result.metadata.typeName.length == 0)
+            return result;
+        try
+        {
+            result.bytes = assumeUnique(cast(ubyte[]) read(filePath(identifier)));
+        }
+        catch (Exception)
+        {
+            return OwnedResource(identifier, ResourceMetadata(identifier));
+        }
+        result.metadata.byteSize = result.bytes.length;
+        return result;
+    }
+
+    void release(ResourceId identifier)
+    {
+        cast(void) identifier;
+    }
+
+    void destroy()
+    {
+        files = null;
     }
 }
 

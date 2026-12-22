@@ -249,6 +249,16 @@ private class FakeUi : UiCapability
         return (control.value in controls) is null ? UiStatus.controlNotFound : UiStatus.success;
     }
 
+    UiSkinDescription[][ulong] skins;
+
+    UiStatus setSkins(UiControlHandle control, const UiSkinDescription[] next)
+    {
+        if ((control.value in controls) is null)
+            return UiStatus.controlNotFound;
+        skins[control.value] = next.dup;
+        return UiStatus.success;
+    }
+
     UiStatus setAccessibility(UiControlHandle control, string name, string desc)
     {
         if ((control.value in controls) is null) return UiStatus.controlNotFound;

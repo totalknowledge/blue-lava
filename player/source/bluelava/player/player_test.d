@@ -1773,6 +1773,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
     }
     UiStatus focusedControl(out UiControlHandle h) { h = focused; return UiStatus.success; }
     UiStatus setStyle(UiControlHandle h, const UiStyle) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
+    UiStatus setSkins(UiControlHandle h, const UiSkinDescription[]) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
     UiStatus setAccessibility(UiControlHandle h, string, string) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
     UiStatus getAccessibility(UiControlHandle h, out UiAccessibilityInfo) { return (h.value in ctrls) ? UiStatus.success : UiStatus.controlNotFound; }
 

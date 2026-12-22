@@ -17,7 +17,7 @@ import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleDescripto
 import bluelava.core.module_registry : ModuleActivationFailure;
 import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
-import bluelava.designer.viewport : ProjectSourceProvider, SulfurDomainViewport;
+import bluelava.designer.viewport : ButtonSkinPreviewProvider, ProjectSourceProvider, SulfurDomainViewport;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -255,6 +255,12 @@ private int runDesigner(const DesignerOptions options)
         }
     }
     controller.attachViewport(viewport);
+    auto skinPreview = new ButtonSkinPreviewProvider();
+    if (!context.resources().add("preview", skinPreview))
+    {
+        stderr.writeln(applicationName, ": warning: a 'preview' resource provider is already registered.");
+    }
+    controller.attachSkinPreview(skinPreview);
     auto canvas = new SulfurInterfaceCanvas(context, ui);
     scope (exit) canvas.close();
     if (canvas.available())
