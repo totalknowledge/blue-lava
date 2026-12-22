@@ -393,6 +393,7 @@ UiControlDescription designerInterface(string versionText = "")
                 dialogField(designerNewNameIdentifier, "Interface name, such as main-menu"),
                 wrappedLabel(designerNewErrorIdentifier, ""),
             ]),
+            scriptNewDialog(),
             styleDialog,
             dialogShell(motionDialog, "Motion", "Apply", UiModalTone.information, motionFields()),
             dialogShell(layoutDialog, "Layout", "Apply", UiModalTone.information, layoutFields()),
@@ -401,6 +402,36 @@ UiControlDescription designerInterface(string versionText = "")
         ],
     };
     return root;
+}
+
+private UiControlDescription scriptNewDialog()
+{
+    UiDropdownItem[] items;
+    foreach (index, language; creatableScriptLanguages())
+    {
+        ulong id = index + 1;
+        items ~= UiDropdownItem(id, 0, id, language.displayName ~ " (" ~ language.extensions[0] ~ ")");
+    }
+    UiControlDescription languagePicker = {
+        kind: UiControlKind.dropdown,
+        identifier: scriptNewLanguageIdentifier,
+        dropdownKind: UiDropdownKind.select,
+        dropdownItems: items,
+        selectedItemId: 1,
+        accessibilityName: "Script language",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    return dialogShell(scriptNewDialogIdentifier, "New script", "Create", UiModalTone.information, [
+        wrappedLabel("designer.dialog.script-new.hint",
+            "Creates a script under project/game/script without overwriting existing files."),
+        fieldColumn("designer.dialog.script-new.language-group", [
+            wrappedLabel("designer.dialog.script-new.language-label", "Language"),
+            languagePicker,
+        ]),
+        dialogField(scriptNewNameIdentifier, "Script name, such as player"),
+        dialogField(scriptNewLocationIdentifier, defaultScriptFolder),
+        wrappedLabel(scriptNewErrorIdentifier, ""),
+    ]);
 }
 
 private UiControlDescription actionButton(string identifier, string text, string description, bool enabled)
@@ -771,6 +802,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Language of the file in the Script Editor. Highlighting applies only while `editorHighlighted`.
     private ScriptSyntax editorLanguage;
     private bool editorHighlighted;
+    private FoundScript openScript;
+    private bool hasOpenScript;
+    private bool scriptDirty;
+    private bool scriptReadOnly;
+    private ScriptSyntax[] newScriptLanguages;
     private bool applyingFields;
     private bool projectViewReady;
     private string projectViewPath;
@@ -851,6 +887,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.textChanged && event.controlIdentifier == scriptEditorIdentifier)
         {
+            if (hasOpenScript && !scriptReadOnly && !applyingFields)
+            {
+                scriptDirty = true;
+                cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), true);
+            }
             highlightEditor();
             return;
         }
@@ -1276,6 +1317,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case designerNewDialogIdentifier:
                 confirmNewInterface();
+                return;
+            case scriptNewDialogIdentifier:
+                confirmNewScript();
                 return;
             default:
                 return;
@@ -2082,6 +2126,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 cast(void) ui.insertCollectionItem(list, item);
                 scriptListIds ~= id;
             }
+        }
+        cast(void) ui.setEnabled(ui.findControl(scriptNewIdentifier), projectPath.length != 0);
+        if (hasOpenScript && !exists(openScript.path))
+        {
+            hasOpenScript = false;
+            scriptDirty = false;
+            scriptReadOnly = true;
+            openScript = FoundScript.init;
+            cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
+            setField(scriptRegistrationIdentifier, "");
         }
         showTrustPolicy();
     }
@@ -5044,6 +5098,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         switch (identifier)
         {
             case designerNewIdentifier: beginNewInterface(); return true;
+            case scriptNewIdentifier: beginNewScript(); return true;
+            case scriptSaveIdentifier: saveOpenScript(); return true;
             case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
@@ -5215,6 +5271,75 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerViewportIdentifier, text);
     }
 
+    private void beginNewScript()
+    {
+        if (projects.openProjectPath().length == 0)
+        {
+            showStatus("Open a project before creating a script.");
+            return;
+        }
+        newScriptLanguages = creatableScriptLanguages();
+        setField(scriptNewNameIdentifier, "");
+        setField(scriptNewLocationIdentifier, defaultScriptFolder);
+        setField(scriptNewErrorIdentifier, "");
+        cast(void) ui.selectDropdownItem(ui.findControl(scriptNewLanguageIdentifier), 1);
+        openDialog(scriptNewDialogIdentifier);
+    }
+
+    private void confirmNewScript()
+    {
+        string projectPath = projects.openProjectPath();
+        if (newScriptLanguages.length == 0)
+        {
+            newScriptLanguages = creatableScriptLanguages();
+        }
+        ulong choice = layoutChoice(scriptNewLanguageIdentifier);
+        if (choice == 0 || choice > newScriptLanguages.length)
+        {
+            choice = 1;
+        }
+        string languageId = newScriptLanguages[choice - 1].id;
+        FoundScript created;
+        string error;
+        if (!createProjectScript(projectPath, fieldText(scriptNewNameIdentifier),
+            fieldText(scriptNewLocationIdentifier), languageId, created, error))
+        {
+            setField(scriptNewErrorIdentifier, error);
+            return;
+        }
+        closeDialog(scriptNewDialogIdentifier);
+        refreshScripts();
+        foreach (id, script; scriptsById)
+        {
+            if (script.path == created.path)
+            {
+                openListedScript(id);
+                break;
+            }
+        }
+        showStatus("Created " ~ created.relative ~ ".");
+    }
+
+    private void saveOpenScript()
+    {
+        if (!hasOpenScript || scriptReadOnly)
+        {
+            return;
+        }
+        try
+        {
+            import std.file : write;
+            write(openScript.path, fieldText(scriptEditorIdentifier));
+            scriptDirty = false;
+            cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
+            showStatus("Saved " ~ openScript.relative ~ ".");
+        }
+        catch (Exception ex)
+        {
+            showStatus("Could not save " ~ openScript.relative ~ ": " ~ ex.msg);
+        }
+    }
+
     private void openListedScript(ulong itemId)
     {
         if ((itemId in scriptsById) is null)
@@ -5224,11 +5349,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         FoundScript script = scriptsById[itemId];
         showScriptContext(script);
         editorHighlighted = false;
+        scriptReadOnly = false;
         string lower = script.path.toLower();
         string source;
         if (lower.extension == ".wasm")
         {
             source = "Compiled WebAssembly. Edit the matching source; cook writes this file.";
+            scriptReadOnly = true;
         }
         else
         {
@@ -5237,6 +5364,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 if (getSize(script.path) > 256 * 1024)
                 {
                     source = "This file is too large to show in the editor.";
+                    scriptReadOnly = true;
                 }
                 else
                 {
@@ -5247,9 +5375,25 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             catch (Exception)
             {
                 source = "Could not read " ~ script.relative ~ ".";
+                scriptReadOnly = true;
             }
         }
+        openScript = script;
+        hasOpenScript = true;
+        scriptDirty = false;
+        applyingFields = true;
         setField(scriptEditorIdentifier, source);
+        applyingFields = false;
+        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
+        ScriptSyntax language;
+        if (languageForPath(script.path, language))
+        {
+            setField(scriptRegistrationIdentifier, scriptRegistrationGuidance(script, language));
+        }
+        else
+        {
+            setField(scriptRegistrationIdentifier, "");
+        }
         highlightEditor();
     }
 

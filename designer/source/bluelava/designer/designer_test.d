@@ -1427,6 +1427,112 @@ unittest
     assert(ui.chosenTab == scriptTrustEmbeddedTabIdentifier);
     assert(ui.texts[scriptTrustContextIdentifier].canFind("Embedded / X3D"));
 
+    // New Script flow from an empty project: validate, refuse overwrite, create, edit, save, reopen.
+    string emptyRoot = scratchDirectory("empty-script-project");
+    scope (exit) rmdirRecurse(emptyRoot);
+    string emptyProject = buildPath(emptyRoot, "fresh");
+    writeBareProject(emptyProject, "fresh", "Fresh");
+    auto emptyCatalog = new ProjectCatalog(buildPath(emptyRoot, "settings.json"), emptyRoot);
+    auto emptyUi = new FakeUi();
+    auto emptyController = new DesignerController(emptyUi, new FakeRunner(), "/bin/bluelavacli", emptyCatalog);
+    emptyController.startup(emptyProject);
+    emptyController.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    assert(emptyUi.enabled[scriptNewIdentifier]);
+    assert(!emptyUi.enabled.get(scriptSaveIdentifier, false));
+    auto rootDesc = designerInterface();
+    assert(findDescription(rootDesc, scriptListIdentifier).collection.emptyText.canFind("New script"));
+
+    // Open New Script dialog and test validation failures.
+    emptyController.onUiEvent(buttonEvent(scriptNewIdentifier));
+    assert(emptyUi.modals[scriptNewDialogIdentifier]);
+    assert(emptyUi.texts[scriptNewLocationIdentifier] == defaultScriptFolder);
+    emptyUi.dropdownChoice[scriptNewLanguageIdentifier] = 1; // JavaScript
+
+    void tryInvalidScript(string badName, string badLocation)
+    {
+        emptyUi.texts[scriptNewNameIdentifier] = badName;
+        emptyUi.texts[scriptNewLocationIdentifier] = badLocation;
+        emptyController.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+        assert(emptyUi.modals[scriptNewDialogIdentifier]);
+        assert(emptyUi.texts[scriptNewErrorIdentifier].length != 0);
+    }
+
+    tryInvalidScript("", defaultScriptFolder);
+    tryInvalidScript("../escape", defaultScriptFolder);
+    tryInvalidScript("bad name!", defaultScriptFolder);
+    tryInvalidScript("player.py", defaultScriptFolder);
+    tryInvalidScript("player", "project/game/ui");
+    tryInvalidScript("player", "../outside");
+
+    // Create player.js in project/game/script.
+    emptyUi.texts[scriptNewNameIdentifier] = "player";
+    emptyUi.texts[scriptNewLocationIdentifier] = defaultScriptFolder;
+    emptyController.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+    assert(!emptyUi.modals[scriptNewDialogIdentifier]);
+    string playerPath = buildPath(emptyProject, "project", "game", "script", "player.js");
+    assert(exists(playerPath) && readText(playerPath).canFind("function on_init()"));
+    assert(emptyUi.texts[scriptEditorIdentifier].canFind("function on_init()"));
+    assert(!emptyUi.enabled[scriptSaveIdentifier]);
+    assert(emptyUi.texts[scriptRegistrationIdentifier].canFind("player.json"));
+    assert(emptyUi.texts[scriptRegistrationIdentifier].canFind("manifest.json"));
+    assert(emptyUi.texts[scriptRegistrationIdentifier].canFind("JavaScript"));
+
+    // Refuse overwriting an existing file.
+    emptyController.onUiEvent(buttonEvent(scriptNewIdentifier));
+    emptyUi.texts[scriptNewNameIdentifier] = "player";
+    emptyUi.texts[scriptNewLocationIdentifier] = defaultScriptFolder;
+    emptyController.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+    assert(emptyUi.modals[scriptNewDialogIdentifier]);
+    assert(emptyUi.texts[scriptNewErrorIdentifier].canFind("already exists"));
+    assert(readText(playerPath).canFind("function on_init()"));
+    emptyUi.modals[scriptNewDialogIdentifier] = false;
+
+    // Edit and save the script.
+    emptyUi.texts[scriptEditorIdentifier] = "// saved edit\nfunction on_init() { return 1; }\n";
+    UiEvent scriptEdit;
+    scriptEdit.kind = UiEventKind.textChanged;
+    scriptEdit.controlIdentifier = scriptEditorIdentifier;
+    emptyController.onUiEvent(scriptEdit);
+    assert(emptyUi.enabled[scriptSaveIdentifier]);
+    emptyController.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    assert(!emptyUi.enabled[scriptSaveIdentifier]);
+    assert(readText(playerPath) == "// saved edit\nfunction on_init() { return 1; }\n");
+
+    // Create a Python script in a subfolder and a D script (Wasm guidance).
+    FoundScript pyScript;
+    string createError;
+    assert(createProjectScript(emptyProject, "enemy", "project/game/script/actors", "python",
+        pyScript, createError), createError);
+    assert(exists(pyScript.path) && readText(pyScript.path).canFind("def on_init():"));
+    ScriptSyntax dLang;
+    assert(languageById("d", dLang));
+    FoundScript dScript;
+    assert(createProjectScript(emptyProject, "physics", "project/game/script/src", "d",
+        dScript, createError), createError);
+    assert(scriptRegistrationGuidance(dScript, dLang).canFind("WebAssembly"));
+
+    // Reopen the project and verify the edited script reopens with its saved contents.
+    auto reopenedUi = new FakeUi();
+    auto reopenedCatalog = new ProjectCatalog(buildPath(emptyRoot, "settings.json"), emptyRoot);
+    auto reopenedController = new DesignerController(reopenedUi, new FakeRunner(), "/bin/bluelavacli",
+        reopenedCatalog);
+    reopenedController.startup(emptyProject);
+    ulong playerId;
+    foreach (id, item; reopenedUi.items)
+    {
+        if (item.text.canFind("player.js"))
+        {
+            playerId = id;
+        }
+    }
+    assert(playerId != 0);
+    UiEvent reopenEv;
+    reopenEv.kind = UiEventKind.collectionActivated;
+    reopenEv.controlIdentifier = scriptListIdentifier;
+    reopenEv.itemId = playerId;
+    reopenedController.onUiEvent(reopenEv);
+    assert(reopenedUi.texts[scriptEditorIdentifier] == "// saved edit\nfunction on_init() { return 1; }\n");
+
     // Without an interface file the palette only explains what is missing.
     controller.onUiEvent(buttonEvent(designerToolPrefix ~ "button"));
     assert(controller.openInterface() is null);
