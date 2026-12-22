@@ -4473,3 +4473,85 @@ unittest
     assert(modelPrefab["entities"][0]["components"][0]["typeIdentifier"].str == "bluelava.scene.mount");
     assert(projectSceneDomains(modelGame) == ["world"]);
 }
+
+// Canvas transforms align selection outlines, overlays, hit testing, and dragging with rendered UI
+// across window sizes, display densities, and non-zero Sulfur presentation offsets (issue #81).
+unittest
+{
+    import std.math : abs;
+
+    static void checkClose(double actual, double expected, double tolerance = 1e-6)
+    {
+        assert(abs(actual - expected) <= tolerance,
+            "expected " ~ expected.to!string ~ ", got " ~ actual.to!string);
+    }
+
+    // Reported case: 1480x900 Designer window (~992x800 canvas) with a 1280x720 interface.
+    auto t1480 = computeCanvasTransform(992, 800, 1280, 720, 24, 20);
+    checkClose(t1480.frameX, 24);
+    checkClose(t1480.frameY, 144);
+    checkClose(t1480.frameWidth, 944);
+    checkClose(t1480.frameHeight, 531);
+    assert(t1480.targetWidth == 944 && t1480.targetHeight == 531);
+
+    // Positioned image ("fish") and button map consistently in both directions and into uiImage.
+    double[4] fish = [200, 100, 160, 80];
+    double[4] button = [500, 300, 200, 60];
+    foreach (rect; [fish, button])
+    {
+        auto topLeft = t1480.toScreen(rect[0], rect[1]);
+        auto bottomRight = t1480.toScreen(rect[0] + rect[2], rect[1] + rect[3]);
+        auto backTL = t1480.toReference(topLeft[0], topLeft[1]);
+        auto backBR = t1480.toReference(bottomRight[0], bottomRight[1]);
+        checkClose(backTL[0], rect[0]);
+        checkClose(backTL[1], rect[1]);
+        checkClose(backBR[0], rect[0] + rect[2]);
+        checkClose(backBR[1], rect[1] + rect[3]);
+        auto uiTL = t1480.toUiTarget(topLeft[0], topLeft[1]);
+        checkClose(uiTL[0], rect[0] * t1480.scaleX);
+        checkClose(uiTL[1], rect[1] * t1480.scaleY);
+        // Dragging by 74x37 screen px shifts reference coords by 74/scaleX x 37/scaleY.
+        auto moved = t1480.toReference(topLeft[0] + 74, topLeft[1] + 37);
+        checkClose(moved[0] - backTL[0], 74 / t1480.scaleX);
+        checkClose(moved[1] - backTL[1], 37 / t1480.scaleY);
+    }
+
+    // Multiple window sizes and HiDPI densities match Sulfur's presentation metrics (including
+    // sub-pixel rounding offsets when frameWidth/frameHeight are not whole pixels).
+    struct Case
+    {
+        double paneW, paneH, density, presScale, presOffsetX, presOffsetY;
+    }
+    immutable Case[] cases = [
+        Case(792, 620, 1.0, 0.58125, 0.0, 0.25),   // 1280x720 window
+        Case(992, 800, 1.0, 0.7375, 0.0, 0.0),     // 1480x900 window at 1x
+        Case(992, 800, 1.5, 1.10625, 0.0, 0.25),   // 1480x900 window at 1.5x
+        Case(992, 800, 2.0, 1.475, 0.0, 0.0),      // 1480x900 window at 2x
+        Case(1432, 980, 1.0, 1.08125, 0.0, 0.25),  // 1920x1080 window
+        Case(1200, 400, 1.0, 0.48889, 0.111, 0.0), // wide canvas
+        Case(680, 680, 1.0, 0.49375, 0.0, 0.25),   // square canvas
+    ];
+    foreach (c; cases)
+    {
+        auto t = computeCanvasTransform(c.paneW, c.paneH, 1280, 720, 24, 20, c.density, c.density,
+            true, c.presScale, c.presScale, c.presOffsetX, c.presOffsetY);
+        auto screen = t.toScreen(fish[0], fish[1]);
+        auto uiPoint = t.toUiTarget(screen[0], screen[1]);
+        // Exact match with Sulfur's rendered pixel inside the frame-sized target.
+        checkClose(uiPoint[0], c.presOffsetX + fish[0] * c.presScale, 1e-4);
+        checkClose(uiPoint[1], c.presOffsetY + fish[1] * c.presScale, 1e-4);
+        auto back = t.toReference(screen[0], screen[1]);
+        checkClose(back[0], fish[0], 1e-4);
+        checkClose(back[1], fish[1], 1e-4);
+    }
+
+    // Transform is independent of any authored background skin (#67): only frame & presentation apply.
+    auto withOffset = computeCanvasTransform(688, 548, 1280, 720, 24, 20, 1.0, 1.0,
+        true, 0.5, 0.5, 0.0, 60.0);
+    auto playerLike = computeCanvasTransform(640, 480, 1280, 720, 0, 0, 1.0, 1.0,
+        true, 0.5, 0.5, 0.0, 60.0);
+    auto designerPt = withOffset.toScreen(280, 140);
+    auto playerPt = playerLike.toScreen(280, 140);
+    checkClose(designerPt[0] - withOffset.frameX, playerPt[0] - playerLike.frameX);
+    checkClose(designerPt[1] - withOffset.frameY, playerPt[1] - playerLike.frameY);
+}

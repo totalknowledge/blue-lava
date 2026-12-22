@@ -23,7 +23,7 @@ import bluelava.modules.ui.sulfur_provider : SulfurUiModule;
 import bluelava.sulfur.native;
 import core.time : MonoTime;
 import std.conv : to;
-import std.math : abs, floor, round;
+import std.math : abs, round;
 import std.path : baseName;
 import std.string : toStringz;
 
@@ -63,8 +63,11 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private bool motionPlaying;
 
     private GraphicsHandle pane;
+    private GraphicsHandle uiImage;
+    private GraphicsExtent uiExtent;
     private GraphicsHandle image;
     private GraphicsExtent imageExtent;
+    private sulfur_graphics_geometry* frameQuad;
     private sulfur_graphics_texture* shownTexture;
     private bool imageStale;
     private PaneBounds bounds;
@@ -124,6 +127,17 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         rowShown = null;
         rowRevealed = null;
         rowDisabled = null;
+        if (frameQuad !is null)
+        {
+            sulfur_graphics_geometry_release(frameQuad);
+            frameQuad = null;
+        }
+        if (uiImage.isValid())
+        {
+            cast(void) graphics.destroy(uiImage);
+        }
+        uiImage = GraphicsHandle.init;
+        uiExtent = GraphicsExtent.init;
         if (image.isValid())
         {
             cast(void) uiTextures.setControlTexture(ui.findControl(designerCanvasImageIdentifier).value, null, 0, 0,
@@ -381,9 +395,10 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         {
             return;
         }
-        double s = scale();
-        double[2] at = origin();
-        previewUi.setPreviewRegion(at[0], at[1], reference[0] * s, reference[1] * s, reference[0], reference[1]);
+        auto transform = frameTransform();
+        GraphicsExtent targetExtent = uiExtent.width > 0 && uiExtent.height > 0 ?
+            uiExtent : GraphicsExtent(transform.targetWidth, transform.targetHeight);
+        previewUi.setPreviewRegion(0, 0, targetExtent.width, targetExtent.height, reference[0], reference[1]);
     }
 
     private bool drawsAnything(const bool[] effectiveVisible) const
@@ -542,6 +557,10 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
 
     private void redraw()
     {
+        if (uiImage.isValid())
+        {
+            cast(void) graphics.invalidate(uiImage);
+        }
         if (image.isValid())
         {
             cast(void) graphics.invalidate(image);
@@ -608,6 +627,28 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         double density = pixelDensity();
         GraphicsExtent extent = GraphicsExtent(cast(uint) (bounds.width * density + 0.5),
             cast(uint) (bounds.height * density + 0.5));
+        double densityX = bounds.width > 0 ? cast(double) extent.width / bounds.width : density;
+        double densityY = bounds.height > 0 ? cast(double) extent.height / bounds.height : density;
+        auto frame = computeCanvasTransform(bounds.width, bounds.height, reference[0], reference[1],
+            margin, captionHeight, densityX, densityY);
+        GraphicsExtent nextUiExtent = GraphicsExtent(frame.targetWidth, frame.targetHeight);
+        bool uiResized = false;
+        if (!uiImage.isValid())
+        {
+            OffscreenTargetDescription uiDescription;
+            uiDescription.extent = nextUiExtent;
+            // Render the framed UI target before the canvas target composites it.
+            uiDescription.renderPriority = defaultOffscreenRenderPriority + 1;
+            uiImage = graphics.createOffscreenTarget(uiDescription, &drawUi);
+            uiExtent = nextUiExtent;
+            uiResized = true;
+        }
+        else if (nextUiExtent != uiExtent)
+        {
+            cast(void) graphics.resizeOffscreenTarget(uiImage, nextUiExtent);
+            uiExtent = nextUiExtent;
+            uiResized = true;
+        }
         if (!image.isValid())
         {
             OffscreenTargetDescription description;
@@ -626,7 +667,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         {
             return;
         }
-        if (bounds != previous)
+        if (bounds != previous || uiResized)
         {
             syncPreviewRegion();
             redraw();
@@ -681,44 +722,113 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
 
     // --- Mapping between the pane and the interface's reference coordinates ---
 
-    private double scale()
+    private CanvasTransform frameTransform() const
     {
-        double width = bounds.width - 2 * margin;
-        double height = bounds.height - 2 * margin - captionHeight;
-        double s = width / reference[0];
-        if (height / reference[1] < s)
+        double densityX = (bounds.width > 0 && imageExtent.width > 0) ?
+            cast(double) imageExtent.width / bounds.width : 1;
+        double densityY = (bounds.height > 0 && imageExtent.height > 0) ?
+            cast(double) imageExtent.height / bounds.height : 1;
+        auto transform = computeCanvasTransform(bounds.width, bounds.height, reference[0], reference[1],
+            margin, captionHeight, densityX, densityY);
+        if (uiExtent.width > 0 && uiExtent.height > 0)
         {
-            s = height / reference[1];
+            transform.targetWidth = uiExtent.width;
+            transform.targetHeight = uiExtent.height;
         }
-        return s > 0.01 ? s : 0.01;
+        return transform;
     }
 
-    /// Top-left corner of the framed screen in the pane.
-    private double[2] origin()
+    private CanvasTransform canvasTransform()
     {
-        double s = scale();
-        return [
-            floor((bounds.width - reference[0] * s) / 2),
-            floor(captionHeight + margin + (bounds.height - 2 * margin - captionHeight - reference[1] * s) / 2),
-        ];
+        double densityX = (bounds.width > 0 && imageExtent.width > 0) ?
+            cast(double) imageExtent.width / bounds.width : 1;
+        double densityY = (bounds.height > 0 && imageExtent.height > 0) ?
+            cast(double) imageExtent.height / bounds.height : 1;
+        sulfur_ui_presentation pres;
+        bool hasPresentation = previewUi !is null && previewUi.nativeUi() !is null &&
+            sulfur_ui_get_presentation(previewUi.nativeUi(), &pres) == SULFUR_STATUS_SUCCESS &&
+            pres.scale_x > 0 && pres.scale_y > 0;
+        auto transform = computeCanvasTransform(bounds.width, bounds.height, reference[0], reference[1],
+            margin, captionHeight, densityX, densityY,
+            hasPresentation, pres.scale_x, pres.scale_y, pres.offset_x, pres.offset_y);
+        if (uiExtent.width > 0 && uiExtent.height > 0)
+        {
+            transform.targetWidth = uiExtent.width;
+            transform.targetHeight = uiExtent.height;
+            if (hasPresentation)
+            {
+                double invX = transform.frameWidth / uiExtent.width;
+                double invY = transform.frameHeight / uiExtent.height;
+                transform.scaleX = pres.scale_x * invX;
+                transform.scaleY = pres.scale_y * invY;
+                transform.offsetX = pres.offset_x * invX;
+                transform.offsetY = pres.offset_y * invY;
+            }
+        }
+        return transform;
     }
 
     private double[2] toReference(double x, double y)
     {
+        auto transform = canvasTransform();
         if (previewUi !is null && previewUi.nativeUi() !is null)
         {
+            double[2] targetPoint = transform.toUiTarget(x, y);
             double lx, ly;
-            if (sulfur_ui_to_logical(previewUi.nativeUi(), x, y, &lx, &ly) == SULFUR_STATUS_SUCCESS)
+            if (sulfur_ui_to_logical(previewUi.nativeUi(), targetPoint[0], targetPoint[1], &lx, &ly) ==
+                SULFUR_STATUS_SUCCESS)
             {
                 return [lx, ly];
             }
         }
-        double s = scale();
-        double[2] at = origin();
-        return [(x - at[0]) / s, (y - at[1]) / s];
+        return transform.toReference(x, y);
     }
 
     // --- Drawing ---
+
+    /// Renders the preview UI into its own frame-sized target with origin (0, 0), matching the
+    /// Player's region convention (Sulfur ignores non-zero region origins during `sulfur_ui_render`).
+    private void drawUi(GraphicsFrame frame)
+    {
+        auto sulfurFrame = cast(SulfurGraphicsFrame) frame;
+        sulfur_graphics_target* target = sulfurFrame is null ? null : sulfurFrame.nativeTarget();
+        if (target is null)
+        {
+            return;
+        }
+        cast(void) sulfur_graphics_clear(target, rgba(0.07f, 0.075f, 0.09f, 1));
+        if (document is null || previewError.length != 0 || previewUi is null ||
+            uiExtent.width == 0 || uiExtent.height == 0)
+        {
+            return;
+        }
+        previewUi.setPreviewRegion(0, 0, uiExtent.width, uiExtent.height, reference[0], reference[1]);
+        previewUi.renderPreview(target, 1.0);
+    }
+
+    private bool ensureFrameQuad()
+    {
+        if (frameQuad !is null)
+        {
+            return true;
+        }
+        sulfur_graphics_context* native = graphicsAccess is null ? null : graphicsAccess.nativeGraphics();
+        if (native is null)
+        {
+            return false;
+        }
+        immutable float[8] corners = [0, 0, 1, 0, 1, 1, 0, 1];
+        immutable uint[6] indices = [0, 1, 2, 0, 2, 3];
+        sulfur_graphics_geometry_desc quad;
+        quad.positions = corners.ptr;
+        quad.position_components = 2;
+        quad.vertex_count = 4;
+        quad.texcoords = corners.ptr;
+        quad.indices = indices.ptr;
+        quad.index_count = 6;
+        quad.topology = SULFUR_GRAPHICS_TRIANGLES;
+        return sulfur_graphics_geometry_create(native, &quad, &frameQuad) == SULFUR_STATUS_SUCCESS;
+    }
 
     private void draw(GraphicsFrame frame)
     {
@@ -737,10 +847,13 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 width, 14, rgba(0.62f, 0.65f, 0.72f, 1), true);
             return;
         }
-        double s = scale();
-        double[2] at = origin();
-        float frameX = cast(float) at[0], frameY = cast(float) at[1];
-        float frameWidth = cast(float) (reference[0] * s), frameHeight = cast(float) (reference[1] * s);
+        if (previewUi !is null && uiExtent.width > 0 && uiExtent.height > 0)
+        {
+            previewUi.setPreviewRegion(0, 0, uiExtent.width, uiExtent.height, reference[0], reference[1]);
+        }
+        auto transform = canvasTransform();
+        float frameX = cast(float) transform.frameX, frameY = cast(float) transform.frameY;
+        float frameWidth = cast(float) transform.frameWidth, frameHeight = cast(float) transform.frameHeight;
         drawText(target, fileLabel() ~ " · " ~ reference[0].to!string ~ " × " ~ reference[1].to!string ~
             (showHidden ? " · showing hidden controls" : allRevealed ?
             " · everything starts hidden, so all controls show" : " · hidden controls show when selected"),
@@ -758,13 +871,29 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             return;
         }
 
-        double density = imageExtent.width / (width > 0 ? width : 1);
-        cast(void) sulfur_graphics_set_clip_mapped(target, frameX, frameY, frameWidth, frameHeight);
-        if (previewUi !is null)
+        if (uiImage.isValid() && ensureFrameQuad())
         {
-            previewUi.setPreviewRegion(frameX, frameY, frameWidth, frameHeight, reference[0], reference[1]);
-            previewUi.renderPreview(target, density);
+            sulfur_graphics_target* uiTarget = graphicsAccess.nativeTarget(uiImage);
+            sulfur_graphics_texture* uiTexture;
+            if (uiTarget !is null && sulfur_graphics_target_get_texture(uiTarget, &uiTexture) == SULFUR_STATUS_SUCCESS &&
+                uiTexture !is null)
+            {
+                if (sulfur_graphics_push_state(target) == SULFUR_STATUS_SUCCESS)
+                {
+                    auto mapping = sulfur_transform_2d_to_mat4f(
+                        sulfur_transform_2d_matrix_f64(transform.frameWidth, 0, 0, transform.frameHeight,
+                            transform.frameX, transform.frameY));
+                    if (sulfur_graphics_apply_transform(target, mapping) == SULFUR_STATUS_SUCCESS)
+                    {
+                        cast(void) sulfur_graphics_draw_textured(target, frameQuad, uiTexture, null,
+                            SULFUR_GRAPHICS_FILTER_LINEAR, rgba(1, 1, 1, 1));
+                    }
+                    cast(void) sulfur_graphics_pop_state(target);
+                }
+            }
         }
+
+        cast(void) sulfur_graphics_set_clip_mapped(target, frameX, frameY, frameWidth, frameHeight);
 
         // Editor overlays: faint container guides and revealed-hidden tints.
         foreach (row, node; document.nodes)
@@ -778,10 +907,11 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             {
                 continue;
             }
-            float x = cast(float) (at[0] + bx * s);
-            float y = cast(float) (at[1] + by * s);
-            float w = cast(float) (bw * s);
-            float h = cast(float) (bh * s);
+            double[2] topLeft = transform.toScreen(bx, by);
+            float x = cast(float) topLeft[0];
+            float y = cast(float) topLeft[1];
+            float w = cast(float) (bw * transform.scaleX);
+            float h = cast(float) (bh * transform.scaleY);
             if (rowRevealed[row])
             {
                 cast(void) sulfur_graphics_fill_rect(target, x, y, w, h, rgba(0.30f, 0.62f, 1.0f, 0.05f));
@@ -797,7 +927,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             double dx, dy, dw, dh;
             if (controlBounds(dropTarget, dx, dy, dw, dh))
             {
-                outline(target, dx, dy, dw, dh, at, s, rgba(0.35f, 0.85f, 0.5f, 1), 2);
+                outline(target, dx, dy, dw, dh, transform, rgba(0.35f, 0.85f, 0.5f, 1), 2);
             }
         }
         if (selected < rowShown.length && rowShown[selected])
@@ -807,14 +937,16 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             {
                 if (document.nodes[selected].kind == "button")
                 {
-                    double pad = 3 / s;
-                    sx -= pad;
-                    sy -= pad;
-                    sw += pad * 2;
-                    sh += pad * 2;
+                    double padX = 3 / (transform.scaleX > 0.01 ? transform.scaleX : 0.01);
+                    double padY = 3 / (transform.scaleY > 0.01 ? transform.scaleY : 0.01);
+                    sx -= padX;
+                    sy -= padY;
+                    sw += padX * 2;
+                    sh += padY * 2;
                 }
-                outline(target, sx, sy, sw, sh, at, s, rgba(0.30f, 0.62f, 1.0f, 1), 2);
-                float tagX = cast(float) (at[0] + sx * s), tagY = cast(float) (at[1] + sy * s);
+                outline(target, sx, sy, sw, sh, transform, rgba(0.30f, 0.62f, 1.0f, 1), 2);
+                double[2] tagAt = transform.toScreen(sx, sy);
+                float tagX = cast(float) tagAt[0], tagY = cast(float) tagAt[1];
                 string tag = document.nodes[selected].displayKind() ~
                     (document.nodes[selected].identifier.length != 0 ? " · " ~ document.nodes[selected].identifier : "") ~
                     (rowRevealed[selected] ? " (hidden)" : "");
@@ -840,36 +972,36 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 box.y = sy;
                 box.width = sw;
                 box.height = sh;
-                drawMotionOverlay(target, box, path, at, s);
+                drawMotionOverlay(target, box, path, transform);
             }
         }
     }
 
     private void drawMotionOverlay(sulfur_graphics_target* target, const PreviewBox box, const UiMotion path,
-        const double[2] at, double s)
+        const CanvasTransform transform)
     {
-        auto endpoints = motionEndpoints(box, path, s);
+        auto endpoints = motionEndpoints(box, path, transform.scaleX);
         auto start = endpoints[0];
         auto end = endpoints[1];
-        float startCx = cast(float) (at[0] + (start.x + start.width / 2) * s);
-        float startCy = cast(float) (at[1] + (start.y + start.height / 2) * s);
-        float endCx = cast(float) (at[0] + (end.x + end.width / 2) * s);
-        float endCy = cast(float) (at[1] + (end.y + end.height / 2) * s);
-        cast(void) sulfur_graphics_stroke_line(target, startCx, startCy, endCx, endCy, 2,
-            rgba(0.95f, 0.78f, 0.35f, 0.85f));
+        double[2] startCenter = transform.toScreen(start.x + start.width / 2, start.y + start.height / 2);
+        double[2] endCenter = transform.toScreen(end.x + end.width / 2, end.y + end.height / 2);
+        cast(void) sulfur_graphics_stroke_line(target, cast(float) startCenter[0], cast(float) startCenter[1],
+            cast(float) endCenter[0], cast(float) endCenter[1], 2, rgba(0.95f, 0.78f, 0.35f, 0.85f));
         foreach (endpoint; endpoints)
         {
             bool isStart = endpoint.handle == MotionHandle.start;
             auto color = isStart ? rgba(0.25f, 0.82f, 0.55f, 0.95f) : rgba(0.96f, 0.68f, 0.25f, 0.95f);
-            float ex = cast(float) (at[0] + endpoint.x * s);
-            float ey = cast(float) (at[1] + endpoint.y * s);
-            float ew = cast(float) (endpoint.width * s);
-            float eh = cast(float) (endpoint.height * s);
+            double[2] epAt = transform.toScreen(endpoint.x, endpoint.y);
+            float ex = cast(float) epAt[0];
+            float ey = cast(float) epAt[1];
+            float ew = cast(float) (endpoint.width * transform.scaleX);
+            float eh = cast(float) (endpoint.height * transform.scaleY);
             cast(void) sulfur_graphics_stroke_rect(target, ex, ey, ew, eh, 1.5f, color);
-            float tx = cast(float) (at[0] + endpoint.tagX * s);
-            float ty = cast(float) (at[1] + endpoint.tagY * s);
-            float tw = cast(float) (endpoint.tagWidth * s);
-            float th = cast(float) (endpoint.tagHeight * s);
+            double[2] tagAt = transform.toScreen(endpoint.tagX, endpoint.tagY);
+            float tx = cast(float) tagAt[0];
+            float ty = cast(float) tagAt[1];
+            float tw = cast(float) (endpoint.tagWidth * transform.scaleX);
+            float th = cast(float) (endpoint.tagHeight * transform.scaleY);
             string label = isStart ? "Start" : "End";
             cast(void) sulfur_graphics_fill_rect(target, tx, ty, tw, th, color);
             drawText(target, label, tx + 4, ty, tw, th, 11, rgba(0.08f, 0.09f, 0.11f, 1), false);
@@ -882,10 +1014,11 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     }
 
     private void outline(sulfur_graphics_target* target, double bx, double by, double bw, double bh,
-        double[2] at, double s, sulfur_graphics_color color, float thickness)
+        const CanvasTransform transform, sulfur_graphics_color color, float thickness)
     {
-        float x = cast(float) (at[0] + bx * s), y = cast(float) (at[1] + by * s);
-        float w = cast(float) (bw * s), h = cast(float) (bh * s);
+        double[2] topLeft = transform.toScreen(bx, by);
+        float x = cast(float) topLeft[0], y = cast(float) topLeft[1];
+        float w = cast(float) (bw * transform.scaleX), h = cast(float) (bh * transform.scaleY);
         if (w < 4)
         {
             w = 4;
@@ -979,7 +1112,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                         baseBox.y = sy;
                         baseBox.width = sw;
                         baseBox.height = sh;
-                        auto handle = hitMotionHandle(motionEndpoints(baseBox, path, scale()),
+                        auto handle = hitMotionHandle(motionEndpoints(baseBox, path, canvasTransform().scaleX),
                             baseBox, point[0], point[1]);
                         if (handle != MotionHandle.none)
                         {
