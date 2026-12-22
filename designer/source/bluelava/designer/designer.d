@@ -4007,6 +4007,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         setField(typographySize, value.size == 0 ? "" : value.size.to!string);
         setField(typographyColor, value.color);
+        cast(void) ui.setVisible(ui.findControl(typographySurface), uiDocument.supportsLabelBackground(uiSelected));
+        setField(typographyBackground, value.background);
         setField(typographyError, "");
         showFont(value.font);
     }
@@ -4125,6 +4127,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             setField(typographyError, "Enter #RRGGBB or #RRGGBBAA, or leave the color empty.");
             return;
+        }
+        if (uiDocument.supportsLabelBackground(uiSelected))
+        {
+            value.background = fieldText(typographyBackground).strip;
+            if (!validStyleColor(value.background))
+            {
+                setField(typographyError, "Use #RRGGBB or #RRGGBBAA for the background, or leave it empty.");
+                return;
+            }
         }
         if (fontChoice == liberationFamily)
             value.font = weightChoice == 2 ? boldFont : regularFont;
@@ -4391,7 +4402,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 }
                 return true;
             case typographyBrowse: chooseFont(); return true;
-            case typographyReset: populateTypography(Typography.init); return true;
+            case typographyMidnight:
+                setField(typographyBackground, "#191970");
+                return true;
+            case typographyReset:
+                Typography defaults;
+                defaults.background = fieldText(typographyBackground);
+                populateTypography(defaults);
+                return true;
             case designerChooseBackgroundIdentifier: chooseBackground(); return true;
             case designerClearBackgroundIdentifier: changeBackground(null); return true;
             case designerDeleteIdentifier: interfaceCommand(CanvasCommand.deleteSelection); return true;

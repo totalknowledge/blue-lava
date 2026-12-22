@@ -1946,6 +1946,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             break;
 
         case UiControlKind.label:
+            // Reapplying the style during scaling must also preserve an unstyled label's flat surface.
+            sulfur_ui_style_init(&control.authoredStyle, cast(sulfur_ui_style_variant) UiStyleVariant.flat);
             status = sulfur_ui_label_create(ui, &control.label);
             if (status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_ui_control_set_text(control.label, description.text.toStringz);
@@ -3847,6 +3849,43 @@ unittest
     assert(sulfur_ui_hit_test(provider.ui, 32, 32, &resting) == SULFUR_STATUS_SUCCESS && resting is button);
     assert(provider.destroyControl(handle));
     assert(provider.motions.length == 0);
+
+    // Keep the Designer preview fixture in sync with the native centered menu layout.
+    import std.math : abs;
+    root.gap = 12;
+    root.paneHorizontal = UiAlignment.center;
+    root.paneVertical = UiAlignment.center;
+    root.children = null;
+    foreach (i, name; ["title", "name", "tag"])
+    {
+        UiControlDescription label;
+        label.kind = UiControlKind.label;
+        label.text = label.identifier = name;
+        label.hasStyle = true;
+        label.style.variant = UiStyleVariant.flat;
+        UiStyleStateOverride normal;
+        normal.fields = UiStyleField.fontSize;
+        normal.fontSize = [39, 82, 20][i];
+        label.style.states = [normal];
+        root.children ~= label;
+    }
+    play.motion = UiMotion.init;
+    play.placement = UiPlacement(UiSize(UiSizeMode.fixed, 320), UiSize(UiSizeMode.fixed, 64));
+    foreach (name; ["play", "help", "quit"])
+    {
+        play.text = play.identifier = name;
+        root.children ~= play;
+    }
+    assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
+    assert(sulfur_pane_arrange(provider.defaultPane, sulfur_layout_rect(0, 0, 1280, 720)) == SULFUR_STATUS_SUCCESS);
+    foreach (i, top; [124.35, 199.05, 329.65, 379.65, 455.65, 531.65])
+    {
+        double x, y, width, height;
+        auto child = provider.findControl(root.children[i].identifier);
+        assert(provider.controlBounds(child, x, y, width, height) == UiStatus.success);
+        assert(abs(y - top) < 0.01 && abs(x + width / 2 - 640) < 0.01, y.to!string);
+    }
+    assert(provider.destroyControl(handle));
 }
 
 unittest
