@@ -18,7 +18,6 @@ import std.algorithm.searching : startsWith;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
-import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api : UiCapability, UiControlGeometry, UiControlHandle, UiStatus;
 import bluelava.sulfur.native;
 import core.time : MonoTime;
@@ -34,14 +33,6 @@ private enum int inputStackingOrder = 40;
 
 private enum size_t leftButton = 2;
 
-private enum : uint
-{
-    keyUp = 103,
-    keyDown = 108,
-    keyD = 32,
-    keyDelete = 111,
-}
-
 /// Room around the framed screen, and the strip above it for the file's size.
 private enum double margin = 24;
 private enum double captionHeight = 20;
@@ -53,7 +44,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private UiControlGeometry geometry;
     private GraphicsCapability graphics;
     private SulfurGraphicsAccess graphicsAccess;
-    private sulfur_input_context* nativeInput;
     private InterfaceCanvasListener listener;
     private sulfur_runtime_hook frameHook;
     private bool hooked;
@@ -105,8 +95,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         uiTextures = cast(SulfurUiTextureAccess) ui;
         graphics = cast(GraphicsCapability) context.modules().capabilityProvider(graphicsCapability);
         graphicsAccess = cast(SulfurGraphicsAccess) context.modules().activeModule(sulfurGraphicsModuleIdentifier);
-        auto input = cast(SulfurInputAccess) context.modules().activeModule(sulfurInputModuleIdentifier);
-        nativeInput = input is null ? null : input.nativeInput();
         if (available())
             hooked = context.registerRuntimeHook(SULFUR_RUNTIME_UPDATE, 0, &onFrame, cast(void*) this,
                 &frameHook) == SULFUR_STATUS_SUCCESS;
@@ -768,8 +756,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private void handleInput(const sulfur_input_event event, sulfur_layout_rect area,
         ref sulfur_pane_input_result result)
     {
-        bool control = (event.modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
-        bool alt = (event.modifiers & SULFUR_INPUT_MOD_ALT) != 0;
         double x = event.x - area.x, y = event.y - area.y;
         switch (event.kind)
         {
@@ -899,9 +885,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                         listener.canvasMoveInto(selected, target);
                 }
                 return;
-            case sulfur_input_event_kind.SULFUR_INPUT_KEY_PRESSED:
-                handleKey(event, control, alt, result);
-                return;
             default:
                 return;
         }
@@ -923,39 +906,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 return row == document.nodes[selected].parent ? size_t.max : row;
         }
         return size_t.max;
-    }
-
-    private void handleKey(const sulfur_input_event event, bool control, bool alt,
-        ref sulfur_pane_input_result result)
-    {
-        if (nativeInput is null || listener is null)
-            return;
-        sulfur_input_control key;
-        if (sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &key) != SULFUR_STATUS_SUCCESS)
-            return;
-        uint code = key.meaning != 0 ? key.meaning : key.native_code;
-        switch (code)
-        {
-            case keyDelete:
-                result.consumed = true;
-                listener.canvasCommand(CanvasCommand.deleteSelection);
-                return;
-            case keyD:
-                if (!control)
-                    return;
-                result.consumed = true;
-                listener.canvasCommand(CanvasCommand.duplicateSelection);
-                return;
-            case keyUp:
-            case keyDown:
-                if (!alt)
-                    return;
-                result.consumed = true;
-                listener.canvasCommand(code == keyUp ? CanvasCommand.moveUp : CanvasCommand.moveDown);
-                return;
-            default:
-                return;
-        }
     }
 }
 

@@ -753,6 +753,11 @@ private class FakeUi : BlackHole!UiCapability
         return UiStatus.success;
     }
 
+    override bool isModalOpen(UiControlHandle modal)
+    {
+        return modals.get(nameOf(modal), false);
+    }
+
     void selectProject(string projectPath)
     {
         foreach (id; itemOrder)
@@ -3335,6 +3340,167 @@ unittest
     auto reopenedBoxes = layoutInterface(reopened, 2, null);
     assert(reopenedBoxes[2].x == 164 && reopenedBoxes[2].y == 244);
     assert(reopenedBoxes[3].x == 664 && reopenedBoxes[3].y == 4);
+}
+
+// Canvas shortcuts are bound as Input actions with logical key names and only active on the UI Designer page.
+unittest
+{
+    import bluelava.modules.input.api : InputActionDefinition, InputBindingDefinition, InputCapability,
+        InputContextDefinition, InputControlKind, InputDeviceClassification, InputFailure, InputListener,
+        InputModifier, InputOwnerId, InputStatus;
+    import std.typecons : BlackHole;
+
+    final class FakeInput : BlackHole!InputCapability
+    {
+        InputContextDefinition[string] registeredContexts;
+        InputActionDefinition[string] registeredActions;
+        InputBindingDefinition[string] registeredBindings;
+        bool[string] active;
+        InputListener[] listeners;
+
+        override InputStatus registerContext(const InputContextDefinition context, out InputFailure)
+        {
+            registeredContexts[context.identifier] = context;
+            return InputStatus.success;
+        }
+
+        override InputStatus registerAction(const InputActionDefinition action, out InputFailure)
+        {
+            registeredActions[action.identifier] = action;
+            return InputStatus.success;
+        }
+
+        override InputStatus registerBinding(const InputBindingDefinition binding, out InputFailure)
+        {
+            InputBindingDefinition copy;
+            copy.identifier = binding.identifier;
+            copy.action = binding.action;
+            copy.context = binding.context;
+            copy.primary = binding.primary;
+            copy.requiredModifiers = binding.requiredModifiers;
+            copy.forbiddenModifiers = binding.forbiddenModifiers;
+            registeredBindings[copy.identifier] = copy;
+            return InputStatus.success;
+        }
+
+        override InputStatus activateContext(string contextIdentifier, InputOwnerId = InputOwnerId.init)
+        {
+            active[contextIdentifier] = true;
+            return InputStatus.success;
+        }
+
+        override InputStatus deactivateContext(string contextIdentifier, InputOwnerId = InputOwnerId.init)
+        {
+            active[contextIdentifier] = false;
+            return InputStatus.success;
+        }
+
+        override void addListener(InputListener listener)
+        {
+            listeners ~= listener;
+        }
+
+        override void removeListener(InputListener listener)
+        {
+            import std.algorithm.mutation : remove;
+            listeners = listeners.remove!(entry => entry is listener);
+        }
+
+        void dispatch(string action, InputActionPhase phase = InputActionPhase.pressed)
+        {
+            InputActionState state;
+            state.action = action;
+            state.phase = phase;
+            foreach (listener; listeners)
+            {
+                listener.onInputAction(state);
+            }
+        }
+    }
+
+    string root = scratchDirectory("canvas-input-actions");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "arcade");
+    writeBareProject(project, "arcade", "Arcade");
+    string game = buildPath(project, "project", "game");
+    string error;
+    auto menu = InterfaceDocument.create(game, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "label", error) == 1);
+    assert(menu.setIdentifier(1, "first", error), error);
+    assert(menu.insert(0, "label", error) == 2);
+    assert(menu.setIdentifier(2, "second", error), error);
+    assert(menu.save(error), error);
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto input = new FakeInput();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.attachEditKeys(input);
+    scope (exit) controller.detachEditKeys();
+
+    // Global edit context is active immediately; canvas context stays inactive until UI Designer is shown.
+    assert(input.active.get("designer.edit", false));
+    assert(!input.active.get("designer.canvas", false));
+    assert(!input.registeredContexts["designer.canvas"].activeByDefault);
+    foreach (id; ["designer.canvas.delete", "designer.canvas.duplicate",
+        "designer.canvas.move-up", "designer.canvas.move-down"])
+    {
+        auto action = input.registeredActions[id];
+        assert(action.contextIdentifier == "designer.canvas");
+        assert(!action.allowDuringTextInput && action.consumeInput);
+    }
+    auto del = input.registeredBindings["designer.canvas.delete.key"];
+    assert(del.primary.deviceClass == InputDeviceClassification.keyboard &&
+        del.primary.controlKind == InputControlKind.key && del.primary.control == "key.delete" &&
+        del.requiredModifiers == InputModifier.none &&
+        del.forbiddenModifiers == (InputModifier.shift | InputModifier.control | InputModifier.alt));
+    auto dup = input.registeredBindings["designer.canvas.duplicate.ctrl-d"];
+    assert(dup.primary.control == "key.d" && dup.requiredModifiers == InputModifier.control &&
+        dup.forbiddenModifiers == (InputModifier.shift | InputModifier.alt));
+    auto up = input.registeredBindings["designer.canvas.move-up.alt-up"];
+    assert(up.primary.control == "key.up" && up.requiredModifiers == InputModifier.alt &&
+        up.forbiddenModifiers == (InputModifier.shift | InputModifier.control));
+    auto down = input.registeredBindings["designer.canvas.move-down.alt-down"];
+    assert(down.primary.control == "key.down" && down.requiredModifiers == InputModifier.alt &&
+        down.forbiddenModifiers == (InputModifier.shift | InputModifier.control));
+
+    // Ignored when not on the UI Designer page.
+    input.dispatch("designer.canvas.delete");
+    assert(controller.openInterface().nodes.length == 3);
+
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    assert(input.active.get("designer.canvas", false));
+    controller.canvasSelected(2);
+
+    // Non-pressed phases and open modals are ignored.
+    input.dispatch("designer.canvas.delete", InputActionPhase.held);
+    input.dispatch("designer.canvas.delete", InputActionPhase.released);
+    assert(controller.openInterface().nodes.length == 3);
+    controller.onUiEvent(buttonEvent(layoutButton));
+    input.dispatch("designer.canvas.delete");
+    assert(controller.openInterface().nodes.length == 3);
+    controller.onUiEvent(dialogEvent(layoutDialog));
+
+    // Duplicate, move up, move down, and delete all dispatch through Input actions.
+    input.dispatch("designer.canvas.duplicate");
+    assert(controller.openInterface().nodes.length == 4);
+    assert(controller.openInterface().nodes[3].identifier == "second-copy");
+    input.dispatch("designer.canvas.move-up");
+    assert(controller.openInterface().nodes[2].identifier == "second-copy");
+    input.dispatch("designer.canvas.move-down");
+    assert(controller.openInterface().nodes[3].identifier == "second-copy");
+    input.dispatch("designer.canvas.delete");
+    assert(controller.openInterface().nodes.length == 3);
+    assert(controller.openInterface().findIdentifier("second-copy") == size_t.max);
+
+    // Switching away deactivates the canvas context.
+    controller.onUiEvent(buttonEvent(moduleProjectsIdentifier));
+    assert(!input.active.get("designer.canvas", false));
+    controller.detachEditKeys();
+    assert(input.listeners.length == 0);
 }
 
 unittest
