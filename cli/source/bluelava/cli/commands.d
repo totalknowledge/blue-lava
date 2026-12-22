@@ -10,7 +10,7 @@ import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.conv : to;
-import std.file : exists, isDir, isFile, isSymlink, readText, rmdirRecurse;
+import std.file : exists, isDir, isFile, isSymlink, readText;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
 import std.process : Config, environment, spawnProcess, wait;
 import std.stdio : stderr, writeln;
@@ -532,7 +532,7 @@ private int runClean(const CliOptions options)
         }
         try
         {
-            rmdirRecurse(target);
+            removeGeneratedDirectory(target);
             writeln("Removed ", target);
             ++removedCount;
         }

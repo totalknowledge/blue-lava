@@ -3,7 +3,15 @@
 
 module bluelava.cooking.cooker;
 
-import bluelava.cooking.desktop;
+import bluelava.cooking.desktop : clearWindowsReadOnly, desktopIcons;
+version (Windows)
+{
+    import bluelava.cooking.desktop : embedIcons;
+}
+else
+{
+    import bluelava.cooking.desktop : stageDesktopEntry;
+}
 import bluelava.core.builtin_resource : playerApplicationId;
 import bluelava.cooking.project_model;
 import bluelava.cooking.source_parser;
@@ -162,11 +170,33 @@ public string sha256HexString(const(ubyte)[] data)
     return toHexString!(LetterCase.lower)(d)[].idup;
 }
 
+/// Delete a generated directory. Windows refuses to delete a read-only file and
+/// reports that refusal as access denied, so clear the attribute first.
+void removeGeneratedDirectory(string path)
+{
+    if (path.length == 0 || !exists(path))
+    {
+        return;
+    }
+    version (Windows)
+    {
+        clearWindowsReadOnly(path);
+        if (isDir(path))
+        {
+            foreach (entry; dirEntries(path, SpanMode.depth))
+            {
+                clearWindowsReadOnly(entry.name);
+            }
+        }
+    }
+    rmdirRecurse(path);
+}
+
 private void bestEffortRemoveDir(string path)
 {
     if (path.length != 0 && exists(path))
     {
-        try rmdirRecurse(path); catch (Exception) {}
+        try removeGeneratedDirectory(path); catch (Exception) {}
     }
 }
 
@@ -264,6 +294,7 @@ version (Windows)
         mkdirRecurse(buildPath(stageBundle, "lib"));
         write(buildPath(stageBundle, "lib", "lib.manifest"), assembly ~ "</assembly>");
 
+        clearWindowsReadOnly(executable);
         auto path = executable.toUTF16z;
         auto manifestType = MAKEINTRESOURCEW(24);
         auto processManifest = MAKEINTRESOURCEW(1);
@@ -943,7 +974,7 @@ final class ContentCooker
             rename(stagePath, layout.cookedDatabasePath);
             if (hadExisting && exists(backupPath))
             {
-                rmdirRecurse(backupPath);
+                removeGeneratedDirectory(backupPath);
             }
         }
         catch (Exception ex)
@@ -1056,6 +1087,7 @@ final class ContentCooker
             try
             {
                 copy(options.playerExecutablePath, dstExe);
+                clearWindowsReadOnly(dstExe);
                 makeExecutable(dstExe);
                 stageApplicationIcon(dstExe, stageBundle, cookReport, options);
                 version (Windows)
@@ -1084,6 +1116,7 @@ final class ContentCooker
             try
             {
                 copy(options.readmePath, destination);
+                clearWindowsReadOnly(destination);
             }
             catch (Exception ex)
             {
@@ -1111,6 +1144,7 @@ final class ContentCooker
                 {
                     mkdirRecurse(dirName(dstPath));
                     copy(entry.sourcePath, dstPath);
+                    clearWindowsReadOnly(dstPath);
                     if (forceExecutable || entry.executable)
                     {
                         makeExecutable(dstPath);
@@ -1177,7 +1211,7 @@ final class ContentCooker
             rename(stageBundle, options.bundleOutputDir);
             if (hadExisting && exists(backupBundle))
             {
-                rmdirRecurse(backupBundle);
+                removeGeneratedDirectory(backupBundle);
             }
         }
         catch (Exception ex)
@@ -1890,6 +1924,7 @@ final class ContentCooker
                 {
                     mkdirRecurse(dirName(dstPath));
                     copy(entry.name, dstPath);
+                    clearWindowsReadOnly(dstPath);
                 }
             }
             error = null;
