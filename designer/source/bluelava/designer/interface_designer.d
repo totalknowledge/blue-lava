@@ -528,6 +528,50 @@ final class InterfaceDocument
         return state == "normal" ? stringOf(member(*button, "skin")) : null;
     }
 
+    private static PreviewSkin previewSkinOf(ref JSONValue entry)
+    {
+        PreviewSkin skin;
+        skin.layer = stringOf(member(entry, "layer"));
+        skin.layer = skin.layer.length == 0 ? "background" : skin.layer;
+        skin.resource = stringOf(member(entry, "resource"));
+        skin.elementId = stringOf(member(entry, "elementId"));
+        string sizing = stringOf(member(entry, "sizing"));
+        skin.sizing = sizing.length == 0 ? "stretch" : sizing;
+        if (JSONValue* slice = member(entry, "nineSlice"))
+        {
+            skin.nineSlice = [numberOr(member(*slice, "left"), 0), numberOr(member(*slice, "top"), 0),
+                numberOr(member(*slice, "right"), 0), numberOr(member(*slice, "bottom"), 0)];
+        }
+        return skin;
+    }
+
+    /// Artwork assigned to one button state, including element, sizing and nine-slice.
+    package PreviewSkin buttonSkinArtwork(size_t row, string state)
+    {
+        PreviewSkin skin;
+        if (!isButton(row))
+        {
+            return skin;
+        }
+        auto button = controlAt(row);
+        auto skins = member(*button, "skins");
+        if (skins !is null && skins.type == JSONType.array)
+        {
+            foreach_reverse (ref entry; skins.array)
+            {
+                if (matchesSkin(entry, state))
+                {
+                    return previewSkinOf(entry);
+                }
+            }
+        }
+        if (state == "normal")
+        {
+            skin.resource = stringOf(member(*button, "skin"));
+        }
+        return skin;
+    }
+
     package bool setButtonSkin(size_t row, string state, string resource)
     {
         if (!isButton(row) || !buttonStates.canFind(state) || buttonSkin(row, state) == resource)
@@ -1805,6 +1849,27 @@ struct PreviewSkin
 
 /// Skin layers drawn at rest.
 private enum string[] restingLayers = ["background", "track", "trackContent", "indicator", "thumb"];
+
+/// Background and focus artwork a button shows in `buttonStates[index]`. Hover, Pressed and
+/// Disabled fall back to Normal. Focused keeps the Normal background and adds the focus layer.
+package void buttonSampleArtwork(const PreviewSkin[] assigned, size_t index, out PreviewSkin background,
+    out PreviewSkin focus)
+{
+    background = PreviewSkin.init;
+    focus = PreviewSkin.init;
+    if (index >= buttonStates.length || assigned.length < buttonStates.length)
+    {
+        return;
+    }
+    if (buttonStates[index] == "focus")
+    {
+        background = assigned[0];
+        focus = assigned[2];
+        focus.layer = "focus";
+        return;
+    }
+    background = assigned[index].resource.length != 0 ? assigned[index] : assigned[0];
+}
 
 /// The file a `content://@category:path` reference names beneath the project's source root, the
 /// way the Designer's `game` resource provider resolves it; null for one outside the root.

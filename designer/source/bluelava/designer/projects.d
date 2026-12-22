@@ -1680,8 +1680,8 @@ string importProjectIcon(const ProjectComposition composition, string path, out 
     return pointer.length == 0 ? null : "content://" ~ pointer;
 }
 
-/// Validate with the same decoders used for the canvas before copying anything into the game.
-string importScreenBackground(const ProjectComposition composition, string path, out string error)
+/// True when Sulfur can decode `path` as the PNG or SVG its suffix names.
+bool validateScreenArtwork(string path, out string error)
 {
     import bluelava.sulfur.native : sulfur_visual, sulfur_visual_load_memory, sulfur_visual_destroy,
         sulfur_visual_get_svg, sulfur_visual_get_image, sulfur_image_get_png_info, sulfur_image_png_info,
@@ -1692,7 +1692,7 @@ string importScreenBackground(const ProjectComposition composition, string path,
     if (suffix != ".png" && suffix != ".svg")
     {
         error = "Choose a PNG or SVG image.";
-        return null;
+        return false;
     }
     try
     {
@@ -1701,7 +1701,7 @@ string importScreenBackground(const ProjectComposition composition, string path,
         if (sulfur_visual_load_memory(bytes.ptr, bytes.length, null, &visual) != SULFUR_STATUS_SUCCESS)
         {
             error = "Cannot decode " ~ baseName(path) ~ ".";
-            return null;
+            return false;
         }
         scope (exit) sulfur_visual_destroy(visual);
         sulfur_image_png_info png;
@@ -1709,12 +1709,22 @@ string importScreenBackground(const ProjectComposition composition, string path,
             (suffix == ".png" && sulfur_image_get_png_info(sulfur_visual_get_image(visual), &png) != SULFUR_STATUS_SUCCESS))
         {
             error = "Image contents do not match " ~ suffix ~ ".";
-            return null;
+            return false;
         }
     }
     catch (Exception ex)
     {
         error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
+/// Validate with the same decoders used for the canvas before copying anything into the game.
+string importScreenBackground(const ProjectComposition composition, string path, out string error)
+{
+    if (!validateScreenArtwork(path, error))
+    {
         return null;
     }
     string pointer = importProjectFile(composition, path, "asset", "backgrounds", error);

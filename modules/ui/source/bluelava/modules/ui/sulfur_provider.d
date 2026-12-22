@@ -1025,6 +1025,43 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return result(status);
     }
 
+    UiStatus setSkins(UiControlHandle control, const UiSkinDescription[] skins)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null || found.nativeControl() is null)
+            return UiStatus.controlNotFound;
+        auto native = found.nativeControl();
+        auto cleared = clearSkins(*found);
+        if (cleared != SULFUR_STATUS_SUCCESS)
+            return result(cleared);
+        foreach (ref skin; skins)
+        {
+            if (skin.resource.length == 0)
+                continue;
+            auto status = applySkin(*found, native, skin);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return result(status);
+        }
+        return UiStatus.success;
+    }
+
+    private sulfur_status clearSkins(ref SulfurControl control)
+    {
+        if (control.button is null)
+            return sulfur_ui_control_invalidate_skins(control.nativeControl());
+        sulfur_ui_insets insets;
+        foreach (state; [SULFUR_UI_VISUAL_NORMAL, SULFUR_UI_VISUAL_HOVERED, SULFUR_UI_VISUAL_PRESSED,
+            SULFUR_UI_VISUAL_DISABLED, SULFUR_UI_VISUAL_FOCUS, SULFUR_UI_VISUAL_SELECTED,
+            SULFUR_UI_VISUAL_SELECTED_HOVERED, SULFUR_UI_VISUAL_SELECTED_PRESSED])
+        {
+            cast(void) sulfur_ui_button_set_skin_svg(control.button, state, null, null,
+                SULFUR_UI_SKIN_STRETCH, insets);
+            cast(void) sulfur_ui_button_set_overlay_svg(control.button, state, null, null,
+                SULFUR_UI_SKIN_STRETCH, insets);
+        }
+        return sulfur_ui_button_invalidate_skin(control.button);
+    }
+
     UiStatus setAccessibility(UiControlHandle control, string name, string description)
     {
         SulfurControl* found = control.value in controls;

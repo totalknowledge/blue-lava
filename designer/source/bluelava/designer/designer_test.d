@@ -669,10 +669,17 @@ private class FakeUi : BlackHole!UiCapability
     }
 
     UiStyle[string] styles;
+    UiSkinDescription[][string] skins;
 
     override UiStatus setStyle(UiControlHandle control, const UiStyle style)
     {
         styles[nameOf(control)] = UiStyle(style.variant, style.states.dup);
+        return UiStatus.success;
+    }
+
+    override UiStatus setSkins(UiControlHandle control, const UiSkinDescription[] next)
+    {
+        skins[nameOf(control)] = next.dup;
         return UiStatus.success;
     }
 
@@ -2322,6 +2329,19 @@ unittest
     assert(skinnedDocument.setButtonSkin(1, "normal", "content://@asset:new.svg"));
     focused = layoutInterface(skinnedDocument, 1, &measure, false, 2)[1];
     assert(focused.skins[0].resource == "content://@asset:new.svg" && focused.focusSkin.elementId == "focus");
+    PreviewSkin[buttonStates.length] assigned;
+    foreach (index, state; buttonStates)
+    {
+        assigned[index] = skinnedDocument.buttonSkinArtwork(1, state);
+    }
+    PreviewSkin background;
+    PreviewSkin focusArt;
+    buttonSampleArtwork(assigned, 1, background, focusArt);
+    assert(background.resource == "content://@asset:new.svg" && focusArt.resource.length == 0);
+    buttonSampleArtwork(assigned, 2, background, focusArt);
+    assert(background.resource == "content://@asset:new.svg" && focusArt.elementId == "focus");
+    buttonSampleArtwork(assigned, 3, background, focusArt);
+    assert(background.resource == "content://@asset:new.svg");
     assert(go.font == "content://@font:a.ttf" && go.hasTextShadow && go.shadowY == 2 && go.shadowColor[3] > 0.49);
     PreviewBox logo = boxes[skinnedDocument.findIdentifier("logo")];
     assert(logo.image && logo.iconResource == "content://@asset:logo.png");
@@ -2501,12 +2521,47 @@ unittest
     write(external, "broken");
     controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
     closeSelector(ui, controller, external);
+    assert(ui.texts[buttonStyleError].length && ui.texts[buttonStylePrefix ~ "normal.sample"] == "Invalid SVG" &&
+        ui.skins[buttonStylePrefix ~ "normal.sample"].length == 0 && !exists(imported));
     controller.onUiEvent(dialogEvent(buttonStyleDialog));
     assert(ui.modals[buttonStyleDialog] && ui.texts[buttonStyleError].length && !exists(imported));
     write(external, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><circle r="4"/></svg>`);
     controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
     closeSelector(ui, controller, external);
     assert(ui.texts[buttonStylePrefix ~ "normal.skin"] == "dive.svg" && !exists(imported));
+    assert(ui.skins[buttonStylePrefix ~ "normal.sample"].length == 1 &&
+        ui.skins[buttonStylePrefix ~ "normal.sample"][0].resource == "preview://normal");
+    assert(ui.skins[buttonStylePrefix ~ "hovered.sample"][0].resource == "preview://normal");
+    assert(ui.texts[buttonStylePrefix ~ "normal.sample"] == "Start dive");
+    string hoverSvg = buildPath(root, "hover.svg");
+    string pressedSvg = buildPath(root, "pressed.svg");
+    write(hoverSvg, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="#0f0"/></svg>`);
+    write(pressedSvg, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="#00f"/></svg>`);
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "hovered.skin"));
+    closeSelector(ui, controller, hoverSvg);
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "pressed.skin"));
+    closeSelector(ui, controller, pressedSvg);
+    assert(ui.skins[buttonStylePrefix ~ "hovered.sample"][0].resource == "preview://hovered");
+    assert(ui.skins[buttonStylePrefix ~ "pressed.sample"][0].resource == "preview://pressed");
+    assert(ui.skins[buttonStylePrefix ~ "focus.sample"][0].resource == "preview://normal");
+    string focusSvg = buildPath(root, "focus.svg");
+    write(focusSvg, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="#ff0"/></svg>`);
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "focus.skin"));
+    closeSelector(ui, controller, focusSvg);
+    assert(ui.skins[buttonStylePrefix ~ "focus.sample"].length == 2 &&
+        ui.skins[buttonStylePrefix ~ "focus.sample"][0].resource == "preview://normal" &&
+        ui.skins[buttonStylePrefix ~ "focus.sample"][1].resource == "preview://focus" &&
+        ui.skins[buttonStylePrefix ~ "focus.sample"][1].layer == UiArtworkLayer.overlay);
+    assert(!exists(imported) && readText(menu.path) == original);
+    UiEvent cancelled;
+    cancelled.kind = UiEventKind.modalClosed;
+    cancelled.controlIdentifier = buttonStyleDialog;
+    controller.onUiEvent(cancelled);
+    ui.modals[buttonStyleDialog] = false;
+    assert(readText(menu.path) == original && !exists(imported));
+    controller.onUiEvent(buttonEvent(buttonStyleEdit));
+    controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.skin"));
+    closeSelector(ui, controller, external);
     controller.onUiEvent(dialogEvent(buttonStyleDialog));
     auto reopened = InterfaceDocument.load(menu.path, error);
     assert(readText(external) == readText(imported));
