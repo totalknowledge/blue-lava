@@ -1680,18 +1680,23 @@ string importProjectIcon(const ProjectComposition composition, string path, out 
     return pointer.length == 0 ? null : "content://" ~ pointer;
 }
 
-/// True when Sulfur can decode `path` as the PNG or SVG its suffix names.
+/// Image and vector formats Sulfur can decode for UI images, backgrounds and icons.
+immutable string[] imageExtensions = [
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".pnm", ".ppm", ".pgm", ".pbm", ".hdr", ".ktx2", ".svg",
+];
+
+/// True when Sulfur can decode `path` as a supported image or SVG matching its suffix.
 bool validateScreenArtwork(string path, out string error)
 {
     import bluelava.sulfur.native : sulfur_visual, sulfur_visual_load_memory, sulfur_visual_destroy,
         sulfur_visual_get_svg, sulfur_visual_get_image, sulfur_image_get_png_info, sulfur_image_png_info,
-        SULFUR_STATUS_SUCCESS;
+        sulfur_image_get_jpeg_info, sulfur_image_jpeg_info, SULFUR_STATUS_SUCCESS;
     import std.path : extension;
 
     string suffix = extension(path).toLower();
-    if (suffix != ".png" && suffix != ".svg")
+    if (!imageExtensions.canFind(suffix))
     {
-        error = "Choose a PNG or SVG image.";
+        error = "Choose an image format supported by Sulfur.";
         return false;
     }
     try
@@ -1704,9 +1709,25 @@ bool validateScreenArtwork(string path, out string error)
             return false;
         }
         scope (exit) sulfur_visual_destroy(visual);
+        if (suffix == ".svg")
+        {
+            if (sulfur_visual_get_svg(visual) is null)
+            {
+                error = "Image contents do not match " ~ suffix ~ ".";
+                return false;
+            }
+            return true;
+        }
+        auto image = sulfur_visual_get_image(visual);
+        if (image is null)
+        {
+            error = "Image contents do not match " ~ suffix ~ ".";
+            return false;
+        }
         sulfur_image_png_info png;
-        if ((suffix == ".svg" && sulfur_visual_get_svg(visual) is null) ||
-            (suffix == ".png" && sulfur_image_get_png_info(sulfur_visual_get_image(visual), &png) != SULFUR_STATUS_SUCCESS))
+        sulfur_image_jpeg_info jpeg;
+        if ((suffix == ".png" && sulfur_image_get_png_info(image, &png) != SULFUR_STATUS_SUCCESS) ||
+            ((suffix == ".jpg" || suffix == ".jpeg") && sulfur_image_get_jpeg_info(image, &jpeg) != SULFUR_STATUS_SUCCESS))
         {
             error = "Image contents do not match " ~ suffix ~ ".";
             return false;

@@ -2977,7 +2977,10 @@ unittest
         controller.onUiEvent(buttonEvent(designerChooseBackgroundIdentifier));
         auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
         assert(picker.mode == UiFileSelectorMode.file);
-        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.svg") && !picker.acceptsFile("a.jpg"));
+        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.jpg") && picker.acceptsFile("a.jpeg") &&
+            picker.acceptsFile("a.webp") && picker.acceptsFile("a.bmp") && picker.acceptsFile("a.ppm") &&
+            picker.acceptsFile("a.hdr") && picker.acceptsFile("a.ktx2") && picker.acceptsFile("a.svg") &&
+            !picker.acceptsFile("a.txt"));
         closeSelector(ui, controller, file);
     }
 
@@ -3109,7 +3112,10 @@ unittest
         controller.onUiEvent(buttonEvent(designerReplaceImageIdentifier));
         auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
         assert(picker.mode == UiFileSelectorMode.file);
-        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.svg") && !picker.acceptsFile("a.jpg"));
+        assert(picker.acceptsFile("a.PNG") && picker.acceptsFile("a.jpg") && picker.acceptsFile("a.jpeg") &&
+            picker.acceptsFile("a.webp") && picker.acceptsFile("a.bmp") && picker.acceptsFile("a.ppm") &&
+            picker.acceptsFile("a.hdr") && picker.acceptsFile("a.ktx2") && picker.acceptsFile("a.svg") &&
+            !picker.acceptsFile("a.txt"));
         closeSelector(ui, controller, file);
     }
 
@@ -3184,6 +3190,20 @@ unittest
     assert(wordmarkJson["placement"]["width"].integer == 200 &&
         wordmarkJson["placement"]["height"].integer == 80);
     assert(controller.openInterface().background() == "content://@asset:backdrop.png");
+
+    // Non-PNG/SVG Sulfur formats (e.g. BMP) are accepted and validated through Sulfur too.
+    string bmpPath = buildPath(root, "dot.bmp");
+    immutable ubyte[58] bmp = [
+        'B', 'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+        40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+        0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 255, 0,
+    ];
+    write(bmpPath, bmp);
+    pickReplacement(bmpPath);
+    assert(parseJSON(readText(menu.path))["root"]["children"][2]["image"].str ==
+        "content://@asset:backgrounds/dot.bmp");
 }
 
 // Position images without reparenting or shifting siblings, edit motion endpoints (including offscreen),

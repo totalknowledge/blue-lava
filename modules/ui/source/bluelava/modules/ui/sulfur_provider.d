@@ -188,7 +188,7 @@ private struct SulfurControl
     UiFileSelector* fileSelector; // Stable storage for the selector's borrowed callback data.
 
     sulfur_visual* icon;
-    sulfur_image* image;
+    sulfur_visual* image;
     sulfur_svg*[] ownedSvgs;
     sulfur_graphics_texture*[] ownedTextures;
     ulong[] collectionItemIds;
@@ -545,7 +545,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
         if (found.pane !is null) sulfur_pane_destroy(found.pane);
         if (found.icon !is null) sulfur_visual_destroy(found.icon);
-        if (found.image !is null) sulfur_image_destroy(found.image);
+        if (found.image !is null) sulfur_visual_destroy(found.image);
         foreach (svg; found.ownedSvgs)
             if (svg !is null) sulfur_svg_destroy(svg);
         motions.remove(control.value);
@@ -2463,26 +2463,29 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 context.resourceCache().acquireBytes(description.image, bytes) == SULFUR_STATUS_SUCCESS)
             {
                 scope (exit) bytes.release();
-                if (sulfur_image_decode_memory(bytes.bytes().ptr, bytes.bytes().length, 0, 0, &control.image) ==
-                    SULFUR_STATUS_SUCCESS)
+                if (sulfur_visual_load_memory(bytes.bytes().ptr, bytes.bytes().length,
+                    description.image.toStringz, &control.image) == SULFUR_STATUS_SUCCESS)
                 {
-                    status = sulfur_ui_control_set_image_data(native, control.image);
-                }
-                else if (control.icon is null && sulfur_visual_load_memory(bytes.bytes().ptr, bytes.bytes().length,
-                    description.image.toStringz, &control.icon) == SULFUR_STATUS_SUCCESS)
-                {
-                    double width = description.imageWidth > 0 ? description.imageWidth :
-                        (description.placement.width.mode == UiSizeMode.fixed ? description.placement.width.value : 0);
-                    double height = description.imageHeight > 0 ? description.imageHeight :
-                        (description.placement.height.mode == UiSizeMode.fixed ? description.placement.height.value : 0);
-                    status = sulfur_ui_control_set_icon(native, control.icon, width, height);
-                }
-                if (status == SULFUR_STATUS_SUCCESS && (control.image !is null || control.icon !is null) &&
-                    control.label !is null && !description.hasContentLayout && description.text.length == 0)
-                {
-                    status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
-                    if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
-                        status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+                    if (const(sulfur_image)* raster = sulfur_visual_get_image(control.image))
+                    {
+                        // ImportC erases const on the opaque parameter declared in control.h.
+                        status = sulfur_ui_control_set_image_data(native, cast(sulfur_image*) raster);
+                    }
+                    else
+                    {
+                        double width = description.imageWidth > 0 ? description.imageWidth :
+                            (description.placement.width.mode == UiSizeMode.fixed ? description.placement.width.value : 0);
+                        double height = description.imageHeight > 0 ? description.imageHeight :
+                            (description.placement.height.mode == UiSizeMode.fixed ? description.placement.height.value : 0);
+                        status = sulfur_ui_control_set_icon(native, control.image, width, height);
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS && control.label !is null &&
+                        !description.hasContentLayout && description.text.length == 0)
+                    {
+                        status = sulfur_ui_control_set_content_layout(native, SULFUR_UI_CONTENT_IMAGE_ONLY);
+                        if (status == SULFUR_STATUS_SUCCESS && !description.hasContentAlignment)
+                            status = sulfur_ui_control_set_alignment(native, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+                    }
                 }
             }
         }
@@ -3798,13 +3801,27 @@ unittest
 
     static final class Art : ResourceProvider
     {
-        bool exists(ResourceId id) { return id.value == "@asset:sea.svg" || id.value == "@asset:fish.png"; }
+        bool exists(ResourceId id)
+        {
+            return id.value == "@asset:sea.svg" || id.value == "@asset:fish.png" || id.value == "@asset:dot.bmp";
+        }
         ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
         OwnedResource retrieve(ResourceId id)
         {
-            immutable(ubyte)[] bytes = id.value == "@asset:sea.svg"
-                ? cast(immutable(ubyte)[]) `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle r="4"/></svg>`
-                : Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP06jn+n4GBgQEAD9sCnsz0HKMAAAAASUVORK5CYII=").idup;
+            static immutable ubyte[58] bmp = [
+                'B', 'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+                40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+                0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 255, 0,
+            ];
+            immutable(ubyte)[] bytes;
+            if (id.value == "@asset:sea.svg")
+                bytes = cast(immutable(ubyte)[]) `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle r="4"/></svg>`;
+            else if (id.value == "@asset:dot.bmp")
+                bytes = bmp[];
+            else
+                bytes = Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP06jn+n4GBgQEAD9sCnsz0HKMAAAAASUVORK5CYII=").idup;
             return OwnedResource(id, metadata(id), bytes);
         }
         void release(ResourceId id) {}
@@ -3869,7 +3886,7 @@ unittest
     }
 
     root.skin = null;
-    foreach (source; ["content://@asset:fish.png", "content://@asset:sea.svg"])
+    foreach (source; ["content://@asset:fish.png", "content://@asset:dot.bmp", "content://@asset:sea.svg"])
     {
         UiControlDescription img;
         img.identifier = "illustration";
@@ -3879,10 +3896,11 @@ unittest
         root.children = [img];
         assert(provider.createControl(UiControlHandle.init, root, handle, failure) == UiStatus.success, failure.describe());
         auto created = provider.controls[provider.findControl("illustration").value];
-        if (source == "content://@asset:fish.png")
-            assert(created.image !is null && created.icon is null);
+        assert(created.image !is null && created.icon is null);
+        if (source == "content://@asset:sea.svg")
+            assert(sulfur_visual_get_svg(created.image) !is null);
         else
-            assert(created.image is null && created.icon !is null);
+            assert(sulfur_visual_get_image(created.image) !is null);
         assert(provider.destroyControl(handle));
     }
 

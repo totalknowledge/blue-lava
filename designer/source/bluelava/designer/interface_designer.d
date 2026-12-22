@@ -905,7 +905,7 @@ final class InterfaceDocument
         }
         if (resource.length == 0)
         {
-            error = "Choose a PNG or SVG image.";
+            error = "Choose a supported image.";
             return false;
         }
         auto control = controlAt(row);
