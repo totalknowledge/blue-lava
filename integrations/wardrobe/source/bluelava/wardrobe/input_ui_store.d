@@ -434,6 +434,14 @@ private BsonValue encodeUiStyle(const UiStyle style)
         ]);
         if (state.fields & UiStyleField.background)
             stateDoc.set("background", encodeColor(state.background));
+        if (state.fields & UiStyleField.border)
+        {
+            stateDoc.set("border", encodeColor(state.border));
+        }
+        if (state.fields & UiStyleField.focus)
+        {
+            stateDoc.set("focus", encodeColor(state.focus));
+        }
         if (state.fields & UiStyleField.padding)
         {
             stateDoc.set("paddingX", BsonValue.fromDouble(state.paddingX));
@@ -471,6 +479,14 @@ private UiStyle decodeUiStyle(const BsonValue f)
             state.fontSize = bsonFloat(item, "fontSize", state.fontSize);
             state.font = bsonStr(item, "font");
             if (item.tryGet("background", color)) state.background = decodeColor(color);
+            if (item.tryGet("border", color))
+            {
+                state.border = decodeColor(color);
+            }
+            if (item.tryGet("focus", color))
+            {
+                state.focus = decodeColor(color);
+            }
             state.paddingX = bsonFloat(item, "paddingX", state.paddingX);
             state.paddingY = bsonFloat(item, "paddingY", state.paddingY);
             BsonValue shadow;

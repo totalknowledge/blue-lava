@@ -263,6 +263,13 @@ unittest
                     "fontSize": 48, "text": "#ffffff80",
                     "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
                 { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
+                  "style": { "variant": "suggested", "states": [
+                    { "background": "#00726c", "border": "#70fff0" },
+                    { "state": "hovered", "border": "#ff000080" },
+                    { "state": "focus", "focus": "#ffdb55" },
+                    { "state": "pressed", "background": "#083860" },
+                    { "state": "disabled", "text": "#b0c6cb" }
+                  ] },
                   "skins": [
                     { "resource": "content://@asset:button.svg", "appearance": "hovered",
                       "layer": "focus", "selected": true, "elementId": "highlight",
@@ -542,6 +549,15 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
             labelStyle.style.states[0].textShadowBlur == 4);
         assert(labelStyle.icon == "content://@asset:badge.png" && labelStyle.iconWidth == 64 &&
             labelStyle.iconHeight == 32);
+        auto buttonStyle = cookedUi.root.children[1].style;
+        assert(buttonStyle.variant == UiStyleVariant.suggested && buttonStyle.states.length == 5);
+        assert(buttonStyle.states[0].fields == (UiStyleField.background | UiStyleField.border));
+        assert(buttonStyle.states[0].border == UiColor(0x70 / 255.0f, 1, 0xf0 / 255.0f, 1));
+        assert(buttonStyle.states[1].state == UiVisualState.hovered &&
+            buttonStyle.states[1].border == UiColor(1, 0, 0, 0x80 / 255.0f));
+        assert(buttonStyle.states[2].state == UiVisualState.focus && buttonStyle.states[2].fields == UiStyleField.focus);
+        assert(buttonStyle.states[2].focus == UiColor(1, 0xdb / 255.0f, 0x55 / 255.0f, 1));
+        assert(buttonStyle.states[3].state == UiVisualState.pressed && buttonStyle.states[4].state == UiVisualState.disabled);
         auto slider = cookedUi.root.children[2];
         assert(slider.hasSliderGeometry && slider.sliderGeometry.trackThickness == 14 &&
             slider.sliderGeometry.handleWidth == 32 && slider.sliderGeometry.handleHeight == 30);

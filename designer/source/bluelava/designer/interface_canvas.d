@@ -70,6 +70,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private InterfaceDocument document;
     private size_t selected = size_t.max;
     private bool showHidden;
+    private size_t buttonPreview;
     private PreviewBox[] boxes;
     private string screenBackground;
     private double[2] reference = [1280, 720];
@@ -124,8 +125,9 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         this.listener = listener;
     }
 
-    void show(InterfaceDocument document, size_t selected, bool showHidden)
+    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0)
     {
+        this.buttonPreview = buttonPreview;
         this.document = document;
         this.selected = selected;
         this.showHidden = showHidden;
@@ -158,7 +160,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 artwork.reset(context, graphicsAccess.nativeGraphics(), document.sourceRoot());
                 screenBackground = background;
             }
-            boxes = layoutInterface(document, selected, &measureText, showHidden);
+            boxes = layoutInterface(document, selected, &measureText, showHidden, buttonPreview);
         }
         redraw();
     }
@@ -367,6 +369,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         if (selected < boxes.length && boxes[selected].shown)
         {
             PreviewBox box = boxes[selected];
+            if (box.kind == "button")
+            {
+                double margin = 3 / s;
+                box.x -= margin;
+                box.y -= margin;
+                box.width += margin * 2;
+                box.height += margin * 2;
+            }
             outline(target, box, at, s, rgba(0.30f, 0.62f, 1.0f, 1), 2);
             float tagX = cast(float) (at[0] + box.x * s), tagY = cast(float) (at[1] + box.y * s);
             string tag = kindLabel(box.kind) ~ (document.nodes[selected].identifier.length != 0 ?
@@ -393,6 +403,11 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         sulfur_graphics_color ink = box.hasTextColor ? rgba(box.textColor) : rgba(0.92f, 0.93f, 0.96f, 1);
         if (box.revealed)
             cast(void) sulfur_graphics_fill_rect(target, x, y, w, h, rgba(0.30f, 0.62f, 1.0f, 0.05f));
+        if (box.kind == "button")
+        {
+            drawButton(target, box, x, y, w, h, s, ink);
+            return;
+        }
         if (box.hasBackground)
             cast(void) sulfur_graphics_fill_rounded_rect(target, x, y, w, h, cast(float) (4 * s), rgba(box.background));
         if (box.skins.length != 0 && drawSkinned(target, box, x, y, w, h, s, ink))
@@ -405,14 +420,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             case "tabs":
                 // Containers show only as faint guides, so the layout reads without covering it.
                 cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, 1, rgba(0.6f, 0.65f, 0.8f, 0.16f));
-                return;
-            case "button":
-                if (!box.flat && !box.hasBackground)
-                    cast(void) sulfur_graphics_fill_rounded_rect(target, x, y, w, h, cast(float) (5 * s),
-                        rgba(0.27f, 0.33f, 0.50f, 1));
-                else if (box.flat)
-                    cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, 1, rgba(1, 1, 1, 0.10f));
-                drawContent(target, box, x, y, w, h, size, ink, true, s);
                 return;
             case "textField":
             case "dropdown":
@@ -439,6 +446,37 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             default:
                 drawContent(target, box, x, y, w, h, size, ink, false, s);
                 return;
+        }
+    }
+
+    private void drawButton(sulfur_graphics_target* target, PreviewBox box, float x, float y, float w, float h,
+        double scale, sulfur_graphics_color ink)
+    {
+        import std.algorithm.comparison : min, max;
+        auto paint = box.button;
+        bool skinned = box.skins.length && artwork.drawSkin(target, box.skins[0], x, y, w, h, scale,
+            paint.disabled ? 0.48f : 1.0f);
+        bool separateRing = paint.focused && (skinned || paint.fill[3] < 1 || box.focusSkin.resource.length != 0);
+        if (!skinned)
+        {
+            float radius = min(cast(float) (paint.radius * scale), min(w, h) / 2);
+            float inset = cast(float) (scale * (paint.focused && !separateRing ? 2 : 1));
+            auto edge = separateRing ? paint.unfocusedBorder : paint.edge;
+            cast(void) sulfur_graphics_fill_rounded_rect(target, x, y, w, h, radius, rgba(edge));
+            if (w > 2 * inset && h > 2 * inset)
+            {
+                cast(void) sulfur_graphics_fill_rounded_rect(target, x + inset, y + inset, w - 2 * inset,
+                    h - 2 * inset, max(radius - inset, 0.0f), rgba(paint.fill));
+            }
+        }
+        drawContent(target, box, x, y, w, h, cast(float) (box.fontSize * scale), ink, true, scale);
+        if (paint.focused && box.focusSkin.resource.length)
+        {
+            artwork.drawSkin(target, box.focusSkin, x, y, w, h, scale);
+        }
+        else if (separateRing)
+        {
+            cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, cast(float) (2 * scale), rgba(paint.edge));
         }
     }
 
@@ -511,9 +549,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             return false;
         switch (box.kind)
         {
-            case "button":
-                drawContent(target, box, x, y, w, h, size, ink, true, s);
-                break;
             case "checkbox":
             case "radioButton":
             case "toggleSwitch":
@@ -884,7 +919,8 @@ private struct SkinArtwork
 
     /// Draws one skin over the rectangle, scaled by `s` from reference units. False when its
     /// artwork cannot be read.
-    bool drawSkin(sulfur_graphics_target* target, const PreviewSkin skin, float x, float y, float w, float h, double s)
+    bool drawSkin(sulfur_graphics_target* target, const PreviewSkin skin, float x, float y, float w, float h,
+        double s, float opacity = 1)
     {
         import std.math : ceil;
         import std.path : extension;
@@ -900,7 +936,7 @@ private struct SkinArtwork
         {
             sulfur_graphics_texture* texture = raster(path, skin.elementId, cast(uint) ceil(w * density),
                 cast(uint) ceil(h * density), skin.sizing == "stretch");
-            return texture !is null && drawTexture(target, texture, null, x, y, w, h);
+            return texture !is null && drawTexture(target, texture, null, x, y, w, h, opacity);
         }
         // A nine-slice skin is rasterized at the document's own size, then its corners keep their
         // size while the edges and middle stretch, as Sulfur's interface draws it.
@@ -925,7 +961,7 @@ private struct SkinArtwork
         uint sl = cast(uint) (inset[0] * pixels + 0.5), sr = cast(uint) (inset[2] * pixels + 0.5);
         uint st = cast(uint) (inset[1] * pixels + 0.5), sb = cast(uint) (inset[3] * pixels + 0.5);
         if (sl + sr > rasterWidth || st + sb > rasterHeight)
-            return drawTexture(target, texture, null, x, y, w, h);
+            return drawTexture(target, texture, null, x, y, w, h, opacity);
         uint[4] sx = [0, sl, rasterWidth - sr, rasterWidth];
         uint[4] sy = [0, st, rasterHeight - sb, rasterHeight];
         foreach (row; 0 .. 3)
@@ -938,7 +974,7 @@ private struct SkinArtwork
                 if (region.width == 0 || region.height == 0)
                     continue;
                 if (!drawTexture(target, texture, &region, xs[column], ys[row], xs[column + 1] - xs[column],
-                    ys[row + 1] - ys[row]))
+                    ys[row + 1] - ys[row], opacity))
                     return false;
             }
         }
@@ -1005,7 +1041,7 @@ private struct SkinArtwork
 
     /// Draws `region` of `texture` (all of it for null) stretched over the rectangle.
     private bool drawTexture(sulfur_graphics_target* target, sulfur_graphics_texture* texture,
-        const(sulfur_graphics_image_region)* region, float x, float y, float w, float h)
+        const(sulfur_graphics_image_region)* region, float x, float y, float w, float h, float opacity = 1)
     {
         if (w <= 0 || h <= 0)
             return true;
@@ -1034,7 +1070,7 @@ private struct SkinArtwork
             sulfur_transform_translation_f32(sulfur_vec3f(x, y, 0)), sulfur_transform_scale_f32(sulfur_vec3f(w, h, 1))));
         bool drawn = sulfur_graphics_set_mapping(target, mapping) == SULFUR_STATUS_SUCCESS &&
             sulfur_graphics_draw_textured(target, quad, texture, cast(sulfur_graphics_image_region*) region,
-                sulfur_graphics_filter.SULFUR_GRAPHICS_FILTER_LINEAR, sulfur_graphics_color(1, 1, 1, 1)) ==
+                sulfur_graphics_filter.SULFUR_GRAPHICS_FILTER_LINEAR, sulfur_graphics_color(1, 1, 1, opacity)) ==
             SULFUR_STATUS_SUCCESS;
         cast(void) sulfur_graphics_set_mapping(target, previous);
         return drawn;
