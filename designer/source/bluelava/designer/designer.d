@@ -12,7 +12,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupInstance, compositionDomain, compositionEntity, compositionLabel, duplicateEntity,
     designerSceneDirectory, ensureSourceFile, newComponent, newEntity, importSceneAsset,
-    importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
+    imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
@@ -4447,7 +4447,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             start = buildPath(document.sourceRoot(), "asset");
         }
-        openSelector("Replace image", UiFileSelectorMode.file, start, [".png", ".svg"],
+        openSelector("Replace image", UiFileSelectorMode.file, start, imageExtensions,
             (string path) {
                 if (uiDocument !is document)
                 {
@@ -4485,7 +4485,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             start = buildPath(document.sourceRoot(), "asset");
         }
         openSelector(addImage ? "Add image" : "Choose screen background", UiFileSelectorMode.file,
-            start, [".png", ".svg"],
+            start, imageExtensions,
             (string path) {
                 if (uiDocument !is document)
                 {

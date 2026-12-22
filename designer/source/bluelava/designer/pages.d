@@ -308,7 +308,7 @@ private UiControlDescription designerPage()
         };
         paletteRows ~= paletteRow;
     }
-    paletteRows ~= designerButton(designerAddImage, "Image", "Add a PNG or SVG image");
+    paletteRows ~= designerButton(designerAddImage, "Image", "Add an image");
     UiControlDescription controlsTitle = wrappedLabel("designer.ui.tree.title", "Controls");
     UiControlDescription tree = {
         kind: UiControlKind.collection,
@@ -400,7 +400,7 @@ private UiControlDescription designerPage()
         gap: 4,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            designerButton(designerChooseBackgroundIdentifier, "Choose image", "Choose a PNG or SVG screen background"),
+            designerButton(designerChooseBackgroundIdentifier, "Choose image", "Choose a screen background image"),
             designerButton(designerClearBackgroundIdentifier, "Clear", "Clear the screen background"),
         ],
     };
@@ -488,7 +488,7 @@ private UiControlDescription designerPage()
             imageSourceLabel,
             imagePositionLabel,
             designerButton(designerReplaceImageIdentifier, "Replace image",
-                "Replace this image with a PNG or SVG file"),
+                "Replace this image with another supported image file"),
         ],
     };
     auto bindingFieldGroup = designerField(designerBindingField, "Binding", "type:property, setting:id, script:name");
