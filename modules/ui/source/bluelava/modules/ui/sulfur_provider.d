@@ -223,7 +223,7 @@ private enum uint controllerDirectionalDown = 545;
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
     SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
-    UiControlGeometry
+    UiControlGeometry, UiControlMotion
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -258,6 +258,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         UiMotion path;
         MonoTime started;
         sulfur_layout_item item;
+        bool playing = true;
     }
 
     private MotionPlayback[ulong] motions;
@@ -3792,6 +3793,47 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return status;
     }
 
+    UiStatus controlMotion(UiControlHandle handle, UiMotionCommand command)
+    {
+        auto control = handle.value in controls;
+        if (control is null)
+        {
+            return UiStatus.controlNotFound;
+        }
+        auto motion = handle.value in motions;
+        if (motion is null)
+        {
+            return UiStatus.unsupportedOperation;
+        }
+        final switch (command)
+        {
+            case UiMotionCommand.play:
+                motion.playing = true;
+                motion.started = MonoTime.init;
+                break;
+            case UiMotionCommand.stop:
+                motion.playing = false;
+                break;
+            case UiMotionCommand.reset:
+                motion.playing = false;
+                motion.started = MonoTime.init;
+                auto next = motion.item;
+                next.x = 0;
+                next.y = 0;
+                if (sulfur_pane_insert_control(control.pane, control.nativeControl(), 0, &next) ==
+                    SULFUR_STATUS_SUCCESS)
+                {
+                    motion.item = next;
+                }
+                break;
+        }
+        if (!previewMode && context !is null)
+        {
+            cast(void) context.requestRender();
+        }
+        return UiStatus.success;
+    }
+
     private bool updateMotions(MonoTime now)
     {
         bool active;
@@ -3807,7 +3849,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             {
                 motion.started = MonoTime.init;
             }
-            if (!visible)
+            if (!visible || !motion.playing)
             {
                 continue;
             }

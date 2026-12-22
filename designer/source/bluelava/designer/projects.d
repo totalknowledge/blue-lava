@@ -2136,7 +2136,8 @@ string modScriptAccessLabel(ModScriptAccess access)
     }
 }
 
-/// Actions the open screen can use, with only other screens and declared game callbacks as targets.
+/// Actions the open screen can use, with other screens, declared game callbacks, and built-in
+/// declarative UI Flow action kinds.
 ButtonAction[] projectButtonActions(string sourceRoot, string currentFile, const string[] files)
 {
     ButtonAction[] choices = [ButtonAction.init];
@@ -2156,7 +2157,139 @@ ButtonAction[] projectButtonActions(string sourceRoot, string currentFile, const
     }
     choices ~= gameHandlerActions(sourceRoot);
     choices ~= ButtonAction("quit");
+    foreach (kind; [
+        "loadScene", "pushOverlay", "popOverlay", "back",
+        "showControl", "hideControl", "toggleControl", "enableControl", "disableControl",
+        "playAnimation", "stopAnimation", "resetAnimation", "playSound",
+        "setState", "toggleState", "resetState",
+    ])
+    {
+        choices ~= ButtonAction(kind);
+    }
     return choices;
+}
+
+/// Domain identifiers declared in `manifest.json` for `loadScene`.
+string[] projectSceneDomains(string sourceRoot)
+{
+    JSONValue manifest;
+    string error;
+    if (sourceRoot.length == 0 || !readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    {
+        return null;
+    }
+    string[] result;
+    if (auto domains = "domains" in manifest)
+    {
+        if (domains.type == JSONType.array)
+        {
+            foreach (ref entry; domains.array)
+            {
+                if (entry.type != JSONType.object)
+                {
+                    continue;
+                }
+                string id = jsonText(entry, "identifier", "");
+                if (id.length != 0 && !result.canFind(id))
+                {
+                    result ~= id;
+                }
+            }
+        }
+    }
+    if (auto session = "session" in manifest)
+    {
+        if (session.type == JSONType.object)
+        {
+            foreach (key; ["menuDomains", "gameplayDomains"])
+            {
+                foreach (id; jsonTexts(*session, key))
+                {
+                    if (id.length != 0 && !result.canFind(id))
+                    {
+                        result ~= id;
+                    }
+                }
+            }
+        }
+    }
+    result.sort();
+    return result;
+}
+
+/// Audio asset references (`content://@audio:...`) available beneath `sourceRoot/audio`.
+string[] projectAudioResources(string sourceRoot)
+{
+    import std.path : extension;
+    string folder = buildPath(sourceRoot, "audio");
+    string[] result;
+    if (sourceRoot.length == 0 || !exists(folder) || !isDir(folder))
+    {
+        return result;
+    }
+    foreach (entry; dirEntries(folder, SpanMode.depth))
+    {
+        if (!entry.isFile)
+        {
+            continue;
+        }
+        string ext = entry.name.extension.toLower;
+        if (ext == ".wav" || ext == ".ogg" || ext == ".flac" || ext == ".opus" || ext == ".mp3")
+        {
+            string rel = relativePath(entry.name, folder).replace("\\", "/");
+            result ~= "content://@audio:" ~ rel;
+        }
+    }
+    result.sort();
+    return result;
+}
+
+/// Declared state targets available without scripts: manifest settings (`setting:<id>`), domain
+/// state flags (`domain:<id>:paused`, `domain:<id>:timeScale`), and any `state:<key>` already
+/// referenced by the project.
+string[] projectStateTargets(string sourceRoot)
+{
+    string[] result;
+    JSONValue manifest;
+    string error;
+    if (sourceRoot.length != 0 && readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    {
+        if (auto settings = "settings" in manifest)
+        {
+            if (settings.type == JSONType.array)
+            {
+                foreach (ref entry; settings.array)
+                {
+                    if (entry.type != JSONType.object)
+                    {
+                        continue;
+                    }
+                    string id = jsonText(entry, "identifier", "");
+                    if (id.length != 0)
+                    {
+                        string target = "setting:" ~ id;
+                        if (!result.canFind(target))
+                        {
+                            result ~= target;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    foreach (domainId; projectSceneDomains(sourceRoot))
+    {
+        foreach (prop; ["paused", "timeScale"])
+        {
+            string target = "domain:" ~ domainId ~ ":" ~ prop;
+            if (!result.canFind(target))
+            {
+                result ~= target;
+            }
+        }
+    }
+    result.sort();
+    return result;
 }
 
 private ButtonAction[] gameHandlerActions(string sourceRoot)

@@ -51,6 +51,8 @@ enum designerDuplicateIdentifier = "designer.ui.duplicate";
 enum designerDeleteIdentifier = "designer.ui.delete";
 enum buttonStyleRow = "designer.ui.button-style";
 enum buttonActionField = "designer.ui.button-action";
+enum buttonActionTargetField = "designer.ui.button-action-target";
+enum buttonActionValueField = "designer.ui.button-action-value";
 enum buttonStyleEdit = buttonStyleRow ~ ".edit";
 enum buttonStatePreview = buttonStyleRow ~ ".preview";
 enum buttonStyleDialog = "designer.dialog.button-style";
@@ -472,6 +474,12 @@ private UiControlDescription designerPage()
     auto action = select(buttonActionField, "Click action");
     action.identifier = buttonActionField ~ ".group";
     action.visible = false;
+    auto actionTarget = select(buttonActionTargetField, "Target");
+    actionTarget.identifier = buttonActionTargetField ~ ".group";
+    actionTarget.visible = false;
+    auto actionValue = designerField(buttonActionValueField, "Value", "true, false, number or text");
+    actionValue.identifier = buttonActionValueField ~ ".group";
+    actionValue.visible = false;
     auto textFieldGroup = designerField(designerTextField, "Text", "Label, button or placeholder text");
     textFieldGroup.identifier = designerTextField ~ ".group";
     UiControlDescription imageSourceLabel = wrappedLabel(designerImageSourceIdentifier, "");
@@ -506,6 +514,8 @@ private UiControlDescription designerPage()
             designerButton(motionPreview, "Preview", "Play or stop all motion on this screen")),
         buttonStyle,
         action,
+        actionTarget,
+        actionValue,
         bindingFieldGroup,
         problem,
         spacer,

@@ -103,6 +103,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         UiBindingHandle[] ownedBindings;
         ActionWiring[] actionWirings;
         UiDefinitionHandler[] scriptHandlers;
+        bool[string] controlVisibility;
         bool visible = true;
         bool enabled = true;
     }
@@ -113,6 +114,9 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     private bool ownsBindings;
     private InterfaceInstance[ulong] instances;
     private UiInterfaceHandle[string] instancesByName;
+    private UiInterfaceHandle[] navigationStack;
+    private UiInterfaceHandle[] overlayStack;
+    private PropertyValue[string] initialStateValues;
     private ulong nextInstance = 1;
     private UiDefinition[string] definitionCache;
     private sulfur_event_subscription domainDestroyedSub;
@@ -376,7 +380,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             return built;
         }
 
-        // 3. Record local identifier -> control handle mapping.
+        // 3. Record local identifier -> control handle mapping and initial visibility.
         foreach (localId, scopedId; localToScoped)
         {
             UiControlHandle found = ui.findControl(scopedId);
@@ -385,6 +389,11 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 instance.localControls[localId] = found;
                 instance.localIdByHandle[found.value] = localId;
             }
+        }
+        recordInitialVisibility(definition.root, instance.controlVisibility);
+        if (!options.visible && definition.root.identifier.length != 0)
+        {
+            instance.controlVisibility[definition.root.identifier] = false;
         }
 
         // 4. Wire declarative bindings (supporting deferred entity resolution!).
@@ -435,6 +444,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         InterfaceInstance copy = *found;
         instances.remove(handle.value);
         instancesByName.remove(copy.instanceIdentifier);
+        removeFromStack(navigationStack, handle);
+        removeFromStack(overlayStack, handle);
         rollbackInstance(copy);
         return true;
     }
@@ -650,6 +661,42 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         }
     }
 
+    private static void removeFromStack(ref UiInterfaceHandle[] stack, UiInterfaceHandle handle)
+    {
+        import std.algorithm.mutation : remove;
+        for (size_t i = stack.length; i-- > 0;)
+        {
+            if (stack[i] == handle)
+            {
+                stack = stack.remove(i);
+            }
+        }
+    }
+
+    private static void recordInitialVisibility(const UiControlDescription desc, ref bool[string] map)
+    {
+        if (desc.identifier.length != 0)
+        {
+            map[desc.identifier] = desc.visible;
+        }
+        foreach (ref child; desc.children)
+        {
+            recordInitialVisibility(child, map);
+        }
+        foreach (ref child; desc.modalHeader)
+        {
+            recordInitialVisibility(child, map);
+        }
+        foreach (ref child; desc.modalBody)
+        {
+            recordInitialVisibility(child, map);
+        }
+        foreach (ref child; desc.modalFooter)
+        {
+            recordInitialVisibility(child, map);
+        }
+    }
+
     private void triggerAction(const UiDefinitionAction action, const UiEvent event)
     {
         final switch (action.kind)
@@ -670,10 +717,58 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                     }
                 }
                 return;
+            case UiActionKind.loadScene:
+                loadScene(action.target);
+                return;
+            case UiActionKind.pushOverlay:
+                pushOverlay(event.interfaceHandle, action.screen);
+                return;
+            case UiActionKind.popOverlay:
+                popOverlay(event.interfaceHandle, action.screen);
+                return;
+            case UiActionKind.back:
+                navigateBack(event.interfaceHandle);
+                return;
+            case UiActionKind.showControl:
+                setControlVisibility(event.interfaceHandle, action.target, true);
+                return;
+            case UiActionKind.hideControl:
+                setControlVisibility(event.interfaceHandle, action.target, false);
+                return;
+            case UiActionKind.toggleControl:
+                toggleControlVisibility(event.interfaceHandle, action.target);
+                return;
+            case UiActionKind.enableControl:
+                setControlEnabled(event.interfaceHandle, action.target, true);
+                return;
+            case UiActionKind.disableControl:
+                setControlEnabled(event.interfaceHandle, action.target, false);
+                return;
+            case UiActionKind.playAnimation:
+                runControlMotion(event.interfaceHandle, action.target, UiMotionCommand.play);
+                return;
+            case UiActionKind.stopAnimation:
+                runControlMotion(event.interfaceHandle, action.target, UiMotionCommand.stop);
+                return;
+            case UiActionKind.resetAnimation:
+                runControlMotion(event.interfaceHandle, action.target, UiMotionCommand.reset);
+                return;
+            case UiActionKind.playSound:
+                playSoundEffect(event.interfaceHandle, action.target);
+                return;
+            case UiActionKind.setState:
+                applyStateAction(action.target, action.value, UiActionKind.setState);
+                return;
+            case UiActionKind.toggleState:
+                applyStateAction(action.target, null, UiActionKind.toggleState);
+                return;
+            case UiActionKind.resetState:
+                applyStateAction(action.target, null, UiActionKind.resetState);
+                return;
         }
     }
 
-    private void showScreen(UiInterfaceHandle source, string resource)
+    private UiInterfaceHandle resolveOrInstantiateScreen(string resource, out bool created)
     {
         UiInterfaceHandle target;
         foreach (ref instance; instances.byValue)
@@ -684,11 +779,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
                 break;
             }
         }
-        if (target == source)
-        {
-            return;
-        }
-        bool created = !target.isValid();
+        created = !target.isValid();
         if (created)
         {
             UiFailure failure;
@@ -696,8 +787,20 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             if (instantiateResource(resource, options, target, failure) != UiStatus.success)
             {
                 stderr.writeln("Cannot show ", resource, ": ", failure.describe());
-                return;
+                created = false;
+                return UiInterfaceHandle.init;
             }
+        }
+        return target;
+    }
+
+    private void showScreen(UiInterfaceHandle source, string resource)
+    {
+        bool created;
+        UiInterfaceHandle target = resolveOrInstantiateScreen(resource, created);
+        if (!target.isValid() || target == source)
+        {
+            return;
         }
         bool wasVisible = instances[target.value].visible;
         if (setInterfaceVisible(target, true) != UiStatus.success ||
@@ -714,7 +817,546 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             stderr.writeln("Cannot switch to interface ", resource);
             return;
         }
+        if (source.isValid() && (navigationStack.length == 0 || navigationStack[$ - 1] != source))
+        {
+            navigationStack ~= source;
+        }
         cast(void) ui.focusControl(UiControlHandle.init);
+    }
+
+    private void pushOverlay(UiInterfaceHandle source, string resource)
+    {
+        bool created;
+        UiInterfaceHandle target = resolveOrInstantiateScreen(resource, created);
+        if (!target.isValid() || target == source)
+        {
+            return;
+        }
+        if (setInterfaceVisible(target, true) != UiStatus.success)
+        {
+            if (created)
+            {
+                destroyInterface(target);
+            }
+            stderr.writeln("Cannot push overlay ", resource);
+            return;
+        }
+        removeFromStack(overlayStack, target);
+        overlayStack ~= target;
+        cast(void) ui.focusControl(UiControlHandle.init);
+    }
+
+    private void popOverlay(UiInterfaceHandle source, string resource)
+    {
+        UiInterfaceHandle target;
+        if (resource.length != 0)
+        {
+            foreach_reverse (i, candidate; overlayStack)
+            {
+                auto inst = candidate.value in instances;
+                if (inst !is null && inst.definitionResource == resource)
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+            if (!target.isValid())
+            {
+                foreach (ref inst; instances.byValue)
+                {
+                    if (inst.definitionResource == resource && !inst.parent.isValid())
+                    {
+                        target = inst.handle;
+                        break;
+                    }
+                }
+            }
+        }
+        else if (overlayStack.length != 0)
+        {
+            target = overlayStack[$ - 1];
+        }
+        else if (source.isValid())
+        {
+            target = source;
+        }
+        if (!target.isValid())
+        {
+            return;
+        }
+        removeFromStack(overlayStack, target);
+        cast(void) setInterfaceVisible(target, false);
+        cast(void) ui.focusControl(UiControlHandle.init);
+    }
+
+    private void navigateBack(UiInterfaceHandle source)
+    {
+        if (overlayStack.length != 0)
+        {
+            popOverlay(source, null);
+            return;
+        }
+        while (navigationStack.length != 0)
+        {
+            UiInterfaceHandle previous = navigationStack[$ - 1];
+            navigationStack = navigationStack[0 .. $ - 1];
+            if ((previous.value in instances) is null || previous == source)
+            {
+                continue;
+            }
+            if (setInterfaceVisible(previous, true) == UiStatus.success)
+            {
+                if (source.isValid())
+                {
+                    cast(void) setInterfaceVisible(source, false);
+                }
+                cast(void) ui.focusControl(UiControlHandle.init);
+            }
+            return;
+        }
+    }
+
+    private void loadScene(string target)
+    {
+        if (engine is null || engine.isDestroyed() || engine.session() is null)
+        {
+            stderr.writeln("UI loadScene failed: session manager unavailable");
+            return;
+        }
+        import std.algorithm.searching : canFind;
+        import bluelava.core.session : SessionState;
+        auto session = engine.session();
+        if (session.effectiveMenuDomains().canFind(target))
+        {
+            auto result = session.state() == SessionState.active || session.state() == SessionState.paused
+                ? session.returnToMainMenu()
+                : session.enterMainMenu();
+            if (!result.ok())
+            {
+                stderr.writeln("UI loadScene('", target, "') failed: ", result.error);
+            }
+            return;
+        }
+        if (session.effectiveGameplayDomains().canFind(target))
+        {
+            auto result = session.startNewGame();
+            if (!result.ok())
+            {
+                stderr.writeln("UI loadScene('", target, "') failed: ", result.error);
+            }
+            return;
+        }
+        stderr.writeln("UI loadScene failed: domain '", target, "' is not configured in session policy");
+    }
+
+    private void setControlVisibility(UiInterfaceHandle iface, string controlId, bool visible)
+    {
+        auto inst = iface.value in instances;
+        if (inst is null)
+        {
+            return;
+        }
+        auto ctrl = controlId in inst.localControls;
+        if (ctrl is null)
+        {
+            stderr.writeln("UI flow target control '", controlId, "' not found");
+            return;
+        }
+        if (ui.setVisible(*ctrl, visible) == UiStatus.success)
+        {
+            inst.controlVisibility[controlId] = visible;
+        }
+    }
+
+    private void toggleControlVisibility(UiInterfaceHandle iface, string controlId)
+    {
+        auto inst = iface.value in instances;
+        if (inst is null)
+        {
+            return;
+        }
+        bool current = true;
+        if (auto found = controlId in inst.controlVisibility)
+        {
+            current = *found;
+        }
+        setControlVisibility(iface, controlId, !current);
+    }
+
+    private void setControlEnabled(UiInterfaceHandle iface, string controlId, bool enabled)
+    {
+        UiControlHandle ctrl = findControlInInterface(iface, controlId);
+        if (!ctrl.isValid())
+        {
+            stderr.writeln("UI flow target control '", controlId, "' not found");
+            return;
+        }
+        cast(void) ui.setEnabled(ctrl, enabled);
+    }
+
+    private void runControlMotion(UiInterfaceHandle iface, string controlId, UiMotionCommand command)
+    {
+        UiControlHandle ctrl = findControlInInterface(iface, controlId);
+        if (!ctrl.isValid())
+        {
+            stderr.writeln("UI animation target control '", controlId, "' not found");
+            return;
+        }
+        auto motion = cast(UiControlMotion) ui;
+        if (motion is null)
+        {
+            stderr.writeln("UI animation control unavailable on active UI provider");
+            return;
+        }
+        UiStatus st = motion.controlMotion(ctrl, command);
+        if (st != UiStatus.success)
+        {
+            stderr.writeln("UI animation action failed for '", controlId, "': ", st);
+        }
+    }
+
+    private void playSoundEffect(UiInterfaceHandle iface, string resource)
+    {
+        if (engine is null || engine.isDestroyed())
+        {
+            return;
+        }
+        import bluelava.modules.audio.api : AudioCapability, AudioStatus, SoundHandle, SoundSourceComponent,
+            audioCapability;
+        auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+        if (audio is null)
+        {
+            stderr.writeln("UI playSound skipped: audio capability is inactive");
+            return;
+        }
+        string domainId;
+        if (auto inst = iface.value in instances)
+        {
+            domainId = inst.domainIdentifier;
+        }
+        if (domainId.length == 0 && engine.domains().count() != 0)
+        {
+            foreach (dom; engine.domains().enumerate())
+            {
+                domainId = dom.identifier();
+                break;
+            }
+        }
+        SoundSourceComponent soundDesc;
+        soundDesc.resource = resource;
+        soundDesc.group = "ui";
+        soundDesc.spatial = false;
+        soundDesc.looping = false;
+        soundDesc.autoplay = false;
+        SoundHandle sound;
+        if (audio.createSound(domainId, soundDesc, sound) != AudioStatus.success)
+        {
+            stderr.writeln("UI playSound failed to load '", resource, "'");
+            return;
+        }
+        cast(void) audio.play(sound);
+    }
+
+    private void applyStateAction(string target, string rawValue, UiActionKind kind)
+    {
+        import std.algorithm.searching : startsWith;
+        import std.conv : ConvException, to;
+        import std.string : split;
+
+        if (target.length == 0)
+        {
+            return;
+        }
+
+        if (target.startsWith("setting:"))
+        {
+            string settingId = target["setting:".length .. $];
+            if (engine is null || engine.configuration() is null)
+            {
+                return;
+            }
+            import bluelava.core.manifest : ConfigurationSettingPolicy;
+            ConfigurationSettingPolicy policy;
+            if (!engine.configuration().lookupPolicy(settingId, policy))
+            {
+                stderr.writeln("UI state action: unknown setting '", settingId, "'");
+                return;
+            }
+            PropertyValue next;
+            if (kind == UiActionKind.resetState)
+            {
+                next = policy.defaultValue;
+            }
+            else if (kind == UiActionKind.toggleState)
+            {
+                PropertyValue current;
+                if (!engine.configuration().get(settingId, current) || current.kind != PropertyValueKind.boolean)
+                {
+                    stderr.writeln("UI toggleState requires a boolean setting '", settingId, "'");
+                    return;
+                }
+                next = PropertyValue(PropertyValueKind.boolean, !current.booleanValue);
+            }
+            else
+            {
+                if (!parsePropertyLiteral(policy.valueKind, rawValue, next))
+                {
+                    stderr.writeln("UI setState invalid value '", rawValue, "' for setting '", settingId, "'");
+                    return;
+                }
+            }
+            cast(void) engine.configuration().setRuntimeValue(settingId, next);
+            return;
+        }
+
+        if (target.startsWith("domain:"))
+        {
+            string[] parts = target["domain:".length .. $].split(':');
+            if (parts.length != 2 || engine is null)
+            {
+                stderr.writeln("UI state action invalid domain target '", target, "'");
+                return;
+            }
+            Domain domain;
+            if (!engine.domains().lookup(parts[0], domain))
+            {
+                stderr.writeln("UI state action domain '", parts[0], "' not found");
+                return;
+            }
+            string prop = parts[1];
+            if (prop == "paused")
+            {
+                import bluelava.core.domain_types : DomainLifecycleState;
+                bool current = domain.state() == DomainLifecycleState.paused;
+                bool desired = kind == UiActionKind.resetState ? false
+                    : kind == UiActionKind.toggleState ? !current
+                    : (rawValue == "true" || rawValue == "1");
+                if (desired && !current)
+                {
+                    cast(void) domain.pause();
+                }
+                else if (!desired && current)
+                {
+                    cast(void) domain.resume();
+                }
+                return;
+            }
+            if (prop == "timeScale")
+            {
+                double desired = 1.0;
+                if (kind == UiActionKind.setState)
+                {
+                    try
+                    {
+                        desired = rawValue.to!double;
+                    }
+                    catch (ConvException)
+                    {
+                        stderr.writeln("UI setState invalid timeScale '", rawValue, "'");
+                        return;
+                    }
+                }
+                cast(void) domain.setTimeScale(desired);
+                return;
+            }
+            stderr.writeln("UI state action unsupported domain property '", prop, "'");
+            return;
+        }
+
+        if (target.startsWith("entity:"))
+        {
+            string[] parts = target["entity:".length .. $].split(':');
+            if (parts.length != 4 || engine is null)
+            {
+                stderr.writeln("UI state action invalid entity target '", target, "'");
+                return;
+            }
+            Domain domain;
+            if (!engine.domains().lookup(parts[0], domain))
+            {
+                stderr.writeln("UI state action domain '", parts[0], "' not found");
+                return;
+            }
+            ulong entId = 0;
+            foreach (candidate; domain.entities().enumerate())
+            {
+                if (candidate.name() == parts[1])
+                {
+                    entId = candidate.id();
+                    break;
+                }
+            }
+            if (entId == 0)
+            {
+                stderr.writeln("UI state action entity '", parts[1], "' not found");
+                return;
+            }
+            import bluelava.core.component : ComponentStatus;
+            PropertyValue current;
+            if (domain.components().getProperty(entId, parts[2], parts[3], current) != ComponentStatus.success)
+            {
+                stderr.writeln("UI state action property '", parts[2], ".", parts[3], "' not found");
+                return;
+            }
+            if ((target in initialStateValues) is null)
+            {
+                initialStateValues[target] = current;
+            }
+            PropertyValue next;
+            if (kind == UiActionKind.resetState)
+            {
+                next = initialStateValues[target];
+            }
+            else if (kind == UiActionKind.toggleState)
+            {
+                if (current.kind != PropertyValueKind.boolean)
+                {
+                    stderr.writeln("UI toggleState requires a boolean property '", target, "'");
+                    return;
+                }
+                next = PropertyValue(PropertyValueKind.boolean, !current.booleanValue);
+            }
+            else if (!parsePropertyLiteral(current.kind, rawValue, next))
+            {
+                stderr.writeln("UI setState invalid value '", rawValue, "' for '", target, "'");
+                return;
+            }
+            cast(void) domain.components().setProperty(entId, parts[2], parts[3], next);
+            return;
+        }
+
+        if (bindings is null)
+        {
+            return;
+        }
+        string key = target.startsWith("state:") ? target["state:".length .. $] : target;
+        PropertyValue current;
+        bool exists = bindings.getScriptValue(key, current);
+        if (exists && (key in initialStateValues) is null)
+        {
+            initialStateValues[key] = current;
+        }
+        PropertyValue next;
+        if (kind == UiActionKind.resetState)
+        {
+            if (auto initial = key in initialStateValues)
+            {
+                next = *initial;
+            }
+            else
+            {
+                next = PropertyValue(PropertyValueKind.boolean, false);
+            }
+        }
+        else if (kind == UiActionKind.toggleState)
+        {
+            bool flag = exists && current.kind == PropertyValueKind.boolean ? current.booleanValue : false;
+            next = PropertyValue(PropertyValueKind.boolean, !flag);
+            if (!exists && (key in initialStateValues) is null)
+            {
+                initialStateValues[key] = PropertyValue(PropertyValueKind.boolean, false);
+            }
+        }
+        else
+        {
+            if (exists)
+            {
+                if (!parsePropertyLiteral(current.kind, rawValue, next))
+                {
+                    next = inferPropertyLiteral(rawValue);
+                }
+            }
+            else
+            {
+                next = inferPropertyLiteral(rawValue);
+                PropertyValue fallback;
+                if (next.kind == PropertyValueKind.boolean)
+                {
+                    fallback.kind = PropertyValueKind.boolean;
+                }
+                else if (next.kind == PropertyValueKind.floatingPoint)
+                {
+                    fallback.kind = PropertyValueKind.floatingPoint;
+                    fallback.floatingValue = 0.0;
+                }
+                else
+                {
+                    fallback.kind = PropertyValueKind.string;
+                }
+                initialStateValues[key] = fallback;
+            }
+        }
+        bindings.setScriptValue(key, next);
+    }
+
+    private static PropertyValue inferPropertyLiteral(string raw)
+    {
+        import std.conv : ConvException, to;
+        if (raw == "true")
+        {
+            return PropertyValue(PropertyValueKind.boolean, true);
+        }
+        if (raw == "false")
+        {
+            return PropertyValue(PropertyValueKind.boolean, false);
+        }
+        try
+        {
+            PropertyValue numeric;
+            numeric.kind = PropertyValueKind.floatingPoint;
+            numeric.floatingValue = raw.to!double;
+            return numeric;
+        }
+        catch (ConvException)
+        {
+            PropertyValue text;
+            text.kind = PropertyValueKind.string;
+            text.stringValue = raw;
+            return text;
+        }
+    }
+
+    private static bool parsePropertyLiteral(PropertyValueKind kind, string raw, out PropertyValue value)
+    {
+        import std.conv : ConvException, to;
+        value.kind = kind;
+        try
+        {
+            switch (kind)
+            {
+                case PropertyValueKind.boolean:
+                    if (raw == "true" || raw == "1")
+                    {
+                        value.booleanValue = true;
+                        return true;
+                    }
+                    if (raw == "false" || raw == "0")
+                    {
+                        value.booleanValue = false;
+                        return true;
+                    }
+                    return false;
+                case PropertyValueKind.signedInteger:
+                    value.signedValue = raw.to!long;
+                    return true;
+                case PropertyValueKind.unsignedInteger:
+                    value.unsignedValue = raw.to!ulong;
+                    return true;
+                case PropertyValueKind.floatingPoint:
+                    value.floatingValue = raw.to!double;
+                    return true;
+                case PropertyValueKind.string:
+                case PropertyValueKind.enumeration:
+                    value.stringValue = raw;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (ConvException)
+        {
+            return false;
+        }
     }
 
     private void triggerGameplayAction(const UiDefinitionAction wiring, const UiEvent ev)

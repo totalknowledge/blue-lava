@@ -1449,3 +1449,257 @@ unittest
     assert(slider !is null && slider.hasSliderGeometry && slider.sliderGeometry.trackThickness == 32 &&
         slider.sliderGeometry.handleWidth == 30 && slider.sliderGeometry.handleHeight == 28);
 }
+
+unittest
+{
+    import bluelava.core.manifest : ConfigurationSettingPolicy, ConfigurationScope;
+    import bluelava.core.session : SessionConfig, SessionState;
+
+    final class MotionFakeUi : FakeUi, UiControlMotion
+    {
+        UiMotionCommand[] commands;
+        UiControlHandle[] commandControls;
+
+        UiStatus controlMotion(UiControlHandle control, UiMotionCommand command)
+        {
+            commands ~= command;
+            commandControls ~= control;
+            return UiStatus.success;
+        }
+    }
+
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    auto motionUi = new MotionFakeUi();
+    fixture.bindings.destroy();
+    fixture.bindings = new UiBindings(fixture.context, motionUi);
+
+    // Configure menu and gameplay domains for title -> start scene -> pause overlay -> resume/quit with zero scripts.
+    import bluelava.core.domain_types : DomainConfig;
+    import bluelava.core.manifest : ManifestStatus;
+    import bluelava.core.session : SessionStatus;
+    DomainConfig menuDomain;
+    menuDomain.identifier = "menu";
+    menuDomain.name = "Menu";
+    menuDomain.description = "Menu domain";
+    DomainConfig worldDomain;
+    worldDomain.identifier = "world";
+    worldDomain.name = "World";
+    worldDomain.description = "World domain";
+    SessionConfig sessionCfg;
+    sessionCfg.domains = [menuDomain, worldDomain];
+    sessionCfg.policy.menuDomains = ["menu"];
+    sessionCfg.policy.gameplayDomains = ["world"];
+    sessionCfg.policy.startInMainMenu = true;
+    string cfgError;
+    fixture.context.persistence().setLocalAuthority(true);
+    assert(fixture.context.session().configure(sessionCfg, cfgError) == SessionStatus.success, cfgError);
+    auto entered = fixture.context.session().enterMainMenu();
+    assert(entered.ok(), entered.error);
+
+    ConfigurationSettingPolicy mutePolicy;
+    mutePolicy.identifier = "audio.muted";
+    mutePolicy.displayName = "Muted";
+    mutePolicy.valueKind = PropertyValueKind.boolean;
+    mutePolicy.defaultValue = PropertyValue(PropertyValueKind.boolean, false);
+    mutePolicy.overridableScopes = [ConfigurationScope.runtimeState, ConfigurationScope.userPreferences];
+    assert(fixture.context.configuration().registerEngineDefault(mutePolicy) == ManifestStatus.success);
+
+    auto provider = new InMemoryUiDefProvider();
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, motionUi, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    UiControlDescription panel = UiControlDescription(UiControlKind.column, "panel");
+    panel.visible = false;
+    UiControlDescription badge = UiControlDescription(UiControlKind.label, "badge");
+    badge.motion = UiMotion(true, 0, 0, 100, 0, 1.0, UiMotionRepeat.once);
+
+    UiDefinition titleDef;
+    titleDef.identifier = "title";
+    titleDef.root = UiControlDescription(UiControlKind.column, "title-root");
+    titleDef.root.children = [
+        UiControlDescription(UiControlKind.button, "start"),
+        UiControlDescription(UiControlKind.button, "open-settings"),
+        UiControlDescription(UiControlKind.button, "open-pause"),
+        UiControlDescription(UiControlKind.button, "show-panel"),
+        UiControlDescription(UiControlKind.button, "hide-panel"),
+        UiControlDescription(UiControlKind.button, "toggle-panel"),
+        UiControlDescription(UiControlKind.button, "disable-start"),
+        UiControlDescription(UiControlKind.button, "enable-start"),
+        UiControlDescription(UiControlKind.button, "play-anim"),
+        UiControlDescription(UiControlKind.button, "stop-anim"),
+        UiControlDescription(UiControlKind.button, "reset-anim"),
+        UiControlDescription(UiControlKind.button, "set-flag"),
+        UiControlDescription(UiControlKind.button, "toggle-flag"),
+        UiControlDescription(UiControlKind.button, "reset-flag"),
+        UiControlDescription(UiControlKind.button, "toggle-mute"),
+        UiControlDescription(UiControlKind.button, "reset-mute"),
+        UiControlDescription(UiControlKind.button, "play-sfx"),
+        panel,
+        badge,
+    ];
+    UiDefinitionAction makeAction(string ctrl, UiActionKind kind, string screen = null, string target = null,
+        string value = null)
+    {
+        UiDefinitionAction a;
+        a.controlIdentifier = ctrl;
+        a.kind = kind;
+        a.screen = screen;
+        a.target = target;
+        a.value = value;
+        return a;
+    }
+    titleDef.actions = [
+        makeAction("start", UiActionKind.loadScene, null, "world"),
+        makeAction("open-settings", UiActionKind.showScreen, "game://@ui:settings"),
+        makeAction("open-pause", UiActionKind.pushOverlay, "game://@ui:pause"),
+        makeAction("show-panel", UiActionKind.showControl, null, "panel"),
+        makeAction("hide-panel", UiActionKind.hideControl, null, "panel"),
+        makeAction("toggle-panel", UiActionKind.toggleControl, null, "panel"),
+        makeAction("disable-start", UiActionKind.disableControl, null, "start"),
+        makeAction("enable-start", UiActionKind.enableControl, null, "start"),
+        makeAction("play-anim", UiActionKind.playAnimation, null, "badge"),
+        makeAction("stop-anim", UiActionKind.stopAnimation, null, "badge"),
+        makeAction("reset-anim", UiActionKind.resetAnimation, null, "badge"),
+        makeAction("set-flag", UiActionKind.setState, null, "state:ready", "true"),
+        makeAction("toggle-flag", UiActionKind.toggleState, null, "state:ready"),
+        makeAction("reset-flag", UiActionKind.resetState, null, "state:ready"),
+        makeAction("toggle-mute", UiActionKind.toggleState, null, "setting:audio.muted"),
+        makeAction("reset-mute", UiActionKind.resetState, null, "setting:audio.muted"),
+        makeAction("play-sfx", UiActionKind.playSound, null, "content://@audio:click.wav"),
+    ];
+    provider.defs["title"] = titleDef;
+
+    UiDefinition settingsDef;
+    settingsDef.identifier = "settings";
+    settingsDef.root = UiControlDescription(UiControlKind.button, "settings-back");
+    settingsDef.actions = [makeAction("settings-back", UiActionKind.back)];
+    provider.defs["settings"] = settingsDef;
+
+    UiDefinition pauseDef;
+    pauseDef.identifier = "pause";
+    pauseDef.root = UiControlDescription(UiControlKind.column, "pause-root");
+    pauseDef.root.children = [
+        UiControlDescription(UiControlKind.button, "resume"),
+        UiControlDescription(UiControlKind.button, "quit-btn"),
+    ];
+    pauseDef.actions = [
+        makeAction("resume", UiActionKind.popOverlay),
+        makeAction("quit-btn", UiActionKind.quit),
+    ];
+    provider.defs["pause"] = pauseDef;
+
+    // Validation catches missing controls, non-animated targets, bad audio refs, and empty targets.
+    UiFailure failure;
+    assert(validateUiDefinition(titleDef, failure) == UiStatus.success, failure.describe());
+    UiDefinition bad = titleDef;
+    bad.actions = [makeAction("show-panel", UiActionKind.showControl, null, "missing")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+    bad.actions = [makeAction("play-anim", UiActionKind.playAnimation, null, "panel")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+    bad.actions = [makeAction("play-sfx", UiActionKind.playSound, null, "not-audio.wav")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+    bad.actions = [makeAction("start", UiActionKind.loadScene, null, "")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+    bad.actions = [makeAction("set-flag", UiActionKind.setState, null, "")];
+    assert(validateUiDefinition(bad, failure) == UiStatus.invalidDescription);
+
+    UiInterfaceHandle title;
+    assert(manager.instantiateResource("game://@ui:title", UiInstantiateOptions.init, title, failure) ==
+        UiStatus.success, failure.describe());
+
+    void activate(UiInterfaceHandle iface, string localId, UiActivationSource source)
+    {
+        UiEvent ev;
+        ev.control = manager.findControlInInterface(iface, localId);
+        assert(ev.control.isValid(), localId);
+        ev.kind = UiEventKind.activated;
+        ev.source = source;
+        motionUi.emitTyped(ev);
+    }
+
+    // Exercise every declarative flow action from both mouse click and keyboard activation.
+    foreach (source; [UiActivationSource.pointer, UiActivationSource.keyboard])
+    {
+        // Control visibility
+        auto panelHandle = manager.findControlInInterface(title, "panel");
+        activate(title, "show-panel", source);
+        assert(motionUi.controls[panelHandle.value].visible);
+        activate(title, "hide-panel", source);
+        assert(!motionUi.controls[panelHandle.value].visible);
+        activate(title, "toggle-panel", source);
+        assert(motionUi.controls[panelHandle.value].visible);
+        activate(title, "toggle-panel", source);
+        assert(!motionUi.controls[panelHandle.value].visible);
+
+        // Enable / disable
+        auto startHandle = manager.findControlInInterface(title, "start");
+        activate(title, "disable-start", source);
+        assert(!motionUi.controls[startHandle.value].enabled);
+        activate(title, "enable-start", source);
+        assert(motionUi.controls[startHandle.value].enabled);
+
+        // Animation commands
+        motionUi.commands = null;
+        activate(title, "play-anim", source);
+        activate(title, "stop-anim", source);
+        activate(title, "reset-anim", source);
+        assert(motionUi.commands == [UiMotionCommand.play, UiMotionCommand.stop, UiMotionCommand.reset]);
+
+        // State & setting actions
+        PropertyValue val;
+        activate(title, "set-flag", source);
+        assert(fixture.bindings.getScriptValue("ready", val) && val.booleanValue);
+        activate(title, "toggle-flag", source);
+        assert(fixture.bindings.getScriptValue("ready", val) && !val.booleanValue);
+        activate(title, "set-flag", source);
+        activate(title, "reset-flag", source);
+        assert(fixture.bindings.getScriptValue("ready", val) && !val.booleanValue);
+
+        activate(title, "toggle-mute", source);
+        assert(fixture.context.configuration().get("audio.muted", val) && val.booleanValue);
+        activate(title, "reset-mute", source);
+        assert(fixture.context.configuration().get("audio.muted", val) && !val.booleanValue);
+
+        // Optional audio cleanly no-ops when audio capability is inactive
+        activate(title, "play-sfx", source);
+
+        // Screen navigation + Back
+        activate(title, "open-settings", source);
+        auto settingsBack = motionUi.findControl("settings-back");
+        assert(settingsBack.isValid() && !motionUi.controls[manager.interfaceRoot(title).value].visible);
+        UiEvent backEv;
+        backEv.control = settingsBack;
+        backEv.kind = UiEventKind.activated;
+        backEv.source = source;
+        motionUi.emitTyped(backEv);
+        assert(motionUi.controls[manager.interfaceRoot(title).value].visible);
+
+        // Push overlay keeps underlying screen visible; Pop overlay hides it
+        activate(title, "open-pause", source);
+        auto resume = motionUi.findControl("resume");
+        assert(resume.isValid() && motionUi.controls[manager.interfaceRoot(title).value].visible);
+        auto pauseRoot = motionUi.findControl("pause-root");
+        assert(motionUi.controls[pauseRoot.value].visible);
+        UiEvent resumeEv;
+        resumeEv.control = resume;
+        resumeEv.kind = UiEventKind.activated;
+        resumeEv.source = source;
+        motionUi.emitTyped(resumeEv);
+        assert(!motionUi.controls[pauseRoot.value].visible);
+        assert(motionUi.controls[manager.interfaceRoot(title).value].visible);
+    }
+
+    // End-to-end flow: Title screen -> loadScene("world") -> pushOverlay(pause) -> quit (zero scripts)
+    activate(title, "start", UiActivationSource.pointer);
+    assert(fixture.context.session().state() == SessionState.active);
+    activate(title, "open-pause", UiActivationSource.keyboard);
+    assert(motionUi.controls[motionUi.findControl("pause-root").value].visible);
+    UiEvent quitEv;
+    quitEv.control = motionUi.findControl("quit-btn");
+    quitEv.kind = UiEventKind.activated;
+    quitEv.source = UiActivationSource.keyboard;
+    motionUi.emitTyped(quitEv);
+    assert(fixture.context.session().exitRequested());
+}

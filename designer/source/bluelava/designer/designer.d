@@ -16,7 +16,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
-    projectButtonActions,
+    projectAudioResources, projectButtonActions, projectSceneDomains, projectStateTargets,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -741,6 +741,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private size_t buttonPreview;
     private bool previewingMotion;
     private ButtonAction[] buttonActions;
+    private string[] buttonActionTargets;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -3466,6 +3467,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showButtonAction();
             cast(void) ui.selectDropdownItem(ui.findControl(buttonStatePreview), buttonPreview + 1);
         }
+        else
+        {
+            cast(void) ui.setVisible(ui.findControl(buttonActionTargetField ~ ".group"), false);
+            cast(void) ui.setVisible(ui.findControl(buttonActionValueField ~ ".group"), false);
+        }
         cast(void) ui.setEnabled(ui.findControl(motionButton),
             uiDocument !is null && uiDocument.supportsMotion(uiSelected));
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
@@ -3474,17 +3480,123 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
     }
 
+    private string[] flowActionTargetOptions(string kind, out string[] labels)
+    {
+        import std.algorithm.searching : canFind;
+        string sourceRoot = interfaceSourceRoot();
+        string current = relativeInterfacePath(uiDocument.path);
+        string[] values;
+        labels = null;
+        if (kind == "pushOverlay" || kind == "popOverlay")
+        {
+            if (kind == "popOverlay")
+            {
+                values ~= "";
+                labels ~= "Top overlay";
+            }
+            string error;
+            string currentResource = interfaceResource(sourceRoot, current, error);
+            foreach (file; uiFiles)
+            {
+                if (file == current)
+                {
+                    continue;
+                }
+                string resource = interfaceResource(sourceRoot, file, error);
+                if (resource.length != 0 && resource != currentResource)
+                {
+                    enum uiPrefix = "content://@ui:";
+                    values ~= resource;
+                    labels ~= resource.startsWith(uiPrefix) ? resource[uiPrefix.length .. $] : resource;
+                }
+            }
+            return values;
+        }
+        if (kind == "loadScene")
+        {
+            foreach (domainId; projectSceneDomains(sourceRoot))
+            {
+                values ~= domainId;
+                labels ~= domainId;
+            }
+            return values;
+        }
+        if (actionTargetsControl(kind))
+        {
+            bool needMotion = actionTargetsAnimation(kind);
+            foreach (row, node; uiDocument.nodes)
+            {
+                if (node.identifier.length == 0)
+                {
+                    continue;
+                }
+                if (needMotion && !uiDocument.motion(row).enabled)
+                {
+                    continue;
+                }
+                if (!values.canFind(node.identifier))
+                {
+                    values ~= node.identifier;
+                    labels ~= node.identifier ~ " (" ~ node.displayKind() ~ ")";
+                }
+            }
+            return values;
+        }
+        if (kind == "playSound")
+        {
+            foreach (resource; projectAudioResources(sourceRoot))
+            {
+                enum audioPrefix = "content://@audio:";
+                values ~= resource;
+                labels ~= resource.startsWith(audioPrefix) ? resource[audioPrefix.length .. $] : resource;
+            }
+            return values;
+        }
+        if (actionTargetsState(kind))
+        {
+            foreach (stateTarget; projectStateTargets(sourceRoot))
+            {
+                values ~= stateTarget;
+                labels ~= stateTarget;
+            }
+            // Also include any custom `state:<key>` already referenced by bindings or actions in this file.
+            foreach (row; 0 .. uiDocument.nodes.length)
+            {
+                string bound = uiDocument.binding(row);
+                if (bound.startsWith("script:"))
+                {
+                    string key = "state:" ~ bound["script:".length .. $];
+                    if (!values.canFind(key))
+                    {
+                        values ~= key;
+                        labels ~= key;
+                    }
+                }
+                else if (bound.startsWith("setting:") && !values.canFind(bound))
+                {
+                    values ~= bound;
+                    labels ~= bound;
+                }
+            }
+            return values;
+        }
+        return values;
+    }
+
     private void showButtonAction()
     {
+        import std.algorithm.searching : canFind;
         buttonActions = projectButtonActions(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), uiFiles);
         auto saved = uiDocument.buttonAction(uiSelected);
+        bool isFlow = flowActionKinds.canFind(saved.kind);
         UiDropdownItem[] items;
         ulong selected;
         foreach (index, action; buttonActions)
         {
             ulong id = index + 1;
-            items ~= UiDropdownItem(id, 0, id, action.label());
-            if (saved == action)
+            string caption = flowActionKinds.canFind(action.kind) ? action.kindLabel() : action.label();
+            items ~= UiDropdownItem(id, 0, id, caption);
+            if (isFlow ? saved.kind == action.kind : saved == action)
             {
                 selected = id;
             }
@@ -3498,23 +3610,91 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         auto control = ui.findControl(buttonActionField);
         cast(void) ui.setDropdownItems(control, items);
         cast(void) ui.selectDropdownItem(control, selected);
+
+        bool showTarget = actionUsesTargetDropdown(saved.kind);
+        bool showValue = saved.kind == "setState";
+        cast(void) ui.setVisible(ui.findControl(buttonActionTargetField ~ ".group"), showTarget);
+        cast(void) ui.setVisible(ui.findControl(buttonActionValueField ~ ".group"), showValue);
+        buttonActionTargets = null;
+        if (showTarget)
+        {
+            string[] targetLabels;
+            buttonActionTargets = flowActionTargetOptions(saved.kind, targetLabels);
+            UiDropdownItem[] targetItems;
+            ulong targetSelected;
+            foreach (index, target; buttonActionTargets)
+            {
+                ulong id = index + 1;
+                targetItems ~= UiDropdownItem(id, 0, id, targetLabels[index]);
+                if (target == saved.target)
+                {
+                    targetSelected = id;
+                }
+            }
+            if (targetSelected == 0)
+            {
+                if (saved.target.length != 0)
+                {
+                    targetSelected = targetItems.length + 1;
+                    targetItems ~= UiDropdownItem(targetSelected, 0, targetSelected,
+                        "Missing: " ~ saved.target);
+                    setField(designerProblemIdentifier,
+                        "Action target '" ~ saved.target ~ "' is missing or renamed.");
+                }
+                else if (targetItems.length == 0)
+                {
+                    targetSelected = 1;
+                    targetItems ~= UiDropdownItem(1, 0, 1, "No available targets");
+                    setField(designerProblemIdentifier, "No valid targets available for this action.");
+                }
+            }
+            auto targetControl = ui.findControl(buttonActionTargetField);
+            cast(void) ui.setDropdownItems(targetControl, targetItems);
+            cast(void) ui.selectDropdownItem(targetControl, targetSelected);
+        }
+        if (showValue)
+        {
+            setField(buttonActionValueField, saved.value);
+        }
     }
 
     private void changeButtonAction(ulong id)
     {
+        import std.algorithm.searching : canFind;
         if (uiDocument is null || !uiDocument.isButton(uiSelected) || id == 0 || id > buttonActions.length)
         {
             return;
         }
         ButtonAction action = buttonActions[id - 1];
-        if (action == uiDocument.buttonAction(uiSelected))
+        auto current = uiDocument.buttonAction(uiSelected);
+        if (flowActionKinds.canFind(action.kind))
+        {
+            if (current.kind == action.kind)
+            {
+                return;
+            }
+            if (actionUsesTargetDropdown(action.kind))
+            {
+                string[] labels;
+                string[] options = flowActionTargetOptions(action.kind, labels);
+                if (options.length != 0)
+                {
+                    action.target = options[0];
+                }
+            }
+            if (action.kind == "setState")
+            {
+                action.value = "true";
+            }
+        }
+        else if (action == current)
         {
             return;
         }
         commitInterfaceFields();
-        import std.algorithm.searching : canFind;
         string error;
-        if (!buttonActions.canFind(action))
+        if (!buttonActions.canFind(ButtonAction(action.kind,
+            flowActionKinds.canFind(action.kind) ? "" : action.target, action.handler)))
         {
             error = "The action target is no longer available.";
         }
@@ -3530,10 +3710,41 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private void changeButtonActionTarget(ulong id)
+    {
+        if (uiDocument is null || !uiDocument.isButton(uiSelected) || id == 0 || id > buttonActionTargets.length)
+        {
+            return;
+        }
+        auto current = uiDocument.buttonAction(uiSelected);
+        if (!actionUsesTargetDropdown(current.kind))
+        {
+            return;
+        }
+        string nextTarget = buttonActionTargets[id - 1];
+        if (nextTarget == current.target)
+        {
+            return;
+        }
+        commitInterfaceFields();
+        current.target = nextTarget;
+        string error;
+        if (uiDocument.setButtonAction(uiSelected, current, error))
+        {
+            uiDirty = true;
+            saveInterface("Change button action target");
+        }
+        showInterfaceInspector();
+        if (error.length != 0)
+        {
+            setField(designerProblemIdentifier, error);
+        }
+    }
+
     private bool isInterfaceField(string identifier)
     {
         return identifier == designerIdentifierField || identifier == designerTextField ||
-            identifier == designerBindingField;
+            identifier == designerBindingField || identifier == buttonActionValueField;
     }
 
     /// Shows an edit of the Text or Identifier field on the canvas as it is typed. The file is
@@ -3610,6 +3821,26 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         else
         {
             problem = error;
+        }
+        if (uiDocument.isButton(uiSelected))
+        {
+            auto action = uiDocument.buttonAction(uiSelected);
+            if (action.kind == "setState")
+            {
+                string nextValue = fieldText(buttonActionValueField);
+                if (nextValue != action.value)
+                {
+                    action.value = nextValue;
+                    if (uiDocument.setButtonAction(uiSelected, action, error))
+                    {
+                        uiDirty = true;
+                    }
+                    else if (problem.length == 0)
+                    {
+                        problem = error;
+                    }
+                }
+            }
         }
         if (!uiDocument.isImage(uiSelected))
         {
@@ -4707,6 +4938,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (event.controlIdentifier == buttonActionField)
             {
                 changeButtonAction(event.itemId);
+                return true;
+            }
+            if (event.controlIdentifier == buttonActionTargetField)
+            {
+                changeButtonActionTarget(event.itemId);
                 return true;
             }
             if (event.controlIdentifier == buttonStatePreview && event.itemId <= buttonStates.length)

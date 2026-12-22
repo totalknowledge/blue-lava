@@ -1130,9 +1130,18 @@ package BsonValue encodeUiDefinitionRecord(string pointer, const UiDefinition de
             {
                 ad.set("kind", BsonValue.fromString(to!string(a.kind)));
             }
-            if (a.kind == UiActionKind.showScreen)
+            if ((a.kind == UiActionKind.showScreen || a.kind == UiActionKind.pushOverlay ||
+                a.kind == UiActionKind.popOverlay) && a.screen.length != 0)
             {
                 ad.set("screen", BsonValue.fromString(a.screen));
+            }
+            if (a.target.length != 0)
+            {
+                ad.set("target", BsonValue.fromString(a.target));
+            }
+            if (a.value.length != 0)
+            {
+                ad.set("value", BsonValue.fromString(a.value));
             }
             if (a.triggerEvent != UiEventKind.activated)
                 ad.set("event", BsonValue.fromString(to!string(a.triggerEvent)));
@@ -1246,6 +1255,8 @@ package bool decodeUiDefinitionRecord(const BsonValue record, out UiDefinition d
             a.actionIdentifier = bsonStr(ad, "action");
             a.kind = parseEnum!UiActionKind(bsonStr(ad, "kind"), UiActionKind.gameplay);
             a.screen = bsonStr(ad, "screen");
+            a.target = bsonStr(ad, "target");
+            a.value = bsonStr(ad, "value");
             a.triggerEvent = parseEnum!UiEventKind(bsonStr(ad, "event"), UiEventKind.activated);
             a.scalarValue = bsonFloat(ad, "val", 1.0);
             a.owner = cast(ulong) bsonInt(ad, "owner");

@@ -2383,9 +2383,20 @@ unittest
     controller.startup(null);
     controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
     assert(!ui.visible[buttonActionField ~ ".group"]);
+    assert(!ui.visible[buttonActionTargetField ~ ".group"]);
+    assert(!ui.visible[buttonActionValueField ~ ".group"]);
     controller.canvasSelected(1);
     assert(ui.visible[buttonActionField ~ ".group"]);
-    assert(ui.dropdownLabels[buttonActionField] == ["None", "Show settings", "Call game.start", "Quit game"]);
+    assert(!ui.visible[buttonActionTargetField ~ ".group"]);
+    assert(!ui.visible[buttonActionValueField ~ ".group"]);
+    assert(ui.dropdownLabels[buttonActionField] == [
+        "None", "Show settings", "Call game.start", "Quit game",
+        "Load scene…", "Push overlay…", "Pop overlay", "Back",
+        "Show element…", "Hide element…", "Toggle element…",
+        "Enable control…", "Disable control…",
+        "Play animation…", "Stop animation…", "Reset animation…",
+        "Play sound…", "Set state…", "Toggle state…", "Reset state…",
+    ]);
     assert(ui.dropdownChoice[buttonActionField] == 1);
     auto original = parseJSON(readText(path));
 
@@ -2410,6 +2421,38 @@ unittest
     assert(parseJSON(readText(path))["actions"] == original["actions"]);
     choose(4);
     assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "quit");
+
+    // Context-appropriate target and value fields appear for declarative UI Flow actions.
+    choose(8); // Back
+    assert(!ui.visible[buttonActionTargetField ~ ".group"]);
+    assert(!ui.visible[buttonActionValueField ~ ".group"]);
+    assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "back");
+    choose(9); // Show element…
+    assert(ui.visible[buttonActionTargetField ~ ".group"]);
+    assert(!ui.visible[buttonActionValueField ~ ".group"]);
+    assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "showControl");
+    choose(18); // Set state…
+    assert(ui.visible[buttonActionTargetField ~ ".group"]);
+    assert(ui.visible[buttonActionValueField ~ ".group"]);
+    assert(InterfaceDocument.load(path, error).buttonAction(1).kind == "setState");
+
+    // Rename keeps control-targeted flow actions synchronized, and missing targets are flagged.
+    auto liveDoc = controller.openInterface();
+    assert(liveDoc.setButtonAction(1, ButtonAction("showControl", "play"), error), error);
+    assert(liveDoc.setIdentifier(1, "go", error), error);
+    assert(liveDoc.buttonAction(1) == ButtonAction("showControl", "go"));
+    assert(liveDoc.setButtonAction(1, ButtonAction("showControl", "deleted-control"), error), error);
+    controller.canvasSelected(0);
+    controller.canvasSelected(1);
+    assert(ui.texts[designerProblemIdentifier].canFind("missing or renamed"),
+        ui.texts[designerProblemIdentifier]);
+
+    // Restore original button action state for the remaining assertions.
+    assert(liveDoc.setIdentifier(1, "play", error), error);
+    assert(liveDoc.setButtonAction(1, ButtonAction.init, error), error);
+    assert(liveDoc.save(error), error);
+    controller.canvasSelected(0);
+    controller.canvasSelected(1);
     choose(1);
     assert(parseJSON(readText(path)) == original);
     write(target, `{"identifier":"settings"}`);
@@ -3724,7 +3767,7 @@ unittest
             labels ~= group.children[0].text;
         }
     }
-    assert(labels == ["Identifier", "Text", "Binding"]);
+    assert(labels == ["Identifier", "Text", "Value", "Binding"]);
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
     auto startup = findDescription(interfaceRoot, designerStartupIdentifier);
@@ -3732,6 +3775,7 @@ unittest
     assert(findDescription(interfaceRoot, "designer.ui.startup-row") is null);
     foreach (id; [designerFileIdentifier, designerIdentifierField, designerTextField, designerBindingField,
         typographyButton, layoutButton, buttonStyleEdit, buttonStatePreview, buttonActionField,
+        buttonActionTargetField, buttonActionValueField,
         designerReplaceImageIdentifier,
         designerChooseBackgroundIdentifier,
         designerClearBackgroundIdentifier,

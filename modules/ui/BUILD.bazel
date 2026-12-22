@@ -39,6 +39,7 @@ d_library(
         ":ui_events",
         "//core:bluelava_core",
         "//core:bluelava_scripting_runtime",
+        "//modules/audio:audio_api",
         "//modules/input:input_api",
     ],
 )
