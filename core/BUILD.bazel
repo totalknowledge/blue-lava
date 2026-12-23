@@ -18,6 +18,7 @@ d_library(
 CORE_SRCS = [
     "source/bluelava/core/package.d",
     "source/bluelava/core/context.d",
+    "source/bluelava/core/event_batch.d",
     "source/bluelava/core/modules.d",
     "source/bluelava/core/types.d",
     "source/bluelava/core/type_registry.d",
@@ -82,6 +83,7 @@ d_test(
     srcs = [
         "source/bluelava/core/package.d",
         "source/bluelava/core/context.d",
+        "source/bluelava/core/event_batch.d",
         "source/bluelava/core/context_test.d",
         "source/bluelava/core/modules.d",
         "source/bluelava/core/types.d",

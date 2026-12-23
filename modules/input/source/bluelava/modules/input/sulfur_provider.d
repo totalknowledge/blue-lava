@@ -3,7 +3,7 @@
 
 module bluelava.modules.input.sulfur_provider;
 
-import bluelava.core.context : EngineContext;
+import bluelava.core.context : EngineContext, EventBatchSubscription;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.module_descriptors;
@@ -43,9 +43,9 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         private sulfur_window_context* attachedWindowContext;
         private ulong attachedWindowId;
     }
-    private sulfur_event_subscription observerSubscription;
+    private EventBatchSubscription observerSubscription;
     private bool observerSubscribed;
-    private sulfur_event_subscription gameplaySubscription;
+    private EventBatchSubscription gameplaySubscription;
     private bool gameplaySubscribed;
     private sulfur_event_subscription domainDestroyedSubscription;
     private bool domainDestroyedSubscribed;
@@ -113,7 +113,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
 
         // Priority 150 observes lifecycle and global actions before UI and pane routing.
         // Binding capture consumes input here before any action mapper sees it.
-        if (context.registerEvent(&sulfur_input_event_type, 150, &observeInputEvent,
+        if (context.registerBatchedEvent(&sulfur_input_event_type, 150, &observeInputEvent,
             cast(void*) this, &observerSubscription) != SULFUR_STATUS_SUCCESS)
         {
             shutdownModule();
@@ -123,7 +123,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
 
         // Priority 0 gameplay mapper runs AFTER UI (100) and Scene pane routing (50), so UI and
         // scene document interactions consume input before gameplay actions see it.
-        if (context.registerEvent(&sulfur_input_event_type, 0, &handleGameplayInputEvent,
+        if (context.registerBatchedEvent(&sulfur_input_event_type, 0, &handleGameplayInputEvent,
             cast(void*) this, &gameplaySubscription) != SULFUR_STATUS_SUCCESS)
         {
             shutdownModule();
@@ -164,12 +164,12 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         }
         if (gameplaySubscribed)
         {
-            cast(void) context.unregisterEvent(gameplaySubscription);
+            cast(void) context.unregisterBatchedEvent(gameplaySubscription);
             gameplaySubscribed = false;
         }
         if (observerSubscribed)
         {
-            cast(void) context.unregisterEvent(observerSubscription);
+            cast(void) context.unregisterBatchedEvent(observerSubscription);
             observerSubscribed = false;
         }
         engine.reset();

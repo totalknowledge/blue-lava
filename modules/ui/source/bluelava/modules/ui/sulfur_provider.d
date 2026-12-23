@@ -3,7 +3,7 @@
 
 module bluelava.modules.ui.sulfur_provider;
 
-import bluelava.core.context : EngineContext;
+import bluelava.core.context : EngineContext, EventBatchSubscription;
 import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
 import bluelava.core.resource_cache : ResourceHandle;
@@ -221,11 +221,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private sulfur_pane* defaultPane;
     private sulfur_pane* layoutRoot;
     private UiScaling activeScaling;
-    private sulfur_event_subscription windowSubscription;
+    private EventBatchSubscription windowSubscription;
     private bool windowSubscribed;
     private sulfur_input_context* nativeInput;
-    private sulfur_event_subscription inputSubscription;
+    private EventBatchSubscription inputSubscription;
     private bool inputSubscribed;
+    private EventBatchSubscription toolkitInputSubscription;
+    private bool toolkitInputSubscribed;
     /// Off uses traditional scrolling. On follows the wheel or finger.
     private bool naturalScroll;
     private sulfur_event_subscription[11] controlSubscriptions;
@@ -314,7 +316,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return false;
         cast(void) sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
 
-        if (context.registerEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
+        if (context.registerBatchedEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         windowSubscribed = true;
@@ -360,10 +362,15 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         // scrollable pane shares this sign and the toolkit does not scroll a second time,
         // and arrow keys reach the focused control before they move focus.
         nativeInput = config.input;
-        if (context.registerEvent(&sulfur_input_event_type, 120, &handleUiInput,
+        if (context.registerBatchedEvent(&sulfur_input_event_type, 120, &handleUiInput,
             cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         inputSubscribed = true;
+        // Batched input does not reach the subscription Sulfur UI makes for itself.
+        if (context.registerBatchedEvent(&sulfur_input_event_type, config.input_priority, &handleToolkitInput,
+            cast(void*) this, &toolkitInputSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        toolkitInputSubscribed = true;
 
         managerInstance = new UiInterfaceManager(context, this);
         return true;
@@ -407,13 +414,18 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
         if (windowSubscribed)
         {
-            cast(void) context.unregisterEvent(windowSubscription);
+            cast(void) context.unregisterBatchedEvent(windowSubscription);
             windowSubscribed = false;
         }
         if (inputSubscribed)
         {
-            cast(void) context.unregisterEvent(inputSubscription);
+            cast(void) context.unregisterBatchedEvent(inputSubscription);
             inputSubscribed = false;
+        }
+        if (toolkitInputSubscribed)
+        {
+            cast(void) context.unregisterBatchedEvent(toolkitInputSubscription);
+            toolkitInputSubscribed = false;
         }
         nativeInput = null;
         foreach (subscription; controlSubscriptions[0 .. controlSubscriptionCount])
@@ -3994,6 +4006,15 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             return SULFUR_EVENT_CONTINUE;
         }
+    }
+
+    private static extern(C) sulfur_event_flow handleToolkitInput(const(void)* payload, void* user)
+    {
+        auto self = cast(SulfurUiModule) user;
+        bool handled;
+        if (self.ui !is null)
+            cast(void) sulfur_ui_handle_input(self.ui, cast(sulfur_input_event*) payload, &handled);
+        return handled ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
     }
 
     private static extern(C) sulfur_event_flow receiveWindowEvent(const(void)* payload, void* user)

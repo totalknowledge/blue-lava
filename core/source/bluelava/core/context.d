@@ -9,6 +9,7 @@ public import bluelava.core.types;
 public import bluelava.core.type_registry;
 public import bluelava.core.domain;
 public import bluelava.core.domain_manager;
+public import bluelava.core.event_batch : EventBatchSubscription;
 public import bluelava.core.resource;
 public import bluelava.core.manifest;
 public import bluelava.core.configuration;
@@ -25,6 +26,7 @@ public import bluelava.core.content_package;
 public import bluelava.core.resource_cache;
 public import bluelava.core.shader_model;
 public import bluelava.core.trust : ContentOrigin, ContentTrust;
+import bluelava.core.event_batch : EventBatchDispatcher;
 import core.time : MonoTime;
 
 /// Execution mode for an independent engine context.
@@ -108,7 +110,7 @@ extern(C) private sulfur_status collectResourceCache(sulfur_runtime* runtime,
     }
 }
 
-extern(C) private sulfur_status dispatchRemainingEvents(sulfur_runtime*,
+extern(C) private sulfur_status dispatchPendingEvents(sulfur_runtime*,
     const(sulfur_runtime_context)*, void* user)
 {
     return (cast(EngineContext) user).dispatchEvents(size_t.max);
@@ -147,6 +149,7 @@ final class EngineContext
     private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
     private bool destroyed;
     private bool destroying;
+    private EventBatchDispatcher eventBatch;
     private bool renderOnDemandEnabled;
     private EngineExecutionMode runtimeMode;
 
@@ -183,10 +186,13 @@ final class EngineContext
         context.renderOnDemandEnabled = config.render_on_demand;
         context.systemClock = config.clock is null;
         context.runtimeMode = config.mode;
+        sulfur_runtime_hook eventDrainHook;
         sulfur_runtime_hook eventDispatchHook;
         if (ResourceCache.create(context.resourceProviders, config.resourceCacheBudgetBytes,
                 context.resourceCacheInstance) != SULFUR_STATUS_SUCCESS ||
-            context.registerRuntimeHook(SULFUR_RUNTIME_DISPATCH, 0, &dispatchRemainingEvents,
+            context.registerRuntimeHook(SULFUR_RUNTIME_POLL, int.min, &dispatchPendingEvents,
+                cast(void*) context, &eventDrainHook) != SULFUR_STATUS_SUCCESS ||
+            context.registerRuntimeHook(SULFUR_RUNTIME_DISPATCH, 0, &dispatchPendingEvents,
                 cast(void*) context, &eventDispatchHook) != SULFUR_STATUS_SUCCESS ||
             context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &collectResourceCache,
                 cast(void*) context.resourceCacheInstance, &context.resourceCacheHook) !=
@@ -209,6 +215,7 @@ final class EngineContext
         nativeRuntime = runtime;
         ulong ticks = cast(ulong) MonoTime.currTime.ticks;
         instanceIdentifier = ((cast(ulong) cast(void*) runtime) ^ (ticks * 0x9E3779B97F4A7C15UL)) | 1UL;
+        eventBatch = new EventBatchDispatcher();
         typeRegistry = new TypeRegistry();
         moduleRegistry = new ModuleRegistry(typeRegistry);
         domainManager = new DomainManager(moduleRegistry, nativeRuntime, instanceIdentifier, this);
@@ -638,6 +645,21 @@ final class EngineContext
         return sulfur_event_off(events, subscription);
     }
 
+    /// Registers `handler` for events delivered from the batch drained once per tick. Handlers of one
+    /// event type run in priority order, then in registration order, until one returns
+    /// `SULFUR_EVENT_STOP`. While a type has batched handlers, handlers registered for it directly with
+    /// Sulfur or through `registerEvent` do not run.
+    sulfur_status registerBatchedEvent(const(sulfur_event_type)* eventType, int priority,
+        sulfur_event_handler_function handler, void* user, EventBatchSubscription* subscription)
+    {
+        return eventBatch.register(eventContext(), eventType, priority, handler, user, subscription);
+    }
+
+    sulfur_status unregisterBatchedEvent(EventBatchSubscription subscription)
+    {
+        return eventBatch.unregister(eventContext(), subscription);
+    }
+
     sulfur_status emitEvent(const(sulfur_event_type)* eventType,
         const(void)* payload)
     {
@@ -672,6 +694,8 @@ final class EngineContext
         return sulfur_event_enqueue(events, cast(sulfur_event_type*) eventType, payload);
     }
 
+    /// Drains up to `limit` of the events pending now, in one call when they fit the batch, and
+    /// delivers them in order. A `limit` of 0 means Sulfur's default of 64.
     sulfur_status dispatchEvents(size_t limit = 0, size_t* dispatched = null)
     {
         if (destroyed || nativeRuntime is null)
@@ -685,7 +709,7 @@ final class EngineContext
         {
             return status;
         }
-        return sulfur_event_dispatch(events, limit, dispatched);
+        return eventBatch.dispatch(events, limit, dispatched);
     }
 
     /// Borrowed Event Context owned by this context's Sulfur Runtime, or null once destroyed.

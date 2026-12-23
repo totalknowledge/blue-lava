@@ -14,6 +14,7 @@ import bluelava.cooking.source_parser : parseUiDefinitionJson;
 import bluelava.core.context : EngineContext;
 import bluelava.designer.interface_designer;
 import bluelava.designer.pages : designerCanvasIdentifier, designerCanvasImageIdentifier;
+import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.viewport : ProjectSourceProvider;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
@@ -25,6 +26,7 @@ import core.time : MonoTime;
 import std.conv : to;
 import std.math : abs, round;
 import std.path : baseName;
+import std.stdio : stderr;
 import std.string : toStringz;
 
 /// The input pane sits above the Designer interface but draws nothing, so the interface (and any
@@ -80,6 +82,28 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private size_t buttonPreview;
     private double[2] reference = [1280, 720];
 
+    private struct BackdropKey
+    {
+        PaneBounds bounds;
+        GraphicsExtent extent;
+        double[4] frame;
+        string caption;
+    }
+
+    private struct GuidesKey
+    {
+        ulong revision;
+        PaneBounds bounds;
+        GraphicsExtent extent;
+        double[4] frame;
+        double[4] mapping;
+    }
+
+    private RecordedLayer!BackdropKey backdrop;
+    private RecordedLayer!GuidesKey guides;
+    /// Increases whenever the preview's controls are rebuilt or moved.
+    private ulong controlsRevision;
+
     private enum DragMode { none, reparent, move, motionStart, motionEnd }
 
     private bool pressing;
@@ -121,6 +145,8 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             previewUi.shutdownModule();
             previewUi = null;
         }
+        backdrop.release();
+        guides.release();
         previewRoot = UiControlHandle.init;
         rowHandles = null;
         nativeToRow = null;
@@ -219,6 +245,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
 
     private void rebuildPreview()
     {
+        ++controlsRevision;
         previewRoot = UiControlHandle.init;
         rowHandles = null;
         nativeToRow = null;
@@ -548,6 +575,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             return;
         }
         bool active = previewUi.advancePreviewMotions(MonoTime.currTime);
+        ++controlsRevision;
         redraw();
         if (!active)
         {
@@ -840,9 +868,10 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         }
         float width = bounds.width, height = bounds.height;
         cast(void) sulfur_graphics_set_orthographic(target, 0, width, 0, height);
-        cast(void) sulfur_graphics_fill_rect(target, 0, 0, width, height, rgba(0.13f, 0.14f, 0.16f, 1));
+        immutable background = rgba(0.13f, 0.14f, 0.16f, 1);
         if (document is null)
         {
+            cast(void) sulfur_graphics_fill_rect(target, 0, 0, width, height, background);
             drawText(target, "Choose or create an interface file to edit it here.", 0, height / 2 - 10, 20,
                 width, 14, rgba(0.62f, 0.65f, 0.72f, 1), true);
             return;
@@ -854,15 +883,22 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         auto transform = canvasTransform();
         float frameX = cast(float) transform.frameX, frameY = cast(float) transform.frameY;
         float frameWidth = cast(float) transform.frameWidth, frameHeight = cast(float) transform.frameHeight;
-        drawText(target, fileLabel() ~ " · " ~ reference[0].to!string ~ " × " ~ reference[1].to!string ~
+        double[4] framed = [transform.frameX, transform.frameY, transform.frameWidth, transform.frameHeight];
+        sulfur_graphics_context* native = graphicsAccess.nativeGraphics();
+        string caption = fileLabel() ~ " · " ~ reference[0].to!string ~ " × " ~ reference[1].to!string ~
             (showHidden ? " · showing hidden controls" : allRevealed ?
-            " · everything starts hidden, so all controls show" : " · hidden controls show when selected"),
-            frameX, frameY - captionHeight - 2, frameWidth, captionHeight, 12,
-            rgba(0.55f, 0.58f, 0.65f, 1), false);
-        cast(void) sulfur_graphics_fill_rect(target, frameX - 1, frameY - 1, frameWidth + 2, frameHeight + 2,
-            rgba(0.30f, 0.32f, 0.38f, 1));
-        cast(void) sulfur_graphics_fill_rect(target, frameX, frameY, frameWidth, frameHeight,
-            rgba(0.07f, 0.075f, 0.09f, 1));
+            " · everything starts hidden, so all controls show" : " · hidden controls show when selected");
+        reportLayer("backdrop", backdrop.draw(native, target, frame.extent(), frame.scale(),
+            BackdropKey(bounds, frame.extent(), framed, caption), (sulfur_graphics_target* layer) {
+                cast(void) sulfur_graphics_set_orthographic(layer, 0, width, 0, height);
+                cast(void) sulfur_graphics_fill_rect(layer, 0, 0, width, height, background);
+                drawText(layer, caption, frameX, frameY - captionHeight - 2, frameWidth, captionHeight, 12,
+                    rgba(0.55f, 0.58f, 0.65f, 1), false);
+                cast(void) sulfur_graphics_fill_rect(layer, frameX - 1, frameY - 1, frameWidth + 2, frameHeight + 2,
+                    rgba(0.30f, 0.32f, 0.38f, 1));
+                cast(void) sulfur_graphics_fill_rect(layer, frameX, frameY, frameWidth, frameHeight,
+                    rgba(0.07f, 0.075f, 0.09f, 1));
+            }));
 
         if (previewError.length != 0)
         {
@@ -893,34 +929,16 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             }
         }
 
-        cast(void) sulfur_graphics_set_clip_mapped(target, frameX, frameY, frameWidth, frameHeight);
+        reportLayer("guides", guides.draw(native, target, frame.extent(), frame.scale(),
+            GuidesKey(controlsRevision, bounds, frame.extent(), framed,
+                [transform.scaleX, transform.scaleY, transform.offsetX, transform.offsetY]),
+            (sulfur_graphics_target* layer) {
+                cast(void) sulfur_graphics_set_orthographic(layer, 0, width, 0, height);
+                cast(void) sulfur_graphics_set_clip_mapped(layer, frameX, frameY, frameWidth, frameHeight);
+                drawGuides(layer, transform);
+            }));
 
-        // Editor overlays: faint container guides and revealed-hidden tints.
-        foreach (row, node; document.nodes)
-        {
-            if (row >= rowShown.length || !rowShown[row])
-            {
-                continue;
-            }
-            double bx, by, bw, bh;
-            if (!controlBounds(row, bx, by, bw, bh))
-            {
-                continue;
-            }
-            double[2] topLeft = transform.toScreen(bx, by);
-            float x = cast(float) topLeft[0];
-            float y = cast(float) topLeft[1];
-            float w = cast(float) (bw * transform.scaleX);
-            float h = cast(float) (bh * transform.scaleY);
-            if (rowRevealed[row])
-            {
-                cast(void) sulfur_graphics_fill_rect(target, x, y, w, h, rgba(0.30f, 0.62f, 1.0f, 0.05f));
-            }
-            if (isContainerKind(node.kind))
-            {
-                cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, 1, rgba(0.6f, 0.65f, 0.8f, 0.16f));
-            }
-        }
+        cast(void) sulfur_graphics_set_clip_mapped(target, frameX, frameY, frameWidth, frameHeight);
 
         if (dragMode == DragMode.reparent && dropTarget < rowHandles.length)
         {
@@ -974,6 +992,44 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 box.height = sh;
                 drawMotionOverlay(target, box, path, transform);
             }
+        }
+    }
+
+    /// Faint container outlines and tints on controls shown although they start hidden.
+    private void drawGuides(sulfur_graphics_target* target, const CanvasTransform transform)
+    {
+        foreach (row, node; document.nodes)
+        {
+            if (row >= rowShown.length || !rowShown[row])
+            {
+                continue;
+            }
+            double bx, by, bw, bh;
+            if (!controlBounds(row, bx, by, bw, bh))
+            {
+                continue;
+            }
+            double[2] topLeft = transform.toScreen(bx, by);
+            float x = cast(float) topLeft[0];
+            float y = cast(float) topLeft[1];
+            float w = cast(float) (bw * transform.scaleX);
+            float h = cast(float) (bh * transform.scaleY);
+            if (rowRevealed[row])
+            {
+                cast(void) sulfur_graphics_fill_rect(target, x, y, w, h, rgba(0.30f, 0.62f, 1.0f, 0.05f));
+            }
+            if (isContainerKind(node.kind))
+            {
+                cast(void) sulfur_graphics_stroke_rect(target, x, y, w, h, 1, rgba(0.6f, 0.65f, 0.8f, 0.16f));
+            }
+        }
+    }
+
+    private static void reportLayer(string layer, sulfur_status status)
+    {
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            stderr.writeln("The interface canvas could not replay its ", layer, ": ", status);
         }
     }
 
@@ -1181,6 +1237,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     if (previewUi !is null && selected < rowHandles.length && rowHandles[selected].isValid())
                     {
                         previewUi.setPreviewPosition(rowHandles[selected], dragPlacementX + dx, dragPlacementY + dy);
+                        ++controlsRevision;
                     }
                     redraw();
                 }
