@@ -2524,7 +2524,8 @@ struct ProjectDetails
 /// One game or project script runtime and the binding surfaces it may use.
 struct ScriptLanguagePolicy
 {
-    bool enabled = true;
+    /// Builds include the language and the game permits it only when this is on.
+    bool enabled;
     bool scene = true;
     bool ui = true;
     bool input = true;
@@ -4435,6 +4436,14 @@ ProjectScriptPolicy readScriptPolicy(string projectRoot)
     auto found = "scriptPolicy" in root;
     if (found is null || found.type != JSONType.object)
     {
+        // A project that never selected its languages includes the ones its scripts use.
+        foreach (language; describedScriptLanguages(projectRoot))
+        {
+            policy.wasm.enabled |= language == "webassembly";
+            policy.javascript.enabled |= language == "javascript";
+            policy.python.enabled |= language == "python";
+            policy.java.enabled |= language == "java";
+        }
         return policy;
     }
     policy.wasm = readLanguagePolicy(*found, "wasm", policy.wasm);
@@ -4442,6 +4451,26 @@ ProjectScriptPolicy readScriptPolicy(string projectRoot)
     policy.python = readLanguagePolicy(*found, "python", policy.python);
     policy.java = readLanguagePolicy(*found, "java", policy.java);
     return policy;
+}
+
+private string[] describedScriptLanguages(string projectRoot)
+{
+    string[] languages;
+    string folder = buildPath(projectRoot, "project", "game", "script");
+    if (!exists(folder))
+    {
+        return languages;
+    }
+    foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        JSONValue script;
+        string error;
+        if (!relativePath(entry.name, folder).startsWith("src") && readJsonObject(entry.name, script, error))
+        {
+            languages ~= jsonText(script, "language", "javascript");
+        }
+    }
+    return languages;
 }
 
 bool writeScriptPolicy(string projectRoot, ProjectScriptPolicy policy, out string error)

@@ -16,6 +16,7 @@ EXE = ".exe" if WINDOWS else ""
 BUILD = Path("bazel-bin")
 DIST = Path("dist")
 VERSION = re.search(r'version = "([\d.]+)"', Path("MODULE.bazel").read_text())[1]
+LANGUAGES = [] if WINDOWS else ["webassembly", "javascript", "python", "java"]
 PLAYER = ["player/bluelava-player", "player/bluelava-player-headless"]
 ADMIN = ["admin/bluelava-admin"]
 SERVER = ["server/bluelava-server"]
@@ -75,24 +76,34 @@ def runfiles(binary):
             yield name, Path(target)
 
 
-def linux_runtime(root, binaries):
+def language_files(language):
+    return [f"lib/libsulfur-embed-{language}.so.0", f"libexec/sulfur-embed-{language}-worker"]
+
+
+def sdk_artifacts():
     artifacts = {}
     for name, path in runfiles(BUILD / CLI[0]):
         if name.endswith("/redistribution-notices.json"):
             origin = path.resolve().parent
             for relative, record in json.loads(path.read_text())["artifacts"].items():
                 artifacts[relative] = origin, record
+    return artifacts
 
+
+def linux_runtime(root, binaries):
     required = set()
     for binary in binaries:
         for name, path in runfiles(binary):
-            if name.endswith((".so.0", "/libwardrobe-client.so", "/sulfur-embed-javascript-worker",
-                              "/sulfur-embed-webassembly-worker")):
+            if name.endswith((".so.0", "/libwardrobe-client.so")):
                 required.add(f"{path.parent.name}/{path.name}")
         dynamic = subprocess.check_output(["readelf", "-d", binary], text=True)
         for name in re.findall(r"NEEDED.*?\[(lib(?:sulfur-|wardrobe-).*?)\]", dynamic):
             required.add("lib/" + name)
+    copy_artifacts(root, required.difference(*map(language_files, LANGUAGES)))
 
+
+def copy_artifacts(root, required):
+    artifacts = sdk_artifacts()
     selected = {}
     for relative in sorted(required):
         origin, record = artifacts[relative]
@@ -113,6 +124,15 @@ def linux_runtime(root, binaries):
             copy(source, root / notice["path"])
         selected[relative] = record
     (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": selected}))
+
+
+def package_language(language):
+    name = f"bluelava-{language}-{PLATFORM}"
+    print(f"Building {name}", flush=True)
+    with tempfile.TemporaryDirectory() as work:
+        copy_artifacts(Path(work) / "languages" / language, language_files(language))
+        archive = Path(shutil.make_archive(str(DIST / name), "gztar", work, "languages"))
+    checksum(archive)
 
 
 def windows_runtime(root, binaries):
@@ -284,6 +304,9 @@ def verify(root, package, programs):
         result.check_returncode()
         return result.stdout
 
+    companions = [path for language in LANGUAGES for path in language_files(language) if (root / path).exists()]
+    if companions:
+        raise RuntimeError(f"Script languages are opt-in but {package} includes {companions}")
     if not (root / "README.md").is_file() or any((root / f).exists() for f in ("COPYING.txt", "LICENSE")):
         raise RuntimeError("Unexpected documentation or license layout")
     if WINDOWS and programs:
@@ -324,7 +347,18 @@ def verify(root, package, programs):
         for example in ("classic-chess", "platformer", "causal-horizon"):
             run("bluelavacli", "validate", "examples/" + example)
         game = root / "examples/causal-horizon"
+        if LANGUAGES:
+            missing = subprocess.run([root / "bin/bluelavacli", "build", game], cwd=root,
+                                     stderr=subprocess.PIPE, text=True, timeout=120)
+            if missing.returncode != 1 or "bluelava-javascript-linux-x86_64" not in missing.stderr:
+                raise RuntimeError(f"Expected a missing JavaScript package diagnostic: {missing.stderr}")
+            shutil.unpack_archive(DIST / f"bluelava-javascript-{PLATFORM}.tar.gz", root)
         run("bluelavacli", "build", game)
+        if LANGUAGES:
+            bundled = {path for language in LANGUAGES for path in language_files(language)
+                       if (game / "bundle" / path).exists()}
+            if bundled != set(language_files("javascript")):
+                raise RuntimeError(f"Unexpected script languages in the game bundle: {sorted(bundled)}")
         if WINDOWS:
             if windows_icon(game / "bundle/causal-horizon.exe") == windows_icon(root / "lib/bluelava-player.exe"):
                 raise RuntimeError("The game did not replace the default icon")
@@ -386,6 +420,8 @@ def main():
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != "v" + VERSION:
         raise ValueError("Release tag and Bazel module versions differ")
     DIST.mkdir(exist_ok=True)
+    for language in LANGUAGES:
+        package_language(language)
     for package, programs in PACKAGES.items():
         name = f"blue-lava-{PLATFORM}" if package == "sdk-layout" else f"bluelava-{package}-{PLATFORM}"
         print(f"Building {name}", flush=True)

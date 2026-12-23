@@ -98,12 +98,12 @@ private ConfigurationManager scriptingConfiguration()
     return configuration;
 }
 
-// Defaults: WebAssembly only, no API surfaces, Sulfur engine profile.
+// Defaults: no script languages, no API surfaces, Sulfur engine profile.
 unittest
 {
     ScriptingConfig config;
     assert(resolveScriptingConfig(scriptingConfiguration(), config) == ManifestStatus.success);
-    assert(config.languageEnabled(ScriptLanguage.webassembly));
+    assert(!config.languageEnabled(ScriptLanguage.webassembly));
     assert(!config.languageEnabled(ScriptLanguage.javascript));
     assert(!config.languageEnabled(ScriptLanguage.python));
     assert(!config.languageEnabled(ScriptLanguage.java));

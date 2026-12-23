@@ -1,4 +1,5 @@
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:script_languages.bzl", "SCRIPT_LANGUAGE_RUNFILES")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
@@ -109,9 +110,13 @@ d_binary(
         "//modules/math:math_sulfur",
         "//modules/physics:physics_sulfur_scene",
         "//modules/scene:scene_sulfur",
-        "@sulfur_sdk//:sulfur_embed_javascript",
-        "@sulfur_sdk//:sulfur_embed_webassembly",
     ] + select({
+        "@platforms//os:windows": [
+            "@sulfur_sdk//:sulfur_embed_javascript",
+            "@sulfur_sdk//:sulfur_embed_webassembly",
+        ],
+        "//conditions:default": [],
+    }) + select({
         ":with_offscreen": [
             "//modules/graphics:graphics_sulfur_offscreen",
             "//modules/scene:scene_presentation_sulfur_offscreen",
@@ -137,11 +142,9 @@ d_binary(
     data = select({
         ":linux_audio": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
         "//conditions:default": [],
-    }) + [
+    }) + SCRIPT_LANGUAGE_RUNFILES + [
         ":windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_compute_runfiles",
-        "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
-        "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
         "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_format_scene_runfiles",
         "@sulfur_sdk//:sulfur_scene_physics_runfiles",

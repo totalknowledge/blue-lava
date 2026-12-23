@@ -6720,6 +6720,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         closeDialog(scriptNewDialogIdentifier);
+        // Creating a script in a language selects that language for the project.
+        ScriptLanguagePolicy* policy = languagePolicy(
+            newScriptLanguages[choice - 1].embedAdapter.length == 0 ? scriptRuntimeWasm : languageId);
+        if (policy !is null && !policy.enabled)
+        {
+            policy.enabled = true;
+            showScriptPolicyControls();
+            storeScriptPolicy();
+        }
         refreshScripts();
         foreach (id, script; scriptsById)
         {
@@ -7335,7 +7344,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void showTrustPolicy()
     {
-        string text = "Game / project scripts: ";
+        string text = "Languages this project permits and includes in builds: ";
         text ~= scriptPolicy.wasm.enabled ? "WASM on" : "WASM off";
         text ~= scriptPolicy.javascript.enabled ? ", JavaScript on" : ", JavaScript off";
         text ~= scriptPolicy.python.enabled ? ", Python on" : ", Python off";

@@ -8,7 +8,9 @@ import bluelava.cli.runtime_locator;
 import bluelava.cooking;
 import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+import bluelava.core.scripting : scriptWorkerPathEnvironment;
 import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.array : join;
 import std.conv : to;
 import std.file : exists, isDir, isFile, isSymlink, readText;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
@@ -275,6 +277,35 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
         return 1;
     }
 
+    string[] scriptLanguages;
+    string[] unselectedScripts;
+    if (!options.playerArgs.canFind("--no-scripts") &&
+        !ContentCooker.resolveScriptLanguages(projectRoot, config, scriptLanguages, unselectedScripts, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
+    foreach (script; unselectedScripts)
+    {
+        stderr.writeln("bluelavacli: warning: ", script);
+    }
+    string[] languageRoots;
+    version (linux)
+    {
+        foreach (language; scriptLanguages)
+        {
+            ScriptCompanions companions;
+            if (!locator.findScriptCompanions(language, options.scriptSdks, companions, err))
+            {
+                stderr.writeln("bluelavacli: warning: ", err);
+            }
+            else if (!languageRoots.canFind(companions.root))
+            {
+                languageRoots ~= companions.root;
+            }
+        }
+    }
+
     string[] cmd = [devPlayerExe, "--project", projectRoot];
     if (useHeadless)
     {
@@ -319,9 +350,18 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
         string backendDirectory = useHeadless ? null : locator.findAudioBackendDirectory();
         if (backendDirectory.length != 0)
         {
-            string libraryPath = environment.get("LD_LIBRARY_PATH", "");
-            childEnvironment["LD_LIBRARY_PATH"] = libraryPath.length == 0
-                ? backendDirectory : libraryPath ~ ":" ~ backendDirectory;
+            string inherited = environment.get("LD_LIBRARY_PATH", "");
+            childEnvironment["LD_LIBRARY_PATH"] = inherited.length == 0 ? backendDirectory :
+                inherited ~ ":" ~ backendDirectory;
+        }
+        string[] workerPath;
+        foreach (root; languageRoots)
+        {
+            workerPath ~= buildPath(root, "libexec");
+        }
+        if (workerPath.length != 0)
+        {
+            childEnvironment[scriptWorkerPathEnvironment] = workerPath.join(":");
         }
         auto pid = spawnProcess(cmd, childEnvironment);
         return wait(pid);
@@ -413,15 +453,51 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         }
     }
 
+    string[] scriptLanguages;
+    string[] unselectedScripts;
+    if (!ContentCooker.resolveScriptLanguages(projectRoot, config, scriptLanguages, unselectedScripts, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
+    if (unselectedScripts.length != 0)
+    {
+        foreach (script; unselectedScripts)
+        {
+            stderr.writeln("bluelavacli: error: ", script);
+        }
+        return 1;
+    }
+    foreach (language; options.scriptRuntimes.keys)
+    {
+        if (!scriptLanguages.canFind(language))
+        {
+            stderr.writeln("bluelavacli: --script-runtime ", language, " was given, but the project does not use ",
+                language, ".");
+            return 1;
+        }
+    }
+
     BundleAssetEntry[] runtimeLibs;
     BundleAssetEntry[] workers;
     BundleAssetEntry[] licenseFiles;
     string notices;
     if (!locator.collectRuntimeBundleAssets(prodPlayerExe, projectRoot, hasBuiltinRes ? builtinResDir : null,
-        gameId, gameLicense, runtimeLibs, workers, licenseFiles, notices, err))
+        gameId, gameLicense, scriptLanguages, options.scriptSdks,
+        runtimeLibs, workers, licenseFiles, notices, err))
     {
         stderr.writeln("bluelavacli: ", err);
         return 1;
+    }
+
+    BundleAssetEntry[] scriptRuntimeFiles;
+    foreach (language, home; options.scriptRuntimes)
+    {
+        if (!collectScriptRuntime(language, home, workers, scriptRuntimeFiles, notices, err))
+        {
+            stderr.writeln("bluelavacli: ", err);
+            return 1;
+        }
     }
 
     string bundleOutputDir = options.outputDir.length != 0
@@ -449,7 +525,7 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     bundleOpts.executableName = exeName;
     bundleOpts.builtinResourcesDir = hasBuiltinRes ? builtinResDir : null;
     bundleOpts.runtimeLibraries = runtimeLibs;
-    bundleOpts.workerExecutables = workers;
+    bundleOpts.workerExecutables = workers ~ scriptRuntimeFiles;
     bundleOpts.licenseFiles = licenseFiles;
     bundleOpts.generatedNoticeText = notices;
 
@@ -472,6 +548,20 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     writeln("  Packages:   ", cookRep.packages.length);
     writeln("  Libraries:  ", runtimeLibs.length, " shared library file(s), ",
         workers.length, " sandbox worker(s)");
+    if (scriptLanguages.length != 0)
+    {
+        writeln("  Languages:  ", scriptLanguages.join(", "));
+    }
+    foreach (language; scriptLanguages)
+    {
+        if (language == "java" || language == "python")
+        {
+            writeln("  Runtime:    ", language, (language in options.scriptRuntimes) !is null
+                ? " runtime included"
+                : " runtime not included. Players need " ~ scriptRuntimeRequirement(language, workers) ~
+                    ", or rebuild with --script-runtime " ~ language ~ "=PATH.");
+        }
+    }
     writeln("  Licenses:   ", licenseFiles.length + 1, " notice file(s)");
     return 0;
 }

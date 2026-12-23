@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Bryan Patrick Coleman
 
 load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:script_languages.bzl", "SCRIPT_LANGUAGE_RUNFILES")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
@@ -9,7 +10,7 @@ package(default_visibility = ["//visibility:public"])
 
 windows_runtime_dlls(name = "windows_runtime_dlls")
 
-CLI_RUNTIME_DATA = [
+CLI_RUNTIME_DATA = SCRIPT_LANGUAGE_RUNFILES + [
     ":windows_runtime_dlls",
     "//:runtime_licenses",
     "//player:bluelava-player",
@@ -18,8 +19,6 @@ CLI_RUNTIME_DATA = [
     "//player:bluelava-player-dev-headless",
     "//resources:builtin",
     "@sulfur_sdk//:redistribution_notices",
-    "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
-    "@sulfur_sdk//:sulfur_embed_webassembly_runfiles",
     "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_format_audio_runfiles",
     "@sulfur_sdk//:sulfur_format_image_runfiles",

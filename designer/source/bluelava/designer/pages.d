@@ -1695,7 +1695,7 @@ private UiControlDescription trustTab(string identifier, string title, UiControl
 private UiControlDescription runtimeGroup(string runtime, string label, bool compile)
 {
     UiControlDescription[] children = [
-        checkedBox(scriptGameControl(runtime), label, true),
+        checkbox(scriptGameControl(runtime), label),
         checkedBox(scriptGameControl(runtime, "scene"), "Scene", true),
         checkedBox(scriptGameControl(runtime, "ui"), "UI", true),
         checkedBox(scriptGameControl(runtime, "input"), "Input", true),

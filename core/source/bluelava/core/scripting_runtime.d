@@ -19,6 +19,7 @@ import bluelava.core.scripting_session : ScriptSessionApi, sessionScriptEvents;
 import bluelava.core.scripting_resource : ScriptResourceApi;
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
+import std.algorithm.iteration : splitter;
 import std.algorithm.searching : canFind;
 import std.string : startsWith;
 import bluelava.core.domain : Domain;
@@ -215,8 +216,7 @@ final class ScriptRuntime
             ref sulfur_embed_diagnostic diagnostic)
         {
             sulfur_sandbox_diagnostic launch;
-            import std.process : environment;
-            string runtimeLibraries = environment.get("SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY", null);
+            string runtimeLibraries = scriptRuntimeLibraryDirectory(adapterName, worker);
             sulfur_status status = sulfur_sandbox_create_with_runtime(worker.toStringz,
                 runtimeLibraries.length == 0 ? null : runtimeLibraries.toStringz,
                 &executionPolicy.policy, &sandbox, &launch);
@@ -234,7 +234,12 @@ final class ScriptRuntime
             }
             if (state != SULFUR_SANDBOX_IDLE)
             {
-                workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+                sulfur_sandbox_diagnostic failure = sulfur_sandbox_last_diagnostic(sandbox);
+                enum loaderFailure = 127;
+                if (failure.exit_code == loaderFailure)
+                    setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, missingScriptRuntime(adapterName));
+                else
+                    workerDiagnostic(failure, diagnostic);
                 return SULFUR_STATUS_INITIALIZATION_FAILED;
             }
             status = sulfur_embed_sandbox_broker_create(&executionPolicy.policy, &broker);
@@ -1305,7 +1310,72 @@ package string scriptWorkerPath(string adapter)
         if (exists(path) && isFile(path))
             return absolutePath(path);
     }
+    foreach (path; environment.get(scriptWorkerPathEnvironment, "").splitter(':'))
+    {
+        string worker = buildPath(path, name);
+        if (path.length != 0 && exists(worker) && isFile(worker))
+            return absolutePath(worker);
+    }
     return null;
+}
+
+/// Opens the adapter installed with a language's worker, because Sulfur searches only its own directory
+/// and the system's. Sulfur reports an adapter that is still missing.
+private void openScriptAdapter(string adapter)
+{
+    version (linux)
+    {
+        import core.sys.linux.dlfcn : dlopen, RTLD_LOCAL, RTLD_NODELETE, RTLD_NOW;
+        import std.path : buildPath, dirName;
+
+        string worker = scriptWorkerPath(adapter);
+        if (worker.length != 0)
+        {
+            string library = buildPath(dirName(dirName(worker)), "lib", "libsulfur-embed-" ~ adapter ~ ".so.0");
+            cast(void) dlopen(library.toStringz, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+        }
+    }
+}
+
+/// The directory a worker loads its language runtime from: the host's override, the runtime bundled
+/// beside the worker, or for Java the installation that JAVA_HOME names. Null uses the system's libraries.
+package string scriptRuntimeLibraryDirectory(string adapter, string worker)
+{
+    import std.file : exists;
+    import std.path : absolutePath, buildPath, dirName;
+    import std.process : environment;
+
+    string directory = environment.get("SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY", null);
+    if (directory.length != 0)
+        return directory;
+    string bundled = buildPath(dirName(worker), adapter, "lib");
+    if (adapter == "java")
+    {
+        foreach (libraries; [bundled, buildPath(environment.get("JAVA_HOME", ""), "lib")])
+        {
+            string server = absolutePath(buildPath(libraries, "server"));
+            if (exists(buildPath(server, "libjvm.so")))
+                return server;
+        }
+        return null;
+    }
+    return exists(bundled) ? absolutePath(bundled) : null;
+}
+
+private string missingScriptCompanions(string adapter)
+{
+    return "the " ~ adapter ~ " adapter and worker are not installed with this application. Rebuild the game " ~
+        "with bluelavacli, or copy lib/ and libexec/ from the Blue Lava " ~ adapter ~ " language package";
+}
+
+private string missingScriptRuntime(string adapter)
+{
+    string runtime = adapter == "java" ? "Install Java 25 and set JAVA_HOME" :
+        adapter == "python" ? "Install the Python version that the worker links" :
+        "Install the worker's system libraries";
+    return "the " ~ adapter ~ " worker could not load its shared libraries. " ~ runtime ~
+        (adapter == "java" || adapter == "python"
+            ? ", or bundle it with bluelavacli build --script-runtime " ~ adapter ~ "=PATH" : "");
 }
 
 private string describeScriptFailure(sulfur_status status, const(sulfur_embed_diagnostic)* diagnostic)
@@ -2036,7 +2106,11 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         {
             worker = scriptWorkerPath(language);
             if (worker.length == 0)
-                return fail(script, "open " ~ language, "Sulfur sandbox worker is unavailable");
+                return fail(script, "open " ~ language, missingScriptCompanions(language));
+        }
+        else
+        {
+            openScriptAdapter(language);
         }
         sulfur_embed_diagnostic diagnostic;
         status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
@@ -2064,6 +2138,9 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
                 status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
                     bindings, script.runtime, diagnostic, events, worker, true);
             }
+            else if (diagnostic.message.ptr.fromStringz.startsWith("No available adapter"))
+                return fail(script, "open " ~ language, missingScriptCompanions(language) ~ " (" ~
+                    describeScriptFailure(status, &diagnostic) ~ ")");
         }
         if (status != SULFUR_STATUS_SUCCESS)
             return fail(script, "open " ~ language, describeScriptFailure(status, &diagnostic));

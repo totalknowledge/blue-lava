@@ -41,6 +41,7 @@ bluelavacli<span class="w"> </span>run<span class="w"> </span>path/to/myproject<
 - <code>--build-dir PATH</code>: Override the cooked output directory.
 - <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override Wardrobe database base names.
 - <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>: Development trust and live reload controls.
+- <code>--script-sdk PATH</code>: Find <a href="#script-languages">script languages</a> in a language package or Sulfur SDK.
 - Applicable Player options (<code>--frames</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--continue-game</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
 <h3 id="bluelavacli-build-project-options"><code>bluelavacli build [project] [options]</code></h3>
 <p>Cooks the project and assembles a self-contained redistributable production bundle.</p>
@@ -57,14 +58,16 @@ bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myprojec
 - <code>--headless</code>: Bundle <code>bluelava-player-headless</code> and only the headless runtime library closure (omitting window/UI libraries and optional built-in resources unless <code>--resources</code> is explicitly passed).
 - <code>--force</code>: Force a full recook before bundling.
 - <code>--resources PATH</code>: Override the built-in resources directory to bundle.
-- <code>--player-binary PATH</code>: Explicit production Player executable override.</p>
+- <code>--player-binary PATH</code>: Explicit production Player executable override.
+- <code>--script-sdk PATH</code>: Find <a href="#script-languages">script languages</a> in a language package or Sulfur SDK. Repeatable.
+- <code>--script-runtime java=PATH</code>, <code>--script-runtime python=PATH</code>: Bundle the language runtime installed at <code>PATH</code>.</p>
 <p>Designer saves <strong>Build Options → Include README.md</strong> as <code>includeReadme</code> in <code>project.json</code>. By default, builds copy the regular, non-symlink <code>README.md</code> at the project root when available. Use <code>--include-readme</code> or <code>--no-readme</code> to override this setting for one build.</p>
 <h4 id="redistributable-bundle-layout">Redistributable Bundle Layout</h4>
 <div class="codehilite"><pre><span></span><code>&lt;bundle&gt;/
   &lt;executableName&gt;      # Production Player (.exe on Windows)
   README.md             # Optional copy of the project README
   lib/                  # Shared libraries (also lib.manifest on Windows)
-  libexec/              # Required Sulfur embed sandbox workers
+  libexec/              # Sandbox workers for the project's script languages, and any bundled runtime
   content/
     game/&lt;gameDbName&gt;/
     expansion/&lt;id&gt;/&lt;dbName&gt;/
@@ -97,6 +100,20 @@ bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"
 
 <h3 id="bluelavacli-version-and-bluelavacli-help-command"><code>bluelavacli version</code> and <code>bluelavacli help [command]</code></h3>
 <p>Prints version/licensing information or global and per-command help.</p>
+<h2 id="script-languages">Script languages</h2>
+<p>Every script language is opt-in. Select the ones a project needs on Designer's Script page, or set
+<code>scriptPolicy</code> in <code>project.json</code>. A bundle contains the adapter and worker of each selected language and no
+others. See <a href="scripting.html">Scripting</a> for the selection rules.</p>
+<p>Linux downloads contain no languages. Each one has its own package:
+<code>bluelava-javascript-linux-x86_64.tar.gz</code>, <code>bluelava-webassembly-linux-x86_64.tar.gz</code>,
+<code>bluelava-java-linux-x86_64.tar.gz</code> and <code>bluelava-python-linux-x86_64.tar.gz</code>. Extract a package over the Blue
+Lava directory from the same release, or extract it anywhere and pass its directory with <code>--script-sdk</code>. A build
+that needs a missing language stops and names the package to install.</p>
+<p>Java and Python games use the runtime on the player's system unless the bundle includes one. Pass a Java 25 JDK or
+<code>jlink</code> image with <code>--script-runtime java=PATH</code>, or a CPython installation with
+<code>--script-runtime python=PATH</code>.</p>
+<p>On Windows, the Player links JavaScript and WebAssembly, so every bundle contains them. Java and Python are
+unavailable there.</p>
 <h2 id="script-builds">Script builds</h2>
 <p>The default location is <code>project/game/script/src/build.sh</code>, relative to the project
 directory. If <code>project.json</code> sets <code>sourceRoot</code>, use that directory in place of
@@ -125,6 +142,7 @@ authorize the hook for a trusted project. See
 <li><a href="#bluelavacli-version-and-bluelavacli-help-command">bluelavacli version and bluelavacli help [command]</a></li>
 </ul>
 </li>
+<li><a href="#script-languages">Script languages</a></li>
 <li><a href="#script-builds">Script builds</a></li>
 <li><a href="#exit-codes">Exit Codes</a></li>
 </ul>

@@ -427,7 +427,7 @@ API surfaces to themselves.</p>
 <tr>
 <td><code>scripting.language.webassembly</code></td>
 <td>bool</td>
-<td><code>true</code></td>
+<td><code>false</code></td>
 <td>Allow WebAssembly contexts.</td>
 </tr>
 <tr>
@@ -469,7 +469,12 @@ API surfaces to themselves.</p>
 </tbody>
 </table>
 <p>Language names are Sulfur adapter names. The host supplies each enabled adapter as a linked
-Sulfur library or a compatible sandbox worker. The Player links JavaScript and WebAssembly by default.</p>
+Sulfur library or a compatible sandbox worker. No language is enabled or included by default.</p>
+<p>The language checkboxes on Designer's Script page choose a project's languages. They are saved as
+<code>scriptPolicy.&lt;wasm|javascript|python|java&gt;.enabled</code> in <code>project.json</code>. Builds include and permit
+exactly the selected languages, and replace any <code>scripting.language.*</code> value in the game's configuration.
+A build stops if a script uses a language that is not selected. A project without <code>scriptPolicy</code>
+includes the languages its scripts use, and its configuration sets the permissions.</p>
 <p><code>buildScriptExecutionPolicy</code> starts from <code>sulfur_execution_policy_default(profile)</code>, applies the
 mode, and adds one <code>SULFUR_EXECUTION_BINDING</code> grant per function of every enabled surface. Sulfur
 checks the same grants at registration. The gameplay host selects bounded restricted in-process execution
@@ -545,10 +550,14 @@ A zero value keeps the Sulfur default for the limit.</p>
 and <code>timer_cancel(registration)</code>. Configuration values are read as text. Timers use the Sulfur
 event loop. The <code>resource</code> grant also requires exact provider-qualified identifiers listed in the
 definition's <code>resources</code>. A public mod can list only its own provider's resources.</p>
-<p>Both standard Players link JavaScript and WebAssembly. Other Sulfur adapters can be supplied by
-the host or as compatible SDK workers. Install their native runtime dependencies alongside the
-deployment. <code>SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY</code> can select an absolute runtime library directory
-for the Sulfur worker. Workers use named callbacks and support typed arrays, maps, buffers,
+<p>On Linux, the standard Players and Server open a language's adapter from <code>lib/</code> and its worker from
+<code>libexec/</code> when a script needs them. <code>bluelavacli build</code> copies them for the project's languages. For a
+standalone Player or Server, copy <code>lib/</code> and <code>libexec/</code> from the
+<a href="cli.html#script-languages">language package</a>. On Windows, both link JavaScript and WebAssembly, and Java
+and Python are unavailable. Java and Python workers also need a language runtime. The Player uses
+<code>libexec/java/</code> or <code>libexec/python/</code> when the game bundles one, then <code>JAVA_HOME</code> for Java, then the
+system's libraries. <code>SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY</code> overrides that with an absolute runtime
+library directory. Java workers require Linux 7.0 or later. Workers use named callbacks and support typed arrays, maps, buffers,
 and optional arguments where the adapter can marshal them. Use
 <code>component_get_integer</code>, <code>component_get_number</code>, <code>component_get_text</code> and the matching setters
 for portable component property access. <code>shader_set_parameters</code> and
