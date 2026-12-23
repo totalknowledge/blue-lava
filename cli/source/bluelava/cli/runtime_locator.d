@@ -1193,7 +1193,7 @@ private string pythonLibrary(const BundleAssetEntry[] workers)
 /// Names the system runtime a game needs when its bundle does not include one.
 string scriptRuntimeRequirement(string language, const BundleAssetEntry[] workers)
 {
-    return language == "java" ? "Java 25 with JAVA_HOME set" : "a system Python that provides " ~
+    return language == "java" ? "Java 25 on PATH or named by JAVA_HOME" : "a system Python that provides " ~
         pythonLibrary(workers);
 }
 

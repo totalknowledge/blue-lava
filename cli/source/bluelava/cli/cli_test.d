@@ -677,7 +677,8 @@ version (linux) unittest
     assert(rebuilt.status == 0, rebuilt.output);
     auto missing = execute([buildPath(withoutRuntime, "smoke"), "--frames", "2"], ["PATH": work], Config.newEnv,
         size_t.max, work);
-    assert(missing.status != 0 && missing.output.canFind("Install Java 25 and set JAVA_HOME"), missing.output);
+    assert(missing.status != 0 &&
+        missing.output.canFind("Install Java 25 and add it to PATH or set JAVA_HOME"), missing.output);
 }
 
 // Unit test for `parseVulkanInfo` output parsing.
