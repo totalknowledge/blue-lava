@@ -761,8 +761,8 @@ unittest
         sulfur_image* image;
         assert(sulfur_image_decode_memory(encoded.bytes().ptr, encoded.bytes().length, 0, 0, &image) ==
             SULFUR_STATUS_SUCCESS, identifier);
-        sulfur_image_info info;
-        assert(sulfur_image_get_info(image, &info) == SULFUR_STATUS_SUCCESS);
+        sulfur_image_information info;
+        assert(sulfur_image_get_information(image, &info) == SULFUR_STATUS_SUCCESS);
         assert(info.width > 0 && info.height > 0);
         sulfur_image_destroy(image);
     }

@@ -118,7 +118,7 @@ private final class SulfurVideoPresentation : EngineModule, ModuleLifecycle, Vid
     {
         immutable float[8] corners = [0, 0, 1, 0, 1, 1, 0, 1];
         immutable uint[6] indices = [0, 1, 2, 0, 2, 3];
-        sulfur_graphics_geometry_desc geometry;
+        sulfur_graphics_geometry_description geometry;
         geometry.positions = corners.ptr;
         geometry.position_components = 2;
         geometry.vertex_count = 4;
@@ -315,7 +315,7 @@ private final class SulfurVideoPresentation : EngineModule, ModuleLifecycle, Vid
             else
                 presentation.samplingSurfaces.remove(id);
         }
-        auto desc = sulfur_video_frame_description(frame);
+        auto desc = sulfur_video_frame_get_description(frame);
         if (presentation.bridge !is null && presentation.width == desc.width && presentation.height == desc.height)
             return mapStatus(sulfur_graphics_video_update(presentation.bridge, frame));
 

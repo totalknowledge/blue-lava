@@ -568,7 +568,7 @@ unittest
 
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diag;
-    assert(ScriptRuntime.create(context, cfg, "javascript", sulfur_embed_config.init,
+    assert(ScriptRuntime.create(context, cfg, "javascript", sulfur_embed_configuration.init,
         offered.functions, runtime, diag, offered.events) == SULFUR_STATUS_SUCCESS);
     scope (exit) runtime.destroy();
 

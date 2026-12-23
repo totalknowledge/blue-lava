@@ -210,7 +210,7 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         }
         auto stage = definition.stage(ShaderStage.compute);
         auto code = workload.program.stageCode(0);
-        sulfur_graphics_compute_shader_desc description;
+        sulfur_graphics_compute_shader_description description;
         description.shader = sulfur_graphics_spirv(code.ptr, code.length, stage.entryPoint.toStringz);
         description.buffers = buffers.ptr;
         description.buffer_count = cast(uint) buffers.length;
@@ -272,8 +272,8 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
             ulong size = binding.size;
             if (size == 0)
             {
-                sulfur_buffer_info info;
-                if (sulfur_buffer_get_info(buffer, &info) != SULFUR_STATUS_SUCCESS || binding.offset >= info.size)
+                sulfur_buffer_information info;
+                if (sulfur_buffer_get_information(buffer, &info) != SULFUR_STATUS_SUCCESS || binding.offset >= info.size)
                     return fail(failure, ShaderStatus.invalidDefinition, "graphics buffer range is empty");
                 size = info.size - binding.offset;
             }
@@ -908,7 +908,7 @@ private final class SulfurGraphicsShaderLoader : ResourceLoader
             auto usage = binding.usage == GraphicsBufferUsage.uniform ? SULFUR_BUFFER_UNIFORM : SULFUR_BUFFER_STORAGE;
             native ~= sulfur_graphics_shader_buffer_binding(binding.binding, buffer, binding.offset, binding.size, usage);
         }
-        sulfur_graphics_shader_desc desc;
+        sulfur_graphics_shader_description desc;
         desc.kind = shader.definition.kind == ShaderKind.postProcess
             ? sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_POST_PROCESS
             : sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_GEOMETRY;

@@ -76,8 +76,8 @@ private final class AudioResourceLoader : ResourceLoader
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
         scope (exit) sulfur_audio_decoder_destroy(decoder);
-        sulfur_audio_decoder_info info;
-        status = sulfur_audio_decoder_get_info(decoder, &info);
+        sulfur_audio_decoder_information info;
+        status = sulfur_audio_decoder_get_information(decoder, &info);
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
         sulfur_audio_resource* resource;
@@ -385,7 +385,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             if (initialized != SULFUR_STATUS_SUCCESS)
                 return initialized;
         }
-        sulfur_audio_playback_desc playback;
+        sulfur_audio_playback_description playback;
         playback.format = format;
         playback.queue_frames = outputQueueFrames;
         auto status = sulfur_audio_playback_create(native, &playback, &audio.playback);
@@ -527,9 +527,9 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 return statusOf(status);
             auto bytes = encoded.bytes();
             status = sulfur_audio_load_memory(bytes.ptr, bytes.length, &voice.decoder);
-            sulfur_audio_decoder_info info;
+            sulfur_audio_decoder_information info;
             if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_audio_decoder_get_info(voice.decoder, &info);
+                status = sulfur_audio_decoder_get_information(voice.decoder, &info);
             if (status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_audio_sound_create_stream(&info.format, streamCapacity, &voice.sound);
             if (status == SULFUR_STATUS_SUCCESS)

@@ -181,7 +181,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
                 return NetworkStatus.invalidArgument;
             }
         }
-        sulfur_webtransport_config native;
+        sulfur_webtransport_configuration native;
         native.bind_address = optionalCString(config.bindAddress);
         native.port = config.port;
         native.max_sessions = config.maxSessions;
@@ -373,7 +373,7 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
             info.state == NetworkSessionState.failed)
         {
             const(char)* reason;
-            auto status = sulfur_webtransport_session_close_info(session.native, &info.closeCode, &reason);
+            auto status = sulfur_webtransport_session_close_information(session.native, &info.closeCode, &reason);
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 return mapStatus(status);
@@ -451,8 +451,8 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
         {
             return NetworkStatus.notFound;
         }
-        sulfur_webtransport_stream_info native;
-        auto status = sulfur_webtransport_stream_get_info(stream.native, &native);
+        sulfur_webtransport_stream_information native;
+        auto status = sulfur_webtransport_stream_get_information(stream.native, &native);
         if (status == SULFUR_STATUS_SUCCESS)
         {
             info = NetworkStreamInfo(native.direction == SULFUR_WEBTRANSPORT_BIDIRECTIONAL ?
@@ -569,8 +569,8 @@ private final class WebTransportModule : EngineModule, ModuleLifecycle, NetworkC
 
     private NetworkStatus adoptStream(Session session, sulfur_webtransport_stream* native, out NetworkStream handle)
     {
-        sulfur_webtransport_stream_info info;
-        auto status = sulfur_webtransport_stream_get_info(native, &info);
+        sulfur_webtransport_stream_information info;
+        auto status = sulfur_webtransport_stream_get_information(native, &info);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             sulfur_webtransport_stream_destroy(native);

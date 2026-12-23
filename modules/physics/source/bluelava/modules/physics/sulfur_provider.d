@@ -242,7 +242,7 @@ version (BlueLavaPhysicsScene)
     private struct AuthoredBodyImport
     {
         sulfur_physics_world* world;
-        sulfur_physics_world_config config;
+        sulfur_physics_world_configuration config;
         string collectionName;
         string bodyName;
         bool matchingCollection;
@@ -266,7 +266,7 @@ version (BlueLavaPhysicsScene)
     }
 
     private extern(C) sulfur_status visitBody(void* user, const(char)* name,
-        const(sulfur_physics_body_desc)* description)
+        const(sulfur_physics_body_description)* description)
     {
         auto request = cast(AuthoredBodyImport*) user;
         if (!request.matchingCollection || name is null || request.bodyName != fromStringz(name))
@@ -275,7 +275,7 @@ version (BlueLavaPhysicsScene)
             return SULFUR_STATUS_INVALID_ARGUMENT;
         request.found = true;
         request.motion = description.motion;
-        return sulfur_physics_body_add(request.world, cast(sulfur_physics_body_desc*) description, &request.body);
+        return sulfur_physics_body_add(request.world, cast(sulfur_physics_body_description*) description, &request.body);
     }
 }
 
@@ -383,7 +383,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             engine.configuration().get(key ~ name, value);
     }
 
-    private bool configure(Domain domain, out sulfur_physics_world_config config, out bool adoptsSceneAxes)
+    private bool configure(Domain domain, out sulfur_physics_world_configuration config, out bool adoptsSceneAxes)
     {
         PropertyValue option;
         auto dimension = SULFUR_PHYSICS_3D;
@@ -447,7 +447,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     }
 
     version (BlueLavaPhysicsScene)
-    private void adoptSceneAxes(Domain domain, ref sulfur_physics_world_config config)
+    private void adoptSceneAxes(Domain domain, ref sulfur_physics_world_configuration config)
     {
         auto provider = engine.modules().capabilityProvider(sceneCapability);
         auto scene = cast(SceneCapability) provider;
@@ -473,7 +473,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     }
 
     version (BlueLavaPhysicsScene)
-    private static void convertAxes(ref sulfur_physics_world_config config, int[3] axes)
+    private static void convertAxes(ref sulfur_physics_world_configuration config, int[3] axes)
     {
         sulfur_mat4d conversion;
         if (axes != config.axes &&
@@ -495,7 +495,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         foreach (id; world.bodies.keys)
             if (!removeBody(world, id))
                 return false;
-        sulfur_physics_world_config config;
+        sulfur_physics_world_configuration config;
         bool adoptsSceneAxes;
         if (!configure(world.domain, config, adoptsSceneAxes))
             return false;
@@ -515,7 +515,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         auto world = new World;
         world.domain = domain;
         world.engine = engine;
-        sulfur_physics_world_config config;
+        sulfur_physics_world_configuration config;
         bool adoptsSceneAxes;
         if (!configure(domain, config, adoptsSceneAxes))
         {
@@ -530,7 +530,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         return true;
     }
 
-    private bool createNativeWorld(World world, ref sulfur_physics_world_config config)
+    private bool createNativeWorld(World world, ref sulfur_physics_world_configuration config)
     {
         if (!succeeded(sulfur_physics_world_create(native, &config, &world.native)))
             return false;
@@ -880,7 +880,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
     }
 
     private sulfur_status addSceneBody(World world, EntityReference entity, PhysicsShape shape,
-        ref sulfur_physics_body_desc description, out sulfur_physics_body body)
+        ref sulfur_physics_body_description description, out sulfur_physics_body body)
     {
         version (BlueLavaPhysicsScene)
         {
@@ -928,7 +928,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             return true;
         if (!removeJoint(world, id))
             return false;
-        sulfur_physics_joint_desc descriptor;
+        sulfur_physics_joint_description descriptor;
         descriptor.kind = cast(sulfur_physics_joint_kind) component.kind;
         descriptor.a = first;
         descriptor.b = second;
@@ -972,7 +972,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             request.world = world.native;
             request.collectionName = definition.authoredCollection;
             request.bodyName = definition.authoredBody;
-            if (!succeeded(sulfur_physics_world_get_config(world.native, &request.config)))
+            if (!succeeded(sulfur_physics_world_get_configuration(world.native, &request.config)))
                 return false;
             auto visitor = sulfur_scene_document_physics_visitor(&visitCollection, &visitBody, &request);
             sulfur_scene_document_diagnostic diagnostic;
@@ -1335,8 +1335,8 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
             string domName = world.domain.identifier();
             if (!context.permitsDomain(domName)) continue;
 
-            sulfur_physics_world_config cfg;
-            if (sulfur_physics_world_get_config(world.native, &cfg) == SULFUR_STATUS_SUCCESS)
+            sulfur_physics_world_configuration cfg;
+            if (sulfur_physics_world_get_configuration(world.native, &cfg) == SULFUR_STATUS_SUCCESS)
             {
                 entries ~= PersistenceEntry(participantIdentifier(), "physics_world:" ~ domName,
                     persistenceSchemaVersion(), false, propMap([

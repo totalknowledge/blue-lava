@@ -586,7 +586,7 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
             snapshot.diagnostic = fromStringz(sulfur_status_string(playback.failure)).idup;
         if (playback.frame !is null)
         {
-            auto description = sulfur_video_frame_description(playback.frame);
+            auto description = sulfur_video_frame_get_description(playback.frame);
             snapshot.width = description.width;
             snapshot.height = description.height;
         }
@@ -647,7 +647,7 @@ private final class SulfurVideoModule : EngineModule, ModuleLifecycle, VideoCapa
     {
         final switch (playback.description.configuration.timing)
         {
-            case VideoTiming.realTime: return sulfur_event_loop_now_ns(engine.eventLoop());
+            case VideoTiming.realTime: return sulfur_event_loop_now_nanoseconds(engine.eventLoop());
             case VideoTiming.domain: return playback.domain.elapsedSimulationNanoseconds();
             case VideoTiming.manual: return playback.manualTime;
         }

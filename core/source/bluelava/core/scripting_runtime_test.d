@@ -63,7 +63,7 @@ unittest
     auto functions = [ScriptFunction(ScriptApiSurface.core, "count_entries", signature, &countMapEntries)];
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(context, config, "javascript", sulfur_embed_config.init,
+    assert(ScriptRuntime.create(context, config, "javascript", sulfur_embed_configuration.init,
         functions, runtime, diagnostic, null, worker) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
     scope (exit) runtime.destroy();
     auto source = "/*" ~ " ".replicate(96 * 1024) ~ "*/\n" ~
@@ -139,7 +139,7 @@ unittest
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
-        sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
+        sulfur_embed_configuration.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(diagnostic));
     foreach (function_; runtime.functionsBound())
     {
@@ -182,14 +182,14 @@ unittest
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
-        sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS);
+        sulfur_embed_configuration.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS);
     assert(runtime.functionsBound().length == 0);
     assert(loadWebAssembly(runtime) != SULFUR_STATUS_SUCCESS);
     assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
 
     ScriptRuntime disabled;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.javascript,
-        sulfur_embed_config.init, null, disabled, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
+        sulfur_embed_configuration.init, null, disabled, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
     assert(disabled is null);
     assert(diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
     assert(diagnosticMessage(diagnostic) == "Script language disabled by configuration: javascript");
@@ -198,14 +198,14 @@ unittest
     config.mode = ScriptExecutionModeSelection.sandboxed;
     ScriptRuntime sandboxed;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
-        sulfur_embed_config.init, null, sandboxed, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
+        sulfur_embed_configuration.init, null, sandboxed, diagnostic) == SULFUR_STATUS_UNSUPPORTED);
     assert(diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
 
     config.mode = ScriptExecutionModeSelection.restricted;
     config.surfaces[ScriptApiSurface.entity] = true;
     ScriptRuntime restricted;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
-        sulfur_embed_config.init, null, restricted, diagnostic) == SULFUR_STATUS_SUCCESS,
+        sulfur_embed_configuration.init, null, restricted, diagnostic) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(diagnostic));
     assert(loadWebAssembly(restricted) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(*sulfur_embed_last_diagnostic(restricted.context())));
@@ -240,7 +240,7 @@ unittest
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.javascript,
-        sulfur_embed_config.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
+        sulfur_embed_configuration.init, null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS,
         diagnosticMessage(diagnostic));
 
     string script = `
@@ -392,7 +392,7 @@ unittest
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
     sulfur_status runtimeCreated = ScriptRuntime.create(context, config, ScriptLanguage.javascript,
-        sulfur_embed_config.init, null, runtime, diagnostic);
+        sulfur_embed_configuration.init, null, runtime, diagnostic);
     assert(runtimeCreated == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
 
     string script = `
@@ -549,7 +549,7 @@ unittest
     auto persistApi = new ScriptPersistenceApi(ctx, "quest-script");
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_config.init,
+    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_configuration.init,
         persistApi.functions(), runtime, diagnostic, persistenceScriptEvents()) == SULFUR_STATUS_SUCCESS);
     scope (exit) cast(void) runtime.destroy();
 
@@ -677,7 +677,7 @@ unittest
     auto persistApi = new ScriptPersistenceApi(ctx, "menu-controller");
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_config.init,
+    assert(ScriptRuntime.create(ctx, cfg, ScriptLanguage.javascript, sulfur_embed_configuration.init,
         sessionApi.functions() ~ persistApi.functions(), runtime, diagnostic,
         sessionScriptEvents() ~ persistenceScriptEvents()) == SULFUR_STATUS_SUCCESS);
     scope (exit) cast(void) runtime.destroy();
@@ -763,7 +763,7 @@ unittest
     config.surfaces[ScriptApiSurface.core] = true;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
-    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_config.init, null,
+    assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_configuration.init, null,
         runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
     sulfur_embed_value_limits limits = runtime.serializationLimits();
     runtime.destroy();
@@ -772,7 +772,7 @@ unittest
 
     sulfur_embed_value_limits explicit = limits;
     explicit.max_nodes = 100;
-    sulfur_embed_config embed;
+    sulfur_embed_configuration embed;
     embed.value_limits = &explicit;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, embed, null,
         runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
@@ -845,7 +845,7 @@ unittest
 
     sulfur_embed_context* reference;
     sulfur_embed_diagnostic diagnostic;
-    sulfur_embed_config defaults;
+    sulfur_embed_configuration defaults;
     assert(sulfur_embed_context_open("webassembly".toStringz, &defaults, &reference, &diagnostic) ==
         SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
     scope (exit) sulfur_embed_context_destroy(reference);
@@ -871,7 +871,7 @@ unittest
         void check(bool runsWithin, bool runsBeyond)
         {
             ScriptRuntime runtime;
-            assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_config.init,
+            assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_configuration.init,
                 null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
             scope (exit) runtime.destroy();
             loadCount(&runtime.execute);
@@ -900,9 +900,9 @@ unittest
 
     foreach (limit, accepted; [cast(uint) int.max: true, cast(uint) int.max + 1: false])
     {
-        sulfur_embed_webassembly_config webAssembly;
+        sulfur_embed_webassembly_configuration webAssembly;
         webAssembly.instruction_limit = limit;
-        sulfur_embed_config config;
+        sulfur_embed_configuration config;
         config.adapter_config = &webAssembly;
         sulfur_embed_context* context;
         sulfur_embed_diagnostic diagnostic;
@@ -931,7 +931,7 @@ version (Posix)
         {
             string worker = scriptWorkerPath(language);
             assert(worker.length != 0);
-            return ScriptRuntime.create(context, config, language, sulfur_embed_config.init, null,
+            return ScriptRuntime.create(context, config, language, sulfur_embed_configuration.init, null,
                 runtime, diagnostic, null, worker);
         }
 

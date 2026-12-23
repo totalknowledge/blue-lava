@@ -234,8 +234,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         version (BlueLavaGraphicsWindowPanes)
         {
-            sulfur_window_info info;
-            if (window !is null && sulfur_window_get_info(window.nativeWindow(), &info) == SULFUR_STATUS_SUCCESS)
+            sulfur_window_information info;
+            if (window !is null && sulfur_window_get_information(window.nativeWindow(), &info) == SULFUR_STATUS_SUCCESS)
             {
                 extent = GraphicsExtent(info.logical_width, info.logical_height);
                 return extent.width != 0 && extent.height != 0;
@@ -250,7 +250,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         {
             if (window is null || renderer is null)
                 return GraphicsHandle.init;
-            sulfur_pane_config config;
+            sulfur_pane_configuration config;
             config.bounds = sulfur_window_rect(description.bounds.x, description.bounds.y,
                 description.bounds.width, description.bounds.height);
             config.stacking_order = description.stackingOrder;
@@ -375,11 +375,11 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
 
     bool targetPresentationInfo(GraphicsHandle target, out GraphicsPresentationInfo info)
     {
-        sulfur_graphics_presentation_info raw;
+        sulfur_graphics_presentation_information raw;
         Surface surface = find(target);
         if (surface !is null && surface.target !is null)
         {
-            if (sulfur_graphics_target_get_presentation_info(surface.target, &raw) != SULFUR_STATUS_SUCCESS)
+            if (sulfur_graphics_target_get_presentation_information(surface.target, &raw) != SULFUR_STATUS_SUCCESS)
                 return false;
             info.requested = cast(GraphicsPresentationPreference) raw.requested;
             info.effective = cast(GraphicsPresentationMode) raw.effective;
@@ -390,7 +390,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         {
             if (window !is null && window.nativeWindow() !is null)
             {
-                if (sulfur_window_get_presentation_info(window.nativeWindow(), &raw) != SULFUR_STATUS_SUCCESS)
+                if (sulfur_window_get_presentation_information(window.nativeWindow(), &raw) != SULFUR_STATUS_SUCCESS)
                     return false;
                 info.requested = cast(GraphicsPresentationPreference) raw.requested;
                 info.effective = cast(GraphicsPresentationMode) raw.effective;
@@ -443,7 +443,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             GraphicsBufferUsage.vertex | GraphicsBufferUsage.index | GraphicsBufferUsage.indirect;
         if (graphics is null || size == 0 || usage == 0 || (usage & ~validUsage) != 0)
             return GraphicsBufferHandle.init;
-        sulfur_buffer_desc description;
+        sulfur_buffer_description description;
         description.size = size;
         description.preference = SULFUR_MEMORY_AUTOMATIC;
         static foreach (pair; [
@@ -638,8 +638,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         {
             if (surface.pane !is null)
             {
-                sulfur_pane_info info;
-                if (sulfur_pane_get_info(surface.pane, &info) != SULFUR_STATUS_SUCCESS || !info.visible)
+                sulfur_pane_information info;
+                if (sulfur_pane_get_information(surface.pane, &info) != SULFUR_STATUS_SUCCESS || !info.visible)
                     return false;
                 viewport = sulfur_scene_viewport(info.bounds.x, info.bounds.y, info.bounds.width, info.bounds.height);
                 return viewport.width > 0 && viewport.height > 0;
@@ -773,8 +773,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
                     paneFailure = status;
                     continue;
                 }
-                sulfur_pane_info info;
-                GraphicsExtent extent = sulfur_pane_get_info(surface.pane, &info) == SULFUR_STATUS_SUCCESS
+                sulfur_pane_information info;
+                GraphicsExtent extent = sulfur_pane_get_information(surface.pane, &info) == SULFUR_STATUS_SUCCESS
                     ? GraphicsExtent(info.bounds.width, info.bounds.height) : GraphicsExtent.init;
                 draw(surface, paneTarget, extent, scale);
                 status = sulfur_pane_frame_end(surface.pane);
@@ -815,8 +815,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         foreach (id, buf; buffers)
         {
             if (buf is null) continue;
-            sulfur_buffer_info info;
-            if (sulfur_buffer_get_info(buf, &info) != SULFUR_STATUS_SUCCESS || info.size == 0)
+            sulfur_buffer_information info;
+            if (sulfur_buffer_get_information(buf, &info) != SULFUR_STATUS_SUCCESS || info.size == 0)
                 continue;
             auto bytes = new ubyte[cast(size_t) info.size];
             if (!readBuffer(GraphicsBufferHandle(id), 0, bytes))

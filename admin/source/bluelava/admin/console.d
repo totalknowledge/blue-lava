@@ -95,8 +95,8 @@ int runAdminConsole(AdminClient client, scope bool delegate() pump, uint request
     }
     if (status == SULFUR_STATUS_SUCCESS)
     {
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Blue Lava Administration".toStringz;
         config.app_id = "com.totalknowledge.BlueLava.Admin".toStringz;
         config.width = 960;
@@ -109,18 +109,18 @@ int runAdminConsole(AdminClient client, scope bool delegate() pump, uint request
         }
     }
     sulfur_pane* pane;
-    sulfur_window_info info;
+    sulfur_window_information info;
     if (status == SULFUR_STATUS_SUCCESS)
     {
         status = sulfur_window_get_default_pane(window, &pane);
     }
     if (status == SULFUR_STATUS_SUCCESS)
     {
-        status = sulfur_window_get_info(window, &info);
+        status = sulfur_window_get_information(window, &info);
     }
     if (status == SULFUR_STATUS_SUCCESS)
     {
-        sulfur_ui_config uiConfig;
+        sulfur_ui_configuration uiConfig;
         uiConfig.events = events;
         uiConfig.input = input;
         uiConfig.loop = loop;
@@ -199,8 +199,8 @@ int runAdminConsole(AdminClient client, scope bool delegate() pump, uint request
         cast(void) sulfur_event_loop_poll(loop);
         size_t dispatched;
         cast(void) sulfur_event_loop_dispatch(loop, 64, &dispatched);
-        sulfur_window_info current;
-        if (sulfur_window_get_info(window, &current) != SULFUR_STATUS_SUCCESS || current.close_requested)
+        sulfur_window_information current;
+        if (sulfur_window_get_information(window, &current) != SULFUR_STATUS_SUCCESS || current.close_requested)
         {
             exitCode = 0;
             break;
@@ -327,8 +327,8 @@ private sulfur_status insertControl(sulfur_pane* pane, sulfur_ui_control* contro
 
 private void render(sulfur_window* window, sulfur_pane* pane, sulfur_ui_context* ui)
 {
-    sulfur_window_info info;
-    if (sulfur_window_get_info(window, &info) != SULFUR_STATUS_SUCCESS || info.minimized)
+    sulfur_window_information info;
+    if (sulfur_window_get_information(window, &info) != SULFUR_STATUS_SUCCESS || info.minimized)
     {
         return;
     }

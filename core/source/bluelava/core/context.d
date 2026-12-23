@@ -47,9 +47,9 @@ struct EngineConfig
     ulong maximumElapsedNanoseconds;
     uint maximumFixedUpdates;
     bool render_on_demand;
-    sulfur_event_clock_fn clock;
+    sulfur_event_clock_function clock;
     void* clockUser;
-    sulfur_runtime_pace_fn externalPace;
+    sulfur_runtime_pace_function externalPace;
     void* paceUser;
     /// Bound on unreferenced resident bytes in the context's resource cache; 0 means unlimited.
     size_t resourceCacheBudgetBytes;
@@ -159,7 +159,7 @@ final class EngineContext
             return null;
         }
 
-        sulfur_runtime_config nativeConfig;
+        sulfur_runtime_configuration nativeConfig;
         nativeConfig.mode = cast(sulfur_runtime_mode) config.mode;
         nativeConfig.fixed_delta_ns = config.fixedDeltaNanoseconds;
         nativeConfig.tick_interval_ns = config.tickIntervalNanoseconds;
@@ -604,7 +604,7 @@ final class EngineContext
     }
 
     sulfur_status registerEvent(const(sulfur_event_type)* eventType,
-        int priority, sulfur_event_handler_fn handler, void* user,
+        int priority, sulfur_event_handler_function handler, void* user,
         sulfur_event_subscription* subscription)
     {
         if (destroyed || nativeRuntime is null)
@@ -856,7 +856,7 @@ final class EngineContext
     }
 
     sulfur_status registerRuntimeHook(sulfur_runtime_phase phase, int priority,
-        sulfur_runtime_hook_fn callback, void* user, sulfur_runtime_hook* hook)
+        sulfur_runtime_hook_function callback, void* user, sulfur_runtime_hook* hook)
     {
         if (destroyed || nativeRuntime is null)
         {

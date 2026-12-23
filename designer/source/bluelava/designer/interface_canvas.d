@@ -819,7 +819,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         }
         immutable float[8] corners = [0, 0, 1, 0, 1, 1, 0, 1];
         immutable uint[6] indices = [0, 1, 2, 0, 2, 3];
-        sulfur_graphics_geometry_desc quad;
+        sulfur_graphics_geometry_description quad;
         quad.positions = corners.ptr;
         quad.position_components = 2;
         quad.vertex_count = 4;
