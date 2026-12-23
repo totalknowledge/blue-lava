@@ -126,7 +126,7 @@ private sulfur_status loadWebAssembly(ScriptRuntime runtime)
     return sulfur_embed_execute(runtime.context(), &load, null);
 }
 
-// WebAssembly is enabled by default and calls permitted engine functions through Sulfur imports.
+// WebAssembly calls permitted engine functions through Sulfur imports.
 unittest
 {
     EngineContext context = EngineContext.create(EngineConfig.init);
@@ -134,6 +134,7 @@ unittest
     Domain domain = createScriptDomain(context);
 
     ScriptingConfig config;
+    config.languages[ScriptLanguage.webassembly] = true;
     config.surfaces[ScriptApiSurface.entity] = true;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
@@ -177,6 +178,7 @@ unittest
     scope (exit) context.destroy();
 
     ScriptingConfig config;
+    config.languages[ScriptLanguage.webassembly] = true;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;
     assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly,
@@ -757,6 +759,7 @@ unittest
     assert(context.configuration().applyLayer(layer) == ManifestStatus.success);
 
     ScriptingConfig config;
+    config.languages[ScriptLanguage.webassembly] = true;
     config.surfaces[ScriptApiSurface.core] = true;
     ScriptRuntime runtime;
     sulfur_embed_diagnostic diagnostic;

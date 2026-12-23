@@ -69,6 +69,9 @@ enum ScriptApiSurface
 /// `space.name`; that qualified name is what execution policy grants refer to.
 enum scriptBindingSpace = "bluelava";
 
+/// Extra directories, separated by `:`, that hold Sulfur sandbox workers during development.
+enum scriptWorkerPathEnvironment = "BLUELAVA_SCRIPT_WORKER_PATH";
+
 enum scriptingLanguageSettingPrefix = "scripting.language.";
 enum scriptingApiSettingPrefix = "scripting.api.";
 enum scriptingProfileSetting = "scripting.permissions.profile";
@@ -96,7 +99,7 @@ private enum scriptingSandboxSettingPrefix = "scripting.sandbox.";
 /// Language enable flags and Sulfur execution-policy inputs for one engine context.
 struct ScriptingConfig
 {
-    bool[ScriptLanguage.max + 1] languages = [true, false, false, false];
+    bool[ScriptLanguage.max + 1] languages;
     bool[ScriptApiSurface.max + 1] surfaces;
     sulfur_execution_profile profile = SULFUR_EXECUTION_ENGINE;
     ScriptExecutionModeSelection mode = ScriptExecutionModeSelection.profile;

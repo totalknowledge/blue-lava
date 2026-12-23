@@ -40,6 +40,8 @@ struct CliOptions
     bool cleanBundleOnly;
     string resourcesDir;
     string playerBinaryOverride;
+    string[] scriptSdks;
+    string[string] scriptRuntimes;
     string[] playerArgs;
 }
 
@@ -74,6 +76,7 @@ Options:
   --expansion-db ID=NAME        Override an expansion's Wardrobe database name. Repeatable.
   --mod-db ID=NAME              Override a mod's Wardrobe database name. Repeatable.
   --player-binary PATH          Use an explicit development Player executable.
+  --script-sdk PATH             Find script languages in this language package or Sulfur SDK. Repeatable.
   --dev-trust                   Authorize the project's script build and trust cooked dev packages.
   --live-reload-interval-ms MS  Poll interval in milliseconds (0 = every tick).
   --no-live-reload              Disable runtime live recooking and reload.
@@ -123,7 +126,12 @@ Options:
   --force                       Force a full recook before assembling the bundle.
   --resources PATH              Override built-in resources directory to bundle.
   --player-binary PATH          Use an explicit production Player executable.
-  --help, -h                    Show this help.`;
+  --script-sdk PATH             Find script languages in this language package or Sulfur SDK. Repeatable.
+  --script-runtime LANG=PATH    Bundle the java or python runtime installed at PATH. Repeatable.
+  --help, -h                    Show this help.
+
+The bundle includes only the script languages selected on Designer's Script page.
+Without --script-runtime, Java and Python games use the runtime on the player's system.`;
 
         case "cook":
             return `Usage: bluelavacli cook [project] [options]
@@ -383,7 +391,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         bool isCliValueFlag = (arg == "-o" || arg == "--output" || arg == "--build-dir" ||
             arg == "--executable-name" || arg == "--game-db-name" ||
             arg == "--expansion-db" || arg == "--mod-db" ||
-            arg == "--resources" || arg == "--player-binary");
+            arg == "--resources" || arg == "--player-binary" ||
+            arg == "--script-sdk" || arg == "--script-runtime");
         bool isForwardedPlayerValue = (options.command == CliCommand.run && isPlayerValueFlag(arg));
 
         if (!isCliValueFlag && !isForwardedPlayerValue)
@@ -517,6 +526,39 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
                 return false;
             }
             options.playerBinaryOverride = val;
+        }
+        else if (arg == "--script-sdk")
+        {
+            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            {
+                error = "--script-sdk is only valid for 'run' and 'build'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--script-sdk requires a directory path.";
+                return false;
+            }
+            options.scriptSdks ~= val;
+        }
+        else if (arg == "--script-runtime")
+        {
+            if (options.command != CliCommand.build)
+            {
+                error = "--script-runtime is only valid for 'build'.";
+                return false;
+            }
+            string language, home;
+            if (!parseKeyValue(val, "--script-runtime", language, home, error))
+            {
+                return false;
+            }
+            if (language != "java" && language != "python")
+            {
+                error = "--script-runtime supports java and python, not '" ~ language ~ "'.";
+                return false;
+            }
+            options.scriptRuntimes[language] = home;
         }
     }
 

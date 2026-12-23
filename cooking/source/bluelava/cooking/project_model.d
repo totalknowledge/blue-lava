@@ -4,6 +4,7 @@
 module bluelava.cooking.project_model;
 
 import bluelava.core.manifest : ContentPackageKind, GameManifest;
+import bluelava.core.scripting : ScriptLanguage;
 import bluelava.core.types : validIdentifier;
 import std.algorithm.sorting : sort;
 import std.file : dirEntries, exists, isDir, isFile, readText, SpanMode;
@@ -67,6 +68,10 @@ struct ProjectConfig
     /// Development execution defaults.
     string[] devCapabilities;
     bool devHeadless = false;
+    /// True when `scriptPolicy` selects the script languages, so builds include and permit only those.
+    bool scriptLanguagesSelected;
+    /// Sulfur adapter names of the selected script languages.
+    string[] scriptLanguages;
 }
 
 /// Discovered editable source package and its target cooked output paths.
@@ -182,6 +187,19 @@ public bool loadProjectConfig(string projectRoot, out ProjectConfig config, out 
             if (auto f = "devHeadless" in root)
                 if (f.type == JSONType.true_ || f.type == JSONType.false_)
                     config.devHeadless = f.boolean;
+            if (auto policy = "scriptPolicy" in root)
+                if (policy.type == JSONType.object)
+                {
+                    config.scriptLanguagesSelected = true;
+                    foreach (language; __traits(allMembers, ScriptLanguage))
+                    {
+                        auto entry = (language == "webassembly" ? "wasm" : language) in policy.object;
+                        if (entry is null || entry.type != JSONType.object)
+                            continue;
+                        if (auto enabled = "enabled" in entry.object)
+                            if (enabled.type == JSONType.true_) config.scriptLanguages ~= language;
+                    }
+                }
             if (auto f = "includedExpansions" in root)
                 if (f.type == JSONType.array)
                     foreach (item; f.array)

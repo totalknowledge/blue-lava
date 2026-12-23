@@ -466,31 +466,6 @@ struct CliRuntimeLocator
         return null;
     }
 
-    private string[] candidateWorkerDirs() const
-    {
-        string[] dirs;
-        void addIfDir(string p)
-        {
-            if (p.length != 0 && exists(p) && isDir(p) && !dirs.canFind(p))
-            {
-                dirs ~= p;
-            }
-        }
-
-        foreach (rf; runfilesRoots)
-        {
-            addIfDir(buildPath(rf, "+sulfur_release_repository+sulfur_sdk", "libexec"));
-        }
-        if (executablePath.length != 0)
-        {
-            string exeDir = dirName(executablePath);
-            addIfDir(buildPath(exeDir, "libexec"));
-            addIfDir(buildNormalizedPath(exeDir, "..", "libexec"));
-        }
-        addIfDir(buildPath("external", "sulfur", "libexec"));
-        return dirs;
-    }
-
     bool findPlayerExecutable(bool development, bool headless, string explicitOverride,
         out string path, out string error) const
     {
@@ -838,10 +813,54 @@ struct CliRuntimeLocator
         return false;
     }
 
-    /// Collects the exact redistributable shared library closure, required embed workers,
+    /// Finds the adapter and sandbox worker for one script language. Explicit SDK directories are
+    /// searched first, then `languages/<language>/` beside the installed tools, then the build's own SDK.
+    bool findScriptCompanions(string language, const string[] scriptSdks, out ScriptCompanions companions,
+        out string error) const
+    {
+        string[] roots;
+        foreach (sdk; scriptSdks)
+        {
+            if (!exists(sdk) || !isDir(sdk))
+            {
+                error = "Specified script SDK directory does not exist: '" ~ sdk ~ "'";
+                return false;
+            }
+            roots ~= sdk;
+        }
+        if (executablePath.length != 0)
+        {
+            roots ~= buildNormalizedPath(dirName(executablePath), "..", "languages", language);
+        }
+        foreach (directory; candidateLibraryDirs())
+        {
+            roots ~= dirName(directory);
+        }
+        foreach (root; roots)
+        {
+            string adapter = buildPath(root, "lib", scriptAdapterLibrary(language));
+            string worker = buildPath(root, "libexec", "sulfur-embed-" ~ language ~ "-worker");
+            if (exists(adapter) && isFile(adapter) && exists(worker) && isFile(worker))
+            {
+                companions = ScriptCompanions(buildNormalizedPath(absolutePath(root)), absolutePath(adapter),
+                    absolutePath(worker));
+                return true;
+            }
+        }
+        error = "The project includes " ~ language ~ ", but the " ~ language ~
+            " adapter and worker are not installed. Extract the bluelava-" ~ language ~
+            "-linux-x86_64 language package over the Blue Lava directory, or pass --script-sdk PATH with " ~
+            "a language package or the matching Sulfur SDK. If the game does not need " ~ language ~
+            ", clear it on the Script page in Designer.";
+        return false;
+    }
+
+    /// Collects the exact redistributable shared library closure, the adapters and workers of the
+    /// script languages in use,
     /// and applicable MIT/third-party license notices for a production Player binary.
     bool collectRuntimeBundleAssets(string playerExePath, string projectRoot, string builtinResources,
         string gameIdentifier, string gameLicense,
+        const string[] scriptLanguages, const string[] scriptSdks,
         out BundleAssetEntry[] libraries, out BundleAssetEntry[] workers,
         out BundleAssetEntry[] licenseFiles,
         out string generatedNotices, out string error) const
@@ -877,6 +896,44 @@ struct CliRuntimeLocator
         }
 
         string[string] resolvedLibs;
+        ScriptCompanions[] scripts;
+        foreach (language; scriptLanguages)
+        {
+            version (Windows)
+            {
+                if (language != "javascript" && language != "webassembly")
+                {
+                    error = "The project includes " ~ language ~ ", but the Windows Player supports only " ~
+                        "JavaScript and WebAssembly.";
+                    return false;
+                }
+            }
+            else
+            {
+                ScriptCompanions companions;
+                if (!findScriptCompanions(language, scriptSdks, companions, error))
+                {
+                    return false;
+                }
+                scripts ~= companions;
+                string soname = scriptAdapterLibrary(language);
+                visited[soname] = true;
+                resolvedLibs[soname] = companions.adapter;
+                string[] adapterNeeded;
+                if (!readNeededLibraries(companions.adapter, adapterNeeded, error))
+                {
+                    return false;
+                }
+                foreach (dependency; adapterNeeded)
+                {
+                    if (isBundledRuntimeLibrary(dependency) && (dependency in visited) is null)
+                    {
+                        visited[dependency] = true;
+                        queue ~= dependency;
+                    }
+                }
+            }
+        }
         while (queue.length > 0)
         {
             string soname = queue[0];
@@ -924,28 +981,17 @@ struct CliRuntimeLocator
             libraries ~= BundleAssetEntry(resolvedLibs[soname], soname, false);
         }
 
-        // Collect required Sulfur embed sandbox workers for linked language adapters.
-        string[] workerDirs = candidateWorkerDirs();
-        void maybeAddWorker(string libKey, string workerName)
+        foreach (companions; scripts)
         {
-            if ((libKey in resolvedLibs) is null)
+            string packagedEmbed = buildPath(companions.root, "lib", "libsulfur-embed.so.0");
+            if (exists(packagedEmbed) && read(packagedEmbed) != read(resolvedLibs["libsulfur-embed.so.0"]))
             {
-                return;
+                error = "The Sulfur SDK in '" ~ companions.root ~ "' does not match the Sulfur version in this " ~
+                    "Blue Lava distribution. Use the matching SDK or a language package from the same release.";
+                return false;
             }
-            foreach (dir; workerDirs)
-            {
-                string cand = buildPath(dir, workerName);
-                if (exists(cand) && isFile(cand))
-                {
-                    workers ~= BundleAssetEntry(cand, workerName, true);
-                    return;
-                }
-            }
+            workers ~= BundleAssetEntry(companions.worker, baseName(companions.worker), true);
         }
-        maybeAddWorker("libsulfur-embed-javascript.so.0", "sulfur-embed-javascript-worker");
-        maybeAddWorker("libsulfur-embed-webassembly.so.0", "sulfur-embed-webassembly-worker");
-        maybeAddWorker("libsulfur-embed-java.so.0", "sulfur-embed-java-worker");
-        maybeAddWorker("libsulfur-embed-python.so.0", "sulfur-embed-python-worker");
 
         // Collect Blue Lava MIT runtime license notices (never GPL development-tool license).
         bool foundMit = false;
@@ -1066,6 +1112,132 @@ struct CliRuntimeLocator
             return false;
         }
     }
+}
+
+/// The adapter and sandbox worker of one script language, and the SDK directory that holds them.
+struct ScriptCompanions
+{
+    string root;
+    string adapter;
+    string worker;
+}
+
+private string scriptAdapterLibrary(string language)
+{
+    return "libsulfur-embed-" ~ language ~ ".so.0";
+}
+
+/// The CPython shared library that the bundled Python worker links, such as `libpython3.15.so.1.0`.
+private string pythonLibrary(const BundleAssetEntry[] workers)
+{
+    foreach (worker; workers)
+    {
+        string[] needed;
+        string error;
+        if (worker.relativeDestination == "sulfur-embed-python-worker" &&
+            readNeededLibraries(worker.sourcePath, needed, error))
+        {
+            foreach (soname; needed)
+            {
+                if (soname.startsWith("libpython"))
+                {
+                    return soname;
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/// Names the system runtime a game needs when its bundle does not include one.
+string scriptRuntimeRequirement(string language, const BundleAssetEntry[] workers)
+{
+    return language == "java" ? "Java 25 with JAVA_HOME set" : "a system Python that provides " ~
+        pythonLibrary(workers);
+}
+
+/// Lists the files of an installed Java or Python runtime to copy into `libexec/<language>/`.
+bool collectScriptRuntime(string language, string home, const BundleAssetEntry[] workers,
+    ref BundleAssetEntry[] files, ref string generatedNotices, out string error)
+{
+    string[] required;
+    string[] folders;
+    string[] skipped;
+    string license;
+    if (language == "java")
+    {
+        required = ["lib/server/libjvm.so", "lib/modules", "release", "legal/java.base"];
+        folders = ["lib", "conf", "legal"];
+        skipped = ["src.zip", "ct.sym"];
+        license = "legal";
+    }
+    else
+    {
+        string soname = pythonLibrary(workers);
+        if (soname.length == 0)
+        {
+            error = "Unable to find the Python version that the bundled worker needs.";
+            return false;
+        }
+        string library = "lib/" ~ soname["lib".length .. soname.indexOf(".so")];
+        required = ["lib/" ~ soname, library ~ "/encodings/__init__.py", library ~ "/LICENSE.txt"];
+        folders = [library];
+        skipped = ["__pycache__"];
+        license = library ~ "/LICENSE.txt";
+        files ~= BundleAssetEntry(buildPath(home, "lib", soname), "python/lib/" ~ soname, false);
+    }
+    foreach (path; required)
+    {
+        if (!exists(buildPath(home, path)))
+        {
+            error = "'" ~ home ~ "' is not a " ~ language ~ " runtime that can be bundled: '" ~ path ~
+                "' is missing.";
+            return false;
+        }
+    }
+    try
+    {
+        if (language == "java")
+        {
+            string release = buildPath(home, "release");
+            if (readText(release).indexOf("JAVA_VERSION=\"25") < 0)
+            {
+                error = "Sulfur needs a Java 25 runtime, but '" ~ home ~ "' has another version.";
+                return false;
+            }
+            files ~= BundleAssetEntry(release, "java/release", false);
+        }
+        void addFolder(string folder)
+        {
+            foreach (entry; dirEntries(buildPath(home, folder), SpanMode.shallow))
+            {
+                string name = baseName(entry.name);
+                if (skipped.canFind(name))
+                {
+                    continue;
+                }
+                if (entry.isDir)
+                {
+                    addFolder(buildPath(folder, name));
+                }
+                else
+                {
+                    files ~= BundleAssetEntry(entry.name, buildPath(language, folder, name), false);
+                }
+            }
+        }
+        foreach (folder; folders)
+        {
+            addFolder(folder);
+        }
+    }
+    catch (Exception exception)
+    {
+        error = "Unable to read the " ~ language ~ " runtime in '" ~ home ~ "': " ~ exception.msg;
+        return false;
+    }
+    generatedNotices ~= "\nBundled " ~ language ~ " runtime: see libexec/" ~ language ~ "/" ~ license ~ "\n";
+    return true;
 }
 
 private enum redistributionNoticeManifest = "redistribution-notices.json";

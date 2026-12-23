@@ -20,14 +20,15 @@ import bluelava.core.content_package : ContentPackageRecord, ContentPackageState
 import bluelava.core.content_verification : canonicalManifestBytes, ContentDigest,
     SignedContentManifest;
 import bluelava.core.domain : DomainConfig, validateDomainConfig;
-import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope, ContentPackageKind,
+import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ContentPackageKind,
     GameManifest, ManifestStatus, validateGameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : ResourceId, ResourceMetadata;
-import bluelava.core.scripting : ScriptDefinition, validateScriptDefinition;
+import bluelava.core.scripting : ScriptDefinition, scriptingLanguageSettingPrefix, ScriptLanguage,
+    validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
-import bluelava.core.types : validIdentifier;
+import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
 import bluelava.modules.input.api : InputDefinitionDocument, InputFailure, InputStatus,
     validateInputDefinition;
@@ -643,6 +644,74 @@ final class ContentCooker
         return report;
     }
 
+    /// Lists the Sulfur language adapters to include with a project: the ones its `scriptPolicy` selects,
+    /// or the ones its scripts use when it has no `scriptPolicy`. `unselected` describes each script
+    /// whose language is not selected. Scripts inside X3D documents run as JavaScript.
+    static bool resolveScriptLanguages(string projectRoot, const ProjectConfig config,
+        out string[] languages, out string[] unselected, out string error)
+    {
+        languages = config.scriptLanguages.dup;
+        void use(string language, string source)
+        {
+            if (languages.canFind(language))
+            {
+                return;
+            }
+            if (config.scriptLanguagesSelected)
+            {
+                unselected ~= source ~ " uses " ~ language ~ ", but " ~ language ~ " is not selected for this " ~
+                    "project. Select it on the Script page in Designer, or set scriptPolicy." ~
+                    (language == "webassembly" ? "wasm" : language) ~ ".enabled to true in project.json.";
+                return;
+            }
+            languages ~= language;
+        }
+
+        SourcePackageLayout[] layouts;
+        if (!discoverSourcePackages(projectRoot, config, layouts, error))
+        {
+            return false;
+        }
+        foreach (ref layout; layouts)
+        {
+            try
+            {
+                foreach (entry; dirEntries(layout.sourceDirectory, SpanMode.depth))
+                {
+                    string relative = relativePath(entry.name, layout.sourceDirectory).replace("\\", "/");
+                    string suffix = extension(relative).toLower();
+                    if (relative.startsWith(".") || relative.startsWith("script/src/") || !entry.isFile)
+                    {
+                        continue;
+                    }
+                    if (relative.startsWith("script/") && suffix == ".json")
+                    {
+                        ScriptDefinition definition;
+                        if (!parseScriptDefinitionJson(readText(entry.name), "script", definition, error))
+                        {
+                            error = entry.name ~ ": " ~ error;
+                            return false;
+                        }
+                        use(definition.language, relative);
+                    }
+                    else if ((suffix == ".x3d" || suffix == ".x3dv" || suffix == ".wrl") &&
+                        (cast(const(char)[]) read(entry.name)).indexOf("Script") >= 0)
+                    {
+                        use("javascript", relative);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "Unable to read the scripts in '" ~ layout.sourceDirectory ~ "': " ~ ex.msg;
+                return false;
+            }
+        }
+        languages.sort();
+        unselected.sort();
+        return true;
+    }
+
     /// Cooks a single source package directory into its target Wardrobe database.
     CookPackageReport cookPackage(SourcePackageLayout layout, const ProjectConfig config,
         string stateDir, CookOptions options, const string[string] allManifestHashes = null)
@@ -727,6 +796,7 @@ final class ContentCooker
             "|db=" ~ layout.databaseName ~
             "|manifest=" ~ manifestHash ~
             "|deps=" ~ depFingerprint ~
+            (config.scriptLanguagesSelected ? "|languages=" ~ config.scriptLanguages.to!string : "") ~
             "|sig=" ~ signerFlag;
         string fingerprint = sha256HexString(cast(const(ubyte)[]) fingerprintInput);
 
@@ -868,6 +938,24 @@ final class ContentCooker
             rep.changedPointers ~= "@manifest:" ~ manifest.identifier;
         }
 
+        if (manifest.packageKind == ContentPackageKind.game && config.scriptLanguagesSelected)
+        {
+            ConfigurationLayer selection;
+            selection.scopeLevel = ConfigurationScope.gameDeveloper;
+            selection.sourceIdentifier = "project.script.languages";
+            foreach (language; __traits(allMembers, ScriptLanguage))
+            {
+                selection.entries ~= ConfigurationEntry(scriptingLanguageSettingPrefix ~ language,
+                    PropertyValue(PropertyValueKind.boolean, config.scriptLanguages.canFind(language)));
+            }
+            if (!writer.upsertConfiguration(selection, writeErr))
+            {
+                rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
+                    "Failed to store the selected script languages: " ~ writeErr);
+                return rep;
+            }
+        }
+
         // Resolve shader compiler paths once for this package.
         string glslcPath = resolveToolPath(options.shaderCompilerPath, config.shaderCompilerPath,
             "GLSLC", "glslc");
@@ -880,7 +968,7 @@ final class ContentCooker
             string[] producedPointers;
             string[string] producedDigests;
             string cookErr;
-            if (!cookSingleFile(f, layout, manifest, writer, glslcPath, spirvValPath,
+            if (!cookSingleFile(f, layout, config, manifest, writer, glslcPath, spirvValPath,
                 producedPointers, producedDigests, cookErr))
             {
                 rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, f.relativePathStr, cookErr);
@@ -1404,7 +1492,7 @@ final class ContentCooker
     }
 
     private bool cookSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,
-        const GameManifest manifest, WardrobeResourceProvider writer,
+        const ProjectConfig config, const GameManifest manifest, WardrobeResourceProvider writer,
         string glslcPath, string spirvValPath,
         out string[] producedPointers, out string[string] producedDigests, out string error)
     {
@@ -1435,6 +1523,17 @@ final class ContentCooker
                 ConfigurationLayer layer;
                 if (!parseConfigurationLayerJson(readText(f.absolutePath), stem, defScope, layer, error))
                     return false;
+                if (config.scriptLanguagesSelected && manifest.packageKind == ContentPackageKind.game)
+                {
+                    // The project's language selection replaces permissions authored in its settings.
+                    ConfigurationEntry[] entries;
+                    foreach (entry; layer.entries)
+                    {
+                        if (!entry.identifier.startsWith(scriptingLanguageSettingPrefix))
+                            entries ~= entry;
+                    }
+                    layer.entries = entries;
+                }
                 if (!writer.upsertConfiguration(layer, error))
                     return false;
                 producedPointers ~= "@configuration:" ~ layer.sourceIdentifier;

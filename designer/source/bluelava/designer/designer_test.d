@@ -845,8 +845,10 @@ unittest
     ui.values[headlessIdentifier] = 1;
     UiEvent trust;
     trust.kind = UiEventKind.checkboxChanged;
-    trust.controlIdentifier = scriptGameControl(scriptRuntimeWasm, "compile");
+    trust.controlIdentifier = scriptGameControl(scriptRuntimeWasm);
     trust.value = 1;
+    controller.onUiEvent(trust);
+    trust.controlIdentifier = scriptGameControl(scriptRuntimeWasm, "compile");
     controller.onUiEvent(trust);
     ui.texts[outputFieldIdentifier] = "out";
     controller.onUiEvent(menuEvent(buildBuildItem));
@@ -4814,10 +4816,12 @@ unittest
     ui.texts[scriptNewNameIdentifier] = "dive";
     ui.texts[scriptNewLocationIdentifier] = defaultScriptFolder;
     controller.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
+    assert(readScriptPolicy(project).javascript.enabled && !readScriptPolicy(project).python.enabled);
     assert(ui.enabled[scriptHandlerNameIdentifier]);
     assert(ui.enabled[scriptHandlerRegisterIdentifier]);
     assert(!ui.enabled[scriptHandlerUnregisterIdentifier]);
-    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("JavaScript and UI access are enabled"));
+    assert(ui.texts[scriptHandlerStatusIdentifier].canFind("JavaScript and UI access are enabled"),
+        ui.texts[scriptHandlerStatusIdentifier]);
 
     // Type a compatible handler and a parameterized function (without clicking Save first — Register saves).
     ui.texts[scriptEditorIdentifier] = "function startDive() {\n}\nfunction on_update(dt) {\n}\n";
@@ -5511,10 +5515,13 @@ unittest
     // Enabling Java "Compile during cook and build" sets scriptsNeedDevTrust and persists.
     UiEvent enableJavaCompile;
     enableJavaCompile.kind = UiEventKind.checkboxChanged;
-    enableJavaCompile.controlIdentifier = scriptGameControl(scriptRuntimeJava, "compile");
+    enableJavaCompile.controlIdentifier = scriptGameControl(scriptRuntimeJava);
     enableJavaCompile.value = 1;
     controller.onUiEvent(enableJavaCompile);
+    enableJavaCompile.controlIdentifier = scriptGameControl(scriptRuntimeJava, "compile");
+    controller.onUiEvent(enableJavaCompile);
     ProjectScriptPolicy saved = readScriptPolicy(project);
+    assert(saved.java.enabled && !saved.python.enabled && !saved.javascript.enabled && !saved.wasm.enabled);
     assert(saved.java.compile && scriptsNeedDevTrust(saved));
     assert(parseJSON(readText(buildPath(project, "project.json")))["developmentTrustEnabled"].boolean);
     assert(scriptRegistrationGuidance(FoundScript(diveJava, "project/game/script/Dive.java", "", "java",

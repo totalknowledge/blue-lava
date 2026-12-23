@@ -12,7 +12,7 @@ Blue Lava runs D applications, simulations and games on Linux and native Windows
 
 ## Try the release
 
-Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command.
+Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a writable directory. From that directory, run these commands in Bash or Git Bash. Close Designer before running the next command. On Linux, first extract `bluelava-javascript-linux-x86_64.tar.gz` into the same directory, because the examples use JavaScript.
 
 ```bash
 ./bin/bluelava-designer examples/causal-horizon
@@ -26,7 +26,7 @@ Causal Horizon uses an orthographic camera and JavaScript to simulate gravity ar
 
 ## Game bundles
 
-Launch the executable at the top of the bundle. The Player detects `content/game/` beside it, reads game metadata from the cooked manifest and uses `resources/` for built-in assets. Older bundles with `bundle.json` remain supported. Keep `lib/` with the executable on both platforms, including `lib/lib.manifest` on Windows. Linux script workers live in `libexec/`. Server Admin ships separately from games.
+Launch the executable at the top of the bundle. The Player detects `content/game/` beside it, reads game metadata from the cooked manifest and uses `resources/` for built-in assets. Older bundles with `bundle.json` remain supported. Keep `lib/` with the executable on both platforms, including `lib/lib.manifest` on Windows. Linux script workers live in `libexec/`. A bundle contains only the script languages selected on Designer’s Script page. Server Admin ships separately from games.
 
 Designer’s **Build Options → Include README.md** saves `includeReadme` in `project.json`. By default the build copies a regular, non-symlink `README.md` from the project root if present. Use `bluelavacli build <project> --no-readme` or `--include-readme` to override the choice for one build.
 
@@ -47,8 +47,9 @@ Linux windowed bundles provide desktop entries under `share/applications/` and m
 | Player | Windowed and headless production Players |
 | Server | Dedicated headless runtime |
 | Server Admin | `bluelava-admin` for commands, interactive sessions and the graphical console |
+| JavaScript, WebAssembly, Java, Python | One script language each for Linux. No other Linux download contains a language. Windows builds link JavaScript and WebAssembly |
 
-Start tools from `bin/`. On Windows, these launchers forward arguments to the programs beside their DLLs in `lib/`. Linux uses `lib/` for shared libraries and `libexec/` for script workers. Third-party licenses are under `LICENSES/`. Keep `share/bluelava/`, the notice files and the license directories with the executables. The standalone SDK targets native development with matching Sulfur and Wardrobe headers and libraries. Use the source archive for the Bazel workspace and dependency definitions.
+Start tools from `bin/`. On Windows, these launchers forward arguments to the programs beside their DLLs in `lib/`. Linux uses `lib/` for shared libraries. Extract a script language package over the Blue Lava directory to add `languages/<language>/`. Third-party licenses are under `LICENSES/`. Keep `share/bluelava/`, the notice files and the license directories with the executables. The standalone SDK targets native development with matching Sulfur and Wardrobe headers and libraries. Use the source archive for the Bazel workspace and dependency definitions.
 
 Linux packages target glibc 2.43. Windowed Linux applications use Wayland and Vulkan. Windows uses native Win32 and Vulkan. The WebTransport provider and script sandbox workers are Linux-only in this release. Run remote Server Admin sessions on Linux. Windows builds include the administration commands but cannot establish WebTransport sessions.
 

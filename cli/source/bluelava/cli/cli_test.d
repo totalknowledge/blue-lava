@@ -6,12 +6,12 @@ module bluelava.cli.cli_test;
 import bluelava.cli.commands : isSafeCleanTarget;
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
-import std.algorithm.searching : canFind;
+import std.algorithm.searching : canFind, startsWith;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
     rmdirRecurse, SpanMode, tempDir, write;
 import std.json : JSONValue, parseJSON;
 import std.path : absolutePath, buildPath, dirName, relativePath;
-import std.process : Config, execute;
+import std.process : Config, environment, execute;
 import std.string : indexOf;
 import std.uuid : randomUUID;
 
@@ -33,6 +33,33 @@ private void copyTree(string srcDir, string dstDir)
             copy(entry.name, dst);
         }
     }
+}
+
+private string scriptProject(string work, string language, string program, bool compiled, string source)
+{
+    string project = buildPath(work, "project");
+    string game = buildPath(project, "project", "game");
+    foreach (folder; ["configuration", "script"])
+    {
+        mkdirRecurse(buildPath(game, folder));
+    }
+    write(buildPath(game, "manifest.json"), `{"identifier":"smoke","title":"Smoke","version":"1.0.0",` ~
+        `"packageKind":"game","license":"MIT","supportedEnvironments":["headless"],` ~
+        `"startupDomains":[{"identifier":"world","name":"World","stepMode":"fixed",` ~
+        `"fixedDeltaNanoseconds":16666667}],"scripts":["@script:smoke"]}`);
+    write(buildPath(game, "configuration", "defaults.json"),
+        `{"sourceIdentifier":"smoke-defaults","scopeLevel":"gameDeveloper","entries":{` ~
+        `"scripting.language.` ~ language ~ `":true,"scripting.api.domain":true,` ~
+        `"scripting.sandbox.memoryBytes":1610612736,"scripting.sandbox.startupCpuNanoseconds":20000000000,` ~
+        `"scripting.sandbox.startupWallNanoseconds":40000000000,"scripting.sandbox.cpuBurstNanoseconds":2000000000}}`);
+    write(buildPath(game, "script", "smoke.json"), `{"identifier":"smoke","resource":"game://@script:` ~ program ~
+        `","language":"` ~ language ~ `","compiled":` ~ (compiled ? "true" : "false") ~
+        `,"entryPoints":{"initialize":"on_init","update":"on_update"},"requiredSurfaces":["domain"]}`);
+    if (source.length != 0)
+    {
+        write(buildPath(game, "script", program), source);
+    }
+    return project;
 }
 
 // 1. Unit tests for CLI option parsing, help/version dispatch, and error handling.
@@ -82,6 +109,11 @@ unittest
     assert(parseCliOptions(["build", "--include-readme"], opts, err) && opts.includeReadme.get);
     assert(!parseCliOptions(["build", "--include-readme", "--no-readme"], opts, err));
     assert(!parseCliOptions(["run", "--no-readme"], opts, err));
+    assert(parseCliOptions(["build", "--script-sdk", "sulfur", "--script-sdk", "java-package",
+        "--script-runtime", "java=/opt/jdk"], opts, err), err);
+    assert(opts.scriptSdks == ["sulfur", "java-package"] && opts.scriptRuntimes == ["java": "/opt/jdk"]);
+    assert(!parseCliOptions(["build", "--script-runtime", "javascript=/opt/qjs"], opts, err));
+    assert(!parseCliOptions(["run", "--script-runtime", "java=/opt/jdk"], opts, err));
 
     assert(parseCliOptions(["cook", "myproj", "--force"], opts, err), err);
     assert(opts.command == CliCommand.cook && opts.projectPath == "myproj" && opts.force);
@@ -150,12 +182,14 @@ unittest
         assert(headlessNeeded.canFind("libwardrobe-client.so"));
         assert(!headlessNeeded.canFind("libsulfur-window.so.0"));
         assert(!headlessNeeded.canFind("libsulfur-ui.so.0"));
+        assert(!headlessNeeded.canFind!(name => name.startsWith("libsulfur-embed-")));
 
         string[] windowedNeeded;
         assert(readElfNeededLibraries(windowedExe, windowedNeeded, err), err);
         assert(windowedNeeded.canFind("libsulfur-window.so.0"));
         assert(windowedNeeded.canFind("libsulfur-ui.so.0"));
         assert(windowedNeeded.canFind("libwardrobe-client.so"));
+        assert(!windowedNeeded.canFind!(name => name.startsWith("libsulfur-embed-")));
     }
 
     // Non-native file is cleanly rejected.
@@ -326,9 +360,23 @@ cp bootstrap.input ../bootstrap.js
     assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-window.so.0")));
     assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-ui.so.0")));
     assert(!exists(buildPath(headlessBundle, "resources")));
-    assert(exists(buildPath(headlessBundle, "libexec", "sulfur-embed-javascript-worker")));
+    version (linux)
+    {
+        // The project's scripts are JavaScript, so its bundle has no other language.
+        assert(exists(buildPath(headlessBundle, "lib", "libsulfur-embed-javascript.so.0")));
+        assert(exists(buildPath(headlessBundle, "libexec", "sulfur-embed-javascript-worker")));
+        foreach (language; ["webassembly", "python", "java"])
+        {
+            assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-embed-" ~ language ~ ".so.0")));
+            assert(!exists(buildPath(headlessBundle, "libexec", "sulfur-embed-" ~ language ~ "-worker")));
+        }
+    }
     string headlessNotices = readText(buildPath(headlessBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
-    assert(headlessNotices.indexOf("QuickJS") >= 0 && headlessNotices.indexOf("WAMR") >= 0);
+    assert(headlessNotices.indexOf("QuickJS") >= 0);
+    version (linux)
+    {
+        assert(headlessNotices.indexOf("WAMR") < 0);
+    }
     assert(headlessNotices.indexOf("Wardrobe") >= 0 && headlessNotices.indexOf("libaom-PATENTS") >= 0);
     assert(headlessNotices.indexOf("xdg_toplevel_icon") < 0 && headlessNotices.indexOf("xdg-toplevel-icon") < 0);
     assert(headlessNotices.indexOf("CPython") < 0 && headlessNotices.indexOf("Temurin") < 0);
@@ -478,4 +526,96 @@ unittest
     assert(report.indexOf("See SOURCE-TERMS.txt.") >= 0 && report.indexOf("Keep this notice") < 0);
     write(path, "changed artifact");
     assert(!notices.addArtifact(manifest, "binary", path, error) && error.indexOf("do not match") >= 0);
+}
+
+// A bundle includes only the languages in use, and names the package to install for a missing one.
+version (linux) unittest
+{
+    string cliExe = absolutePath("cli/bluelavacli");
+    string work = buildPath(tempDir(), "bluelava-languages-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+    string project = scriptProject(work, "python", "smoke.py", false, "def on_init(domain, entity, delta):\n    pass\n");
+    string bundle = buildPath(work, "bundle");
+
+    auto included = execute([cliExe, "build", project, "--headless", "--output", bundle]);
+    assert(included.status == 0, included.output);
+    assert(included.output.canFind("python runtime not included") && included.output.canFind("libpython"),
+        included.output);
+    assert(exists(buildPath(bundle, "lib", "libsulfur-embed-python.so.0")));
+    assert(exists(buildPath(bundle, "libexec", "sulfur-embed-python-worker")));
+    foreach (language; ["webassembly", "javascript", "java"])
+    {
+        assert(!exists(buildPath(bundle, "lib", "libsulfur-embed-" ~ language ~ ".so.0")));
+        assert(!exists(buildPath(bundle, "libexec", "sulfur-embed-" ~ language ~ "-worker")));
+    }
+
+    auto unused = execute([cliExe, "build", project, "--headless", "--script-runtime", "java=" ~ work]);
+    assert(unused.status == 1 && unused.output.canFind("the project does not use java"), unused.output);
+    auto invalid = execute([cliExe, "build", project, "--headless", "--script-runtime", "python=" ~ work]);
+    assert(invalid.status == 1 && invalid.output.canFind("is not a python runtime"), invalid.output);
+
+    // Selecting languages decides what the bundle includes and what the game permits.
+    write(buildPath(project, "project.json"), `{"scriptPolicy":{"python":{"enabled":false}}}`);
+    auto unselected = execute([cliExe, "build", project, "--headless", "--output", buildPath(work, "unselected")]);
+    assert(unselected.status == 1 && unselected.output.canFind("scriptPolicy.python.enabled"), unselected.output);
+    write(buildPath(project, "project.json"),
+        `{"scriptPolicy":{"python":{"enabled":true},"wasm":{"enabled":true},"java":{"enabled":false}}}`);
+    auto selected = execute([cliExe, "build", project, "--headless", "--output", bundle]);
+    assert(selected.status == 0 && selected.output.canFind("python, webassembly"), selected.output);
+    assert(exists(buildPath(bundle, "libexec", "sulfur-embed-webassembly-worker")));
+    assert(!exists(buildPath(bundle, "libexec", "sulfur-embed-java-worker")));
+    remove(buildPath(project, "project.json"));
+
+    // The file does not have to exist: the build stops at the adapter that Sulfur does not provide.
+    write(buildPath(project, "project", "game", "script", "smoke.json"),
+        `{"identifier":"smoke","resource":"game://@script:smoke.py","language":"lua"}`);
+    auto missing = execute([cliExe, "build", project, "--headless", "--output", buildPath(work, "missing")]);
+    assert(missing.status == 1 && missing.output.canFind("bluelava-lua-linux-x86_64") &&
+        missing.output.canFind("--script-sdk"), missing.output);
+    assert(!exists(buildPath(work, "missing")));
+}
+
+// Opt-in: set BLUELAVA_TEST_JAVA_HOME to a Java 25 JDK. Java workers need Linux 7.0 or newer.
+version (linux) unittest
+{
+    string javaHome = environment.get("BLUELAVA_TEST_JAVA_HOME", "");
+    if (javaHome.length == 0)
+    {
+        return;
+    }
+    string cliExe = absolutePath("cli/bluelavacli");
+    string work = buildPath(tempDir(), "bluelava-java-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+    string project = scriptProject(work, "java", "Smoke.class", true, null);
+    string source = buildPath(work, "Smoke.java");
+    write(source, `public class Smoke {
+    public static void on_init(long domain, long entity, long deltaNs) {}
+    public static void on_update(long domain, long entity, long deltaNs) {
+        throw new IllegalStateException("java gameplay callback ran");
+    }
+}
+`);
+    auto compiled = execute([buildPath(javaHome, "bin", "javac"), "--release", "25", "-d",
+        buildPath(project, "project", "game", "script"), source]);
+    assert(compiled.status == 0, compiled.output);
+
+    string bundle = buildPath(work, "bundle");
+    auto built = execute([cliExe, "build", project, "--headless", "--output", bundle,
+        "--script-runtime", "java=" ~ javaHome]);
+    assert(built.status == 0, built.output);
+    assert(exists(buildPath(bundle, "libexec", "java", "legal", "java.base", "LICENSE")));
+
+    // The callback's exception reaches the Player's output only if the bundled runtime ran it.
+    auto ran = execute([buildPath(bundle, "smoke"), "--frames", "30"], ["PATH": work], Config.newEnv,
+        size_t.max, work);
+    assert(ran.status != 0 && ran.output.canFind("java gameplay callback ran"), ran.output);
+
+    string withoutRuntime = buildPath(work, "system-runtime");
+    auto rebuilt = execute([cliExe, "build", project, "--headless", "--output", withoutRuntime]);
+    assert(rebuilt.status == 0, rebuilt.output);
+    auto missing = execute([buildPath(withoutRuntime, "smoke"), "--frames", "2"], ["PATH": work], Config.newEnv,
+        size_t.max, work);
+    assert(missing.status != 0 && missing.output.canFind("Install Java 25 and set JAVA_HOME"), missing.output);
 }

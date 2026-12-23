@@ -1,4 +1,5 @@
 load("//tools:platform.bzl", "elf_linkopts", "windows_gui_linkopts")
+load("//tools:script_languages.bzl", "SCRIPT_LANGUAGE_RUNFILES")
 load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
 load("@rules_d//d:defs.bzl", "d_binary", "d_library", "d_test")
 
@@ -68,16 +69,18 @@ HEADLESS_PROVIDER_DEPS = [
     "//modules/shader:shader_sulfur_offscreen",
 ]
 
-EMBED_ADAPTERS = [
-    "@sulfur_sdk//:sulfur_embed_javascript",
-    "@sulfur_sdk//:sulfur_embed_webassembly",
-]
+# Linux opens the script language adapters a game bundles when a script needs them. Windows links them.
+EMBED_ADAPTERS = select({
+    "@platforms//os:windows": [
+        "@sulfur_sdk//:sulfur_embed_javascript",
+        "@sulfur_sdk//:sulfur_embed_webassembly",
+    ],
+    "//conditions:default": [],
+})
 
 CORE_RUNFILES = [
     ":windows_runtime_dlls",
-] + [
-    adapter + "_runfiles" for adapter in EMBED_ADAPTERS
-] + [
+] + SCRIPT_LANGUAGE_RUNFILES + [
     "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_scene_physics_runfiles",
     "@sulfur_sdk//:sulfur_scene_audio_runfiles",

@@ -5,5 +5,10 @@
   "buildRoot": "build",
   "bundleRoot": "bundle",
   "gameDatabaseName": "platformer",
-  "developmentTrustEnabled": true
+  "developmentTrustEnabled": true,
+  "scriptPolicy": {
+    "javascript": {
+      "enabled": true
+    }
+  }
 }

@@ -921,7 +921,7 @@ unittest
 
         ConfigurationLayer settings;
         settings.sourceIdentifier = "scripts";
-        foreach (setting; ["language.javascript", "api.core", "api.domain", "api.entity",
+        foreach (setting; ["language.javascript", "language.webassembly", "api.core", "api.domain", "api.entity",
             "api.event", "api.system", "api.resource"])
         {
             settings.entries ~= ConfigurationEntry("scripting." ~ setting,
