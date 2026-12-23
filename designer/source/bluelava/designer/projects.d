@@ -3202,6 +3202,540 @@ bool unregisterScriptHandler(string projectRoot, string scriptRelative, string h
     return writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error);
 }
 
+enum ScriptAttachmentKind
+{
+    game,
+    domain,
+    entity,
+}
+
+/// One target in the project where a gameplay script (`@script:<id>`) can be attached.
+struct ScriptAttachmentTarget
+{
+    ScriptAttachmentKind kind;
+    string label;
+    string domainIdentifier;
+    string prefabPath;
+    string prefabIdentifier;
+    string localId;
+}
+
+/// Lists every attachable target in `projectRoot`: the game manifest, each startup domain, and
+/// every entity in every prefab under `project/game/prefab/`.
+ScriptAttachmentTarget[] listScriptAttachmentTargets(string projectRoot)
+{
+    ScriptAttachmentTarget[] targets;
+    if (projectRoot.length == 0)
+    {
+        return targets;
+    }
+    string manifestPath = manifestFile(projectRoot);
+    string sourceRoot = dirName(manifestPath);
+    JSONValue manifest;
+    string manifestRaw;
+    string error;
+    if (!exists(manifestPath) || !readJsonOrdered(manifestPath, manifest, manifestRaw, error))
+    {
+        return targets;
+    }
+    ScriptAttachmentTarget gameTarget;
+    gameTarget.kind = ScriptAttachmentKind.game;
+    gameTarget.label = "Game (manifest.json)";
+    targets ~= gameTarget;
+
+    if (auto domains = member(manifest, "startupDomains"))
+    {
+        if (domains.type == JSONType.array)
+        {
+            foreach (domain; domains.array)
+            {
+                if (domain.type != JSONType.object)
+                {
+                    continue;
+                }
+                string domainId = jsonText(domain, "identifier", "");
+                if (domainId.length == 0)
+                {
+                    continue;
+                }
+                ScriptAttachmentTarget target;
+                target.kind = ScriptAttachmentKind.domain;
+                target.domainIdentifier = domainId;
+                target.label = "Domain: " ~ domainId;
+                targets ~= target;
+            }
+        }
+    }
+
+    string prefabDir = buildPath(sourceRoot, "prefab");
+    if (exists(prefabDir) && isDir(prefabDir))
+    {
+        string[] prefabFiles;
+        foreach (entry; dirEntries(prefabDir, "*.json", SpanMode.depth))
+        {
+            if (entry.isFile)
+            {
+                prefabFiles ~= entry.name;
+            }
+        }
+        prefabFiles.sort();
+        foreach (path; prefabFiles)
+        {
+            JSONValue prefab;
+            if (!readOrderedPrefab(path, prefab, error))
+            {
+                continue;
+            }
+            string prefabId = jsonText(prefab, "identifier",
+                stripExtension(relativePath(path, prefabDir)).replace("\\", "/"));
+            auto entities = member(prefab, "entities");
+            if (entities is null || entities.type != JSONType.array)
+            {
+                continue;
+            }
+            foreach (entity; entities.array)
+            {
+                if (entity.type != JSONType.object)
+                {
+                    continue;
+                }
+                string localId = jsonText(entity, "localId", "");
+                if (localId.length == 0)
+                {
+                    continue;
+                }
+                string name = jsonText(entity, "name", "");
+                ScriptAttachmentTarget target;
+                target.kind = ScriptAttachmentKind.entity;
+                target.prefabPath = path;
+                target.prefabIdentifier = prefabId;
+                target.localId = localId;
+                target.label = "Entity: " ~ prefabId ~ " / " ~ (name.length != 0 ? name : localId);
+                targets ~= target;
+            }
+        }
+    }
+    return targets;
+}
+
+/// Lists every game, domain, or entity target where the script at `scriptRelative` is attached.
+ScriptAttachmentTarget[] listScriptAttachments(string projectRoot, string scriptRelative)
+{
+    string descriptorPath;
+    string scriptIdentifier;
+    string[] handlers;
+    bool inManifest;
+    bool hasUiSurface;
+    if (!findScriptDescriptor(projectRoot, scriptRelative, descriptorPath,
+        scriptIdentifier, handlers, inManifest, hasUiSurface))
+    {
+        return null;
+    }
+    string sourceRoot = dirName(manifestFile(projectRoot));
+    JSONValue manifest;
+    string manifestRaw;
+    string error;
+    if (!readJsonOrdered(buildPath(sourceRoot, "manifest.json"), manifest, manifestRaw, error))
+    {
+        return null;
+    }
+    ScriptAttachmentTarget[] attached;
+    if (scriptRefListed(jsonTexts(manifest, "scripts"), scriptIdentifier))
+    {
+        ScriptAttachmentTarget gameTarget;
+        gameTarget.kind = ScriptAttachmentKind.game;
+        gameTarget.label = "Game (manifest.json)";
+        attached ~= gameTarget;
+    }
+    if (auto domains = member(manifest, "startupDomains"))
+    {
+        if (domains.type == JSONType.array)
+        {
+            foreach (domain; domains.array)
+            {
+                if (domain.type != JSONType.object)
+                {
+                    continue;
+                }
+                string domainId = jsonText(domain, "identifier", "");
+                if (domainId.length != 0 && scriptRefListed(jsonTexts(domain, "scripts"), scriptIdentifier))
+                {
+                    ScriptAttachmentTarget target;
+                    target.kind = ScriptAttachmentKind.domain;
+                    target.domainIdentifier = domainId;
+                    target.label = "Domain: " ~ domainId;
+                    attached ~= target;
+                }
+            }
+        }
+    }
+    string prefabDir = buildPath(sourceRoot, "prefab");
+    if (exists(prefabDir) && isDir(prefabDir))
+    {
+        string[] prefabFiles;
+        foreach (entry; dirEntries(prefabDir, "*.json", SpanMode.depth))
+        {
+            if (entry.isFile)
+            {
+                prefabFiles ~= entry.name;
+            }
+        }
+        prefabFiles.sort();
+        foreach (path; prefabFiles)
+        {
+            JSONValue prefab;
+            if (!readOrderedPrefab(path, prefab, error))
+            {
+                continue;
+            }
+            string prefabId = jsonText(prefab, "identifier",
+                stripExtension(relativePath(path, prefabDir)).replace("\\", "/"));
+            auto entities = member(prefab, "entities");
+            if (entities is null || entities.type != JSONType.array)
+            {
+                continue;
+            }
+            foreach (entity; entities.array)
+            {
+                if (entity.type != JSONType.object)
+                {
+                    continue;
+                }
+                string localId = jsonText(entity, "localId", "");
+                if (localId.length != 0 && scriptRefListed(jsonTexts(entity, "scripts"), scriptIdentifier))
+                {
+                    string name = jsonText(entity, "name", "");
+                    ScriptAttachmentTarget target;
+                    target.kind = ScriptAttachmentKind.entity;
+                    target.prefabPath = path;
+                    target.prefabIdentifier = prefabId;
+                    target.localId = localId;
+                    target.label = "Entity: " ~ prefabId ~ " / " ~ (name.length != 0 ? name : localId);
+                    attached ~= target;
+                }
+            }
+        }
+    }
+    return attached;
+}
+
+/// Creates or updates the script descriptor for `scriptRelative` (merging `entryPoints` and
+/// preserving existing descriptor fields) and attaches `@script:<id>` to `target` without
+/// clobbering unrelated manifest, domain, or prefab fields.
+bool attachGameplayScript(string projectRoot, string scriptRelative, const ScriptAttachmentTarget target,
+    const string[string] entryPoints, out string scriptIdentifier, out string error)
+{
+    scriptIdentifier = null;
+    if (projectRoot.length == 0)
+    {
+        error = "Open a project before attaching a script.";
+        return false;
+    }
+    string manifestPath = manifestFile(projectRoot);
+    string sourceRoot = dirName(manifestPath);
+    string manifestRaw;
+    JSONValue manifest;
+    if (!readJsonOrdered(manifestPath, manifest, manifestRaw, error))
+    {
+        error = "Could not read manifest.json: " ~ error;
+        return false;
+    }
+    string subPath = scriptSubPath(scriptRelative);
+    string scriptsRoot = buildNormalizedPath(sourceRoot, "script");
+    string scriptPath = buildNormalizedPath(scriptsRoot, subPath);
+    if (subPath.length == 0 || (!scriptPath.startsWith(scriptsRoot ~ "/") &&
+        !scriptPath.startsWith(scriptsRoot ~ "\\")) || !exists(scriptPath) || !isFile(scriptPath))
+    {
+        error = "Select a saved script file under project/game/script/.";
+        return false;
+    }
+    string lower = baseName(scriptPath).toLower();
+    if (lower == "build.sh" || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
+    {
+        error = "Build scripts and embedded documents cannot be attached as gameplay scripts.";
+        return false;
+    }
+    ScriptSyntax language;
+    if (!languageForPath(scriptPath, language))
+    {
+        error = "Unsupported script file type.";
+        return false;
+    }
+    if (language.embedAdapter.length == 0)
+    {
+        error = language.displayName ~ " scripts must be compiled to WebAssembly first. " ~
+            "Attach the compiled .wasm module instead.";
+        return false;
+    }
+
+    string descriptorPath;
+    string[] existingHandlers;
+    bool inManifest;
+    bool hasUiSurface;
+    bool found = findScriptDescriptor(projectRoot, scriptRelative, descriptorPath,
+        scriptIdentifier, existingHandlers, inManifest, hasUiSurface);
+    JSONValue descriptor;
+    string descriptorRaw;
+    if (found)
+    {
+        if (!readJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
+        {
+            error = "Could not read script descriptor: " ~ error;
+            return false;
+        }
+    }
+    else
+    {
+        string stem = stripExtension(baseName(subPath));
+        descriptorPath = buildNormalizedPath(scriptsRoot, stem ~ ".json");
+        if (exists(descriptorPath))
+        {
+            error = "A descriptor already exists at project/game/script/" ~ stem ~
+                ".json for a different script.";
+            return false;
+        }
+        scriptIdentifier = stem;
+        descriptor = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        setMember(descriptor, "identifier", JSONValue(scriptIdentifier));
+        setMember(descriptor, "resource", JSONValue("game://@script:" ~ subPath));
+        setMember(descriptor, "language", JSONValue(language.embedAdapter));
+        setMember(descriptor, "requiredSurfaces", JSONValue([
+            JSONValue("domain"),
+            JSONValue("entity"),
+            JSONValue("input"),
+            JSONValue("scene"),
+        ]));
+    }
+    if (entryPoints.length != 0)
+    {
+        JSONValue eps = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        if (auto existing = member(descriptor, "entryPoints"))
+        {
+            if (existing.type == JSONType.object)
+            {
+                eps = *existing;
+            }
+        }
+        foreach (phase, fn; entryPoints)
+        {
+            if (fn.length != 0)
+            {
+                setMember(eps, phase, JSONValue(fn));
+            }
+        }
+        setMember(descriptor, "entryPoints", eps);
+    }
+    if (!writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
+    {
+        error = "Could not write script descriptor: " ~ error;
+        return false;
+    }
+
+    string reference = "@script:" ~ scriptIdentifier;
+    static bool appendScriptRef(ref JSONValue owner, string reference, string scriptIdentifier, out string err)
+    {
+        JSONValue[] scriptsArray;
+        if (auto field = member(owner, "scripts"))
+        {
+            if (field.type != JSONType.array)
+            {
+                err = "Field 'scripts' must be an array.";
+                return false;
+            }
+            scriptsArray = field.array.dup;
+        }
+        if (scriptRefListed(jsonTexts(owner, "scripts"), scriptIdentifier))
+        {
+            return true;
+        }
+        scriptsArray ~= JSONValue(reference);
+        setMember(owner, "scripts", JSONValue(scriptsArray));
+        return true;
+    }
+
+    final switch (target.kind)
+    {
+        case ScriptAttachmentKind.game:
+            if (!appendScriptRef(manifest, reference, scriptIdentifier, error))
+            {
+                return false;
+            }
+            return writeJsonOrdered(manifestPath, manifest, manifestRaw, error);
+        case ScriptAttachmentKind.domain:
+            auto domains = member(manifest, "startupDomains");
+            if (domains is null || domains.type != JSONType.array)
+            {
+                error = "Domain '" ~ target.domainIdentifier ~ "' was not found in manifest.json.";
+                return false;
+            }
+            foreach (ref domain; domains.array)
+            {
+                if (domain.type == JSONType.object && jsonText(domain, "identifier", "") == target.domainIdentifier)
+                {
+                    if (!appendScriptRef(domain, reference, scriptIdentifier, error))
+                    {
+                        return false;
+                    }
+                    return writeJsonOrdered(manifestPath, manifest, manifestRaw, error);
+                }
+            }
+            error = "Domain '" ~ target.domainIdentifier ~ "' was not found in manifest.json.";
+            return false;
+        case ScriptAttachmentKind.entity:
+            JSONValue prefab;
+            string prefabRaw;
+            if (!readJsonOrdered(target.prefabPath, prefab, prefabRaw, error))
+            {
+                error = "Could not read prefab: " ~ error;
+                return false;
+            }
+            JSONValue* entity = findEntity(prefab, target.localId);
+            if (entity is null)
+            {
+                error = "Entity '" ~ target.localId ~ "' was not found in " ~ baseName(target.prefabPath) ~ ".";
+                return false;
+            }
+            if (!appendScriptRef(*entity, reference, scriptIdentifier, error))
+            {
+                return false;
+            }
+            return writeJsonOrdered(target.prefabPath, prefab, prefabRaw, error);
+    }
+}
+
+/// Removes `@script:<id>` (for `scriptRelative`) from `target`, preserving all unrelated fields.
+bool detachGameplayScript(string projectRoot, string scriptRelative, const ScriptAttachmentTarget target,
+    out string error)
+{
+    string descriptorPath;
+    string scriptIdentifier;
+    string[] handlers;
+    bool inManifest;
+    bool hasUiSurface;
+    if (!findScriptDescriptor(projectRoot, scriptRelative, descriptorPath,
+        scriptIdentifier, handlers, inManifest, hasUiSurface))
+    {
+        error = "No script descriptor found for " ~ scriptRelative ~ ".";
+        return false;
+    }
+    string manifestPath = manifestFile(projectRoot);
+    static bool removeScriptRef(ref JSONValue owner, string scriptIdentifier, out bool removed, out string err)
+    {
+        removed = false;
+        auto field = member(owner, "scripts");
+        if (field is null)
+        {
+            return true;
+        }
+        if (field.type != JSONType.array)
+        {
+            err = "Field 'scripts' must be an array.";
+            return false;
+        }
+        string full = "@script:" ~ scriptIdentifier;
+        JSONValue[] kept;
+        foreach (entry; field.array)
+        {
+            if (entry.type == JSONType.string && (entry.str == full || entry.str == scriptIdentifier))
+            {
+                removed = true;
+                continue;
+            }
+            kept ~= entry;
+        }
+        if (removed)
+        {
+            if (kept.length != 0)
+            {
+                setMember(owner, "scripts", JSONValue(kept));
+            }
+            else
+            {
+                removeMember(owner, "scripts");
+            }
+        }
+        return true;
+    }
+
+    bool removed;
+    final switch (target.kind)
+    {
+        case ScriptAttachmentKind.game:
+            JSONValue manifest;
+            string manifestRaw;
+            if (!readJsonOrdered(manifestPath, manifest, manifestRaw, error))
+            {
+                return false;
+            }
+            if (!removeScriptRef(manifest, scriptIdentifier, removed, error))
+            {
+                return false;
+            }
+            if (!removed)
+            {
+                error = "Script '@script:" ~ scriptIdentifier ~ "' is not attached to Game.";
+                return false;
+            }
+            return writeJsonOrdered(manifestPath, manifest, manifestRaw, error);
+        case ScriptAttachmentKind.domain:
+            JSONValue manifest;
+            string manifestRaw;
+            if (!readJsonOrdered(manifestPath, manifest, manifestRaw, error))
+            {
+                return false;
+            }
+            auto domains = member(manifest, "startupDomains");
+            if (domains is null || domains.type != JSONType.array)
+            {
+                error = "Domain '" ~ target.domainIdentifier ~ "' was not found in manifest.json.";
+                return false;
+            }
+            foreach (ref domain; domains.array)
+            {
+                if (domain.type == JSONType.object && jsonText(domain, "identifier", "") == target.domainIdentifier)
+                {
+                    if (!removeScriptRef(domain, scriptIdentifier, removed, error))
+                    {
+                        return false;
+                    }
+                    if (!removed)
+                    {
+                        error = "Script '@script:" ~ scriptIdentifier ~ "' is not attached to domain '" ~
+                            target.domainIdentifier ~ "'.";
+                        return false;
+                    }
+                    return writeJsonOrdered(manifestPath, manifest, manifestRaw, error);
+                }
+            }
+            error = "Domain '" ~ target.domainIdentifier ~ "' was not found in manifest.json.";
+            return false;
+        case ScriptAttachmentKind.entity:
+            JSONValue prefab;
+            string prefabRaw;
+            if (!readJsonOrdered(target.prefabPath, prefab, prefabRaw, error))
+            {
+                return false;
+            }
+            JSONValue* entity = findEntity(prefab, target.localId);
+            if (entity is null)
+            {
+                error = "Entity '" ~ target.localId ~ "' was not found in " ~ baseName(target.prefabPath) ~ ".";
+                return false;
+            }
+            if (!removeScriptRef(*entity, scriptIdentifier, removed, error))
+            {
+                return false;
+            }
+            if (!removed)
+            {
+                error = "Script '@script:" ~ scriptIdentifier ~ "' is not attached to entity '" ~
+                    target.localId ~ "'.";
+                return false;
+            }
+            return writeJsonOrdered(target.prefabPath, prefab, prefabRaw, error);
+    }
+}
+
 private enum startupInstance = "bluelava.designer.startup";
 
 /// Resolves an interface file to the same identifier the cooker registers.

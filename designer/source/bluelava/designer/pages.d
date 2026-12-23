@@ -214,6 +214,11 @@ enum scriptHandlerRegisterIdentifier = "designer.script.handler.register";
 enum scriptHandlerListIdentifier = "designer.script.handler.list";
 enum scriptHandlerUnregisterIdentifier = "designer.script.handler.unregister";
 enum scriptHandlerStatusIdentifier = "designer.script.handler.status";
+enum scriptAttachTargetIdentifier = "designer.script.attach.target";
+enum scriptAttachIdentifier = "designer.script.attach.add";
+enum scriptAttachedListIdentifier = "designer.script.attach.list";
+enum scriptDetachIdentifier = "designer.script.attach.remove";
+enum scriptAttachStatusIdentifier = "designer.script.attach.status";
 enum scriptNewDialogIdentifier = "designer.dialog.script-new";
 enum scriptNewNameIdentifier = "designer.dialog.script-new.name";
 enum scriptNewLanguageIdentifier = "designer.dialog.script-new.language";
@@ -1369,6 +1374,34 @@ private UiControlDescription scriptPage()
         children: [handlerList, unregisterHandler],
     };
 
+    UiControlDescription attachTarget = select(scriptAttachTargetIdentifier, "Attach target");
+    attachTarget.enabled = false;
+    UiControlDescription attachButton = designerButton(scriptAttachIdentifier, "Attach",
+        "Create or update the script descriptor and attach it to the selected game, domain, or entity");
+    attachButton.enabled = false;
+    attachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription attachRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.attach.target-row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [attachTarget, attachButton],
+    };
+
+    UiControlDescription attachedList = select(scriptAttachedListIdentifier, "Attached to");
+    attachedList.enabled = false;
+    UiControlDescription detachButton = designerButton(scriptDetachIdentifier, "Detach",
+        "Detach this script from the selected game, domain, or entity");
+    detachButton.enabled = false;
+    detachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription attachedRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.attach.list-row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [attachedList, detachButton],
+    };
+
     UiControlDescription createBuild = designerButton(scriptBuildCreateIdentifier, "Create build script",
         "Create the project script build file in the scripts source folder");
     createBuild.enabled = false;
@@ -1385,6 +1418,9 @@ private UiControlDescription scriptPage()
             registerRow,
             registeredRow,
             wrappedLabel(scriptHandlerStatusIdentifier, ""),
+            attachRow,
+            attachedRow,
+            wrappedLabel(scriptAttachStatusIdentifier, ""),
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };

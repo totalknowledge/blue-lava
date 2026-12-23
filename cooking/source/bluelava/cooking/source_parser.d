@@ -44,6 +44,9 @@ public string inferMediaType(string filePath)
     if (lower.endsWith(".mp4")) return "video/mp4";
     if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "text/javascript";
     if (lower.endsWith(".py")) return "text/x-python";
+    if (lower.endsWith(".java")) return "text/x-java-source";
+    if (lower.endsWith(".class")) return "application/java-vm";
+    if (lower.endsWith(".jar")) return "application/java-archive";
     if (lower.endsWith(".wasm")) return "application/wasm";
     if (lower.endsWith(".spv")) return "application/x-spirv";
     if (lower.endsWith(".glsl") || lower.endsWith(".vert") ||

@@ -1091,3 +1091,11 @@ unittest
         assert(!exists(root));
     }
 }
+
+unittest
+{
+    assert(inferMediaType("scripts/Dive.java") == "text/x-java-source");
+    assert(inferMediaType("scripts/Dive.class") == "application/java-vm");
+    assert(inferMediaType("scripts/game.jar") == "application/java-archive");
+    assert(inferMediaType("scripts/game.wasm") == "application/wasm");
+}
