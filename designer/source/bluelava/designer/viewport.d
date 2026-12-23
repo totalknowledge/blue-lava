@@ -7,6 +7,7 @@ import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.pages : modelerSurfaceIdentifier;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
+import bluelava.cooking.desktop : pngFile;
 import bluelava.core.component_pool : ComponentStatus;
 import bluelava.core.context : EngineContext;
 import bluelava.core.domain : Domain;
@@ -30,11 +31,11 @@ import bluelava.sulfur.native;
 import std.algorithm.searching : canFind, startsWith;
 import std.conv : to;
 import std.exception : assumeUnique;
-import std.file : exists, isFile, read;
+import std.file : exists, isFile, read, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.math : abs, atan, cos, isFinite, PI, pow, sin, sqrt, tan;
-import std.path : buildNormalizedPath, buildPath;
-import std.string : indexOf;
+import std.path : baseName, buildNormalizedPath, buildPath;
+import std.string : fromStringz, indexOf, toStringz;
 
 /// Identifier of the domain the viewport builds from the project's source. Only one is shown at a time.
 private enum viewDomainIdentifier = "designer.view";
@@ -356,9 +357,66 @@ final class SulfurDomainViewport : DomainViewport
     {
         if (!isFinite(dimension))
             return;
-        this.dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
+        this.dimension = twoDimensionalView(dimension) ? 0 : dimension > 1 ? 1 : dimension;
         constrainOrbit();
         applyCamera();
+    }
+
+    bool drawSvg(string source, string destination, uint width, uint height, out string error)
+    {
+        sulfur_svg* svg;
+        if (sulfur_svg_load_file(source.toStringz, &svg) != SULFUR_STATUS_SUCCESS)
+        {
+            error = "Cannot decode " ~ baseName(source) ~ ".";
+            return false;
+        }
+        scope (exit) sulfur_svg_destroy(svg);
+        sulfur_svg_raster_options options;
+        options.width = width;
+        options.height = height;
+        sulfur_image* image;
+        sulfur_status status = graphicsAccess is null ? SULFUR_STATUS_UNSUPPORTED :
+            sulfur_graphics_svg_rasterize(graphicsAccess.nativeGraphics(), svg, &options, &image);
+        scope (exit) sulfur_image_destroy(image);
+        sulfur_image_info info;
+        const(ubyte)* pixels;
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_image_get_info(image, &info);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_image_get_pixels(image, &pixels);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            error = "Cannot draw " ~ baseName(source) ~ ": " ~ sulfur_status_string(status).fromStringz.idup ~ ".";
+            return false;
+        }
+        ubyte[] rows;
+        rows.reserve(info.height * (1 + 4 * cast(size_t) info.width));
+        foreach (row; 0 .. info.height)
+        {
+            rows ~= 0;
+            rows ~= pixels[row * info.stride .. row * info.stride + 4 * cast(size_t) info.width];
+        }
+        try
+        {
+            write(destination, pngFile(info.width, info.height, rows));
+        }
+        catch (Exception ex)
+        {
+            error = ex.msg;
+            return false;
+        }
+        return true;
+    }
+
+    void refreshResources(const(string)[] resources)
+    {
+        // Documents name what they depend on by provider, and everything else by `content://`.
+        foreach (resource; resources)
+        {
+            cast(void) context.resourceCache().invalidate(resource);
+            if (resource.startsWith("content://"))
+                cast(void) context.resourceCache().invalidate("game://" ~ resource["content://".length .. $]);
+        }
     }
 
     void setTool(GizmoTool tool)
@@ -686,6 +744,7 @@ final class SulfurDomainViewport : DomainViewport
             distance = 10;
             yaw = 0.7;
             pitch = -0.45;
+            constrainOrbit();
             double[3] center;
             double radius;
             if (sceneBounds(center, radius))
@@ -807,7 +866,7 @@ final class SulfurDomainViewport : DomainViewport
     /// True when the view is at its 2D stage: flat, front-on, and editing only in the XY plane.
     private bool flat()
     {
-        return dimension < 1.0 / 6;
+        return twoDimensionalView(dimension);
     }
 
     /// Keeps the camera within the turn the view allows: none at 2D, a little at Mostly 2D, and

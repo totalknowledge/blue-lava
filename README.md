@@ -58,6 +58,10 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+At the 2D end of the slider, the Domain Modeler is in 2D mode. The view stays front-on, **Add** starts on **2D Quad** and leaves out cameras, 3D shapes and lights, and the inspector turns off the fields a flat scene does not use. Designer saves the slider position in the project's `project.json`.
+
+To give a 2D entity a picture, select it in the Domain Modeler and click **Choose artwork** in the Property Inspector. Pick a PNG or SVG. Designer copies files from outside the project into the game's `asset/artwork/` folder and reuses files already under `asset/`. The picture keeps its proportions and moves with the entity. **Replace** picks another file and **Clear** returns to the plain quad. Neither changes the entity's transform, audio or scripts. Designer draws an SVG to a PNG when you choose it, so choose it again after editing the file.
+
 To start over with a game's artwork and audio, select it in **Projects** and choose **Clone**. Designer creates a separate project with the same files and paths under `asset/`, `audio/`, `font/` and `video/`, and a new manifest. Interfaces, scripts, scenes (including the 3D models in `scene/`), settings and build output are not copied, and the original project is not changed.
 
 In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs follow their viewBox settings. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file.

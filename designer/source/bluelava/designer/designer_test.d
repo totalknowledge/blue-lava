@@ -223,25 +223,8 @@ unittest
     scrolling.value = 1;
     controller.onUiEvent(scrolling);
     assert(projects.naturalScrolling() && ui.naturalScrolling);
-    // The Domain Modeler's view slider starts at 3D, names its stage and is remembered.
-    assert(projects.modelerDimension() == 1 && ui.texts[modelerDimensionLabelIdentifier] == "3D");
-    UiEvent view;
-    view.kind = UiEventKind.sliderValueChanged;
-    view.controlIdentifier = modelerDimensionIdentifier;
-    view.value = 100.0 / 3;
-    controller.onUiEvent(view);
-    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 2D");
-    assert(abs(projects.modelerDimension() - 1.0 / 3) < 1e-9);
-    view.value = 0;
-    controller.onUiEvent(view);
-    assert(ui.texts[modelerDimensionLabelIdentifier] == "2D" && projects.modelerDimension() == 0);
-    view.value = 70;
-    controller.onUiEvent(view);
-    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 3D");
-    assert(modelerDimensionName(0.1) == "2D" && modelerDimensionName(0.9) == "3D");
     auto restored = new ProjectCatalog(buildPath(root, "settings.json"), root);
     assert(restored.naturalScrolling());
-    assert(abs(restored.modelerDimension() - 0.7) < 1e-9);
 
     uint windowWidth;
     uint windowHeight;
@@ -2518,6 +2501,222 @@ unittest
     selectRow("Buoy");
     controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
     assert(controller.undo() && readText(prefabPath) == original && readText(manifestPath) == originalManifest);
+}
+
+// The Domain Modeler's view is saved in each project, and its 2D end is a mode of its own.
+unittest
+{
+    string root = scratchDirectory("modeler-view");
+    scope (exit) rmdirRecurse(root);
+    string flat = buildPath(root, "flat");
+    string deep = buildPath(root, "deep");
+    writeBareProject(flat, "flat", "Flat");
+    writeBareProject(deep, "deep", "Deep");
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    void slide(double value, UiEventKind kind = UiEventKind.sliderValueChanged)
+    {
+        UiEvent view;
+        view.kind = kind;
+        view.controlIdentifier = modelerDimensionIdentifier;
+        view.value = value;
+        controller.onUiEvent(view);
+    }
+    bool offers(ulong kind)
+    {
+        controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+        return ui.itemsByControl[modelerAddKindsIdentifier].canFind(900_000 + kind);
+    }
+
+    controller.startup(flat);
+    string untouched = readText(buildPath(flat, "project.json"));
+    assert(ui.values[modelerDimensionIdentifier] == 100 && ui.texts[modelerDimensionLabelIdentifier] == "3D");
+    assert(offers(modelerAddBox) && offers(modelerAddCamera) && ui.enabled[modelerRotationXIdentifier]);
+    slide(100.0 / 3);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 2D" && offers(modelerAddBox));
+    assert(abs(readModelerDimension(flat) - 1.0 / 3) < 1e-9);
+    slide(70);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "Mostly 3D");
+    string saved = readText(buildPath(flat, "project.json"));
+    slide(0, UiEventKind.sliderPreviewChanged);
+    assert(ui.texts[modelerDimensionLabelIdentifier] == "2D");
+    assert(readText(buildPath(flat, "project.json")) == saved, "dragging does not write the project");
+    slide(0);
+    assert(readModelerDimension(flat) == 0);
+    assert(readText(buildPath(flat, "project.json")).startsWith(untouched[0 .. untouched.indexOf("\n}")]));
+
+    assert(!offers(modelerAddBox) && !offers(modelerAddPointLight) && !offers(modelerAddCamera));
+    assert(offers(modelerAddQuad2D) && offers(modelerAddWorld2D) && offers(modelerAddAssetFile));
+    assert(!ui.enabled[modelerRotationXIdentifier] && !ui.enabled[modelerRotationYIdentifier]);
+    assert(!ui.enabled[modelerScaleZIdentifier]);
+    assert(modelerDimensionName(0.1) == "2D" && modelerDimensionName(0.9) == "3D");
+
+    // Another project keeps its own view, and the first one opens in 2D again.
+    ui = new FakeUi();
+    controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(deep);
+    assert(ui.values[modelerDimensionIdentifier] == 100 && ui.enabled[modelerRotationXIdentifier]);
+    ui = new FakeUi();
+    controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(flat);
+    assert(ui.values[modelerDimensionIdentifier] == 0 && ui.texts[modelerDimensionLabelIdentifier] == "2D");
+    assert(!ui.enabled[modelerRotationXIdentifier] && !offers(modelerAddBox));
+}
+
+// Artwork on a 2D entity: chosen, previewed, replaced, cleared, undone and kept when reopened, without
+// touching the entity's other components or its identity.
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport;
+    import std.file : copy;
+
+    static final class DrawingViewport : BlackHole!DomainViewport
+    {
+        uint[2][] drawn;
+        string[] refreshed;
+
+        override bool drawSvg(string source, string destination, uint width, uint height, out string error)
+        {
+            drawn ~= [width, height];
+            copy("resources/branding/icon.png", destination);
+            return true;
+        }
+
+        override void refreshResources(const(string)[] resources)
+        {
+            refreshed = resources.dup;
+        }
+    }
+
+    string root = scratchDirectory("modeler-artwork");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    writeBareProject(project, "reef", "Reef");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "asset", "sea life"));
+    copy("resources/branding/icon.png", buildPath(game, "asset", "sea life", "lantern & fish.png"));
+    write(buildPath(root, "fish.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">` ~
+        `<rect width="200" height="100" fill="red"/></svg>`);
+    write(buildPath(game, "manifest.json"), `{"identifier": "reef", "title": "Reef",
+        "startupDomains": [{"identifier": "sea", "name": "Sea"}],
+        "startupInstances": [{"domainIdentifier": "sea", "prefabIdentifier": "reef"}]}`);
+    string prefabPath = buildPath(game, "prefab", "reef.json");
+    write(prefabPath, `{"identifier": "reef", "entities": [
+        {"localId": "fish", "name": "Fish", "scripts": ["@script:swim"], "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:designer/quad-2d.x3d"}},
+            {"typeIdentifier": "bluelava.audio.source", "properties": {"resource": "content://@audio:blub.wav"}},
+            {"typeIdentifier": "bluelava.scene.transform", "properties": {"authority": "gameplay", "translationX": 3}}]},
+        {"localId": "crate", "name": "Crate", "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:designer/box.x3d"}}]}]}`);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    FakeUi ui;
+    DesignerController controller;
+    DrawingViewport viewport;
+    void openDesigner(bool withViewport = true)
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+        viewport = withViewport ? new DrawingViewport() : null;
+        if (withViewport)
+        {
+            controller.attachViewport(viewport);
+        }
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    string mounted()
+    {
+        return parseJSON(readText(prefabPath))["entities"][0]["components"][0]["properties"]["scene"].str;
+    }
+    void choose(string path)
+    {
+        controller.onUiEvent(buttonEvent(modelerArtworkChooseIdentifier));
+        closeSelector(ui, controller, path);
+    }
+
+    openDesigner();
+    selectRow("Crate");
+    assert(!ui.visible[modelerArtworkIdentifier], "a 3D shape has no artwork");
+    selectRow("Fish");
+    assert(ui.visible[modelerArtworkIdentifier] && ui.texts[modelerArtworkNameIdentifier] == "None");
+    assert(!ui.enabled[modelerArtworkClearIdentifier] && modelerArtworkImageIdentifier !in ui.created);
+
+    choose(buildPath(game, "asset", "sea life", "lantern & fish.png"));
+    string withPng = readText(prefabPath);
+    string pngScene = "content://@asset:sprites/sea life/lantern & fish.png.x3d";
+    assert(mounted() == pngScene, ui.texts.get(statusIdentifier, ""));
+    string document = readText(buildPath(game, "asset", "sprites", "sea life", "lantern & fish.png.x3d"));
+    assert(document.canFind(`url="&quot;/@asset:sea%20life/lantern%20%26%20fish.png&quot;"`), document);
+    assert(ui.texts[modelerArtworkNameIdentifier] == "sea life/lantern & fish.png");
+    assert(ui.created[modelerArtworkImageIdentifier].icon == "content://@asset:sea life/lantern & fish.png");
+    assert(ui.texts[modelerArtworkChooseIdentifier] == "Replace" && ui.enabled[modelerArtworkClearIdentifier]);
+    assert(viewport.refreshed.canFind(pngScene));
+
+    // Only the mounted scene changed.
+    JSONValue fish = parseJSON(withPng)["entities"][0];
+    assert(fish["localId"].str == "fish" && fish["name"].str == "Fish");
+    assert(fish["scripts"][0].str == "@script:swim");
+    assert(fish["components"].array.length == 3);
+    assert(fish["components"][1]["properties"]["resource"].str == "content://@audio:blub.wav");
+    assert(fish["components"][2]["properties"]["translationX"].integer == 3);
+
+    // An SVG from elsewhere is copied into the project, drawn with its proportions and replaces the PNG.
+    choose(buildPath(root, "fish.svg"));
+    assert(exists(buildPath(game, "asset", "artwork", "fish.svg")));
+    assert(viewport.drawn == [[1024, 512]]);
+    assert(mounted() == "content://@asset:sprites/artwork/fish.svg.x3d");
+    document = readText(buildPath(game, "asset", "sprites", "artwork", "fish.svg.x3d"));
+    assert(document.canFind("/@asset:sprites/artwork/fish.svg.png&quot;"));
+    assert(document.canFind(`point="-0.5 -0.25 0 0.5 -0.25 0 0.5 0.25 0 -0.5 0.25 0"`), document);
+    assert(ui.created[modelerArtworkImageIdentifier].iconHeight == 48);
+    string withSvg = readText(prefabPath);
+    assert(controller.undo() && readText(prefabPath) == withPng);
+    assert(controller.redo() && readText(prefabPath) == withSvg);
+
+    // It is there when the project opens again, also from the entity's component rows.
+    openDesigner(false);
+    selectRow("audio.source");
+    assert(ui.visible[modelerArtworkIdentifier]);
+    assert(ui.texts[modelerArtworkNameIdentifier] == "artwork/fish.svg");
+
+    // A file that is no image, or an SVG that cannot be drawn, changes nothing.
+    write(buildPath(root, "broken.png"), "not a picture");
+    choose(buildPath(root, "broken.png"));
+    assert(readText(prefabPath) == withSvg && ui.texts[statusIdentifier].canFind("broken.png"));
+    write(buildPath(root, "other.svg"), readText(buildPath(root, "fish.svg")) ~ "\n");
+    choose(buildPath(root, "other.svg"));
+    assert(readText(prefabPath) == withSvg && ui.texts[statusIdentifier].canFind("viewport"));
+
+    // Clearing shows the plain quad and keeps the artwork files.
+    controller.onUiEvent(buttonEvent(modelerArtworkClearIdentifier));
+    assert(mounted() == "content://@scene:designer/quad-2d.x3d");
+    assert(exists(buildPath(game, "scene", "designer", "quad-2d.x3d")));
+    assert(exists(buildPath(game, "asset", "artwork", "fish.svg")));
+    assert(ui.texts[modelerArtworkNameIdentifier] == "None" && modelerArtworkImageIdentifier !in ui.created);
+    assert(controller.undo() && readText(prefabPath) == withSvg);
 }
 
 // The Input page: contexts, actions and keyboard bindings are created, edited and deleted in the

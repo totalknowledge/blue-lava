@@ -52,7 +52,6 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
-    private double modelerView = 1;
     private uint windowWidth;
     private uint windowHeight;
     private bool windowMaximized;
@@ -91,29 +90,6 @@ final class ProjectCatalog
     bool naturalScrolling() const
     {
         return naturalScroll;
-    }
-
-    /// How 2D or 3D the Domain Modeler's view is, from 0 (2D) to 1 (3D). 3D is the default.
-    double modelerDimension() const
-    {
-        return modelerView;
-    }
-
-    void setModelerDimension(double dimension)
-    {
-        import std.math : isFinite;
-
-        if (!isFinite(dimension))
-        {
-            return;
-        }
-        dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
-        if (dimension == modelerView)
-        {
-            return;
-        }
-        modelerView = dimension;
-        saveSettings();
     }
 
     void setNaturalScrolling(bool enabled)
@@ -862,17 +838,6 @@ final class ProjectCatalog
                 openPath = normalizeUserPath(open.str, error);
             }
         }
-        if (auto view = "modelerDimension" in root)
-        {
-            import std.math : isFinite;
-
-            double dimension = view.type == JSONType.float_ ? view.floating :
-                view.type == JSONType.integer ? view.integer : double.nan;
-            if (isFinite(dimension) && dimension >= 0 && dimension <= 1)
-            {
-                modelerView = dimension;
-            }
-        }
         if (auto scrolling = "naturalScrolling" in root)
         {
             if (scrolling.type == JSONType.true_)
@@ -965,7 +930,6 @@ final class ProjectCatalog
                 root["openProject"] = JSONValue(openPath);
             }
             root["naturalScrolling"] = JSONValue(naturalScroll);
-            root["modelerDimension"] = JSONValue(modelerView);
             if (windowWidth != 0 && windowHeight != 0)
             {
                 JSONValue window = JSONValue(string[string].init);
@@ -2206,6 +2170,156 @@ string importScreenBackground(const ProjectComposition composition, string path,
     }
     string pointer = importProjectFile(composition, path, "asset", "backgrounds", error);
     return pointer.length == 0 ? null : "content://" ~ pointer;
+}
+
+/// Image formats a 2D entity can show: those Sulfur's scenes draw as textures, and SVG, which the
+/// Domain Modeler draws into a PNG.
+immutable string[] artworkExtensions = [".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".svg"];
+
+/// The folder under asset/ where the Domain Modeler writes the scenes that show artwork on 2D
+/// entities. A scene reaches only files of its own content folder, so these sit beside the artwork.
+private enum string spriteDirectory = "sprites";
+private enum string assetPrefix = "content://@asset:";
+private enum string spritePrefix = assetPrefix ~ spriteDirectory ~ "/";
+private enum string spriteSuffix = ".x3d";
+
+/// Pixels along the longer side of the PNG drawn from an SVG.
+private enum uint drawnArtworkSize = 1024;
+
+/// The scene of a 2D quad without artwork.
+enum string plainQuadScene = "content://@scene:" ~ designerSceneDirectory ~ "/quad-2d.x3d";
+
+/// The artwork the scene resource `scene` shows on a 2D entity, or null when it shows none.
+string sceneArtwork(string scene)
+{
+    return scene.startsWith(spritePrefix) && scene.endsWith(spriteSuffix) &&
+        scene.length > spritePrefix.length + spriteSuffix.length ?
+        assetPrefix ~ scene[spritePrefix.length .. $ - spriteSuffix.length] : null;
+}
+
+/// The width and height of the image file at `path`, in pixels or, for an SVG, in its own units.
+bool artworkSize(string path, out double width, out double height, out string error)
+{
+    import bluelava.sulfur.native : sulfur_image_get_info, sulfur_image_info, sulfur_svg_get_info,
+        sulfur_svg_info, sulfur_visual, sulfur_visual_destroy, sulfur_visual_get_image,
+        sulfur_visual_get_svg, sulfur_visual_load_memory, SULFUR_STATUS_SUCCESS;
+
+    ubyte[] bytes;
+    try
+    {
+        bytes = cast(ubyte[]) read(path);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    sulfur_visual* visual;
+    if (sulfur_visual_load_memory(bytes.ptr, bytes.length, null, &visual) != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Cannot decode " ~ baseName(path) ~ ".";
+        return false;
+    }
+    scope (exit) sulfur_visual_destroy(visual);
+    if (auto svg = sulfur_visual_get_svg(visual))
+    {
+        sulfur_svg_info info;
+        width = height = 1;
+        if (sulfur_svg_get_info(svg, &info) == SULFUR_STATUS_SUCCESS && info.has_aspect_ratio &&
+            info.aspect_ratio > 0)
+        {
+            width = info.aspect_ratio;
+        }
+        return true;
+    }
+    sulfur_image_info info;
+    auto image = sulfur_visual_get_image(visual);
+    if (image is null || sulfur_image_get_info(image, &info) != SULFUR_STATUS_SUCCESS || info.width == 0 ||
+        info.height == 0)
+    {
+        error = "Cannot decode " ~ baseName(path) ~ ".";
+        return false;
+    }
+    width = info.width;
+    height = info.height;
+    return true;
+}
+
+/// Makes the image file at `path` artwork a 2D entity can show and returns the scene to mount for it.
+/// A file outside the project's asset folder is copied into asset/artwork. The scene is a quad with
+/// the artwork's proportions that fits the 1 by 1 plain quad. `drawSvg` draws an SVG file into a PNG
+/// file of a width and height. `changed` names the resources written or read anew.
+string importEntityArtwork(const ProjectComposition composition, string path,
+    scope bool delegate(string source, string destination, uint width, uint height, out string error) drawSvg,
+    out string[] changed, out string error)
+{
+    import std.format : format;
+    import std.path : extension;
+    import std.uri : encodeComponent;
+
+    if (!artworkExtensions.canFind(extension(path).toLower()))
+    {
+        error = "Choose a PNG, JPEG, WebP, KTX2 or SVG image.";
+        return null;
+    }
+    double width, height;
+    if (!validateScreenArtwork(path, error) || !artworkSize(path, width, height, error))
+    {
+        return null;
+    }
+    string pointer = importProjectFile(composition, path, "asset", "artwork", error);
+    if (pointer.length == 0)
+    {
+        return null;
+    }
+    double longest = width > height ? width : height;
+    width /= longest;
+    height /= longest;
+    string relative = pointer["@asset:".length .. $];
+    string scenePath = buildPath(composition.sourceRoot, "asset", spriteDirectory, relative ~ spriteSuffix);
+    string image = relative;
+    changed = ["content://" ~ pointer];
+    try
+    {
+        mkdirRecurse(dirName(scenePath));
+        if (extension(path).toLower() == ".svg")
+        {
+            uint pixels(double side)
+            {
+                uint size = cast(uint)(side * drawnArtworkSize + 0.5);
+                return size == 0 ? 1 : size;
+            }
+            image = spriteDirectory ~ "/" ~ relative ~ ".png";
+            if (!drawSvg(buildPath(composition.sourceRoot, "asset", relative),
+                buildPath(composition.sourceRoot, "asset", image), pixels(width), pixels(height), error))
+            {
+                return null;
+            }
+            changed ~= assetPrefix ~ image;
+        }
+        string location;
+        foreach (part; image.pathSplitter)
+        {
+            location ~= (location.length == 0 ? "" : "/") ~ encodeComponent(part);
+        }
+        double x = width / 2, y = height / 2;
+        write(scenePath, `<?xml version="1.0" encoding="UTF-8"?>` ~ "\n" ~
+            `<X3D profile="Full" version="4.0"><Scene><Shape><Appearance alphaMode="BLEND">` ~
+            `<UnlitMaterial emissiveColor="1 1 1"/><ImageTexture url="&quot;/@asset:` ~ location ~ `&quot;">` ~
+            `<TextureProperties generateMipMaps="true" boundaryModeS="CLAMP_TO_EDGE" boundaryModeT="CLAMP_TO_EDGE"/>` ~
+            `</ImageTexture></Appearance><IndexedFaceSet solid="false" coordIndex="0 1 2 3 -1" ` ~
+            `texCoordIndex="0 1 2 3 -1"><Coordinate point="` ~
+            format("%.6g %.6g 0 %.6g %.6g 0 %.6g %.6g 0 %.6g %.6g 0", -x, -y, x, -y, x, y, -x, y) ~
+            `"/><TextureCoordinate point="0 0 1 0 1 1 0 1"/></IndexedFaceSet></Shape></Scene></X3D>` ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
+    string scene = spritePrefix ~ relative ~ spriteSuffix;
+    changed ~= scene;
+    return scene;
 }
 
 private string importProjectFile(const ProjectComposition composition, string path, string category,
@@ -4417,6 +4531,49 @@ bool writeIncludeReadme(string projectRoot, bool enabled, out string error)
     }
     config["includeReadme"] = JSONValue(enabled);
     return writeJsonObject(path, config, error);
+}
+
+/// How 2D or 3D the Domain Modeler shows the project at `projectRoot`, from 0 (2D) to 1 (3D).
+/// A project that never chose is shown in 3D.
+double readModelerDimension(string projectRoot)
+{
+    JSONValue config = projectRoot.length == 0 ? JSONValue.init : readProjectConfig(projectRoot);
+    if (config.type == JSONType.object)
+    {
+        if (auto view = "modelerDimension" in config)
+        {
+            double dimension = view.type == JSONType.float_ ? view.floating :
+                view.type == JSONType.integer ? view.integer : double.nan;
+            if (dimension >= 0 && dimension <= 1)
+            {
+                return dimension;
+            }
+        }
+    }
+    return 1;
+}
+
+/// Saves how 2D or 3D the Domain Modeler shows the project in its `project.json`.
+bool writeModelerDimension(string projectRoot, double dimension, out string error)
+{
+    string path = projectFile(projectRoot);
+    JSONValue config;
+    JsonLayout layout;
+    if (!readEditableManifest(path, config, error, &layout))
+    {
+        return false;
+    }
+    setMember(config, "modelerDimension", propertyNumber(dimension));
+    try
+    {
+        write(path, prettyJson(config, "", &layout) ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
 }
 
 ProjectScriptPolicy readScriptPolicy(string projectRoot)
