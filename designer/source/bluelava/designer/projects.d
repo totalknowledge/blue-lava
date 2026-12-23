@@ -2271,7 +2271,8 @@ struct ProjectScriptPolicy
 bool scriptsNeedDevTrust(const ProjectScriptPolicy policy)
 {
     return (policy.wasm.enabled && policy.wasm.compile) ||
-        (policy.javascript.enabled && policy.javascript.compile);
+        (policy.javascript.enabled && policy.javascript.compile) ||
+        (policy.java.enabled && policy.java.compile);
 }
 
 /// True when every game runtime and embedded document scripts are off, so run passes `--no-scripts`.
@@ -3629,7 +3630,7 @@ bool writeScriptPolicy(string projectRoot, ProjectScriptPolicy policy, out strin
     script["wasm"] = languagePolicyJson(policy.wasm, true);
     script["javascript"] = languagePolicyJson(policy.javascript, true);
     script["python"] = languagePolicyJson(policy.python, false);
-    script["java"] = languagePolicyJson(policy.java, false);
+    script["java"] = languagePolicyJson(policy.java, true);
     root["scriptPolicy"] = script;
     root["developmentTrustEnabled"] = JSONValue(scriptsNeedDevTrust(policy));
     return writeJsonObject(path, root, error);

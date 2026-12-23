@@ -8,7 +8,8 @@ import std.file : DirEntry, dirEntries, exists, isDir, isFile, isSymlink, mkdirR
 import std.path : baseName, buildNormalizedPath, buildPath, dirName, extension, relativePath, stripExtension;
 import std.string : indexOf, startsWith, strip, toLower;
 
-/// Project-relative path of the Wasm build script cook, build, and bundle run for a trusted project.
+/// Project-relative path of the script build script cook, build, and bundle run for a trusted
+/// project (compiling WebAssembly, Java bytecode, or other compiled script artifacts).
 enum scriptBuildScript = "project/game/script/src/build.sh";
 
 /// One authoring language. Add a value to `scriptLanguages` to extend the Script Editor.
@@ -29,6 +30,14 @@ struct ScriptSyntax
     string[] types;
     /// True when an identifier that starts with a capital letter names a type, as in D, Java, and X3D.
     bool capitalizedTypes;
+    /// True when `scriptBuildScript` compiles this source to bytecode (for example Java `.class`/`.jar`).
+    bool compilesToBytecode = false;
+}
+
+/// True when `language` is typically compiled by `scriptBuildScript` (to WebAssembly or bytecode).
+bool usesScriptBuildScript(const ScriptSyntax language)
+{
+    return language.compilesToWasm || language.compilesToBytecode;
 }
 
 struct ScriptToken
@@ -97,7 +106,7 @@ ScriptSyntax[] scriptLanguages()
             "do", "switch", "case", "default", "break", "continue", "new", "import", "package", "public",
             "private", "protected", "static", "final", "try", "catch", "finally", "throw", "throws",
             "null", "true", "false", "this"],
-        ["void", "boolean", "byte", "short", "int", "long", "float", "double", "char", "var"], true);
+        ["void", "boolean", "byte", "short", "int", "long", "float", "double", "char", "var"], true, true);
     languages ~= ScriptSyntax("webassembly", "WebAssembly", [".wasm", ".wat"], "webassembly", false,
         ";;", "(;", ";)",
         ["module", "func", "export", "import", "param", "result", "local", "global", "memory", "table",
@@ -168,7 +177,7 @@ string scriptLanguageSummary(const ScriptSyntax language, bool hasBuildScript)
     {
         text ~= " Sulfur Embed adapter: " ~ language.embedAdapter ~ ".";
     }
-    if (language.compilesToWasm && hasBuildScript)
+    if (usesScriptBuildScript(language) && hasBuildScript)
     {
         text ~= " Cook, build, and bundle run " ~ scriptBuildScript ~ " when the project is trusted.";
     }
@@ -412,12 +421,72 @@ bool createProjectScript(string projectRoot, string rawName, string rawFolder, s
     return true;
 }
 
-/// Explains how to register or enable `script` for runtime execution.
-string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax language)
+/// Starter `project/game/script/src/build.sh` invoked by cook, build, and bundle when trusted.
+string scriptBuildTemplate()
+{
+    return "#!/usr/bin/env bash\n" ~
+        "set -euo pipefail\n\n" ~
+        "# Runs from project/game/script/src during cook, build, and bundle\n" ~
+        "# when \"Compile during cook and build\" is enabled under Execution trust.\n" ~
+        "# Compile WebAssembly, Java bytecode, or other script artifacts into ../\n" ~
+        "# (project/game/script/). Examples:\n" ~
+        "#   javac -d ../build ../*.java && jar --create --file ../game.jar -C ../build .\n" ~
+        "#   ldc2 -mtriple=wasm32-unknown-wasi -of=../game.wasm game.d\n";
+}
+
+/// Creates `project/game/script/src/build.sh` without overwriting an existing build script.
+bool createScriptBuildScript(string projectRoot, out FoundScript created, out string error)
+{
+    if (projectRoot.length == 0 || !exists(projectRoot) || !isDir(projectRoot))
+    {
+        error = "Open a project before creating a build script.";
+        return false;
+    }
+    string scriptPath = buildNormalizedPath(projectRoot, scriptBuildScript);
+    if (exists(scriptPath))
+    {
+        error = scriptBuildScript ~ " already exists.";
+        return false;
+    }
+    try
+    {
+        string parent = dirName(scriptPath);
+        if (!exists(parent))
+        {
+            mkdirRecurse(parent);
+        }
+        write(scriptPath, scriptBuildTemplate());
+        version (Posix)
+        {
+            import std.file : getAttributes, setAttributes;
+            import core.sys.posix.sys.stat : S_IXUSR, S_IXGRP, S_IXOTH;
+
+            setAttributes(scriptPath, getAttributes(scriptPath) | S_IXUSR | S_IXGRP | S_IXOTH);
+        }
+    }
+    catch (Exception ex)
+    {
+        error = "Could not create " ~ scriptBuildScript ~ ": " ~ ex.msg;
+        return false;
+    }
+    created.path = scriptPath;
+    created.relative = scriptBuildScript;
+    created.label = scriptBuildScript ~ " - Script build";
+    created.languageId = "shell";
+    created.buildScript = true;
+    error = null;
+    return true;
+}
+
+/// Explains how to compile, register, or enable `script` for runtime execution.
+string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax language,
+    bool hasBuildScript = false, bool compileEnabled = false)
 {
     if (script.buildScript)
     {
-        return "Runtime: runs during Cook, Build, and Bundle when the project is trusted.";
+        return compileEnabled
+            ? "Runtime: runs during Cook, Build, and Bundle to compile WebAssembly, Java bytecode, or other script artifacts."
+            : "Runtime: Cook, Build, and Bundle will skip this build script until \"Compile during cook and build\" is enabled under Execution trust (Project / Game).";
     }
     if (script.embeddedDocument)
     {
@@ -429,6 +498,18 @@ string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax l
     string subPath = rel.startsWith(scriptPrefix) ? rel[scriptPrefix.length .. $]
         : rel.startsWith(winPrefix) ? rel[winPrefix.length .. $] : baseName(rel);
     string stem = stripExtension(baseName(subPath));
+    string buildNote = hasBuildScript
+        ? (compileEnabled ? scriptBuildScript ~ " is present and enabled."
+            : scriptBuildScript ~ " is present; enable \"Compile during cook and build\" under Execution trust.")
+        : scriptBuildScript ~ " is missing; use Create build script to add it.";
+    if (language.compilesToBytecode)
+    {
+        return "To run this script: compile it to bytecode (.class/.jar) via " ~ scriptBuildScript ~
+            " (" ~ buildNote ~ "), add project/game/script/" ~ stem ~ ".json " ~
+            "(\"resource\": \"game://@script:<artifact>\", \"language\": \"" ~ language.embedAdapter ~
+            "\"), list \"@script:" ~ stem ~ "\" in project/game/manifest.json under \"scripts\", " ~
+            "and enable " ~ language.displayName ~ " in Execution trust (Project / Game).";
+    }
     if (language.embedAdapter.length != 0 && language.id != "webassembly")
     {
         return "To run this script: add project/game/script/" ~ stem ~ ".json " ~
@@ -438,8 +519,8 @@ string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax l
     }
     if (language.compilesToWasm)
     {
-        return "To run this script: compile it to WebAssembly (for example via " ~ scriptBuildScript ~
-            "), add a descriptor referencing the .wasm output, list \"@script:<name>\" in " ~
+        return "To run this script: compile it to WebAssembly via " ~ scriptBuildScript ~
+            " (" ~ buildNote ~ "), add a descriptor referencing the .wasm output, list \"@script:<name>\" in " ~
             "project/game/manifest.json under \"scripts\", and enable WASM in Execution trust.";
     }
     if (language.id == "webassembly")
@@ -831,7 +912,7 @@ FoundScript[] findProjectScripts(string projectRoot)
         FoundScript script;
         script.path = buildScript;
         script.relative = scriptBuildScript;
-        script.label = scriptBuildScript ~ " - Wasm build";
+        script.label = scriptBuildScript ~ " - Script build";
         script.languageId = "shell";
         script.buildScript = true;
         found ~= script;

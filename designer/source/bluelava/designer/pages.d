@@ -206,6 +206,7 @@ enum scriptDetailsIdentifier = "designer.script.details";
 enum scriptEditorIdentifier = "designer.script.editor";
 enum scriptListIdentifier = "designer.script.list";
 enum scriptNewIdentifier = "designer.script.new";
+enum scriptBuildCreateIdentifier = "designer.script.create-build";
 enum scriptSaveIdentifier = "designer.script.save";
 enum scriptRegistrationIdentifier = "designer.script.registration";
 enum scriptHandlerNameIdentifier = "designer.script.handler.name";
@@ -1368,7 +1369,10 @@ private UiControlDescription scriptPage()
         children: [handlerList, unregisterHandler],
     };
 
-    UiControlDescription listColumn = sideColumn("designer.script.files", null, [newScript, scriptList]);
+    UiControlDescription createBuild = designerButton(scriptBuildCreateIdentifier, "Create build script",
+        "Create the project script build file in the scripts source folder");
+    createBuild.enabled = false;
+    UiControlDescription listColumn = sideColumn("designer.script.files", null, [newScript, createBuild, scriptList]);
     UiControlDescription editorColumn = {
         kind: UiControlKind.column,
         identifier: "designer.script.editor-column",
@@ -1407,7 +1411,7 @@ private UiControlDescription scriptPage()
                 runtimeGroup(scriptRuntimeWasm, "WASM", true),
                 runtimeGroup(scriptRuntimeJavaScript, "JavaScript", true),
                 runtimeGroup(scriptRuntimePython, "Python", false),
-                runtimeGroup(scriptRuntimeJava, "Java", false),
+                runtimeGroup(scriptRuntimeJava, "Java", true),
             ]),
             trustTab(scriptTrustModTabIdentifier, "Mods", [
                 modAccess,
