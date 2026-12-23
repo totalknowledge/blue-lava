@@ -5983,3 +5983,186 @@ unittest
     controller.onUiEvent(disableJs);
     assert(ui.texts[scriptAttachStatusIdentifier].canFind("disabled in Execution trust"));
 }
+
+// javac -g:none output of public classes in the default package. Dive has on_init and on_update, which
+// take three longs, and jump, which takes nothing. Food has only on_init.
+private enum diveClass = "yv66vgAAAEEADgoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAERGl2ZQEABENv" ~
+    "ZGUBAAdvbl9pbml0AQAGKEpKSilWAQAJb25fdXBkYXRlAQAEanVtcAAhAAcAAgAAAAAABAABAAUABgABAAkAAAARAAEAAQAA" ~
+    "AAUqtwABsQAAAAAACQAKAAsAAQAJAAAADQAAAAYAAAABsQAAAAAACQAMAAsAAQAJAAAADQAAAAYAAAABsQAAAAAACQANAAYA" ~
+    "AQAJAAAADQAAAAAAAAABsQAAAAAAAA==";
+private enum foodClass = "yv66vgAAAEEADAoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAERm9vZAEABENv" ~
+    "ZGUBAAdvbl9pbml0AQAGKEpKSilWACEABwACAAAAAAACAAEABQAGAAEACQAAABEAAQABAAAABSq3AAGxAAAAAAAJAAoACwAB" ~
+    "AAkAAAANAAAABgAAAAGxAAAAAAAA";
+
+private ubyte[] classBytes(string encoded)
+{
+    import std.base64 : Base64;
+
+    return Base64.decode(encoded);
+}
+
+private ubyte[] jarBytes(string[string] classes, string folder = "")
+{
+    import std.zip : ArchiveMember, ZipArchive;
+
+    auto archive = new ZipArchive();
+    foreach (name, encoded; classes)
+    {
+        auto entry = new ArchiveMember();
+        entry.name = folder ~ name ~ ".class";
+        entry.expandedData(classBytes(encoded));
+        archive.addMember(entry);
+    }
+    return cast(ubyte[]) archive.build();
+}
+
+// A Java script stays tied to its source, runs from a chosen class or JAR and entry class, requests
+// APIs from a list, and the project's settings follow what the designer allows (issues #104 to #106).
+unittest
+{
+    string root = scratchDirectory("attach-java");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    writeBareProject(project, "reef", "Reef");
+    string game = buildPath(project, "project", "game");
+    string scripts = buildPath(game, "script");
+    mkdirRecurse(scripts);
+    write(buildPath(game, "manifest.json"),
+        `{"identifier":"reef","title":"Reef","startupDomains":[{"identifier":"world"}]}`);
+    write(buildPath(scripts, "Dive.java"), "public class Dive {\n" ~
+        "    public static void on_init(long domain, long entity, long deltaNs) {}\n" ~
+        "    public static void on_update(long domain, long entity, long deltaNs) {}\n" ~
+        "    public static void jump() {}\n}\n");
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    void toggle(string control, bool on)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.checkboxChanged;
+        event.controlIdentifier = control;
+        event.value = on;
+        controller.onUiEvent(event);
+    }
+    void choose(string control, string label)
+    {
+        size_t index = ui.dropdownLabels[control].countUntil(label);
+        assert(index < ui.dropdownLabels[control].length, ui.dropdownLabels[control].to!string);
+        ui.dropdownChoice[control] = index + 1;
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = control;
+        event.itemId = index + 1;
+        controller.onUiEvent(event);
+    }
+    string descriptorPath = buildPath(scripts, "Dive.json");
+    JSONValue descriptor()
+    {
+        return parseJSON(readText(descriptorPath));
+    }
+    JSONValue settings()
+    {
+        return parseJSON(readText(buildPath(game, "configuration", "game-defaults.json")))["entries"];
+    }
+
+    toggle(scriptGameControl(scriptRuntimeJava), true);
+    toggle(scriptGameControl(scriptRuntimeJava, "compile"), true);
+    foreach (id, item; ui.items)
+    {
+        if (item.text.canFind("Dive.java"))
+        {
+            UiEvent pick;
+            pick.kind = UiEventKind.collectionActivated;
+            pick.controlIdentifier = scriptListIdentifier;
+            pick.itemId = id;
+            controller.onUiEvent(pick);
+            break;
+        }
+    }
+
+    // Nothing is compiled yet, so there is nothing to attach. The finished build offers its artifacts.
+    assert(!ui.enabled[scriptAttachIdentifier] && !ui.enabled[scriptArtifactIdentifier]);
+    assert(ui.texts[scriptAttachStatusIdentifier].canFind("No compiled class or JAR"));
+    mkdirRecurse(buildPath(scripts, "src"));
+    write(buildPath(scripts, "src", "Input.class"), classBytes(foodClass));
+    write(buildPath(scripts, "Food.class"), classBytes(foodClass));
+    write(buildPath(scripts, "Dive.jar"), jarBytes(["Dive": diveClass, "Food": foodClass]));
+    controller.buildFinished(0);
+    assert(ui.enabled[scriptAttachIdentifier]);
+    assert(ui.dropdownLabels[scriptArtifactIdentifier] == ["Dive.jar", "Food.class"]);
+    assert(ui.dropdownLabels[scriptEntryClassIdentifier] == ["Dive", "Food"]);
+    assert(ui.dropdownChoice[scriptEntryClassIdentifier] == 1);
+
+    // An entry class without the script's callbacks is refused before anything is written.
+    choose(scriptEntryClassIdentifier, "Food");
+    choose(scriptAttachTargetIdentifier, "Domain: world");
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    assert(!exists(descriptorPath));
+    assert(ui.texts[scriptAttachStatusIdentifier].canFind("no public static method on_update"),
+        ui.texts[scriptAttachStatusIdentifier]);
+
+    choose(scriptEntryClassIdentifier, "Dive");
+    choose(scriptAttachTargetIdentifier, "Domain: world");
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    JSONValue saved = descriptor();
+    assert(saved["source"].str == "game://@script:Dive.java" && saved["resource"].str == "game://@script:Dive.jar");
+    assert(saved["compiled"].boolean && saved["entryClass"].str == "Dive");
+    assert(saved["entryPoints"]["initialize"].str == "Dive#on_init");
+    assert(saved["entryPoints"]["update"].str == "Dive#on_update");
+    // Attaching allows what the project already trusts, and nothing else.
+    foreach (api; ["domain", "entity", "input", "scene"])
+    {
+        assert(settings()["scripting.api." ~ api].boolean);
+    }
+    assert(settings().object.length == 4);
+    assert(readScriptPolicy(project).java.enabled);
+
+    // Requesting an API the project has not allowed shows the conflict until it is allowed.
+    assert(ui.dropdownLabels[scriptApiListIdentifier].canFind("domain (requested)"));
+    choose(scriptApiListIdentifier, "audio");
+    controller.onUiEvent(buttonEvent(scriptApiRequestIdentifier));
+    choose(scriptApiListIdentifier, "component");
+    controller.onUiEvent(buttonEvent(scriptApiRequestIdentifier));
+    assert(ui.dropdownLabels[scriptApiListIdentifier].canFind("audio (requested, not allowed)"));
+    assert(ui.texts[scriptApiStatusIdentifier].canFind("Not allowed in this project: component, audio."),
+        ui.texts[scriptApiStatusIdentifier]);
+    assert("scripting.api.audio" !in settings().object);
+    controller.onUiEvent(buttonEvent(scriptApiAllowIdentifier));
+    assert(settings()["scripting.api.audio"].boolean && settings()["scripting.api.component"].boolean);
+    assert(!ui.texts[scriptApiStatusIdentifier].canFind("Not allowed"));
+
+    // A UI handler in a JAR names its class, is found in the source, and unregisters by its own name.
+    ui.texts[scriptHandlerNameIdentifier] = "jump";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(descriptor()["handlers"].array == [JSONValue("Dive#jump")]);
+    assert(ui.dropdownLabels[scriptHandlerListIdentifier] == ["Dive#jump"]);
+
+    // Attaching again keeps the requests, and moving to a class file drops the class from the callbacks.
+    write(buildPath(scripts, "Dive.class"), classBytes(diveClass));
+    controller.buildFinished(0);
+    assert(ui.dropdownChoice[scriptArtifactIdentifier] == 1);
+    choose(scriptArtifactIdentifier, "Dive.class");
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    saved = descriptor();
+    assert(saved["resource"].str == "game://@script:Dive.class");
+    assert(saved["entryPoints"]["update"].str == "on_update" && saved["handlers"].array == [JSONValue("jump")]);
+    assert(saved["requiredSurfaces"].array.length == 6);
+    controller.onUiEvent(buttonEvent(scriptHandlerUnregisterIdentifier));
+    assert("handlers" !in descriptor().object);
+
+    choose(scriptApiListIdentifier, "audio (requested)");
+    controller.onUiEvent(buttonEvent(scriptApiRemoveIdentifier));
+    assert(!descriptor()["requiredSurfaces"].array.canFind(JSONValue("audio")));
+
+    // Execution trust changes the permission the Player reads, and an explicit refusal is kept.
+    toggle(scriptGameControl(scriptRuntimeJava, "input"), false);
+    assert(!settings()["scripting.api.input"].boolean && !readScriptPolicy(project).java.input);
+    assert(ui.texts[scriptApiStatusIdentifier].canFind("Not allowed in this project: input."));
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    assert(!settings()["scripting.api.input"].boolean);
+}

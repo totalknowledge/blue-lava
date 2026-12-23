@@ -289,6 +289,13 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     {
         stderr.writeln("bluelavacli: warning: ", script);
     }
+    if (!options.playerArgs.canFind("--no-scripts"))
+    {
+        foreach (problem; ContentCooker.scriptApiProblems(projectRoot, config))
+        {
+            stderr.writeln("bluelavacli: warning: ", problem);
+        }
+    }
     string[] languageRoots;
     version (linux)
     {
@@ -373,6 +380,23 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     }
 }
 
+/// Finds the script languages to bundle. False, after printing why, when a script uses one the project does not allow.
+private bool resolveSelectedLanguages(string projectRoot, const ProjectConfig config, out string[] languages)
+{
+    string[] unselected;
+    string err;
+    if (!ContentCooker.resolveScriptLanguages(projectRoot, config, languages, unselected, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return false;
+    }
+    foreach (script; unselected)
+    {
+        stderr.writeln("bluelavacli: error: ", script);
+    }
+    return unselected.length == 0;
+}
+
 private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
@@ -397,6 +421,13 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         return 1;
     }
 
+    // Report a refused language before the script build, which can also need permission. The build can add scripts,
+    // so the languages are resolved again after it.
+    string[] authoredLanguages;
+    if (!resolveSelectedLanguages(projectRoot, config, authoredLanguages))
+    {
+        return 1;
+    }
     if (!buildProjectScripts(projectRoot, config, options.devTrust, err))
     {
         stderr.writeln("bluelavacli: ", err);
@@ -454,19 +485,13 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     }
 
     string[] scriptLanguages;
-    string[] unselectedScripts;
-    if (!ContentCooker.resolveScriptLanguages(projectRoot, config, scriptLanguages, unselectedScripts, err))
+    if (!resolveSelectedLanguages(projectRoot, config, scriptLanguages))
     {
-        stderr.writeln("bluelavacli: ", err);
         return 1;
     }
-    if (unselectedScripts.length != 0)
+    foreach (problem; ContentCooker.scriptApiProblems(projectRoot, config))
     {
-        foreach (script; unselectedScripts)
-        {
-            stderr.writeln("bluelavacli: error: ", script);
-        }
-        return 1;
+        stderr.writeln("bluelavacli: warning: ", problem);
     }
     foreach (language; options.scriptRuntimes.keys)
     {

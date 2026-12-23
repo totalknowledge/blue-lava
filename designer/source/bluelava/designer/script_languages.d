@@ -525,9 +525,7 @@ string scriptRegistrationGuidance(const FoundScript script, const ScriptSyntax l
     if (language.compilesToBytecode)
     {
         return "To run this script: compile it to bytecode (.class/.jar) via " ~ scriptBuildScript ~
-            " (" ~ buildNote ~ "), add project/game/script/" ~ stem ~ ".json " ~
-            "(\"resource\": \"game://@script:<artifact>\", \"language\": \"" ~ language.embedAdapter ~
-            "\"), list \"@script:" ~ stem ~ "\" in project/game/manifest.json under \"scripts\", " ~
+            " (" ~ buildNote ~ "), choose the compiled class or JAR and its entry class, attach it, " ~
             "and enable " ~ language.displayName ~ " in Execution trust (Project / Game).";
     }
     if (language.embedAdapter.length != 0 && language.id != "webassembly")

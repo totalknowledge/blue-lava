@@ -25,8 +25,8 @@ import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, Configur
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : ResourceId, ResourceMetadata;
-import bluelava.core.scripting : ScriptDefinition, scriptingLanguageSettingPrefix, ScriptLanguage,
-    validateScriptDefinition;
+import bluelava.core.scripting : ScriptDefinition, scriptingApiSettingPrefix, scriptingLanguageSettingPrefix,
+    ScriptEntryPoints, ScriptLanguage, validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
 import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
@@ -712,6 +712,106 @@ final class ContentCooker
         return true;
     }
 
+    /// Lists the scripts of the base game that request an API its settings do not allow. The Player
+    /// refuses to start those scripts, so builds and runs report them first.
+    static string[] scriptApiProblems(string projectRoot, const ProjectConfig config)
+    {
+        string game = buildPath(resolveProjectPath(projectRoot, config.sourceRoot), "game");
+        string folder = buildPath(game, "script");
+        string[] problems;
+        if (!exists(folder) || !isDir(folder))
+        {
+            return problems;
+        }
+        const bool[string] allowed = readScriptApiSettings(game);
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+        {
+            string relative = relativePath(entry.name, game).replace("\\", "/");
+            ScriptDefinition definition;
+            string error;
+            if (!entry.isFile || relative.startsWith("script/src/") ||
+                !parseScriptDefinitionJson(readText(entry.name), "script", definition, error))
+            {
+                continue;
+            }
+            foreach (surface; definition.requiredSurfaces)
+            {
+                string api = surface.to!string;
+                if (!allowed.get(api, false))
+                {
+                    problems ~= relative ~ " requests the " ~ api ~ " API, but the project does not allow it. " ~
+                        "Choose Allow in project on the Script page in Designer, or set " ~
+                        scriptingApiSettingPrefix ~ api ~ " to true in the game's configuration.";
+                }
+            }
+        }
+        problems.sort();
+        return problems;
+    }
+
+    /// Checks that a Java script runs from a compiled class or JAR in its own package and that every
+    /// callback it names is there. A missing artifact is an error only when `requireArtifact` is set,
+    /// because validation does not run the script build that creates it.
+    private static bool validateJavaScript(const ScriptDefinition definition, const SourcePackageLayout layout,
+        bool requireArtifact, out string error)
+    {
+        if (definition.language != ScriptLanguage.java.to!string)
+        {
+            return true;
+        }
+        if (!definition.compiled)
+        {
+            error = "Java scripts run from a compiled class or JAR. Choose the artifact and attach the script again " ~
+                "on the Script page in Designer, or set resource to the artifact and compiled to true.";
+            return false;
+        }
+        string program;
+        foreach (prefix; ["@script:", "content://@script:", layout.packageIdentifier ~ "://@script:",
+            layout.kind == ContentPackageKind.game ? "game://@script:" : "@script:"])
+        {
+            if (definition.resource.startsWith(prefix))
+            {
+                program = definition.resource[prefix.length .. $];
+            }
+        }
+        if (program.length == 0)
+        {
+            return true;
+        }
+        string path = buildPath(layout.sourceDirectory, "script", program);
+        if (!exists(path) || !isFile(path))
+        {
+            error = "the compiled Java artifact script/" ~ program ~ " does not exist. Compile it with " ~
+                "script/src/build.sh and --dev-trust, or choose another artifact on the Script page in Designer.";
+            return !requireArtifact;
+        }
+        JavaClass[] classes;
+        bool isArchive;
+        if (!readJavaArtifact(cast(const(ubyte)[]) read(path), classes, isArchive, error))
+        {
+            error = "script/" ~ program ~ ": " ~ error ~ ".";
+            return false;
+        }
+        foreach (phase; __traits(allMembers, ScriptEntryPoints))
+        {
+            string entry = __traits(getMember, definition.entryPoints, phase);
+            if (entry.length != 0 && !resolveJavaEntry(classes, isArchive, entry, 3, error))
+            {
+                error = "script/" ~ program ~ ": " ~ phase ~ " callback: " ~ error ~ ".";
+                return false;
+            }
+        }
+        foreach (handler; definition.handlers)
+        {
+            if (!resolveJavaEntry(classes, isArchive, handler, 0, error))
+            {
+                error = "script/" ~ program ~ ": UI handler: " ~ error ~ ".";
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Cooks a single source package directory into its target Wardrobe database.
     CookPackageReport cookPackage(SourcePackageLayout layout, const ProjectConfig config,
         string stateDir, CookOptions options, const string[string] allManifestHashes = null)
@@ -823,6 +923,25 @@ final class ContentCooker
                     deletedFiles ~= oldRel;
                 }
             }
+        }
+
+        // A rebuilt artifact can lose a callback without its definition changing, so check every Java script.
+        bool scriptsResolve = true;
+        foreach (ref f; files)
+        {
+            ScriptDefinition definition;
+            string scriptError;
+            if (f.category == "script" && extension(f.relativePathStr).toLower() == ".json" &&
+                parseScriptDefinitionJson(readText(f.absolutePath), "script", definition, scriptError) &&
+                !validateJavaScript(definition, layout, true, scriptError))
+            {
+                rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, f.relativePathStr, scriptError);
+                scriptsResolve = false;
+            }
+        }
+        if (!scriptsResolve)
+        {
+            return rep;
         }
 
         bool fullRecook = options.forceRecook || !hasPrevState || !priorDbExists ||
@@ -1389,7 +1508,7 @@ final class ContentCooker
                 {
                     return false;
                 }
-                return validateScriptDefinition(sdef, error);
+                return validateScriptDefinition(sdef, error) && validateJavaScript(sdef, layout, false, error);
             }
 
             case "shader":

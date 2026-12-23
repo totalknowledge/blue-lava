@@ -3,6 +3,7 @@
 
 module bluelava.designer.designer;
 
+import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
 import bluelava.designer.input_mapping;
@@ -30,14 +31,15 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
     ScriptAttachmentKind, ScriptAttachmentTarget, listScriptAttachmentTargets, listScriptAttachments,
-    attachGameplayScript, detachGameplayScript,
+    allowScriptApi, attachGameplayScript, callbackFunction, detachGameplayScript, listScriptArtifacts,
+    projectScriptApis, requestScriptApi, savedScriptArtifact, ScriptArtifact, scriptRequestedApis,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputModifier, InputStatus;
 import bluelava.modules.ui.api;
-import std.algorithm.searching : startsWith;
+import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
 import std.conv : to;
@@ -887,6 +889,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong nextScriptId = 100_000;
     private ScriptAttachmentTarget[] scriptTargets;
     private ScriptAttachmentTarget[] openScriptAttachments;
+    private ScriptArtifact[] scriptArtifacts;
+    /// The engine APIs listed for the open script, and those it requests that the project does not allow.
+    private string[] scriptApiNames;
+    private string[] refusedScriptApis;
     private ProjectScriptPolicy scriptPolicy;
     /// Language of the file in the Script Editor. Highlighting applies only while `editorHighlighted`.
     private ScriptSyntax editorLanguage;
@@ -1062,6 +1068,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.controlIdentifier == scriptArtifactIdentifier)
+        {
+            showEntryClasses(null);
+            return;
+        }
+        if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.controlIdentifier == scriptApiListIdentifier)
+        {
+            showScriptApiActions();
+            return;
+        }
+        if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
             event.controlIdentifier == projectPackageIdentifier)
         {
             packageKindValue = packageKindForItem(event.itemId);
@@ -1187,6 +1205,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void buildFinished(int status)
     {
+        // The script build can create or change the artifacts a script can be attached to.
+        refreshScriptAttachments();
         if (status == 0 && runAfterBuild)
         {
             runAfterBuild = false;
@@ -6795,6 +6815,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case scriptHandlerUnregisterIdentifier: unregisterOpenScriptHandler(); return true;
             case scriptAttachIdentifier: attachOpenScript(); return true;
             case scriptDetachIdentifier: detachOpenScript(); return true;
+            case scriptApiRequestIdentifier: requestSelectedApi(true); return true;
+            case scriptApiRemoveIdentifier: requestSelectedApi(false); return true;
+            case scriptApiAllowIdentifier: allowRequestedApis(); return true;
             case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
@@ -7178,7 +7201,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     bool compatible = false;
                     foreach (fn; functions)
                     {
-                        if (fn.name == name)
+                        if (fn.name == callbackFunction(name))
                         {
                             found = true;
                             compatible = fn.compatible;
@@ -7255,7 +7278,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(error);
             return;
         }
+        if (!allowTrustedApis(error))
+        {
+            showStatus(error);
+            return;
+        }
         refreshScriptHandlers();
+        refreshScriptApis();
         if (uiDocument !is null && uiDocument.isButton(uiSelected))
         {
             showButtonAction();
@@ -7298,6 +7327,281 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus("Unregistered UI handler " ~ target ~ ".");
     }
 
+    /// Lists the compiled artifacts a bytecode script can run from. Selects the saved one, or the first
+    /// that holds a class named after the open source file.
+    private void showScriptArtifacts(bool compiled)
+    {
+        cast(void) ui.setVisible(ui.findControl(scriptArtifactRowIdentifier), compiled);
+        string projectPath = projects.openProjectPath();
+        scriptArtifacts = compiled ? listScriptArtifacts(projectPath) : null;
+        string artifact;
+        string entryClass;
+        if (compiled)
+        {
+            savedScriptArtifact(projectPath, openScript.relative, artifact, entryClass);
+            bool listed;
+            foreach (item; scriptArtifacts)
+            {
+                listed |= item.path == artifact;
+            }
+            if (artifact.length != 0 && !listed)
+            {
+                scriptArtifacts = ScriptArtifact(artifact, null, "It has not been compiled yet.") ~ scriptArtifacts;
+            }
+        }
+        UiDropdownItem[] items;
+        ulong selected;
+        foreach (index, item; scriptArtifacts)
+        {
+            ulong id = index + 1;
+            items ~= UiDropdownItem(id, 0, id, item.path ~ (item.problem.length == 0 ? "" : " (unusable)"));
+            if (artifact.length != 0 ? item.path == artifact :
+                selected == 0 && classForSource(item.entryClasses) != 0)
+            {
+                selected = id;
+            }
+        }
+        auto control = ui.findControl(scriptArtifactIdentifier);
+        applyingFields = true;
+        cast(void) ui.setDropdownItems(control, items);
+        cast(void) ui.setEnabled(control, items.length != 0);
+        if (items.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(control, selected == 0 ? 1 : selected);
+        }
+        applyingFields = false;
+        showEntryClasses(entryClass);
+    }
+
+    /// The item number of the class named after the open source file, or 0.
+    private ulong classForSource(const string[] classes)
+    {
+        string stem = openScript.path.baseName.stripExtension;
+        foreach (index, name; classes)
+        {
+            if (name == stem || name.endsWith("." ~ stem))
+            {
+                return index + 1;
+            }
+        }
+        return 0;
+    }
+
+    private void showEntryClasses(string saved)
+    {
+        ulong choice = layoutChoice(scriptArtifactIdentifier);
+        ScriptArtifact artifact = choice >= 1 && choice <= scriptArtifacts.length
+            ? scriptArtifacts[choice - 1] : ScriptArtifact.init;
+        UiDropdownItem[] items;
+        ulong selected = classForSource(artifact.entryClasses);
+        foreach (index, name; artifact.entryClasses)
+        {
+            ulong id = index + 1;
+            items ~= UiDropdownItem(id, 0, id, name);
+            if (name == saved)
+            {
+                selected = id;
+            }
+        }
+        auto control = ui.findControl(scriptEntryClassIdentifier);
+        cast(void) ui.setDropdownItems(control, items);
+        cast(void) ui.setEnabled(control, items.length != 0);
+        if (items.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(control, selected == 0 ? 1 : selected);
+        }
+        if (artifact.problem.length != 0)
+        {
+            showStatus(artifact.path ~ ": " ~ artifact.problem);
+        }
+    }
+
+    /// The Execution trust permission of the open script's language for `api`, or null when none covers it.
+    private bool* scriptPermission(ref ScriptLanguagePolicy policy, string api)
+    {
+        switch (api)
+        {
+            case "scene": return &policy.scene;
+            case "ui": return &policy.ui;
+            case "input": return &policy.input;
+            case "physics": return &policy.physics;
+            default: return null;
+        }
+    }
+
+    private ScriptLanguagePolicy* openScriptPolicy()
+    {
+        ScriptSyntax language;
+        if (!hasOpenScript || !languageForPath(openScript.path, language))
+        {
+            return null;
+        }
+        return languagePolicy(language.embedAdapter == "webassembly" ? scriptRuntimeWasm : language.embedAdapter);
+    }
+
+    /// Lists every engine API with what the open script asks for and what the project does not allow.
+    private void refreshScriptApis()
+    {
+        string projectPath = projects.openProjectPath();
+        string[] requested;
+        bool described = hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument &&
+            scriptRequestedApis(projectPath, openScript.relative, requested);
+        refusedScriptApis = null;
+        scriptApiNames = null;
+        // A mod or expansion runs with the settings of its base game.
+        const bool[string] allowed = projectScriptApis(projectPath);
+        UiDropdownItem[] items;
+        if (described)
+        {
+            foreach (name; __traits(allMembers, ScriptApiSurface))
+            {
+                scriptApiNames ~= name;
+                string label = name;
+                if (requested.canFind(name))
+                {
+                    label ~= " (requested)";
+                    if (packageKindValue == "game" && !allowed.get(name, false))
+                    {
+                        refusedScriptApis ~= name;
+                        label = name ~ " (requested, not allowed)";
+                    }
+                }
+                ulong id = scriptApiNames.length;
+                items ~= UiDropdownItem(id, 0, id, label);
+            }
+        }
+        auto list = ui.findControl(scriptApiListIdentifier);
+        ulong choice = layoutChoice(scriptApiListIdentifier);
+        applyingFields = true;
+        cast(void) ui.setDropdownItems(list, items);
+        cast(void) ui.setEnabled(list, items.length != 0);
+        if (items.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(list, choice >= 1 && choice <= items.length ? choice : 1);
+        }
+        applyingFields = false;
+        cast(void) ui.setEnabled(ui.findControl(scriptApiAllowIdentifier), refusedScriptApis.length != 0);
+        showScriptApiActions();
+        string status;
+        if (described)
+        {
+            status = "Requested APIs: " ~ joinNames(requested) ~ ".";
+            if (refusedScriptApis.length != 0)
+            {
+                status = "Not allowed in this project: " ~ joinNames(refusedScriptApis) ~ ". Choose Allow in project " ~
+                    "or remove the request, or this script will not start. " ~ status;
+            }
+            else if (packageKindValue != "game")
+            {
+                status ~= " The base game's settings decide which of them are allowed.";
+            }
+        }
+        else if (hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument)
+        {
+            status = "Attach this script to choose the APIs it requests.";
+        }
+        setField(scriptApiStatusIdentifier, status);
+    }
+
+    private string selectedScriptApi()
+    {
+        ulong choice = layoutChoice(scriptApiListIdentifier);
+        return choice >= 1 && choice <= scriptApiNames.length ? scriptApiNames[choice - 1] : null;
+    }
+
+    private void showScriptApiActions()
+    {
+        string api = selectedScriptApi();
+        string[] requested;
+        bool described = api.length != 0 &&
+            scriptRequestedApis(projects.openProjectPath(), openScript.relative, requested);
+        cast(void) ui.setEnabled(ui.findControl(scriptApiRequestIdentifier), described && !requested.canFind(api));
+        cast(void) ui.setEnabled(ui.findControl(scriptApiRemoveIdentifier), described && requested.canFind(api));
+    }
+
+    private void requestSelectedApi(bool requested)
+    {
+        string api = selectedScriptApi();
+        string error;
+        if (api.length == 0 ||
+            !requestScriptApi(projects.openProjectPath(), openScript.relative, api, requested, error))
+        {
+            showStatus(api.length == 0 ? "Attach this script before choosing its APIs." : error);
+            return;
+        }
+        if (!allowTrustedApis(error))
+        {
+            showStatus(error);
+        }
+        else
+        {
+            showStatus((requested ? "Requested the " : "Removed the ") ~ api ~ " API.");
+        }
+        refreshScriptHandlers();
+        refreshScriptApis();
+    }
+
+    /// Allows the APIs the open script requests that the project already trusts: domain and entity access,
+    /// which attaching a script needs, and the permissions ticked for its language. A setting the project
+    /// already has stays as it is.
+    private bool allowTrustedApis(out string error)
+    {
+        string projectPath = projects.openProjectPath();
+        ScriptLanguagePolicy* policy = openScriptPolicy();
+        string[] requested;
+        if (packageKindValue != "game" || policy is null ||
+            !scriptRequestedApis(projectPath, openScript.relative, requested))
+        {
+            return true;
+        }
+        const bool[string] settings = projectScriptApis(projectPath);
+        foreach (api; requested)
+        {
+            const bool* permission = scriptPermission(*policy, api);
+            bool trusted = api == "domain" || api == "entity" || (permission !is null && *permission);
+            if (trusted && api !in settings && !allowScriptApi(projectPath, api, true, error))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void allowRequestedApis()
+    {
+        string[] apis = refusedScriptApis;
+        foreach (api; apis)
+        {
+            string error;
+            if (!setProjectApi(api, true, error))
+            {
+                showStatus(error);
+                return;
+            }
+        }
+        showScriptPolicyControls();
+        storeScriptPolicy();
+        showStatus("Allowed " ~ joinNames(apis) ~ " for this project's scripts.");
+    }
+
+    /// Saves a project API permission where the Player reads it. It covers every language, so the
+    /// Execution trust permissions of all languages follow it.
+    private bool setProjectApi(string api, bool allowed, out string error)
+    {
+        if (!allowScriptApi(projects.openProjectPath(), api, allowed, error))
+        {
+            return false;
+        }
+        foreach (policy; [&scriptPolicy.wasm, &scriptPolicy.javascript, &scriptPolicy.python, &scriptPolicy.java])
+        {
+            if (bool* permission = scriptPermission(*policy, api))
+            {
+                *permission = allowed;
+            }
+        }
+        return true;
+    }
+
     private void refreshScriptAttachments()
     {
         auto targetControl = ui.findControl(scriptAttachTargetIdentifier);
@@ -7321,8 +7625,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
         ScriptSyntax language;
         bool known = hasOpenScript && languageForPath(openScript.path, language);
+        showScriptArtifacts(known && language.compilesToBytecode);
         bool canAttach = hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument &&
-            known && language.embedAdapter.length != 0 && scriptTargets.length != 0;
+            known && language.embedAdapter.length != 0 && scriptTargets.length != 0 &&
+            (!language.compilesToBytecode || scriptArtifacts.length != 0);
 
         openScriptAttachments = (hasOpenScript && projectPath.length != 0)
             ? listScriptAttachments(projectPath, openScript.relative) : null;
@@ -7346,6 +7652,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string status;
         if (hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument && known)
         {
+            if (language.compilesToBytecode && scriptArtifacts.length == 0)
+            {
+                status = "No compiled class or JAR in project/game/script/ yet. Build the project with " ~
+                    scriptBuildScript ~ " to compile this script, then attach it. ";
+            }
             if (language.embedAdapter.length == 0)
             {
                 status = language.displayName ~ " must be compiled to WebAssembly before attaching.";
@@ -7365,7 +7676,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 ScriptLanguagePolicy* policy = policyKey.length != 0 ? languagePolicy(policyKey) : null;
                 if (policy !is null && !policy.enabled)
                 {
-                    status = "Warning: " ~ runtime ~
+                    status ~= "Warning: " ~ runtime ~
                         " is disabled in Execution trust; attached script will not run until enabled.";
                 }
                 else if (usesScriptBuildScript(language) && !scriptsNeedDevTrust(scriptPolicy))
@@ -7374,13 +7685,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                         ? buildPath(projectPath, scriptBuildScript) : null;
                     if (buildScriptPath.length != 0 && exists(buildScriptPath))
                     {
-                        status = "Note: Enable \"Compile during cook and build\" under Execution trust to run " ~
+                        status ~= "Note: Enable \"Compile during cook and build\" under Execution trust to run " ~
                             scriptBuildScript ~ ".";
                     }
                 }
             }
         }
         setField(scriptAttachStatusIdentifier, status);
+        refreshScriptApis();
     }
 
     private void attachOpenScript()
@@ -7421,10 +7733,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
 
+        ulong artifactChoice = layoutChoice(scriptArtifactIdentifier);
+        ScriptArtifact chosenArtifact = artifactChoice >= 1 && artifactChoice <= scriptArtifacts.length
+            ? scriptArtifacts[artifactChoice - 1] : ScriptArtifact.init;
+        ulong classChoice = layoutChoice(scriptEntryClassIdentifier);
+        string entryClass = classChoice >= 1 && classChoice <= chosenArtifact.entryClasses.length
+            ? chosenArtifact.entryClasses[classChoice - 1] : null;
+
         string scriptId;
         string error;
         if (!attachGameplayScript(projects.openProjectPath(), openScript.relative, target,
-            entryPoints, scriptId, error))
+            entryPoints, scriptId, error, chosenArtifact.path, entryClass) || !allowTrustedApis(error))
         {
             setField(scriptAttachStatusIdentifier, error);
             showStatus(error);
@@ -7864,21 +8183,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             policy.enabled = enabled;
         }
-        else if (permission == "scene")
+        else if (scriptPermission(*policy, permission) !is null)
         {
-            policy.scene = enabled;
-        }
-        else if (permission == "ui")
-        {
-            policy.ui = enabled;
-        }
-        else if (permission == "input")
-        {
-            policy.input = enabled;
-        }
-        else if (permission == "physics")
-        {
-            policy.physics = enabled;
+            string error;
+            if (projects.openProjectPath().length != 0 && packageKindValue == "game")
+            {
+                if (!setProjectApi(permission, enabled, error))
+                {
+                    showStatus(error);
+                }
+                showScriptPolicyControls();
+            }
+            else
+            {
+                *scriptPermission(*policy, permission) = enabled;
+            }
         }
         else if (permission == "compile")
         {

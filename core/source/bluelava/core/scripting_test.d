@@ -324,6 +324,22 @@ unittest
     assert(buildScriptExecutionPolicy(modProfile, functions, modPolicy) == SULFUR_STATUS_SUCCESS);
     assert(modPolicy.policy.mode == SULFUR_EXECUTION_SANDBOXED);
     assert(modPolicy.policy.limits.memory_bytes != 0);
+
+    // Java starts with its own limits. The other languages keep Sulfur's, and a game's own limits always apply.
+    ScriptExecutionPolicy scriptPolicy, javaPolicy, limitedPolicy;
+    assert(buildScriptExecutionPolicy(modProfile, functions, scriptPolicy, SULFUR_EXECUTION_PERSISTENT,
+        "javascript") == SULFUR_STATUS_SUCCESS);
+    assert(buildScriptExecutionPolicy(modProfile, functions, javaPolicy, SULFUR_EXECUTION_PERSISTENT,
+        "java") == SULFUR_STATUS_SUCCESS);
+    assert(scriptPolicy.policy.limits.memory_bytes == modPolicy.policy.limits.memory_bytes);
+    assert(javaPolicy.policy.limits.memory_bytes == javaSandboxLimits.memoryBytes);
+    assert(javaPolicy.policy.session.startup_cpu_ns == javaSandboxLimits.startupCpuNanoseconds);
+    assert(javaPolicy.policy.session.request_cpu_ns == scriptPolicy.policy.session.request_cpu_ns);
+    modProfile.sandboxLimits.memoryBytes = 1_073_741_824;
+    assert(buildScriptExecutionPolicy(modProfile, functions, limitedPolicy, SULFUR_EXECUTION_PERSISTENT,
+        "java") == SULFUR_STATUS_SUCCESS);
+    assert(limitedPolicy.policy.limits.memory_bytes == 1_073_741_824);
+    assert(limitedPolicy.policy.session.startup_cpu_ns == javaSandboxLimits.startupCpuNanoseconds);
 }
 
 // Function table: unique qualified names. Fixed-arity functions are typed so every language,

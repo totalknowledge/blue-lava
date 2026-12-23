@@ -13,6 +13,9 @@ version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
 import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
     languageForPath, validHandlerName;
+import bluelava.cooking.project_model : readScriptApiSettings;
+import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
+import bluelava.core.scripting : scriptingApiSettingPrefix;
 import bluelava.core.types : componentIdentifierOf;
 import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
 import bluelava.modules.input.api : inputCapability;
@@ -22,7 +25,7 @@ import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
     expandTilde, isAbsolute, pathSplitter, relativePath, stripExtension;
 import std.process : environment;
-import std.string : icmp, strip;
+import std.string : icmp, indexOf, strip;
 import std.uni : isWhite, toLower;
 
 /// Largest window width or height the settings accept, matching the engine's window settings.
@@ -3388,6 +3391,12 @@ private bool scriptRefListed(const string[] scripts, string identifier)
         scripts.canFind("content://" ~ reference);
 }
 
+/// The function name of a callback, without the class that a JAR callback names as `Class#method`.
+string callbackFunction(string callback)
+{
+    return callback[callback.indexOf('#') + 1 .. $];
+}
+
 private bool inspectScriptHandler(string scriptPath, string handlerName,
     out bool functionExists, out bool compatible)
 {
@@ -3456,7 +3465,7 @@ RegisteredScriptHandler[] projectGameHandlers(string sourceRoot)
         {
             continue;
         }
-        string program = jsonText(script, "resource", "");
+        string program = jsonText(script, "source", jsonText(script, "resource", ""));
         if (program.startsWith("game://"))
         {
             program = program["game://".length .. $];
@@ -3478,7 +3487,7 @@ RegisteredScriptHandler[] projectGameHandlers(string sourceRoot)
             item.hasUiSurface = hasUiSurface;
             if (scriptExists)
             {
-                inspectScriptHandler(path, name, item.functionExists, item.compatible);
+                inspectScriptHandler(path, callbackFunction(name), item.functionExists, item.compatible);
             }
             else
             {
@@ -3551,7 +3560,7 @@ private bool writeJsonOrdered(string path, const JSONValue root, string original
     }
 }
 
-/// Finds the descriptor referencing `scriptRelative` (if any), its identifier, declared handlers,
+/// Finds the descriptor whose `source` or `resource` is `scriptRelative` (if any), its identifier, declared handlers,
 /// whether it is listed in `manifest.json`, and whether its `requiredSurfaces` allows UI.
 bool findScriptDescriptor(string projectRoot, string scriptRelative,
     out string descriptorPath, out string scriptIdentifier, out string[] handlers,
@@ -3585,7 +3594,8 @@ bool findScriptDescriptor(string projectRoot, string scriptRelative,
         {
             continue;
         }
-        string resource = jsonText(script, "resource", "").replace("\\", "/");
+        // A compiled script runs from `resource` and is edited in `source`.
+        string resource = jsonText(script, "source", jsonText(script, "resource", "")).replace("\\", "/");
         if (!expectedRefs.canFind(resource))
         {
             continue;
@@ -3713,6 +3723,19 @@ bool registerScriptHandler(string projectRoot, string scriptRelative, string raw
             error = "Could not read script descriptor: " ~ error;
             return false;
         }
+        string entryClass = jsonText(descriptor, "entryClass", "");
+        if (language.compilesToBytecode)
+        {
+            if (entryClass.length == 0)
+            {
+                error = "Choose the compiled class or JAR and attach this script before registering a handler.";
+                return false;
+            }
+            if (isJavaArchive(jsonText(descriptor, "resource", "")))
+            {
+                handlerName = entryClass ~ "#" ~ handlerName;
+            }
+        }
         if (existingHandlers.canFind(handlerName))
         {
             error = "Handler '" ~ handlerName ~ "' is already registered for '" ~ scriptIdentifier ~ "'.";
@@ -3733,6 +3756,11 @@ bool registerScriptHandler(string projectRoot, string scriptRelative, string raw
     }
     else
     {
+        if (language.compilesToBytecode)
+        {
+            error = "Choose the compiled class or JAR and attach this script before registering a handler.";
+            return false;
+        }
         string stem = stripExtension(baseName(subPath));
         descriptorPath = buildNormalizedPath(scriptsRoot, stem ~ ".json");
         if (exists(descriptorPath))
@@ -3819,7 +3847,7 @@ bool unregisterScriptHandler(string projectRoot, string scriptRelative, string h
     bool removed = false;
     foreach (entry; field.array)
     {
-        if (entry.type == JSONType.string && entry.str == target)
+        if (entry.type == JSONType.string && (entry.str == target || callbackFunction(entry.str) == target))
         {
             removed = true;
             continue;
@@ -3840,6 +3868,298 @@ bool unregisterScriptHandler(string projectRoot, string scriptRelative, string h
         removeMember(descriptor, "handlers");
     }
     return writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error);
+}
+
+private bool isJavaArchive(string path)
+{
+    return path.toLower().endsWith(".jar");
+}
+
+/// A compiled class or JAR under `project/game/script/` and the public classes a script can start from.
+struct ScriptArtifact
+{
+    /// Path beneath `project/game/script/`.
+    string path;
+    string[] entryClasses;
+    /// Why the file cannot be used, or empty.
+    string problem;
+}
+
+/// Lists the project's compiled Java artifacts, JARs first. `script/src/` holds build inputs, which are not cooked.
+ScriptArtifact[] listScriptArtifacts(string projectRoot)
+{
+    ScriptArtifact[] artifacts;
+    string folder = projectRoot.length == 0 ? null : buildPath(dirName(manifestFile(projectRoot)), "script");
+    if (folder.length == 0 || !exists(folder) || !isDir(folder))
+    {
+        return artifacts;
+    }
+    foreach (entry; dirEntries(folder, SpanMode.depth))
+    {
+        ScriptArtifact artifact;
+        artifact.path = relativePath(entry.name, folder).replace("\\", "/");
+        string lower = artifact.path.toLower();
+        if (!entry.isFile || artifact.path.startsWith("src/") || !(lower.endsWith(".jar") || lower.endsWith(".class")))
+        {
+            continue;
+        }
+        JavaClass[] classes;
+        bool isArchive;
+        if (readScriptArtifact(entry.name, classes, isArchive, artifact.problem))
+        {
+            foreach (found; classes)
+            {
+                if (found.isPublic)
+                {
+                    artifact.entryClasses ~= found.name;
+                }
+            }
+        }
+        artifacts ~= artifact;
+    }
+    artifacts.sort!((a, b) => isJavaArchive(a.path) == isJavaArchive(b.path)
+        ? a.path < b.path : isJavaArchive(a.path));
+    return artifacts;
+}
+
+private bool readScriptArtifact(string path, out JavaClass[] classes, out bool isArchive, out string error)
+{
+    try
+    {
+        return readJavaArtifact(cast(const(ubyte)[]) read(path), classes, isArchive, error);
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
+/// The artifact and entry class saved for the script at `scriptRelative`, or null for each that is not set.
+void savedScriptArtifact(string projectRoot, string scriptRelative, out string artifact, out string entryClass)
+{
+    JSONValue descriptor;
+    if (readScriptDescriptor(projectRoot, scriptRelative, descriptor))
+    {
+        string resource = scriptSubPath(jsonText(descriptor, "resource", ""));
+        if (resource.toLower().endsWith(".jar") || resource.toLower().endsWith(".class"))
+        {
+            artifact = resource;
+        }
+        entryClass = jsonText(descriptor, "entryClass", null);
+    }
+}
+
+private bool readScriptDescriptor(string projectRoot, string scriptRelative, out JSONValue descriptor)
+{
+    string path;
+    string identifier;
+    string[] handlers;
+    bool inManifest;
+    bool hasUiSurface;
+    string raw;
+    string error;
+    return projectRoot.length != 0 && findScriptDescriptor(projectRoot, scriptRelative, path, identifier,
+        handlers, inManifest, hasUiSurface) && readJsonOrdered(path, descriptor, raw, error);
+}
+
+/// Points `descriptor` at a compiled artifact and names the entry class of its callbacks, after
+/// checking that the artifact holds every callback. `source` keeps the file the script is edited in.
+private bool setScriptArtifact(ref JSONValue descriptor, string scriptsRoot, string source, string artifact,
+    string entryClass, out string error)
+{
+    if (artifact.length == 0 || entryClass.length == 0)
+    {
+        error = "Compile this script, then choose its class or JAR and its entry class before attaching it.";
+        return false;
+    }
+    JavaClass[] classes;
+    bool isArchive;
+    if (!readScriptArtifact(buildPath(scriptsRoot, artifact), classes, isArchive, error))
+    {
+        error = artifact ~ ": " ~ error ~ ".";
+        return false;
+    }
+    string previousClass = jsonText(descriptor, "entryClass", "");
+    string qualified(string callback)
+    {
+        ptrdiff_t separator = callback.indexOf('#');
+        if (separator >= 0 && callback[0 .. separator] != previousClass)
+        {
+            return callback;
+        }
+        return isArchive ? entryClass ~ "#" ~ callbackFunction(callback) : callbackFunction(callback);
+    }
+
+    auto entryPoints = member(descriptor, "entryPoints");
+    if (entryPoints !is null && entryPoints.type == JSONType.object)
+    {
+        JSONValue updated = *entryPoints;
+        foreach (phase; ["initialize", "activate", "update", "pause", "resume", "deactivate", "destroy"])
+        {
+            string callback = jsonText(updated, phase, "");
+            if (callback.length == 0)
+            {
+                continue;
+            }
+            callback = qualified(callback);
+            if (!resolveJavaEntry(classes, isArchive, callback, 3, error))
+            {
+                error = artifact ~ ": " ~ error ~ ". Rebuild it or choose another entry class.";
+                return false;
+            }
+            setMember(updated, phase, JSONValue(callback));
+        }
+        setMember(descriptor, "entryPoints", updated);
+    }
+    JSONValue[] handlers;
+    foreach (name; jsonTexts(descriptor, "handlers"))
+    {
+        string handler = qualified(name);
+        if (!resolveJavaEntry(classes, isArchive, handler, 0, error))
+        {
+            error = artifact ~ ": " ~ error ~ ". Rebuild it or choose another entry class.";
+            return false;
+        }
+        handlers ~= JSONValue(handler);
+    }
+    if (handlers.length != 0)
+    {
+        setMember(descriptor, "handlers", JSONValue(handlers));
+    }
+    setMember(descriptor, "source", JSONValue("game://@script:" ~ source));
+    setMember(descriptor, "resource", JSONValue("game://@script:" ~ artifact));
+    setMember(descriptor, "entryClass", JSONValue(entryClass));
+    setMember(descriptor, "compiled", JSONValue(true));
+    return true;
+}
+
+/// Reads the API names that the script at `scriptRelative` requests. False when it has no descriptor yet.
+bool scriptRequestedApis(string projectRoot, string scriptRelative, out string[] apis)
+{
+    JSONValue descriptor;
+    if (!readScriptDescriptor(projectRoot, scriptRelative, descriptor))
+    {
+        return false;
+    }
+    apis = jsonTexts(descriptor, "requiredSurfaces");
+    return true;
+}
+
+/// Adds `api` to or removes it from the APIs that the script at `scriptRelative` requests.
+bool requestScriptApi(string projectRoot, string scriptRelative, string api, bool requested, out string error)
+{
+    string path;
+    string identifier;
+    string[] handlers;
+    bool inManifest;
+    bool hasUiSurface;
+    if (projectRoot.length == 0 || !findScriptDescriptor(projectRoot, scriptRelative, path, identifier,
+        handlers, inManifest, hasUiSurface))
+    {
+        error = "Attach this script before choosing its APIs.";
+        return false;
+    }
+    JSONValue descriptor;
+    string raw;
+    if (!readJsonOrdered(path, descriptor, raw, error))
+    {
+        return false;
+    }
+    JSONValue[] apis;
+    foreach (name; jsonTexts(descriptor, "requiredSurfaces"))
+    {
+        if (name != api)
+        {
+            apis ~= JSONValue(name);
+        }
+    }
+    if (requested)
+    {
+        apis ~= JSONValue(api);
+    }
+    setMember(descriptor, "requiredSurfaces", JSONValue(apis));
+    return writeJsonOrdered(path, descriptor, raw, error);
+}
+
+/// The `scripting.api.*` settings that the project's game sets, by API name.
+bool[string] projectScriptApis(string projectRoot)
+{
+    try
+    {
+        return projectRoot.length == 0 ? null : readScriptApiSettings(dirName(manifestFile(projectRoot)));
+    }
+    catch (Exception)
+    {
+        return null;
+    }
+}
+
+/// Allows or refuses `api` for every script of the project's game by setting `scripting.api.<api>`.
+/// The setting changes where the game developer configuration already has it, or is added there.
+bool allowScriptApi(string projectRoot, string api, bool allowed, out string error)
+{
+    string folder = buildPath(dirName(manifestFile(projectRoot)), "configuration");
+    string setting = scriptingApiSettingPrefix ~ api;
+    string[] files;
+    if (exists(folder) && isDir(folder))
+    {
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+        {
+            JSONValue layer;
+            if (entry.isFile && readJsonObject(entry.name, layer, error) &&
+                jsonText(layer, "scopeLevel", jsonText(layer, "scope", "gameDeveloper")).toLower() == "gamedeveloper")
+            {
+                files ~= entry.name;
+            }
+        }
+    }
+    files.sort();
+    string[] holders;
+    foreach (file; files)
+    {
+        JSONValue layer;
+        if (readJsonObject(file, layer, error))
+        {
+            auto entries = "entries" in layer;
+            if (entries !is null && entries.type == JSONType.object && setting in entries.object)
+            {
+                holders ~= file;
+            }
+        }
+    }
+    if (holders.length == 0)
+    {
+        holders = [files.length != 0 ? files[0] : buildPath(folder, "game-defaults.json")];
+    }
+    foreach (file; holders)
+    {
+        JSONValue layer = parseJSON(`{"scopeLevel": "gameDeveloper", "sourceIdentifier": "game-defaults"}`,
+            JSONOptions.preserveObjectOrder);
+        string raw;
+        if (exists(file) && !readJsonOrdered(file, layer, raw, error))
+        {
+            return false;
+        }
+        JSONValue entries = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        if (auto existing = member(layer, "entries"))
+        {
+            if (existing.type != JSONType.object)
+            {
+                error = "Set " ~ setting ~ " in " ~ baseName(file) ~ ". Its entries are a list, which Designer does not edit.";
+                return false;
+            }
+            entries = *existing;
+        }
+        setMember(entries, setting, JSONValue(allowed));
+        setMember(layer, "entries", entries);
+        if (!writeJsonOrdered(file, layer, raw, error))
+        {
+            return false;
+        }
+    }
+    error = null;
+    return true;
 }
 
 enum ScriptAttachmentKind
@@ -4061,9 +4381,11 @@ ScriptAttachmentTarget[] listScriptAttachments(string projectRoot, string script
 
 /// Creates or updates the script descriptor for `scriptRelative` (merging `entryPoints` and
 /// preserving existing descriptor fields) and attaches `@script:<id>` to `target` without
-/// clobbering unrelated manifest, domain, or prefab fields.
+/// clobbering unrelated manifest, domain, or prefab fields. A script that compiles to bytecode runs
+/// from `artifact`, a class or JAR beneath `project/game/script/`, and starts in `entryClass`.
 bool attachGameplayScript(string projectRoot, string scriptRelative, const ScriptAttachmentTarget target,
-    const string[string] entryPoints, out string scriptIdentifier, out string error)
+    const string[string] entryPoints, out string scriptIdentifier, out string error,
+    string artifact = null, string entryClass = null)
 {
     scriptIdentifier = null;
     if (projectRoot.length == 0)
@@ -4158,12 +4480,17 @@ bool attachGameplayScript(string projectRoot, string scriptRelative, const Scrip
         }
         foreach (phase, fn; entryPoints)
         {
-            if (fn.length != 0)
+            if (fn.length != 0 && callbackFunction(jsonText(eps, phase, "")) != fn)
             {
                 setMember(eps, phase, JSONValue(fn));
             }
         }
         setMember(descriptor, "entryPoints", eps);
+    }
+    if (language.compilesToBytecode &&
+        !setScriptArtifact(descriptor, scriptsRoot, subPath, artifact, entryClass, error))
+    {
+        return false;
     }
     if (!writeJsonOrdered(descriptorPath, descriptor, descriptorRaw, error))
     {
@@ -4835,6 +5162,18 @@ ProjectScriptPolicy readScriptPolicy(string projectRoot)
     policy.javascript = readLanguagePolicy(*found, "javascript", policy.javascript);
     policy.python = readLanguagePolicy(*found, "python", policy.python);
     policy.java = readLanguagePolicy(*found, "java", policy.java);
+    // The Player reads one permission for all languages from the game's settings, so show what it does.
+    const bool[string] allowed = projectScriptApis(projectRoot);
+    foreach (language; [&policy.wasm, &policy.javascript, &policy.python, &policy.java])
+    {
+        static foreach (api; ["scene", "ui", "input", "physics"])
+        {
+            if (auto setting = api in allowed)
+            {
+                __traits(getMember, *language, api) = *setting;
+            }
+        }
+    }
     return policy;
 }
 
