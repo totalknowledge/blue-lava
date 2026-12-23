@@ -3,7 +3,7 @@
 
 module bluelava.cli.cli_test;
 
-import bluelava.cli.commands : isSafeCleanTarget;
+import bluelava.cli.commands : isSafeCleanTarget, parseVulkanInfo, scaffoldNewProject, VulkanEnvironmentInfo;
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
 import std.algorithm.iteration : map;
@@ -82,6 +82,25 @@ unittest
     assert(parseCliOptions(["--version"], opts, err));
     assert(opts.command == CliCommand.version_);
     assert(!parseCliOptions(["version", "extra"], opts, err));
+
+    assert(parseCliOptions(["new", "my-game"], opts, err), err);
+    assert(opts.command == CliCommand.new_ && opts.projectPath == "my-game" && opts.hasProjectPath);
+    assert(parseCliOptions(["new", "path/to/my-game", "--title", "My Game"], opts, err), err);
+    assert(opts.command == CliCommand.new_ && opts.projectPath == "path/to/my-game" && opts.projectTitle == "My Game");
+    assert(parseCliOptions(["new", "--help"], opts, err), err);
+    assert(opts.showHelp && opts.helpTopic == "new");
+    assert(!parseCliOptions(["new"], opts, err));
+    assert(!parseCliOptions(["new", "my-game", "--title"], opts, err));
+    assert(!parseCliOptions(["new", "my-game", "--title", ""], opts, err));
+    assert(!parseCliOptions(["build", "my-game", "--title", "My Game"], opts, err));
+
+    assert(parseCliOptions(["info"], opts, err), err);
+    assert(opts.command == CliCommand.info && !opts.hasProjectPath);
+    assert(parseCliOptions(["info", "my-game"], opts, err), err);
+    assert(opts.command == CliCommand.info && opts.hasProjectPath && opts.projectPath == "my-game");
+    assert(parseCliOptions(["info", "--help"], opts, err), err);
+    assert(opts.showHelp && opts.helpTopic == "info");
+    assert(!parseCliOptions(["info", "--bogus"], opts, err));
 
     assert(parseCliOptions(["run", ".", "--headless", "--frames", "4", "--dev-trust",
         "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--continue-game", "--", "--size", "800x600"],
@@ -659,4 +678,111 @@ version (linux) unittest
     auto missing = execute([buildPath(withoutRuntime, "smoke"), "--frames", "2"], ["PATH": work], Config.newEnv,
         size_t.max, work);
     assert(missing.status != 0 && missing.output.canFind("Install Java 25 and set JAVA_HOME"), missing.output);
+}
+
+// Unit test for `parseVulkanInfo` output parsing.
+unittest
+{
+    VulkanEnvironmentInfo vk;
+    parseVulkanInfo("", vk);
+    assert(vk.instanceVersion.length == 0 && vk.devices.length == 0 &&
+        !vk.av1DecodeSupported && !vk.av1EncodeSupported && !vk.videoQueueSupported);
+
+    string sample = `
+Vulkan Instance Version: 1.4.341
+    deviceName        = NVIDIA GeForce RTX 3080 Ti
+    VK_KHR_video_decode_av1                       : extension revision 1
+    VK_KHR_video_queue                            : extension revision 8
+    deviceName        = llvmpipe (LLVM 22.1.2, 256 bits)
+    deviceName        = NVIDIA GeForce RTX 3080 Ti
+    VK_KHR_video_encode_av1                       : extension revision 1
+`;
+    parseVulkanInfo(sample, vk);
+    assert(vk.instanceVersion == "1.4.341");
+    assert(vk.devices == ["NVIDIA GeForce RTX 3080 Ti", "llvmpipe (LLVM 22.1.2, 256 bits)"]);
+    assert(vk.av1DecodeSupported && vk.av1EncodeSupported && vk.videoQueueSupported);
+}
+
+// Unit and end-to-end tests for `bluelavacli new` and `bluelavacli info`.
+unittest
+{
+    string work = buildPath(tempDir(), "bluelava-new-info-" ~ randomUUID().toString());
+    mkdirRecurse(work);
+    scope (exit) rmdirRecurse(work);
+
+    // Reject invalid identifiers.
+    string created;
+    string err;
+    assert(!scaffoldNewProject("", null, created, err));
+    assert(!scaffoldNewProject(buildPath(work, "bad name"), null, created, err));
+    assert(!scaffoldNewProject(work, null, created, err));
+
+    // Direct scaffold test with special characters in display title.
+    string directDir = buildPath(work, "escape-test");
+    assert(scaffoldNewProject(directDir, `My "Cool" & <Game>`, created, err), err);
+    assert(created == directDir);
+    auto directProject = parseJSON(readText(buildPath(directDir, "project.json")));
+    assert(directProject["projectIdentifier"].str == "escape-test");
+    assert(directProject["displayName"].str == `My "Cool" & <Game>`);
+    auto directManifest = parseJSON(readText(buildPath(directDir, "project", "game", "manifest.json")));
+    assert(directManifest["title"].str == `My "Cool" & <Game>`);
+    assert(readText(buildPath(directDir, "project", "game", "scene", "world.x3d"))
+        .canFind(`My &quot;Cool&quot; &amp; &lt;Game&gt;`));
+    assert(!scaffoldNewProject(directDir, "Again", created, err));
+
+    // End-to-end CLI commands: new -> validate -> cook -> info.
+    string cliExe = absolutePath("cli/bluelavacli");
+    assert(exists(cliExe), "bluelavacli binary not found in runfiles");
+
+    auto newMissing = execute([cliExe, "new"]);
+    assert(newMissing.status == 2, newMissing.output);
+
+    string newHelp = execute([cliExe, "help", "new"]).output;
+    assert(newHelp.canFind("--title"), newHelp);
+    string infoHelp = execute([cliExe, "help", "info"]).output;
+    assert(infoHelp.canFind("Sulfur"), infoHelp);
+
+    string cliProject = buildPath(work, "starter-game");
+    auto newRes = execute([cliExe, "new", cliProject, "--title", "Starter Game"]);
+    assert(newRes.status == 0, "new failed:\n" ~ newRes.output);
+    assert(exists(buildPath(cliProject, "project.json")));
+    assert(exists(buildPath(cliProject, "project", "game", "manifest.json")));
+    assert(exists(buildPath(cliProject, "project", "game", "scene", "world.x3d")));
+    assert(exists(buildPath(cliProject, "project", "game", "prefab", "world.json")));
+    assert(exists(buildPath(cliProject, "project", "game", "ui", "main-menu.json")));
+    assert(exists(buildPath(cliProject, "project", "game", "script", "game.json")));
+    assert(exists(buildPath(cliProject, "project", "game", "script", "game.js")));
+    assert(exists(buildPath(cliProject, "project", "game", "configuration", "defaults.json")));
+
+    auto valRes = execute([cliExe, "validate", cliProject]);
+    assert(valRes.status == 0, "validate on scaffolded project failed:\n" ~ valRes.output);
+
+    auto cookRes = execute([cliExe, "cook", cliProject]);
+    assert(cookRes.status == 0, "cook on scaffolded project failed:\n" ~ cookRes.output);
+    assert(exists(buildPath(cliProject, "build", "content", "game", "starter-game", ".catalog.drw")));
+
+    auto infoRes = execute([cliExe, "info", cliProject]);
+    assert(infoRes.status == 0, "info failed:\n" ~ infoRes.output);
+    assert(infoRes.output.canFind("starter-game"), infoRes.output);
+    assert(infoRes.output.canFind("D Compilers (optional):"), infoRes.output);
+    assert(infoRes.output.canFind("Sulfur SDK:"), infoRes.output);
+    assert(infoRes.output.canFind("Wardrobe Bindings:"), infoRes.output);
+    assert(infoRes.output.canFind("Vulkan & AV1:"), infoRes.output);
+    assert(infoRes.output.canFind("Cross-compilation Toolchains (optional):"), infoRes.output);
+
+    // Missing D compiler, vulkaninfo, and cross-compilation tools must NOT be an error.
+    string[string] emptyPathEnv = [
+        "PATH": work,
+        "ANDROID_HOME": "",
+        "ANDROID_SDK_ROOT": "",
+        "ANDROID_NDK_HOME": "",
+        "VULKAN_SDK": "",
+    ];
+    auto infoNoTools = execute([cliExe, "info", cliProject], emptyPathEnv, Config.none, size_t.max, work);
+    assert(infoNoTools.status == 0, "info with empty PATH failed:\n" ~ infoNoTools.output);
+    assert(infoNoTools.output.canFind("Neither ldc2 nor dmd found"), infoNoTools.output);
+
+    // Explicitly passed invalid project path must exit non-zero.
+    auto infoBadProj = execute([cliExe, "info", buildPath(work, "does-not-exist")]);
+    assert(infoBadProj.status == 1, infoBadProj.output);
 }

@@ -9,14 +9,18 @@ import bluelava.cooking;
 import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import bluelava.core.scripting : scriptWorkerPathEnvironment;
+import bluelava.core.types : validIdentifier;
 import std.algorithm.searching : canFind, endsWith, startsWith;
-import std.array : join;
+import std.algorithm.sorting : sort;
+import std.array : join, replace;
 import std.conv : to;
-import std.file : exists, isDir, isFile, isSymlink, readText;
-import std.path : absolutePath, baseName, buildNormalizedPath, buildPath;
-import std.process : Config, environment, spawnProcess, wait;
+import std.file : dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, readText, rmdirRecurse,
+    SpanMode, write;
+import std.json : JSONValue;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, pathSplitter;
+import std.process : Config, environment, execute, spawnProcess, wait;
 import std.stdio : stderr, writeln;
-import std.string : indexOf, toLower;
+import std.string : indexOf, lineSplitter, strip, toLower;
 
 private string engineVersionString()
 {
@@ -142,6 +146,770 @@ private int runHelp(string topic)
 {
     writeln(topic.length != 0 ? commandUsage(topic) : globalUsage);
     return 0;
+}
+
+private string escapeXmlAttribute(string value)
+{
+    return value.replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;");
+}
+
+/// Scaffolds a clean Blue Lava authoring project matching the engine's standard layout.
+bool scaffoldNewProject(string targetPath, string titleOverride, out string createdPath, out string error)
+{
+    createdPath = null;
+    string trimmedTarget = targetPath.strip;
+    if (trimmedTarget.length == 0)
+    {
+        error = "Target project path cannot be empty.";
+        return false;
+    }
+
+    string normalized = buildNormalizedPath(absolutePath(trimmedTarget));
+    string identifier = baseName(normalized);
+    if (identifier.length == 0 || identifier == "." || identifier == ".." ||
+        identifier == "/" || identifier == "\\" || !validIdentifier(identifier) ||
+        identifier.canFind('/') || identifier.canFind('\\'))
+    {
+        error = "Project directory name '" ~ identifier ~ "' is not a valid identifier.";
+        return false;
+    }
+
+    if (exists(normalized))
+    {
+        error = "Target path already exists: '" ~ normalized ~ "'.";
+        return false;
+    }
+
+    string displayName = titleOverride.strip.length != 0 ? titleOverride.strip : identifier;
+
+    try
+    {
+        string gameDir = buildPath(normalized, "project", "game");
+        mkdirRecurse(gameDir);
+        foreach (category; standardContentCategories)
+        {
+            mkdirRecurse(buildPath(gameDir, category));
+        }
+
+        JSONValue jsPolicy = JSONValue([
+            "compile": JSONValue(false),
+            "enabled": JSONValue(true),
+            "scene": JSONValue(true),
+            "ui": JSONValue(true),
+        ]);
+        JSONValue scriptPolicy = JSONValue([
+            "javascript": jsPolicy,
+        ]);
+        JSONValue projectJson = JSONValue([
+            "projectIdentifier": JSONValue(identifier),
+            "displayName": JSONValue(displayName),
+            "sourceRoot": JSONValue("project"),
+            "buildRoot": JSONValue("build"),
+            "bundleRoot": JSONValue("bundle"),
+            "gameDatabaseName": JSONValue(identifier),
+            "developmentTrustEnabled": JSONValue(false),
+            "scriptPolicy": scriptPolicy,
+        ]);
+        write(buildPath(normalized, "project.json"), projectJson.toPrettyString() ~ "\n");
+
+        JSONValue startupDomain = JSONValue([
+            "identifier": JSONValue("world"),
+            "name": JSONValue("World"),
+            "stepMode": JSONValue("fixed"),
+            "fixedDeltaNanoseconds": JSONValue(16666667),
+        ]);
+        JSONValue startupInstance = JSONValue([
+            "domainIdentifier": JSONValue("world"),
+            "prefabIdentifier": JSONValue("world"),
+        ]);
+        JSONValue startupInterface = JSONValue([
+            "interfaceIdentifier": JSONValue("content://@ui:main-menu"),
+            "instanceIdentifier": JSONValue("main-menu"),
+            "visible": JSONValue(true),
+        ]);
+        JSONValue manifestJson = JSONValue([
+            "identifier": JSONValue(identifier),
+            "title": JSONValue(displayName),
+            "version": JSONValue("1.0.0"),
+            "packageKind": JSONValue("game"),
+            "license": JSONValue("MIT"),
+            "supportedEnvironments": JSONValue([
+                JSONValue("client"),
+                JSONValue("headless"),
+            ]),
+            "startupDomains": JSONValue([startupDomain]),
+            "startupInstances": JSONValue([startupInstance]),
+            "requiredCapabilities": JSONValue([
+                JSONValue("bluelava.window"),
+                JSONValue("bluelava.ui"),
+                JSONValue("bluelava.scene.presentation"),
+            ]),
+            "startupInterfaces": JSONValue([startupInterface]),
+            "scripts": JSONValue([JSONValue("@script:game")]),
+        ]);
+        write(buildPath(gameDir, "manifest.json"), manifestJson.toPrettyString() ~ "\n");
+
+        JSONValue defaultsJson = JSONValue([
+            "scopeLevel": JSONValue("gameDeveloper"),
+            "sourceIdentifier": JSONValue(identifier ~ "-defaults"),
+            "entries": JSONValue([
+                "scripting.language.javascript": JSONValue(true),
+                "scripting.api.component": JSONValue(true),
+                "scripting.api.domain": JSONValue(true),
+                "scripting.api.entity": JSONValue(true),
+                "scripting.api.scene": JSONValue(true),
+                "scripting.api.ui": JSONValue(true),
+                "window.width": JSONValue(1280),
+                "window.height": JSONValue(720),
+            ]),
+        ]);
+        write(buildPath(gameDir, "configuration", "defaults.json"), defaultsJson.toPrettyString() ~ "\n");
+
+        string sceneXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ~
+            "<X3D profile=\"Full\" version=\"4.0\">\n" ~
+            "  <head>\n" ~
+            "    <meta name=\"description\" content=\"" ~ escapeXmlAttribute(displayName) ~ " starter scene\"/>\n" ~
+            "  </head>\n" ~
+            "  <Scene>\n" ~
+            "    <NavigationInfo headlight=\"true\"/>\n" ~
+            "    <Background skyColor=\"0.08 0.1 0.16\"/>\n" ~
+            "    <Viewpoint description=\"Main camera\" position=\"0 1.5 6\"/>\n" ~
+            "  </Scene>\n" ~
+            "</X3D>\n";
+        write(buildPath(gameDir, "scene", "world.x3d"), sceneXml);
+
+        JSONValue prefabJson = JSONValue([
+            "identifier": JSONValue("world"),
+            "displayName": JSONValue("World"),
+            "entities": JSONValue([
+                JSONValue([
+                    "localId": JSONValue("world"),
+                    "name": JSONValue("World"),
+                    "scripts": JSONValue([JSONValue("@script:game")]),
+                    "components": JSONValue([
+                        JSONValue([
+                            "typeIdentifier": JSONValue("bluelava.scene.instance"),
+                            "properties": JSONValue([
+                                "scene": JSONValue("content://@scene:world.x3d"),
+                            ]),
+                        ]),
+                    ]),
+                ]),
+            ]),
+        ]);
+        write(buildPath(gameDir, "prefab", "world.json"), prefabJson.toPrettyString() ~ "\n");
+
+        JSONValue uiJson = JSONValue([
+            "identifier": JSONValue("main-menu"),
+            "scaling": JSONValue([
+                "referenceWidth": JSONValue(1280),
+                "referenceHeight": JSONValue(720),
+                "mode": JSONValue("height"),
+            ]),
+            "root": JSONValue([
+                "kind": JSONValue("column"),
+                "identifier": JSONValue("root"),
+                "padding": JSONValue(32),
+                "gap": JSONValue(16),
+                "placement": JSONValue([
+                    "width": JSONValue([
+                        "mode": JSONValue("percent"),
+                        "value": JSONValue(100),
+                    ]),
+                    "height": JSONValue([
+                        "mode": JSONValue("percent"),
+                        "value": JSONValue(100),
+                    ]),
+                ]),
+                "children": JSONValue([
+                    JSONValue([
+                        "kind": JSONValue("label"),
+                        "identifier": JSONValue("title"),
+                        "text": JSONValue(displayName),
+                    ]),
+                ]),
+            ]),
+        ]);
+        write(buildPath(gameDir, "ui", "main-menu.json"), uiJson.toPrettyString() ~ "\n");
+
+        JSONValue scriptMetaJson = JSONValue([
+            "identifier": JSONValue("game"),
+            "resource": JSONValue("game://@script:game.js"),
+            "language": JSONValue("javascript"),
+            "entryPoints": JSONValue([
+                "initialize": JSONValue("on_init"),
+                "update": JSONValue("on_update"),
+            ]),
+            "requiredSurfaces": JSONValue([
+                JSONValue("component"),
+                JSONValue("domain"),
+                JSONValue("entity"),
+            ]),
+        ]);
+        write(buildPath(gameDir, "script", "game.json"), scriptMetaJson.toPrettyString() ~ "\n");
+
+        string scriptSource =
+            "let domain = 0;\n" ~
+            "\n" ~
+            "function on_init(domainId) {\n" ~
+            "    domain = Number(domainId);\n" ~
+            "}\n" ~
+            "\n" ~
+            "function on_update() {\n" ~
+            "}\n";
+        write(buildPath(gameDir, "script", "game.js"), scriptSource);
+    }
+    catch (Exception ex)
+    {
+        try
+        {
+            if (exists(normalized))
+            {
+                rmdirRecurse(normalized);
+            }
+        }
+        catch (Exception)
+        {
+        }
+        error = "Failed to scaffold project at '" ~ normalized ~ "': " ~ ex.msg;
+        return false;
+    }
+
+    createdPath = normalized;
+    error = null;
+    return true;
+}
+
+private int runNew(const CliOptions options)
+{
+    string createdPath;
+    string err;
+    if (!scaffoldNewProject(options.projectPath, options.projectTitle, createdPath, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
+    writeln("Created Blue Lava project at ", createdPath);
+    writeln("  Config:   project.json");
+    writeln("  Manifest: project/game/manifest.json");
+    writeln("  Scene:    project/game/scene/world.x3d");
+    writeln("  Prefab:   project/game/prefab/world.json");
+    writeln("  UI:       project/game/ui/main-menu.json");
+    writeln("  Script:   project/game/script/game.js");
+    writeln("Next: run 'bluelavacli validate ", options.projectPath, "' or 'bluelavacli run ", options.projectPath, "'.");
+    return 0;
+}
+
+struct CompilerInfo
+{
+    string name;
+    string path;
+    string versionLine;
+}
+
+struct SdkComponentInfo
+{
+    string versionString;
+    string libraryDir;
+    size_t libraryCount;
+    string headerPath;
+    bool hasLibraries;
+    bool hasHeaders;
+}
+
+struct VulkanEnvironmentInfo
+{
+    bool vulkanInfoAvailable;
+    string instanceVersion;
+    string[] devices;
+    bool av1DecodeSupported;
+    bool av1EncodeSupported;
+    bool videoQueueSupported;
+    bool sulfurAv1LibraryPresent;
+}
+
+struct CrossToolchainInfo
+{
+    string androidSdkPath;
+    string androidNdkPath;
+    string adbPath;
+    string mingwGccPath;
+    string winePath;
+    string clPath;
+    string vulkanSdkPath;
+    string[] windowsRustTargets;
+}
+
+struct HostEnvironmentInfo
+{
+    CompilerInfo[] dCompilers;
+    SdkComponentInfo sulfur;
+    SdkComponentInfo wardrobe;
+    VulkanEnvironmentInfo vulkan;
+    CrossToolchainInfo cross;
+}
+
+private string findExecutableOnPath(string name)
+{
+    string pathEnv = environment.get("PATH", "");
+    if (pathEnv.length == 0)
+    {
+        return null;
+    }
+    version (Windows)
+    {
+        enum separator = ';';
+        string[] names = name.toLower.endsWith(".exe") ? [name] : [name, name ~ ".exe"];
+    }
+    else
+    {
+        enum separator = ':';
+        string[] names = [name];
+    }
+    size_t start = 0;
+    while (start <= pathEnv.length)
+    {
+        ptrdiff_t idx = pathEnv[start .. $].indexOf(separator);
+        string dir = idx < 0 ? pathEnv[start .. $] : pathEnv[start .. start + idx];
+        if (dir.length != 0)
+        {
+            foreach (candidateName; names)
+            {
+                string candidate = buildPath(dir, candidateName);
+                if (exists(candidate) && isFile(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+        if (idx < 0)
+        {
+            break;
+        }
+        start += idx + 1;
+    }
+    return null;
+}
+
+private string firstOutputLine(string text)
+{
+    foreach (line; text.lineSplitter)
+    {
+        string trimmed = line.strip;
+        if (trimmed.length != 0)
+        {
+            return trimmed;
+        }
+    }
+    return null;
+}
+
+private string probeCommandFirstLine(const string[] command)
+{
+    try
+    {
+        auto result = execute(command);
+        if (result.status == 0)
+        {
+            return firstOutputLine(result.output);
+        }
+    }
+    catch (Exception)
+    {
+    }
+    return null;
+}
+
+/// Parses `vulkaninfo` output into structured device and AV1 video extension fields.
+void parseVulkanInfo(string output, ref VulkanEnvironmentInfo info)
+{
+    foreach (line; output.lineSplitter)
+    {
+        string trimmed = line.strip;
+        if (trimmed.startsWith("Vulkan Instance Version:"))
+        {
+            info.instanceVersion = trimmed["Vulkan Instance Version:".length .. $].strip;
+        }
+        else if (trimmed.startsWith("deviceName"))
+        {
+            ptrdiff_t eq = trimmed.indexOf('=');
+            if (eq >= 0)
+            {
+                string dev = trimmed[eq + 1 .. $].strip;
+                if (dev.length != 0 && !info.devices.canFind(dev))
+                {
+                    info.devices ~= dev;
+                }
+            }
+        }
+        else if (trimmed.startsWith("VK_KHR_video_decode_av1"))
+        {
+            info.av1DecodeSupported = true;
+        }
+        else if (trimmed.startsWith("VK_KHR_video_encode_av1"))
+        {
+            info.av1EncodeSupported = true;
+        }
+        else if (trimmed.startsWith("VK_KHR_video_queue"))
+        {
+            info.videoQueueSupported = true;
+        }
+    }
+}
+
+private string readTrimmedFile(string path)
+{
+    try
+    {
+        if (exists(path) && isFile(path))
+        {
+            return firstOutputLine(readText(path));
+        }
+    }
+    catch (Exception)
+    {
+    }
+    return null;
+}
+
+HostEnvironmentInfo inspectHostEnvironment(const CliRuntimeLocator locator)
+{
+    HostEnvironmentInfo info;
+
+    // 1. D compilers (informational only; never treated as an error when missing).
+    foreach (compilerName; ["ldc2", "dmd"])
+    {
+        string path = findExecutableOnPath(compilerName);
+        if (path.length != 0)
+        {
+            string ver = probeCommandFirstLine([path, "--version"]);
+            info.dCompilers ~= CompilerInfo(compilerName, path, ver);
+        }
+    }
+
+    // 2. Sulfur SDK shared libraries, headers, and version.
+    string[] libDirs = locator.librarySearchDirectories();
+    string[] sdkRoots = locator.sdkSearchRoots();
+    foreach (dir; libDirs)
+    {
+        size_t count = 0;
+        try
+        {
+            foreach (entry; dirEntries(dir, SpanMode.shallow))
+            {
+                string leaf = baseName(entry.name).toLower;
+                if (entry.isFile && (leaf.startsWith("libsulfur-") || leaf.startsWith("sulfur")))
+                {
+                    ++count;
+                    if (leaf.startsWith("libsulfur-format-video") || leaf.startsWith("libsulfur-video") ||
+                        leaf.canFind("sulfur-format-video") || leaf.canFind("sulfur-video"))
+                    {
+                        info.vulkan.sulfurAv1LibraryPresent = true;
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+        if (count > 0 && !info.sulfur.hasLibraries)
+        {
+            info.sulfur.hasLibraries = true;
+            info.sulfur.libraryDir = absolutePath(dir);
+            info.sulfur.libraryCount = count;
+        }
+    }
+    foreach (root; sdkRoots)
+    {
+        string statusHeader = buildPath(root, "include", "sulfur", "status.h");
+        if (!info.sulfur.hasHeaders && exists(statusHeader) && isFile(statusHeader))
+        {
+            info.sulfur.hasHeaders = true;
+            info.sulfur.headerPath = buildPath(root, "include", "sulfur");
+        }
+        string verPath = buildPath(root, "VERSION");
+        if (info.sulfur.versionString.length == 0 && exists(verPath) && isFile(verPath))
+        {
+            // Skip Blue Lava's own VERSION file if it lives next to sulfur headers.
+            if (exists(statusHeader))
+            {
+                info.sulfur.versionString = readTrimmedFile(verPath);
+            }
+        }
+    }
+
+    // 3. Wardrobe bindings shared libraries, headers, and version.
+    foreach (dir; libDirs)
+    {
+        version (Windows)
+        {
+            string libPath = buildPath(dir, "wardrobe_c.dll");
+        }
+        else
+        {
+            string libPath = buildPath(dir, "libwardrobe-client.so");
+        }
+        if (!info.wardrobe.hasLibraries && exists(libPath) && isFile(libPath))
+        {
+            info.wardrobe.hasLibraries = true;
+            info.wardrobe.libraryDir = absolutePath(dir);
+            info.wardrobe.libraryCount = 1;
+        }
+    }
+    foreach (root; sdkRoots)
+    {
+        string headerPath = buildPath(root, "include", "wardrobe-client.h");
+        if (!info.wardrobe.hasHeaders && exists(headerPath) && isFile(headerPath))
+        {
+            info.wardrobe.hasHeaders = true;
+            info.wardrobe.headerPath = headerPath;
+            string buildInfo = buildPath(root, "BUILD-INFO");
+            if (info.wardrobe.versionString.length == 0 && exists(buildInfo) && isFile(buildInfo))
+            {
+                info.wardrobe.versionString = readTrimmedFile(buildInfo);
+            }
+        }
+    }
+
+    // 4. Vulkan driver and AV1 video support (informational).
+    string vulkanInfoExe = findExecutableOnPath("vulkaninfo");
+    if (vulkanInfoExe.length != 0)
+    {
+        try
+        {
+            auto res = execute([vulkanInfoExe]);
+            if (res.status == 0)
+            {
+                info.vulkan.vulkanInfoAvailable = true;
+                parseVulkanInfo(res.output, info.vulkan);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    // 5. Cross-compilation toolchains (informational).
+    string androidHome = environment.get("ANDROID_HOME", "");
+    if (androidHome.length == 0)
+    {
+        androidHome = environment.get("ANDROID_SDK_ROOT", "");
+    }
+    if (androidHome.length != 0 && exists(androidHome) && isDir(androidHome))
+    {
+        info.cross.androidSdkPath = androidHome;
+    }
+    string ndkHome = environment.get("ANDROID_NDK_HOME", "");
+    if (ndkHome.length != 0 && exists(ndkHome) && isDir(ndkHome))
+    {
+        info.cross.androidNdkPath = ndkHome;
+    }
+    info.cross.adbPath = findExecutableOnPath("adb");
+    info.cross.mingwGccPath = findExecutableOnPath("x86_64-w64-mingw32-gcc");
+    info.cross.winePath = findExecutableOnPath("wine");
+    info.cross.clPath = findExecutableOnPath("cl");
+    string vulkanSdk = environment.get("VULKAN_SDK", "");
+    if (vulkanSdk.length != 0 && exists(vulkanSdk) && isDir(vulkanSdk))
+    {
+        info.cross.vulkanSdkPath = vulkanSdk;
+    }
+    string rustupExe = findExecutableOnPath("rustup");
+    if (rustupExe.length != 0)
+    {
+        try
+        {
+            auto res = execute([rustupExe, "target", "list", "--installed"]);
+            if (res.status == 0)
+            {
+                foreach (line; res.output.lineSplitter)
+                {
+                    string target = line.strip;
+                    if (target.canFind("windows"))
+                    {
+                        info.cross.windowsRustTargets ~= target;
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    return info;
+}
+
+private int runInfo(const CliOptions options, const CliRuntimeLocator locator)
+{
+    string ver = engineVersionString();
+    writeln("Blue Lava Engine ", ver, " (bluelavacli ", ver, ")");
+    version (Windows)
+    {
+        enum platformLabel = "windows";
+    }
+    else version (linux)
+    {
+        enum platformLabel = "linux";
+    }
+    else
+    {
+        enum platformLabel = "other";
+    }
+    version (X86_64)
+    {
+        enum archLabel = "x86_64";
+    }
+    else version (AArch64)
+    {
+        enum archLabel = "aarch64";
+    }
+    else
+    {
+        enum archLabel = "unknown";
+    }
+    writeln("Host: ", platformLabel, "-", archLabel);
+
+    bool ok = true;
+    writeln();
+    writeln("Project:");
+    string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
+    bool hasProjectFiles = exists(buildPath(projectRoot, "project.json")) ||
+        exists(buildPath(projectRoot, "project", "game", "manifest.json"));
+    if (options.hasProjectPath || hasProjectFiles)
+    {
+        ProjectConfig config;
+        string err;
+        SourcePackageLayout[] packages;
+        if (!loadProjectConfig(projectRoot, config, err) ||
+            !discoverSourcePackages(projectRoot, config, packages, err))
+        {
+            stderr.writeln("bluelavacli: error: ", err);
+            writeln("  [error] Invalid project at ", projectRoot, ": ", err);
+            ok = false;
+        }
+        else
+        {
+            writeln("  Path:     ", projectRoot);
+            writeln("  Id:       ", config.projectIdentifier);
+            writeln("  Title:    ", config.displayName);
+            writeln("  Database: ", config.gameDatabaseName);
+            writeln("  Packages: ", packages.length);
+            foreach (ref pkg; packages)
+            {
+                writeln("    - ", pkg.packageIdentifier, " (", pkg.kind.to!string, ", db=", pkg.databaseName, ")");
+            }
+            string[] scriptLanguages;
+            string[] unselectedScripts;
+            string langErr;
+            if (ContentCooker.resolveScriptLanguages(projectRoot, config, scriptLanguages, unselectedScripts, langErr))
+            {
+                writeln("  Scripts:  ", scriptLanguages.length != 0 ? scriptLanguages.join(", ") : "none");
+            }
+        }
+    }
+    else
+    {
+        writeln("  none (run inside a project directory or pass a project path)");
+    }
+
+    HostEnvironmentInfo env = inspectHostEnvironment(locator);
+
+    writeln();
+    writeln("D Compilers (optional):");
+    if (env.dCompilers.length == 0)
+    {
+        writeln("  [info] Neither ldc2 nor dmd found (optional; games can be made without a D compiler)");
+    }
+    else
+    {
+        foreach (compiler; env.dCompilers)
+        {
+            writeln("  [ok] ", compiler.name, ": ", compiler.path,
+                compiler.versionLine.length != 0 ? " (" ~ compiler.versionLine ~ ")" : "");
+        }
+    }
+
+    writeln();
+    writeln("Sulfur SDK:");
+    if (env.sulfur.hasLibraries)
+    {
+        writeln("  [ok] Libraries: ", env.sulfur.libraryCount, " file(s) in ", env.sulfur.libraryDir);
+    }
+    else
+    {
+        writeln("  [missing] Shared libraries not found");
+        ok = false;
+    }
+    if (env.sulfur.hasHeaders)
+    {
+        writeln("  [ok] Headers:   ", env.sulfur.headerPath);
+    }
+    else
+    {
+        writeln("  [info] Headers not found (only needed for native development)");
+    }
+    if (env.sulfur.versionString.length != 0)
+    {
+        writeln("  Version:        ", env.sulfur.versionString);
+    }
+
+    writeln();
+    writeln("Wardrobe Bindings:");
+    if (env.wardrobe.hasLibraries)
+    {
+        writeln("  [ok] Library: ", env.wardrobe.libraryDir);
+    }
+    else
+    {
+        writeln("  [missing] Shared library not found");
+        ok = false;
+    }
+    if (env.wardrobe.hasHeaders)
+    {
+        writeln("  [ok] Header:  ", env.wardrobe.headerPath);
+    }
+    else
+    {
+        writeln("  [info] Header not found (only needed for native development)");
+    }
+    if (env.wardrobe.versionString.length != 0)
+    {
+        writeln("  Version:      ", env.wardrobe.versionString);
+    }
+
+    writeln();
+    writeln("Vulkan & AV1:");
+    if (env.vulkan.vulkanInfoAvailable)
+    {
+        writeln("  [ok] Instance: ", env.vulkan.instanceVersion.length != 0 ? env.vulkan.instanceVersion : "detected");
+        writeln("  Devices:       ", env.vulkan.devices.length != 0 ? env.vulkan.devices.join(", ") : "none reported");
+        writeln("  AV1 decode:    ", env.vulkan.av1DecodeSupported ? "supported (VK_KHR_video_decode_av1)" : "not reported");
+        writeln("  AV1 encode:    ", env.vulkan.av1EncodeSupported ? "supported (VK_KHR_video_encode_av1)" : "not reported");
+        writeln("  Video queue:   ", env.vulkan.videoQueueSupported ? "supported (VK_KHR_video_queue)" : "not reported");
+    }
+    else
+    {
+        writeln("  [info] vulkaninfo not available or no Vulkan driver accessible");
+    }
+    writeln("  Sulfur AV1:    ", env.vulkan.sulfurAv1LibraryPresent ? "video library present" : "not found");
+
+    writeln();
+    writeln("Cross-compilation Toolchains (optional):");
+    writeln("  Android SDK:   ", env.cross.androidSdkPath.length != 0 ? env.cross.androidSdkPath : "not configured");
+    writeln("  Android NDK:   ", env.cross.androidNdkPath.length != 0 ? env.cross.androidNdkPath : "not configured");
+    writeln("  adb:           ", env.cross.adbPath.length != 0 ? env.cross.adbPath : "not found");
+    writeln("  MinGW-w64:     ", env.cross.mingwGccPath.length != 0 ? env.cross.mingwGccPath : "not found");
+    writeln("  Wine:          ", env.cross.winePath.length != 0 ? env.cross.winePath : "not found");
+    writeln("  MSVC cl:       ", env.cross.clPath.length != 0 ? env.cross.clPath : "not found");
+    writeln("  VULKAN_SDK:    ", env.cross.vulkanSdkPath.length != 0 ? env.cross.vulkanSdkPath : "not configured");
+    writeln("  Rust Windows:  ", env.cross.windowsRustTargets.length != 0
+        ? env.cross.windowsRustTargets.join(", ") : "no windows targets installed");
+
+    return ok ? 0 : 1;
 }
 
 private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
@@ -751,6 +1519,10 @@ int runCli(const CliOptions options)
             return runHelp(options.helpTopic);
         case CliCommand.version_:
             return runVersion();
+        case CliCommand.new_:
+            return runNew(options);
+        case CliCommand.info:
+            return runInfo(options, locator);
         case CliCommand.validate:
             return runValidate(options, locator);
         case CliCommand.cook:
