@@ -3,9 +3,11 @@
 
 module bluelava.cooking.project_model;
 
-import bluelava.core.manifest : ContentPackageKind, GameManifest;
-import bluelava.core.scripting : ScriptLanguage;
-import bluelava.core.types : validIdentifier;
+import bluelava.cooking.source_parser : parseConfigurationLayerJson, parseManifestJson;
+import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope, ContentPackageKind, GameManifest;
+import bluelava.core.scripting : scriptingApiSettingPrefix, ScriptLanguage;
+import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
+import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
 import std.file : dirEntries, exists, isDir, isFile, readText, SpanMode;
 import std.json : JSONType, JSONValue, parseJSON;
@@ -112,6 +114,52 @@ public string findPackageManifestFile(string packageSourceDir)
         return plainPath;
     }
     return null;
+}
+
+/// Reads the `scripting.api.*` settings that the game in `gameDirectory` sets in its manifest and its
+/// game developer configuration, by API name. An API that is absent stays off in the Player.
+public bool[string] readScriptApiSettings(string gameDirectory)
+{
+    bool[string] settings;
+    void apply(string identifier, const PropertyValue value)
+    {
+        if (identifier.startsWith(scriptingApiSettingPrefix) && value.kind == PropertyValueKind.boolean)
+        {
+            settings[identifier[scriptingApiSettingPrefix.length .. $]] = value.booleanValue;
+        }
+    }
+
+    string manifestPath = findPackageManifestFile(gameDirectory);
+    GameManifest manifest;
+    string error;
+    if (manifestPath !is null && parseManifestJson(readText(manifestPath), manifest, error))
+    {
+        foreach (setting; manifest.settings)
+        {
+            if (setting.hasDefault)
+            {
+                apply(setting.identifier, setting.defaultValue);
+            }
+        }
+    }
+    string folder = buildPath(gameDirectory, "configuration");
+    if (exists(folder) && isDir(folder))
+    {
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+        {
+            ConfigurationLayer layer;
+            if (entry.isFile && parseConfigurationLayerJson(readText(entry.name), "game",
+                ConfigurationScope.gameDeveloper, layer, error) &&
+                layer.scopeLevel == ConfigurationScope.gameDeveloper)
+            {
+                foreach (item; layer.entries)
+                {
+                    apply(item.identifier, item.value);
+                }
+            }
+        }
+    }
+    return settings;
 }
 
 /// Loads `project.json` (or `project/project.json`) if present, or synthesizes a valid

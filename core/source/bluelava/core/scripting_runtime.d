@@ -158,7 +158,7 @@ final class ScriptRuntime
         }
         ScriptExecutionPolicy policy;
         sulfur_status status = buildScriptExecutionPolicy(config, functions, policy,
-            worker.length == 0 ? SULFUR_EXECUTION_FINITE : SULFUR_EXECUTION_PERSISTENT);
+            worker.length == 0 ? SULFUR_EXECUTION_FINITE : SULFUR_EXECUTION_PERSISTENT, language);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Invalid scripting execution policy");

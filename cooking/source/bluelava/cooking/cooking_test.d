@@ -1138,3 +1138,117 @@ unittest
         context.configuration().rejectionReason());
     assert(context.configuration().get(setting, value) && value.unsignedValue == 30_000_000);
 }
+
+// javac -g:none output of public classes in the default package. Dive has on_init and on_update, which
+// take three longs, and jump, which takes nothing. Food has only on_init.
+private enum diveClass = "yv66vgAAAEEADgoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAERGl2ZQEABENv" ~
+    "ZGUBAAdvbl9pbml0AQAGKEpKSilWAQAJb25fdXBkYXRlAQAEanVtcAAhAAcAAgAAAAAABAABAAUABgABAAkAAAARAAEAAQAA" ~
+    "AAUqtwABsQAAAAAACQAKAAsAAQAJAAAADQAAAAYAAAABsQAAAAAACQAMAAsAAQAJAAAADQAAAAYAAAABsQAAAAAACQANAAYA" ~
+    "AQAJAAAADQAAAAAAAAABsQAAAAAAAA==";
+private enum foodClass = "yv66vgAAAEEADAoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAERm9vZAEABENv" ~
+    "ZGUBAAdvbl9pbml0AQAGKEpKSilWACEABwACAAAAAAACAAEABQAGAAEACQAAABEAAQABAAAABSq3AAGxAAAAAAAJAAoACwAB" ~
+    "AAkAAAANAAAABgAAAAGxAAAAAAAA";
+
+private ubyte[] classBytes(string encoded)
+{
+    import std.base64 : Base64;
+
+    return Base64.decode(encoded);
+}
+
+private ubyte[] jarBytes(string[string] classes, string folder = "")
+{
+    import std.zip : ArchiveMember, ZipArchive;
+
+    auto archive = new ZipArchive();
+    foreach (name, encoded; classes)
+    {
+        auto entry = new ArchiveMember();
+        entry.name = folder ~ name ~ ".class";
+        entry.expandedData(classBytes(encoded));
+        archive.addMember(entry);
+    }
+    return cast(ubyte[]) archive.build();
+}
+
+// A Java artifact is read the way Sulfur's Java adapter loads it, and its callbacks resolve before launch.
+unittest
+{
+    JavaClass[] classes;
+    bool isArchive;
+    string error;
+    assert(readJavaArtifact(classBytes(diveClass), classes, isArchive, error), error);
+    assert(!isArchive && classes.length == 1 && classes[0].name == "Dive" && classes[0].isPublic);
+    assert(resolveJavaEntry(classes, isArchive, "on_update", 3, error), error);
+    assert(resolveJavaEntry(classes, isArchive, "Dive#jump", 0, error), error);
+    assert(!resolveJavaEntry(classes, isArchive, "jump", 3, error) && error.canFind("takes 3 numbers"), error);
+    assert(!resolveJavaEntry(classes, isArchive, "Food#on_init", 3, error) && error.canFind("not in the artifact"));
+
+    assert(readJavaArtifact(jarBytes(["Dive": diveClass, "Food": foodClass]), classes, isArchive, error), error);
+    assert(isArchive && classes.length == 2 && classes[0].name == "Dive" && classes[1].name == "Food");
+    assert(resolveJavaEntry(classes, isArchive, "Food#on_init", 3, error), error);
+    assert(!resolveJavaEntry(classes, isArchive, "on_init", 3, error) && error.canFind("Class#on_init"), error);
+    assert(!resolveJavaEntry(classes, isArchive, "Food#on_update", 3, error));
+
+    assert(!readJavaArtifact(jarBytes(["Dive": diveClass], "build/"), classes, isArchive, error) &&
+        error.canFind("stored as build/Dive.class"), error);
+    assert(!readJavaArtifact(classBytes(diveClass)[0 .. 60], classes, isArchive, error) &&
+        error.canFind("incomplete"), error);
+    ubyte[] newer = classBytes(diveClass);
+    newer[7] = 70;
+    assert(!readJavaArtifact(newer, classes, isArchive, error) && error.canFind("--release 25"), error);
+    assert(!readJavaArtifact(cast(const(ubyte)[]) "public class Dive {}", classes, isArchive, error));
+}
+
+// Cooking stops at a Java script whose artifact is missing, is source, or lost a callback, and names
+// the APIs that the project's settings would refuse.
+unittest
+{
+    string root = buildPath(tempDir(), "bluelava-java-cook-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "project", "game");
+    mkdirRecurse(buildPath(game, "script"));
+    mkdirRecurse(buildPath(game, "configuration"));
+    write(buildPath(root, "project.json"), `{"projectIdentifier":"reef","scriptPolicy":{"java":{"enabled":true}}}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"reef","title":"Reef","version":"1.0.0",` ~
+        `"license":"MIT","supportedEnvironments":["headless"]}`);
+    string definition = buildPath(game, "script", "Dive.json");
+    string jar = buildPath(game, "script", "Dive.jar");
+    write(definition, `{"identifier":"Dive","resource":"game://@script:Dive.java","language":"java",` ~
+        `"entryPoints":{"update":"on_update"}}`);
+    write(buildPath(game, "script", "Dive.java"), "public class Dive {}");
+
+    auto cooker = new ContentCooker();
+    void refused(string reason)
+    {
+        CookReport report = cooker.cookProject(root);
+        assert(!report.ok && report.diagnostics[0].message.canFind(reason), report.diagnostics[0].message);
+    }
+    refused("compiled class or JAR");
+    assert(!cooker.validateProject(root).ok);
+
+    write(definition, `{"identifier":"Dive","source":"game://@script:Dive.java",` ~
+        `"resource":"game://@script:Dive.jar","entryClass":"Dive","language":"java","compiled":true,` ~
+        `"entryPoints":{"update":"Dive#on_update"},"requiredSurfaces":["domain","audio","component"]}`);
+    refused("script/Dive.jar does not exist");
+    // Validation does not run the script build, so the artifact can be absent.
+    assert(cooker.validateProject(root).ok);
+
+    write(jar, jarBytes(["Dive": diveClass, "Food": foodClass]));
+    CookReport cooked = cooker.cookProject(root);
+    assert(cooked.ok, cooked.diagnostics.length != 0 ? cooked.diagnostics[0].message : "cook failed");
+
+    // Only the artifact changes: the definition would be reused.
+    write(jar, jarBytes(["Food": foodClass]));
+    refused("class Dive is not in the artifact");
+    assert(!cooker.validateProject(root).ok);
+
+    write(buildPath(game, "configuration", "game.json"),
+        `{"scopeLevel":"gameDeveloper","entries":{"scripting.api.domain":true,"scripting.api.audio":false}}`);
+    ProjectConfig config;
+    string error;
+    assert(loadProjectConfig(root, config, error), error);
+    string[] problems = ContentCooker.scriptApiProblems(root, config);
+    assert(problems.length == 2 && problems[0].canFind("audio") && problems[1].canFind("component"),
+        problems.length != 0 ? problems[0] : "none");
+}

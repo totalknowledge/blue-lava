@@ -94,6 +94,13 @@ struct ScriptSandboxLimits
     ulong cpuBurstNanoseconds;
 }
 
+/// Limits for a Java worker when the game sets none. The Java virtual machine reserves more address space than Sulfur's
+/// default allows, so it cannot start under that default. Sulfur's adapter still caps the Java heap at 128 MiB.
+enum ScriptSandboxLimits javaSandboxLimits = {
+    memoryBytes: 1_610_612_736, startupCpuNanoseconds: 2_000_000_000, startupWallNanoseconds: 4_000_000_000,
+    cpuBurstNanoseconds: 2_000_000_000
+};
+
 private enum scriptingSandboxSettingPrefix = "scripting.sandbox.";
 
 /// Optional game-controlled limit on the instructions one WebAssembly call may execute. Sulfur owns
@@ -475,9 +482,10 @@ ManifestStatus resolveScriptingConfig(const ConfigurationManager configuration,
 /// Builds the Sulfur execution policy for script contexts: Sulfur's default policy for the
 /// configured profile, the configured mode, and one `SULFUR_EXECUTION_BINDING` grant per
 /// function of every enabled API surface. Sulfur enforces the grants when bindings register.
+/// `language` selects the default limits of a sandboxed worker.
 sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
     const ScriptFunction[] functions, out ScriptExecutionPolicy result,
-    sulfur_execution_lifetime lifetime = SULFUR_EXECUTION_FINITE)
+    sulfur_execution_lifetime lifetime = SULFUR_EXECUTION_FINITE, string language = null)
 {
     sulfur_status status = sulfur_execution_policy_default_with_lifetime(config.profile, lifetime, &result.policy);
     if (status != SULFUR_STATUS_SUCCESS)
@@ -504,7 +512,17 @@ sulfur_status buildScriptExecutionPolicy(const ScriptingConfig config,
     if (result.policy.mode == SULFUR_EXECUTION_SANDBOXED &&
         result.policy.lifetime == SULFUR_EXECUTION_PERSISTENT)
     {
-        const limits = config.sandboxLimits;
+        ScriptSandboxLimits limits = config.sandboxLimits;
+        if (language == "java")
+        {
+            static foreach (member; __traits(allMembers, ScriptSandboxLimits))
+            {
+                if (__traits(getMember, limits, member) == 0)
+                {
+                    __traits(getMember, limits, member) = __traits(getMember, javaSandboxLimits, member);
+                }
+            }
+        }
         if (limits.memoryBytes > size_t.max)
         {
             return SULFUR_STATUS_INVALID_RANGE;

@@ -481,6 +481,13 @@ Sulfur library or a compatible sandbox worker. No language is enabled or include
 exactly the selected languages, and replace any <code>scripting.language.*</code> value in the game's configuration.
 A build stops if a script uses a language that is not selected. A project without <code>scriptPolicy</code>
 includes the languages its scripts use, and its configuration sets the permissions.</p>
+<p>The <strong>APIs</strong> list on the Script page sets which surfaces an attached script asks for. <strong>Request</strong>
+and <strong>Remove</strong> edit the definition's <code>requiredSurfaces</code>, and attaching the script again keeps them. A
+surface that the project does not allow is shown as a conflict until you choose <strong>Allow in project</strong>, which sets
+<code>scripting.api.&lt;name&gt;</code> to <code>true</code> in the game's configuration. Attaching a script allows the domain and
+entity surfaces, and the Scene, UI, Input and Physics surfaces ticked for its language, unless the configuration already
+refuses them. A surface permission applies to all of the game's scripts in every language.
+<code>bluelavacli run</code> and <code>bluelavacli build</code> warn about requested surfaces that the project does not allow.</p>
 <p><code>buildScriptExecutionPolicy</code> starts from <code>sulfur_execution_policy_default(profile)</code>, applies the
 mode, and adds one <code>SULFUR_EXECUTION_BINDING</code> grant per function of every enabled surface. Sulfur
 checks the same grants at registration. The gameplay host selects bounded restricted in-process execution
@@ -554,7 +561,7 @@ drawer. For example, this record calls JavaScript functions in the owning domain
 
 <p><code>compiled</code> selects Sulfur's artifact loader. Source is evaluated from memory. Use the artifact format
 required by the selected Sulfur adapter. With the current SDK, use source for JavaScript and
-Python, WebAssembly artifacts for WebAssembly, and class or JAR artifacts for Java. An unqualified <code>@resource:...</code> program pointer uses the
+Python, WebAssembly artifacts for WebAssembly, and <a href="#java-scripts">class or JAR artifacts for Java</a>. An unqualified <code>@resource:...</code> program pointer uses the
 provider that supplied the definition. A qualified pointer can name another authorized provider.</p>
 <p>List script pointers in the manifest's <code>scripts</code>, a startup domain's <code>scripts</code>, or a prefab entity's
 <code>scripts</code>. <code>@script:guard</code> uses the installed game's provider. A qualified reference such as
@@ -581,7 +588,9 @@ declared component operations.</p>
 <p>Sandbox limits follow the Sulfur profile. The game can set the unsigned integer settings
 <code>scripting.sandbox.memoryBytes</code>, <code>scripting.sandbox.startupCpuNanoseconds</code>,
 <code>scripting.sandbox.startupWallNanoseconds</code>, and <code>scripting.sandbox.cpuBurstNanoseconds</code>.
-A zero value keeps the Sulfur default for the limit.</p>
+A zero value keeps the default for the limit. The Java virtual machine cannot start within Sulfur's default
+memory limit, so Java workers default to 1.5 GiB of address space, 2 seconds of startup processor time and burst,
+and 4 seconds of startup time. Sulfur caps the Java heap at 128 MiB.</p>
 <p>The <code>core</code> grant exposes <code>script_config(key)</code>, <code>timer_add(delayNanoseconds, repeating, callback)</code>
 and <code>timer_cancel(registration)</code>. Configuration values are read as text. Timers use the Sulfur
 event loop. The <code>resource</code> grant also requires exact provider-qualified identifiers listed in the
@@ -641,6 +650,16 @@ authorization even if their <code>project.json</code> enables development trust 
 <code>validate</code>, the Player, Server, and Core never invoke <code>build.sh</code>.
 During a development session, rebuild your outputs separately and let live reload pick up the
 changed runtime files. Players run the packaged artifacts using the corresponding script runtime.</p>
+
+<h3 id="java-scripts">Java scripts</h3>
+<p>A Java definition's <code>resource</code> names a compiled class or JAR in <code>game/script/</code>, and <code>compiled</code> is
+<code>true</code>. In a JAR, write each entry point and handler as <code>Class#method</code>. A callback is a
+<code>public static</code> method of a public class, and its name cannot be overloaded. Cooking checks the artifact and reports
+a missing file, class or callback.</p>
+<p>To attach a Java script in Designer, build the project once so that the class or JAR exists. Then open the
+<code>.java</code> file on the Script page, choose the compiled class or JAR and its entry class, and choose <strong>Attach</strong>.
+The definition keeps the source file in <code>source</code> and the class in <code>entryClass</code>, so Designer opens the source
+for editing while the game runs the artifact.</p>
 
 <h3 id="script-build-examples">Build script examples</h3>
 <p>Choose one example and save its two snippets as <code>build.sh</code> and the named source file in

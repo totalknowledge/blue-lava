@@ -248,6 +248,14 @@ enum scriptAttachIdentifier = "designer.script.attach.add";
 enum scriptAttachedListIdentifier = "designer.script.attach.list";
 enum scriptDetachIdentifier = "designer.script.attach.remove";
 enum scriptAttachStatusIdentifier = "designer.script.attach.status";
+enum scriptArtifactRowIdentifier = "designer.script.artifact.row";
+enum scriptArtifactIdentifier = "designer.script.artifact";
+enum scriptEntryClassIdentifier = "designer.script.artifact.class";
+enum scriptApiListIdentifier = "designer.script.api.list";
+enum scriptApiRequestIdentifier = "designer.script.api.request";
+enum scriptApiRemoveIdentifier = "designer.script.api.remove";
+enum scriptApiAllowIdentifier = "designer.script.api.allow";
+enum scriptApiStatusIdentifier = "designer.script.api.status";
 enum scriptNewDialogIdentifier = "designer.dialog.script-new";
 enum scriptNewNameIdentifier = "designer.dialog.script-new.name";
 enum scriptNewLanguageIdentifier = "designer.dialog.script-new.language";
@@ -1658,6 +1666,42 @@ private UiControlDescription scriptPage()
         children: [attachedList, detachButton],
     };
 
+    UiControlDescription artifact = select(scriptArtifactIdentifier, "Compiled class or JAR");
+    artifact.enabled = false;
+    UiControlDescription entryClass = select(scriptEntryClassIdentifier, "Entry class");
+    entryClass.enabled = false;
+    UiControlDescription artifactRow = {
+        kind: UiControlKind.row,
+        identifier: scriptArtifactRowIdentifier,
+        visible: false,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [artifact, entryClass],
+    };
+
+    UiControlDescription apiList = select(scriptApiListIdentifier, "APIs");
+    apiList.enabled = false;
+    UiControlDescription requestApi = designerButton(scriptApiRequestIdentifier, "Request",
+        "Add the selected API to the ones this script asks for");
+    requestApi.placement = UiPlacement(UiSize(UiSizeMode.fixed, 84), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription removeApi = designerButton(scriptApiRemoveIdentifier, "Remove",
+        "Remove the selected API from the ones this script asks for");
+    removeApi.placement = UiPlacement(UiSize(UiSizeMode.fixed, 84), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription allowApis = designerButton(scriptApiAllowIdentifier, "Allow in project",
+        "Allow every API this script asks for in the project's settings, for all of the game's scripts");
+    allowApis.placement = UiPlacement(UiSize(UiSizeMode.fixed, 128), UiSize(UiSizeMode.fixed, 34));
+    foreach (button; [&requestApi, &removeApi, &allowApis])
+    {
+        button.enabled = false;
+    }
+    UiControlDescription apiRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.api.row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [apiList, requestApi, removeApi, allowApis],
+    };
+
     UiControlDescription createBuild = designerButton(scriptBuildCreateIdentifier, "Create build script",
         "Create the project script build file in the scripts source folder");
     createBuild.enabled = false;
@@ -1674,9 +1718,12 @@ private UiControlDescription scriptPage()
             registerRow,
             registeredRow,
             wrappedLabel(scriptHandlerStatusIdentifier, ""),
+            artifactRow,
             attachRow,
             attachedRow,
             wrappedLabel(scriptAttachStatusIdentifier, ""),
+            apiRow,
+            wrappedLabel(scriptApiStatusIdentifier, ""),
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };

@@ -7,6 +7,7 @@ import bluelava.cli.commands : isSafeCleanTarget;
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
 import std.algorithm.searching : canFind, startsWith;
+import std.array : replace;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
     rmdirRecurse, SpanMode, tempDir, write;
 import std.json : JSONValue, parseJSON;
@@ -557,8 +558,13 @@ version (linux) unittest
 
     // Selecting languages decides what the bundle includes and what the game permits.
     write(buildPath(project, "project.json"), `{"scriptPolicy":{"python":{"enabled":false}}}`);
+    string buildFolder = buildPath(project, "project", "game", "script", "source");
+    mkdirRecurse(buildFolder);
+    write(buildPath(buildFolder, "build.sh"), "exit 3\n");
     auto unselected = execute([cliExe, "build", project, "--headless", "--output", buildPath(work, "unselected")]);
-    assert(unselected.status == 1 && unselected.output.canFind("scriptPolicy.python.enabled"), unselected.output);
+    assert(unselected.status == 1 && unselected.output.canFind("scriptPolicy.python.enabled") &&
+        !unselected.output.canFind("--dev-trust"), unselected.output);
+    rmdirRecurse(buildFolder);
     write(buildPath(project, "project.json"),
         `{"scriptPolicy":{"python":{"enabled":true},"wasm":{"enabled":true},"java":{"enabled":false}}}`);
     auto selected = execute([cliExe, "build", project, "--headless", "--output", bundle]);
@@ -566,6 +572,15 @@ version (linux) unittest
     assert(exists(buildPath(bundle, "libexec", "sulfur-embed-webassembly-worker")));
     assert(!exists(buildPath(bundle, "libexec", "sulfur-embed-java-worker")));
     remove(buildPath(project, "project.json"));
+
+    // An API that the game's settings refuse is reported before the Player starts.
+    string definition = buildPath(project, "project", "game", "script", "smoke.json");
+    string original = readText(definition);
+    write(definition, original.replace(`["domain"]`, `["domain","audio"]`));
+    auto refused = execute([cliExe, "build", project, "--headless", "--output", bundle]);
+    assert(refused.status == 0 && refused.output.canFind("requests the audio API") &&
+        !refused.output.canFind("requests the domain API"), refused.output);
+    write(definition, original);
 
     // The file does not have to exist: the build stops at the adapter that Sulfur does not provide.
     write(buildPath(project, "project", "game", "script", "smoke.json"),

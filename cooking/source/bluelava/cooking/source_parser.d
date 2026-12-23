@@ -20,11 +20,12 @@ import bluelava.modules.input.api;
 import bluelava.modules.ui.api;
 import bluelava.modules.video.presentation_api : VideoFit, VideoPlacement;
 import bluelava.wardrobe.native.bson;
-import std.algorithm.searching : endsWith;
-import std.array : split;
+import std.algorithm.searching : endsWith, startsWith;
+import std.algorithm.sorting : sort;
+import std.array : replace, split;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.string : toLower;
+import std.string : indexOf, toLower;
 
 /// Infers a standard MIME media type from a native asset file path.
 public string inferMediaType(string filePath)
@@ -835,6 +836,280 @@ public bool parseScriptDefinitionJson(string jsonText, string fallbackId,
         error = "Failed to parse script definition JSON: " ~ ex.msg;
         return false;
     }
+}
+
+/// One method of a compiled Java class that Sulfur's Java adapter can call: public, static and not native.
+public struct JavaMethod
+{
+    string name;
+    size_t parameterCount;
+}
+
+/// One class of a compiled Java artifact.
+public struct JavaClass
+{
+    /// Binary name, such as `reef.Dive`.
+    string name;
+    bool isPublic;
+    JavaMethod[] methods;
+}
+
+/// Reads the classes of a `.class` or `.jar` file with the limits of Sulfur's Java adapter.
+/// `isArchive` is true for a JAR, whose entry points must name their class as `Class#method`.
+public bool readJavaArtifact(const(ubyte)[] bytes, out JavaClass[] classes, out bool isArchive, out string error)
+{
+    import std.zip : ZipArchive;
+
+    enum size_t maximumEntries = 1024;
+    enum size_t maximumBytes = 8 * 1024 * 1024;
+    if (bytes.startsWith(cast(const(ubyte)[]) [0xCA, 0xFE, 0xBA, 0xBE]))
+    {
+        JavaClass single;
+        if (!readJavaClass(bytes, single, error))
+        {
+            return false;
+        }
+        classes = [single];
+        return true;
+    }
+    if (!bytes.startsWith(cast(const(ubyte)[]) [0x50, 0x4B, 0x03, 0x04]))
+    {
+        error = "it is not a compiled Java class or JAR";
+        return false;
+    }
+    isArchive = true;
+    try
+    {
+        auto archive = new ZipArchive(bytes.dup);
+        size_t expanded;
+        foreach (path, entry; archive.directory)
+        {
+            expanded += entry.expandedSize;
+            if (archive.directory.length > maximumEntries || expanded > maximumBytes)
+            {
+                error = "it is larger than the Java adapter accepts (1024 entries, 8 MiB unpacked)";
+                return false;
+            }
+            if (!path.endsWith(".class") || path.startsWith("META-INF/") || path == "module-info.class")
+            {
+                continue;
+            }
+            JavaClass found;
+            if (!readJavaClass(archive.expand(entry), found, error))
+            {
+                error = path ~ ": " ~ error;
+                return false;
+            }
+            if (path != found.name.replace(".", "/") ~ ".class")
+            {
+                error = "class " ~ found.name ~ " is stored as " ~ path ~
+                    ". Create the JAR from the folder that javac wrote its classes to";
+                return false;
+            }
+            classes ~= found;
+        }
+    }
+    catch (Exception ex)
+    {
+        error = "the JAR could not be read: " ~ ex.msg;
+        return false;
+    }
+    if (classes.length == 0)
+    {
+        error = "the JAR contains no classes";
+        return false;
+    }
+    classes.sort!((a, b) => a.name < b.name);
+    return true;
+}
+
+/// Reads the name, access and callable methods of one class file.
+private bool readJavaClass(const(ubyte)[] bytes, out JavaClass result, out string error)
+{
+    import std.bitmanip : bigEndianToNative;
+
+    enum ushort newestMajorVersion = 69; // Java 25, the runtime of Sulfur's Java adapter.
+    size_t offset;
+    const(ubyte)[] take(size_t count)
+    {
+        if (count > bytes.length - offset)
+        {
+            throw new Exception("the class file is incomplete");
+        }
+        scope (exit) offset += count;
+        return bytes[offset .. offset + count];
+    }
+    ushort u2()
+    {
+        ubyte[2] raw = take(2)[0 .. 2];
+        return bigEndianToNative!ushort(raw);
+    }
+    uint u4()
+    {
+        ubyte[4] raw = take(4)[0 .. 4];
+        return bigEndianToNative!uint(raw);
+    }
+    void skipAttributes()
+    {
+        foreach (_; 0 .. u2())
+        {
+            cast(void) take(2);
+            cast(void) take(u4());
+        }
+    }
+
+    try
+    {
+        if (u4() != 0xCAFEBABE)
+        {
+            throw new Exception("it is not a compiled Java class");
+        }
+        cast(void) take(2);
+        ushort major = u2();
+        if (major > newestMajorVersion)
+        {
+            throw new Exception("it was compiled for Java " ~ (major - 44).to!string ~
+                ", but scripts run on Java 25. Compile it with javac --release 25");
+        }
+        string[ushort] texts;
+        ushort[ushort] classNames;
+        ushort count = u2();
+        for (ushort index = 1; index < count; ++index)
+        {
+            ubyte tag = take(1)[0];
+            switch (tag)
+            {
+                case 1:
+                    texts[index] = (cast(const(char)[]) take(u2())).idup;
+                    break;
+                case 7:
+                    classNames[index] = u2();
+                    break;
+                case 8, 16, 19, 20:
+                    cast(void) take(2);
+                    break;
+                case 15:
+                    cast(void) take(3);
+                    break;
+                case 3, 4, 9, 10, 11, 12, 17, 18:
+                    cast(void) take(4);
+                    break;
+                case 5, 6:
+                    cast(void) take(8);
+                    ++index;
+                    break;
+                default:
+                    throw new Exception("the class file is not valid");
+            }
+        }
+        result.isPublic = (u2() & 0x0001) != 0;
+        result.name = texts.get(classNames.get(u2(), 0), null).replace("/", ".");
+        if (result.name.length == 0)
+        {
+            throw new Exception("the class file is not valid");
+        }
+        cast(void) take(2);
+        cast(void) take(2 * u2());
+        foreach (_; 0 .. u2())
+        {
+            cast(void) take(6);
+            skipAttributes();
+        }
+        foreach (_; 0 .. u2())
+        {
+            ushort access = u2();
+            string name = texts.get(u2(), null);
+            string descriptor = texts.get(u2(), null);
+            skipAttributes();
+            enum ushort publicStatic = 0x0009;
+            enum ushort native = 0x0100;
+            size_t parameters;
+            if ((access & (publicStatic | native)) == publicStatic && javaNumberParameters(descriptor, parameters))
+            {
+                result.methods ~= JavaMethod(name, parameters);
+            }
+        }
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
+/// Counts the parameters of a method descriptor. False when one cannot receive the whole numbers
+/// that Blue Lava passes to entry points.
+private bool javaNumberParameters(string descriptor, out size_t count)
+{
+    if (!descriptor.startsWith("("))
+    {
+        return false;
+    }
+    descriptor = descriptor[1 .. $];
+    while (!descriptor.startsWith(")"))
+    {
+        size_t length;
+        foreach (accepted; ["J", "I", "S", "B", "C", "F", "D", "Ljava/lang/Long;", "Ljava/lang/Integer;",
+            "Ljava/lang/Short;", "Ljava/lang/Byte;", "Ljava/lang/Character;", "Ljava/lang/Float;",
+            "Ljava/lang/Double;", "Ljava/lang/Number;", "Ljava/lang/Object;"])
+        {
+            if (descriptor.startsWith(accepted))
+            {
+                length = accepted.length;
+            }
+        }
+        if (length == 0)
+        {
+            return false;
+        }
+        descriptor = descriptor[length .. $];
+        ++count;
+    }
+    return true;
+}
+
+/// Checks that `entry`, written as `method` or `Class#method`, names one method of the artifact that
+/// Sulfur's Java adapter can call with `parameterCount` numbers.
+public bool resolveJavaEntry(const JavaClass[] classes, bool isArchive, string entry, size_t parameterCount,
+    out string error)
+{
+    ptrdiff_t separator = entry.indexOf('#');
+    if (separator < 0 && isArchive)
+    {
+        error = "'" ~ entry ~ "' does not name its class. A JAR needs Class#" ~ entry;
+        return false;
+    }
+    string method = entry[separator + 1 .. $];
+    string className = separator < 0 ? classes[0].name : entry[0 .. separator];
+    foreach (ref candidate; classes)
+    {
+        if (candidate.name != className)
+        {
+            continue;
+        }
+        if (!candidate.isPublic)
+        {
+            error = "class " ~ className ~ " is not public";
+            return false;
+        }
+        size_t matches;
+        foreach (found; candidate.methods)
+        {
+            matches += found.name == method && found.parameterCount == parameterCount;
+        }
+        if (matches == 1)
+        {
+            return true;
+        }
+        error = matches == 0
+            ? "class " ~ className ~ " has no public static method " ~ method ~ " that takes " ~
+                (parameterCount == 0 ? "no arguments" : parameterCount.to!string ~ " numbers")
+            : "class " ~ className ~ " has more than one matching method " ~ method;
+        return false;
+    }
+    error = "class " ~ className ~ " is not in the artifact";
+    return false;
 }
 
 /// Parses an editable shader definition JSON file (`shader/*.json`).
