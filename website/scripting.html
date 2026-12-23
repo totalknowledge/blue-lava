@@ -466,6 +466,12 @@ API surfaces to themselves.</p>
 <td><code>profile</code></td>
 <td><code>profile</code> keeps the profile's mode; <code>trusted</code>, <code>restricted</code> or <code>sandboxed</code> replace it.</td>
 </tr>
+<tr>
+<td><code>scripting.webassembly.instructionLimit</code></td>
+<td>unsigned integer</td>
+<td>none (Sulfur's default applies)</td>
+<td>Most instructions one WebAssembly call may execute. See <a href="#webassembly-instruction-limit">WebAssembly instruction limit</a>.</td>
+</tr>
 </tbody>
 </table>
 <p>Language names are Sulfur adapter names. The host supplies each enabled adapter as a linked
@@ -482,6 +488,36 @@ by default and uses the Sulfur worker for public mods and sandboxed profiles. Wh
 adapter cannot enforce the requested in-process policy, the host can use the installed worker
 for that language. Trusted in-process execution remains available to native hosts using
 <code>ScriptRuntime</code> directly.</p>
+<h3 id="webassembly-instruction-limit">WebAssembly instruction limit</h3>
+<p>Sulfur counts the instructions each WebAssembly call executes and stops the call with
+<code>instruction limit exceeded</code> when it passes the limit. The count starts again with every call.
+Sulfur owns the default limit, and a game that sets nothing gets it. A game with heavier or lighter
+scripts can set <code>scripting.webassembly.instructionLimit</code> in its manifest <code>settings</code>:</p>
+<div class="codehilite"><pre><code data-filename="manifest.json">"settings": [
+  {
+    "identifier": "scripting.webassembly.instructionLimit",
+    "valueKind": "unsignedInteger",
+    "defaultValue": 25000000
+  }
+]
+</code></pre></div>
+
+<p>The game's <code>configuration/*.json</code> layer can set it too, and takes precedence over the manifest:</p>
+<div class="codehilite"><pre><code data-filename="game-defaults.json">{
+  "scopeLevel": "gameDeveloper",
+  "sourceIdentifier": "my-game-defaults",
+  "entries": {
+    "scripting.webassembly.instructionLimit": 25000000
+  }
+}
+</code></pre></div>
+
+<ul>
+<li>The value must be a whole number from 1 to 2147483647, the range Sulfur supports. The Player and Server refuse to start a game with any other value and name the setting and its range. To use Sulfur's default, leave the setting out.</li>
+<li>Only the game can set the limit. Expansions, mods, player preferences, deployment configuration and scripts are refused, and a manifest that lists <code>overridableScopes</code> for this setting is rejected.</li>
+<li>The limit applies to in-process WebAssembly scripts in the Player and Server, including parallel systems. Other languages are unaffected.</li>
+<li>Sulfur's WebAssembly sandbox worker always uses Sulfur's default and cannot receive another limit. When a game sets this limit, WebAssembly scripts that need the worker, including those from public mods, fail to load with an error that names the setting.</li>
+</ul>
 <p>Example game-developer layer enabling JavaScript next to WebAssembly and giving scripts the
 entity, component and event surfaces:</p>
 <div class="codehilite"><pre><span></span><code><span class="n">ConfigurationLayer</span><span class="w"> </span><span class="n">layer</span><span class="p">;</span>

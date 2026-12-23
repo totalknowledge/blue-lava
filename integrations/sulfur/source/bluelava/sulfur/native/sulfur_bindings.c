@@ -21,6 +21,7 @@
 #include <sulfur/embed/binding.h>
 #include <sulfur/embed/runtime.h>
 #include <sulfur/embed/sandbox.h>
+#include <sulfur/embed/webassembly.h>
 #include <sulfur/cache.h>
 #include <sulfur/compute.h>
 #include <sulfur/math.h>

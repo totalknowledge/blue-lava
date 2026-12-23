@@ -266,6 +266,8 @@ final class ConfigurationManager
     private bool hasActiveManifest;
     private ConfigurationSettingPolicy[string] policies;
     private string[] policyOrder;
+    private ConfigurationSettingPolicy[string] gameControlledPolicies;
+    private string rejection;
     private PropertyValue[string] engineDefaultValues;
     private ConfigurationLayer[][uint] scopedLayers;
     private PropertyValue[string] runtimeOverrides;
@@ -498,6 +500,7 @@ final class ConfigurationManager
     ManifestStatus registerEngineDefault(ConfigurationSettingPolicy policy)
     {
         if (!validIdentifier(policy.identifier) || !policy.hasDefault ||
+            (policy.identifier in gameControlledPolicies) !is null ||
             !validateSettingValue(policy, policy.defaultValue))
         {
             return ManifestStatus.invalidSettingPolicy;
@@ -511,10 +514,109 @@ final class ConfigurationManager
         return ManifestStatus.success;
     }
 
+    /// Registers an optional engine setting that only the game may set, in its manifest or its
+    /// game-developer layer. It has no engine default, so `get` finds no value until the game sets
+    /// one. A manifest may declare the setting to give it a value or a narrower range, but cannot
+    /// change its kind, widen its range or let another scope override it.
+    ManifestStatus registerGameControlledSetting(ConfigurationSettingPolicy policy)
+    {
+        if (!validIdentifier(policy.identifier) || policy.hasDefault || policy.confidential ||
+            policy.overridableScopes.length != 0 || (policy.identifier in policies) !is null)
+        {
+            return ManifestStatus.invalidSettingPolicy;
+        }
+        policyOrder ~= policy.identifier;
+        policies[policy.identifier] = policy;
+        gameControlledPolicies[policy.identifier] = policy;
+        return ManifestStatus.success;
+    }
+
+    /// Why the last `bindManifest` or `applyLayer` refused a setting, or null when it did not.
+    string rejectionReason() const
+    {
+        return rejection;
+    }
+
+    private static string describeRejection(const ConfigurationSettingPolicy policy, ManifestStatus status,
+        ConfigurationScope scopeLevel)
+    {
+        import std.conv : to;
+        import std.format : format;
+
+        string setting = "setting '" ~ policy.identifier ~ "' ";
+        if (status == ManifestStatus.unauthorizedOverride)
+        {
+            return setting ~ "may not be set by the " ~ scopeLevel.to!string ~ " scope";
+        }
+        if (status != ManifestStatus.invalidSettingValue)
+        {
+            return setting ~ "was refused: " ~ status.to!string;
+        }
+        string expected = setting ~ "requires a value of kind " ~ policy.valueKind.to!string;
+        if (policy.hasMinimum)
+        {
+            expected ~= format(", at least %.15g", policy.minimum);
+        }
+        if (policy.hasMaximum)
+        {
+            expected ~= format(", at most %.15g", policy.maximum);
+        }
+        if (policy.allowedValues.length != 0)
+        {
+            expected ~= format(", one of %-(%s, %)", policy.allowedValues);
+        }
+        return expected;
+    }
+
+    private ManifestStatus constrainGameControlledSetting(ref ConfigurationSettingPolicy setting)
+    {
+        import std.algorithm.comparison : max, min;
+
+        const(ConfigurationSettingPolicy)* reserved = setting.identifier in gameControlledPolicies;
+        if (reserved is null)
+        {
+            return ManifestStatus.success;
+        }
+        if (setting.overridableScopes.length != 0 || setting.confidential)
+        {
+            rejection = "setting '" ~ setting.identifier ~
+                "' is controlled by the game and may not be confidential or overridable by other scopes";
+            return ManifestStatus.invalidSettingPolicy;
+        }
+        if (setting.valueKind != reserved.valueKind ||
+            (setting.hasDefault && !validateSettingValue(*reserved, setting.defaultValue)))
+        {
+            rejection = describeRejection(*reserved, ManifestStatus.invalidSettingValue,
+                ConfigurationScope.gameDeveloper);
+            return ManifestStatus.invalidSettingValue;
+        }
+        if (reserved.hasMinimum)
+        {
+            setting.minimum = setting.hasMinimum ? max(setting.minimum, reserved.minimum) : reserved.minimum;
+            setting.hasMinimum = true;
+        }
+        if (reserved.hasMaximum)
+        {
+            setting.maximum = setting.hasMaximum ? min(setting.maximum, reserved.maximum) : reserved.maximum;
+            setting.hasMaximum = true;
+        }
+        return ManifestStatus.success;
+    }
+
     ManifestStatus bindManifest(GameManifest candidate,
         ModuleVersion engineVersion,
         ModuleExecutionEnvironment activeEnvironment)
     {
+        rejection = null;
+        candidate.settings = candidate.settings.dup;
+        foreach (ref setting; candidate.settings)
+        {
+            ManifestStatus constrained = constrainGameControlledSetting(setting);
+            if (constrained != ManifestStatus.success)
+            {
+                return constrained;
+            }
+        }
         ManifestStatus valid = validateGameManifest(candidate, engineVersion);
         if (valid != ManifestStatus.success)
         {
@@ -635,6 +737,7 @@ final class ConfigurationManager
         ModuleExecutionEnvironment activeEnvironment = ModuleExecutionEnvironment.headless,
         bool onlineSession = false)
     {
+        rejection = null;
         if (layer.scopeLevel == ConfigurationScope.runtimeState)
         {
             foreach (entry; layer.entries)
@@ -660,6 +763,7 @@ final class ConfigurationManager
             const(ConfigurationSettingPolicy)* policy = entry.identifier in policies;
             if (policy is null)
             {
+                rejection = "setting '" ~ entry.identifier ~ "' is unknown";
                 return ManifestStatus.unknownSetting;
             }
             entry.value = coerceToPolicyKind(*policy, entry.value);
@@ -667,6 +771,7 @@ final class ConfigurationManager
                 layer.scopeLevel, entry.value, activeEnvironment, onlineSession);
             if (status != ManifestStatus.success)
             {
+                rejection = describeRejection(*policy, status, layer.scopeLevel);
                 return status;
             }
         }

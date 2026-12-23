@@ -3,6 +3,9 @@
 /.agents/
 /.github/copilot-instructions.md
 
+# Local Designer experiments
+/examples/test/
+
 # External dependencies
 /external/
 

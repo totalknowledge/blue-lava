@@ -14,7 +14,8 @@ import bluelava.core.type_registry;
 import bluelava.core.types;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
-import std.algorithm.searching : countUntil;
+import std.algorithm.searching : canFind, countUntil;
+import std.conv : to;
 
 @Component("bluelava.test.script.health")
 private struct ScriptHealth
@@ -167,6 +168,117 @@ unittest
     ];
     assert(configuration.applyLayer(invalid) == ManifestStatus.success);
     assert(resolveScriptingConfig(configuration, config) == ManifestStatus.invalidSettingValue);
+}
+
+// The game's manifest or game-developer layer may set the WebAssembly instruction limit; without
+// one it has no value, so Sulfur's default applies. No other scope may set it.
+unittest
+{
+    enum setting = scriptingWebAssemblyInstructionLimitSetting;
+    static PropertyValue limit(ulong value)
+    {
+        return PropertyValue(PropertyValueKind.unsignedInteger, false, 0, value);
+    }
+    static ConfigurationLayer layer(ConfigurationScope scopeLevel, PropertyValue value)
+    {
+        return ConfigurationLayer(scopeLevel, "limit", [ConfigurationEntry(setting, value)]);
+    }
+
+    ConfigurationManager configuration = scriptingConfiguration();
+    PropertyValue value;
+    assert(!configuration.get(setting, value));
+
+    foreach (accepted; [1UL, 5_000UL, cast(ulong) int.max])
+    {
+        assert(configuration.applyLayer(layer(ConfigurationScope.gameDeveloper, limit(accepted))) ==
+            ManifestStatus.success);
+        assert(configuration.get(setting, value) && value.unsignedValue == accepted);
+    }
+    assert(configuration.applyLayer(layer(ConfigurationScope.gameDeveloper,
+        PropertyValue(PropertyValueKind.signedInteger, false, 7_000))) == ManifestStatus.success);
+    assert(configuration.get(setting, value) && value.unsignedValue == 7_000);
+
+    foreach (invalid; [limit(0), limit(cast(ulong) int.max + 1), limit(ulong.max),
+        PropertyValue(PropertyValueKind.signedInteger, false, -1),
+        PropertyValue(PropertyValueKind.floatingPoint, false, 0, 0, 5_000.5),
+        PropertyValue(PropertyValueKind.string, false, 0, 0, 0, "5000")])
+    {
+        assert(configuration.applyLayer(layer(ConfigurationScope.gameDeveloper, invalid)) ==
+            ManifestStatus.invalidSettingValue);
+        assert(configuration.rejectionReason() == "setting '" ~ setting ~
+            "' requires a value of kind unsignedInteger, at least 1, at most 2147483647",
+            configuration.rejectionReason());
+    }
+
+    foreach (scopeLevel; [ConfigurationScope.officialContent, ConfigurationScope.modification,
+        ConfigurationScope.userPreferences, ConfigurationScope.deployment])
+    {
+        assert(configuration.applyLayer(layer(scopeLevel, limit(9_000))) == ManifestStatus.unauthorizedOverride);
+        assert(configuration.rejectionReason() == "setting '" ~ setting ~ "' may not be set by the " ~
+            scopeLevel.to!string ~ " scope", configuration.rejectionReason());
+    }
+    assert(configuration.setRuntimeValue(setting, limit(9_000)) == ManifestStatus.unauthorizedOverride);
+    assert(configuration.setUserPreference(setting, limit(9_000)).status == ManifestStatus.unauthorizedOverride);
+    assert(configuration.stageUserPreference(setting, limit(9_000)) == ManifestStatus.unauthorizedOverride);
+    assert(configuration.get(setting, value) && value.unsignedValue == 7_000);
+}
+
+// A manifest declares the limit within the engine's rules and cannot open it to other scopes.
+unittest
+{
+    enum setting = scriptingWebAssemblyInstructionLimitSetting;
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    GameManifest manifest;
+    manifest.identifier = "bluelava.test.limit";
+    manifest.title = "Limit";
+    manifest.gameVersion = ModuleVersion(1, 0, 0);
+    manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+    ConfigurationSettingPolicy declared;
+    declared.identifier = setting;
+    declared.valueKind = PropertyValueKind.unsignedInteger;
+    declared.defaultValue = PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 25_000_000);
+
+    ManifestStatus bind(ConfigurationSettingPolicy policy, out ManifestFailure failure)
+    {
+        manifest.settings = [policy];
+        return context.applyManifest(manifest, failure);
+    }
+
+    ManifestFailure failure;
+    foreach (scopeLevel; [ConfigurationScope.modification, ConfigurationScope.userPreferences,
+        ConfigurationScope.runtimeState])
+    {
+        ConfigurationSettingPolicy open = declared;
+        open.overridableScopes = [scopeLevel];
+        assert(bind(open, failure) == ManifestStatus.invalidSettingPolicy);
+        assert(failure.describe().canFind(setting), failure.describe());
+    }
+    ConfigurationSettingPolicy confidential = declared;
+    confidential.confidential = true;
+    assert(bind(confidential, failure) == ManifestStatus.invalidSettingPolicy);
+    foreach (invalid; [0UL, cast(ulong) int.max + 1])
+    {
+        ConfigurationSettingPolicy outside = declared;
+        outside.defaultValue.unsignedValue = invalid;
+        assert(bind(outside, failure) == ManifestStatus.invalidSettingValue);
+        assert(failure.describe().canFind("at most 2147483647"), failure.describe());
+    }
+    ConfigurationSettingPolicy wrongKind = declared;
+    wrongKind.valueKind = PropertyValueKind.floatingPoint;
+    wrongKind.defaultValue = PropertyValue(PropertyValueKind.floatingPoint, false, 0, 0, 5_000);
+    assert(bind(wrongKind, failure) == ManifestStatus.invalidSettingValue);
+
+    ConfigurationManager configuration = context.configuration();
+    PropertyValue value;
+    assert(!configuration.get(setting, value));
+    assert(bind(declared, failure) == ManifestStatus.success, failure.describe());
+    assert(configuration.get(setting, value) && value.unsignedValue == 25_000_000);
+    ConfigurationSettingPolicy bound;
+    assert(configuration.lookupPolicy(setting, bound));
+    assert(bound.minimum == 1 && bound.maximum == int.max);
+    assert(configuration.setUserPreference(setting, value).status == ManifestStatus.unauthorizedOverride);
+    assert(configuration.registerEngineDefault(declared) == ManifestStatus.invalidSettingPolicy);
 }
 
 // Enabled surfaces become Sulfur binding grants, enforced by sulfur_execution_policy_allows.

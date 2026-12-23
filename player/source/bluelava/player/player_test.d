@@ -2963,3 +2963,159 @@ unittest
     GameManifest minimalMan = testGameManifest();
     assert(runLocalAuthority(closeCtx, closeFailOpts, minimalMan) == 1);
 }
+
+/// WebAssembly module whose `initialize(domain, entity, delta)` and `tick(domain, delta)` exports
+/// loop the given numbers of times.
+private immutable(ubyte)[] loopingModule(long initializeLoops, long tickLoops)
+{
+    static immutable(ubyte)[] function_(ubyte counter, long loops)
+    {
+        immutable(ubyte)[] code = [0x01, 0x01, 0x7e, 0x03, 0x40, 0x20, counter, 0x42, 0x01, 0x7c, 0x22,
+            counter, 0x42];
+        while (loops >= 0x40)
+        {
+            code ~= cast(ubyte)(0x80 | (loops & 0x7f));
+            loops >>= 7;
+        }
+        code ~= [cast(ubyte) loops, cast(ubyte) 0x54, cast(ubyte) 0x0d, cast(ubyte) 0x00, cast(ubyte) 0x0b,
+            cast(ubyte) 0x0b];
+        return cast(ubyte) code.length ~ code;
+    }
+    immutable(ubyte)[] bodies = cast(ubyte) 2 ~ function_(3, initializeLoops) ~ function_(2, tickLoops);
+    immutable(ubyte)[] header = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x02, 0x60,
+        0x03, 0x7e, 0x7e, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x03, 0x03,
+        0x02, 0x00, 0x01, 0x07, 0x15, 0x02, 0x0a, 0x69, 0x6e, 0x69, 0x74, 0x69,
+        0x61, 0x6c, 0x69, 0x7a, 0x65, 0x00, 0x00, 0x04, 0x74, 0x69, 0x63, 0x6b,
+        0x00, 0x01, 0x0a,
+    ];
+    return header ~ cast(ubyte) bodies.length ~ bodies;
+}
+
+// A game sets the WebAssembly instruction limit in its manifest or its game-developer layer, and
+// the Player and the Server enforce it for entry points and parallel systems alike.
+unittest
+{
+    import bluelava.application.host : applyApplicationManifest, createApplicationContext;
+    import bluelava.core.scripting : ScriptDefinition, ScriptSystemDefinition,
+        scriptingModeSetting, scriptingWebAssemblyInstructionLimitSetting;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.core.system : SystemExecutionMode, SystemPhase;
+    import std.algorithm.searching : canFind;
+
+    enum setting = scriptingWebAssemblyInstructionLimitSetting;
+    enum Source { none, manifest, layer }
+    enum Outcome { runs, initializeFails, tickFails }
+
+    string play(string name, Source source, ulong limit, bool sandboxed, long initializeLoops,
+        long tickLoops, ModuleExecutionEnvironment environment, out Outcome outcome)
+    {
+        string location = testDatabaseLocation("instruction-limit-" ~ name);
+        writeGameDatabase(location, (WardrobeResourceProvider builder) {
+            string error;
+            auto manifest = startupGameManifest();
+            manifest.supportedEnvironments ~= ModuleExecutionEnvironment.server;
+            manifest.startupInstances = null;
+            manifest.startupDomains[0].scripts = ["@script:loops"];
+            auto value = PropertyValue(PropertyValueKind.unsignedInteger, false, 0, limit);
+            if (source == Source.manifest)
+            {
+                ConfigurationSettingPolicy declared;
+                declared.identifier = setting;
+                declared.valueKind = PropertyValueKind.unsignedInteger;
+                declared.defaultValue = value;
+                manifest.settings = [declared];
+            }
+            assert(builder.upsertManifest(manifest, error), error);
+            ConfigurationLayer settings;
+            settings.sourceIdentifier = "game";
+            foreach (enabled; ["scripting.language.webassembly", "scripting.api.system"])
+                settings.entries ~= ConfigurationEntry(enabled, PropertyValue(PropertyValueKind.boolean, true));
+            if (source == Source.layer)
+                settings.entries ~= ConfigurationEntry(setting, value);
+            if (sandboxed)
+                settings.entries ~= ConfigurationEntry(scriptingModeSetting,
+                    PropertyValue(PropertyValueKind.string, false, 0, 0, 0, "sandboxed"));
+            assert(builder.upsertConfiguration(settings, error), error);
+
+            ScriptDefinition script;
+            script.identifier = "loops";
+            script.language = "webassembly";
+            script.compiled = true;
+            script.resource = "@resource:loops.wasm";
+            script.requiredSurfaces = [ScriptApiSurface.system];
+            script.entryPoints.initialize = "initialize";
+            ScriptSystemDefinition system;
+            system.descriptor.identifier = "test.loops.tick";
+            system.descriptor.displayName = system.descriptor.identifier;
+            system.descriptor.phase = SystemPhase.fixedUpdate;
+            system.descriptor.executionMode = SystemExecutionMode.parallel;
+            system.descriptor.workEstimate = 1_048_576;
+            system.entryPoint = "tick";
+            script.systems = [system];
+            assert(builder.upsertScriptDefinition(script, error), error);
+            assert(builder.upsertResource(ResourceId(script.resource),
+                loopingModule(initializeLoops, tickLoops), ResourceMetadata.init, error), error);
+        });
+        scope (exit) rmdirRecurse(location);
+
+        string error;
+        PlayerOptions options;
+        options.headless = true;
+        options.gamePath = location;
+        GameDatabase game;
+        assert(openGameDatabase(location, null, game, error), error);
+        auto context = createApplicationContext(environment);
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, error), error);
+        if (environment == ModuleExecutionEnvironment.server)
+        {
+            assert(applyApplicationManifest(context, options, game, error), error);
+        }
+        else
+        {
+            assert(applyGame(context, options, game, error), error);
+        }
+        GameplayScripting scripting;
+        if (!GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error))
+        {
+            outcome = Outcome.initializeFails;
+            return error;
+        }
+        Domain domain;
+        assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+        if (domain.start() != DomainStatus.success)
+        {
+            outcome = Outcome.initializeFails;
+            return scripting.error();
+        }
+        cast(void) domain.advanceRealTime(16_666_667);
+        outcome = domain.lastStatus() == DomainStatus.success ? Outcome.runs : Outcome.tickFails;
+        return outcome == Outcome.runs ? null : scripting.error();
+    }
+
+    foreach (environment; [ModuleExecutionEnvironment.headless, ModuleExecutionEnvironment.server])
+    {
+        Outcome outcome;
+        string message = play("default", Source.none, 0, false, 1_000, 1_000, environment, outcome);
+        assert(outcome == Outcome.runs, message);
+
+        foreach (source; [Source.manifest, Source.layer])
+        {
+            message = play("low", source, 2_000, false, 1_000, 10, environment, outcome);
+            assert(outcome == Outcome.initializeFails && message.canFind("instruction limit"), message);
+            message = play("low-system", source, 2_000, false, 10, 1_000, environment, outcome);
+            assert(outcome == Outcome.tickFails, message);
+            message = play("high", source, int.max, false, 2_000_000, 2_000_000, environment, outcome);
+            assert(outcome == Outcome.runs, message);
+        }
+
+        version (Posix)
+        {
+            message = play("sandbox", Source.none, 0, true, 1_000, 1_000, environment, outcome);
+            assert(outcome == Outcome.runs, message);
+            message = play("sandbox-limit", Source.layer, 2_000, true, 10, 10, environment, outcome);
+            assert(outcome == Outcome.initializeFails && message.canFind(setting), message);
+        }
+    }
+}
