@@ -1352,7 +1352,8 @@ private void openScriptAdapter(string adapter)
 }
 
 /// The directory a worker loads its language runtime from: the host's override, the runtime bundled
-/// beside the worker, or for Java the installation that JAVA_HOME names. Null uses the system's libraries.
+/// beside the worker, or for Java the installation that JAVA_HOME names, then a Java 25 on PATH. Null uses
+/// the system's libraries.
 package string scriptRuntimeLibraryDirectory(string adapter, string worker)
 {
     import std.file : exists;
@@ -1365,8 +1366,13 @@ package string scriptRuntimeLibraryDirectory(string adapter, string worker)
     string bundled = buildPath(dirName(worker), adapter, "lib");
     if (adapter == "java")
     {
-        foreach (libraries; [bundled, buildPath(environment.get("JAVA_HOME", ""), "lib")])
+        foreach (libraries; [bundled, buildPath(environment.get("JAVA_HOME", ""), "lib"),
+            javaLibrariesOnPath()])
         {
+            if (libraries.length == 0)
+            {
+                continue;
+            }
             string server = absolutePath(buildPath(libraries, "server"));
             if (exists(buildPath(server, "libjvm.so")))
                 return server;
@@ -1374,6 +1380,53 @@ package string scriptRuntimeLibraryDirectory(string adapter, string worker)
         return null;
     }
     return exists(bundled) ? absolutePath(bundled) : null;
+}
+
+/// The library directory of the first Java 25 whose `java` command is on PATH, or null.
+private string javaLibrariesOnPath()
+{
+    version (Posix)
+    {
+        import core.stdc.stdlib : free;
+        import core.sys.posix.stdlib : realpath;
+        import std.file : exists, FileException, isFile, readText;
+        import std.path : buildPath, dirName, isAbsolute;
+        import std.process : environment;
+        import std.utf : UTFException;
+
+        foreach (directory; environment.get("PATH", "").splitter(':'))
+        {
+            string command = buildPath(directory, "java");
+            if (!isAbsolute(directory) || !exists(command))
+            {
+                continue;
+            }
+            char* resolved = realpath(command.toStringz, null);
+            if (resolved is null)
+            {
+                continue;
+            }
+            scope (exit) free(resolved);
+            string home = dirName(dirName(resolved.fromStringz.idup));
+            string release = buildPath(home, "release");
+            try
+            {
+                if (exists(release) && isFile(release) && readText(release).canFind("JAVA_VERSION=\"25"))
+                {
+                    return buildPath(home, "lib");
+                }
+            }
+            catch (FileException)
+            {
+                continue;
+            }
+            catch (UTFException)
+            {
+                continue;
+            }
+        }
+    }
+    return null;
 }
 
 private string missingScriptCompanions(string adapter)
@@ -1384,7 +1437,7 @@ private string missingScriptCompanions(string adapter)
 
 private string missingScriptRuntime(string adapter)
 {
-    string runtime = adapter == "java" ? "Install Java 25 and set JAVA_HOME" :
+    string runtime = adapter == "java" ? "Install Java 25 and add it to PATH or set JAVA_HOME" :
         adapter == "python" ? "Install the Python version that the worker links" :
         "Install the worker's system libraries";
     return "the " ~ adapter ~ " worker could not load its shared libraries. " ~ runtime ~

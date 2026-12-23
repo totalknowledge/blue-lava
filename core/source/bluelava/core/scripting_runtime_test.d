@@ -953,3 +953,56 @@ version (Posix)
         assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
     }
 }
+
+version (linux)
+{
+    // A Java 25 on PATH is found through its links when JAVA_HOME is not set. JAVA_HOME still wins,
+    // and another Java version is passed over.
+    unittest
+    {
+        import std.file : mkdirRecurse, rmdirRecurse, symlink, tempDir, write;
+        import std.path : buildPath;
+        import std.process : environment;
+        import std.uuid : randomUUID;
+
+        string root = buildPath(tempDir(), "bluelava-java-path-" ~ randomUUID().toString());
+        scope (exit) rmdirRecurse(root);
+        foreach (release; ["21", "25", "home"])
+        {
+            string home = buildPath(root, release);
+            mkdirRecurse(buildPath(home, "bin"));
+            mkdirRecurse(buildPath(home, "lib", "server"));
+            write(buildPath(home, "bin", "java"), "");
+            write(buildPath(home, "lib", "server", "libjvm.so"), "");
+            write(buildPath(home, "release"), "JAVA_VERSION=\"" ~ (release == "home" ? "25" : release) ~ ".0.1\"\n");
+        }
+        string links = buildPath(root, "links");
+        mkdirRecurse(links);
+        symlink(buildPath(root, "25", "bin", "java"), buildPath(links, "java"));
+
+        string[string] saved;
+        foreach (name; ["PATH", "JAVA_HOME", "SULFUR_EMBED_WORKER_LIBRARY_DIRECTORY"])
+        {
+            saved[name] = environment.get(name, null);
+            environment.remove(name);
+        }
+        scope (exit)
+        {
+            foreach (name, value; saved)
+            {
+                environment[name] = value;
+            }
+        }
+        string worker = buildPath(root, "libexec", "sulfur-embed-java-worker");
+        assert(scriptRuntimeLibraryDirectory("java", worker) is null);
+
+        environment["PATH"] = buildPath(root, "21", "bin");
+        assert(scriptRuntimeLibraryDirectory("java", worker) is null);
+
+        environment["PATH"] = buildPath(root, "21", "bin") ~ ":" ~ links;
+        assert(scriptRuntimeLibraryDirectory("java", worker) == buildPath(root, "25", "lib", "server"));
+
+        environment["JAVA_HOME"] = buildPath(root, "home");
+        assert(scriptRuntimeLibraryDirectory("java", worker) == buildPath(root, "home", "lib", "server"));
+    }
+}
