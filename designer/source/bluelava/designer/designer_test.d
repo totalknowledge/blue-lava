@@ -1477,8 +1477,8 @@ unittest
     emptyController.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
     assert(!emptyUi.modals[scriptNewDialogIdentifier]);
     string playerPath = buildPath(emptyProject, "project", "game", "script", "player.js");
-    assert(exists(playerPath) && readText(playerPath).canFind("function on_init()"));
-    assert(emptyUi.texts[scriptEditorIdentifier].canFind("function on_init()"));
+    assert(exists(playerPath) && readText(playerPath).canFind("function on_init(domain, entity, deltaNs)"));
+    assert(emptyUi.texts[scriptEditorIdentifier].canFind("function on_init(domain, entity, deltaNs)"));
     assert(!emptyUi.enabled[scriptSaveIdentifier]);
     assert(emptyUi.texts[scriptRegistrationIdentifier].canFind("player.json"));
     assert(emptyUi.texts[scriptRegistrationIdentifier].canFind("manifest.json"));
@@ -1491,7 +1491,7 @@ unittest
     emptyController.onUiEvent(dialogEvent(scriptNewDialogIdentifier));
     assert(emptyUi.modals[scriptNewDialogIdentifier]);
     assert(emptyUi.texts[scriptNewErrorIdentifier].canFind("already exists"));
-    assert(readText(playerPath).canFind("function on_init()"));
+    assert(readText(playerPath).canFind("function on_init(domain, entity, deltaNs)"));
     emptyUi.modals[scriptNewDialogIdentifier] = false;
 
     // Edit and save the script.
@@ -1510,12 +1510,31 @@ unittest
     string createError;
     assert(createProjectScript(emptyProject, "enemy", "project/game/script/actors", "python",
         pyScript, createError), createError);
-    assert(exists(pyScript.path) && readText(pyScript.path).canFind("def on_init():"));
+    assert(exists(pyScript.path) && readText(pyScript.path).canFind("def on_init(domain, entity, delta_ns):"));
+    assert(readText(pyScript.path).canFind("def on_update(domain, entity, delta_ns):"));
+    ScriptSyntax javaTemplateLang;
+    assert(languageById("java", javaTemplateLang));
+    FoundScript javaScript;
+    assert(createProjectScript(emptyProject, "my-fish", "project/game/script/src", "java",
+        javaScript, createError), createError);
+    import std.path : baseName;
+    assert(baseName(javaScript.path) == "MyFish.java");
+    string javaSource = readText(javaScript.path);
+    assert(javaSource.canFind("public class MyFish"));
+    assert(javaSource.canFind("public static void on_init(long domain, long entity, long deltaNs)"));
+    assert(javaSource.canFind("public static void on_update(long domain, long entity, long deltaNs)"));
+    assert(javaSource.canFind("double dt = deltaNs / 1e9;"));
+    assert(javaSource.canFind("Descriptor entryPoints:"));
+    ScriptSyntax tsTemplateLang;
+    assert(languageById("typescript", tsTemplateLang));
+    assert(scriptTemplate(tsTemplateLang, "dive").canFind("on_update(domain: number | bigint, entity: number | bigint, deltaNs: number | bigint)"));
     ScriptSyntax dLang;
     assert(languageById("d", dLang));
     FoundScript dScript;
     assert(createProjectScript(emptyProject, "physics", "project/game/script/src", "d",
         dScript, createError), createError);
+    assert(readText(dScript.path).canFind("void on_init(long domain, long entity, long deltaNs)"));
+    assert(readText(dScript.path).canFind("void on_update(long domain, long entity, long deltaNs)"));
     assert(scriptRegistrationGuidance(dScript, dLang).canFind("WebAssembly"));
 
     // Reopen the project and verify the edited script reopens with its saved contents.
