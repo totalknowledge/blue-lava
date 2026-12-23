@@ -72,6 +72,7 @@ enum ulong packageKindModItem = 3;
 enum statusIdentifier = "designer.status";
 enum logIdentifier = "designer.log";
 
+enum cloneButtonIdentifier = "designer.project.clone";
 enum exportButtonIdentifier = "designer.project.export";
 enum moveButtonIdentifier = "designer.project.move";
 enum deleteButtonIdentifier = "designer.project.delete";
@@ -79,6 +80,7 @@ enum removeButtonIdentifier = "designer.project.remove";
 
 enum newDialogIdentifier = "designer.dialog.new";
 enum newBrowseIdentifier = "designer.dialog.new.browse";
+enum cloneBrowseIdentifier = "designer.dialog.clone.browse";
 enum importBrowseIdentifier = "designer.dialog.import.browse";
 enum exportBrowseIdentifier = "designer.dialog.export.browse";
 enum moveBrowseIdentifier = "designer.dialog.move.browse";
@@ -99,6 +101,12 @@ enum newNameIdentifier = "designer.dialog.new.name";
 enum newDirectoryIdentifier = "designer.dialog.new.directory";
 enum newLocationIdentifier = "designer.dialog.new.location";
 enum newErrorIdentifier = "designer.dialog.new.error";
+enum cloneDialogIdentifier = "designer.dialog.clone";
+enum cloneMessageIdentifier = "designer.dialog.clone.message";
+enum cloneNameIdentifier = "designer.dialog.clone.name";
+enum cloneDirectoryIdentifier = "designer.dialog.clone.directory";
+enum cloneLocationIdentifier = "designer.dialog.clone.location";
+enum cloneErrorIdentifier = "designer.dialog.clone.error";
 enum importDialogIdentifier = "designer.dialog.import";
 enum importSourceIdentifier = "designer.dialog.import.source";
 enum importDirectoryIdentifier = "designer.dialog.import.directory";
@@ -124,6 +132,7 @@ enum ulong projectMoveItem = 5;
 enum ulong projectRemoveItem = 6;
 enum ulong projectDeleteItem = 7;
 enum ulong projectDirectoryItem = 8;
+enum ulong projectCloneItem = 9;
 
 enum ulong buildRunItem = 1;
 enum ulong buildBuildAndRunItem = 2;
@@ -143,6 +152,7 @@ enum ProjectCommand
     createProject,
     addProject,
     importProject,
+    cloneProject,
     exportProject,
     moveProject,
     removeProject,
@@ -231,19 +241,35 @@ UiControlDescription designerInterface(string versionText = "")
     list.collection.emptyText = "No projects yet.";
     list.collection.itemExtent = 28;
 
-    UiControlDescription actions = {
+    UiControlDescription copyActions = {
         kind: UiControlKind.row,
-        identifier: "designer.project-actions",
+        identifier: "designer.project-actions.copy",
         gap: 8,
-        wrap: true,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
+            actionButton(cloneButtonIdentifier, "Clone",
+                "Start a new project from the selected project's artwork and audio", false),
             actionButton(exportButtonIdentifier, "Export", "Export the selected project", false),
             actionButton(moveButtonIdentifier, "Move", "Move the selected project", false),
+        ],
+    };
+    UiControlDescription removeActions = {
+        kind: UiControlKind.row,
+        identifier: "designer.project-actions.remove",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
             actionButton(removeButtonIdentifier, "Remove from list",
                 "Remove the selected project from the list without deleting its files", false),
             actionButton(deleteButtonIdentifier, "Delete", "Delete the selected project's files", false),
         ],
+    };
+    UiControlDescription actions = {
+        kind: UiControlKind.column,
+        identifier: "designer.project-actions",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [copyActions, removeActions],
     };
 
     UiPlacement sidePlacement;
@@ -364,6 +390,19 @@ UiControlDescription designerInterface(string versionText = "")
                 browseButton(newBrowseIdentifier),
                 wrappedLabel(newErrorIdentifier, ""),
             ]),
+            dialogShell(cloneDialogIdentifier, "Clone project", "Clone", UiModalTone.information, [
+                wrappedLabel(cloneMessageIdentifier, ""),
+                wrappedLabel("designer.dialog.clone.hint",
+                    "Interfaces, scripts, scenes and settings are not copied. The original project is not changed."),
+                wrappedLabel("designer.dialog.clone.name-label", "Display name"),
+                dialogField(cloneNameIdentifier, "Name shown in the project list"),
+                wrappedLabel("designer.dialog.clone.directory-label", "Folder name"),
+                dialogField(cloneDirectoryIdentifier, "Defaults to a name based on the display name"),
+                wrappedLabel("designer.dialog.clone.location-label", "Location"),
+                dialogField(cloneLocationIdentifier, "Defaults to the projects directory"),
+                browseButton(cloneBrowseIdentifier),
+                wrappedLabel(cloneErrorIdentifier, ""),
+            ]),
             dialogShell(importDialogIdentifier, "Import project", "Import", UiModalTone.information, [
                 wrappedLabel("designer.dialog.import.source-label", "Project folder"),
                 dialogField(importSourceIdentifier, "Project folder to copy"),
@@ -482,13 +521,14 @@ private UiDropdownItem menuItem(ulong id, string label, bool enabled)
     return item;
 }
 
-/// Project menu order. Export, Move, Remove from list, and Delete need a selected project.
+/// Project menu order. Clone, Export, Move, Remove from list, and Delete need a selected project.
 UiDropdownItem[] projectMenuItems(bool hasSelection)
 {
     return [
         menuItem(projectNewItem, "New", true),
         menuItem(projectAddItem, "Add", true),
         menuItem(projectImportItem, "Import", true),
+        menuItem(projectCloneItem, "Clone", hasSelection),
         menuItem(projectExportItem, "Export", hasSelection),
         menuItem(projectMoveItem, "Move", hasSelection),
         menuItem(projectRemoveItem, "Remove from list", hasSelection),
@@ -1307,6 +1347,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case ProjectCommand.importProject:
                 beginImport();
                 return;
+            case ProjectCommand.cloneProject:
+                beginClone();
+                return;
             case ProjectCommand.exportProject:
                 beginExport();
                 return;
@@ -1334,6 +1377,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case importDialogIdentifier:
                 confirmImport();
+                return;
+            case cloneDialogIdentifier:
+                confirmClone();
                 return;
             case exportDialogIdentifier:
                 confirmExport();
@@ -1451,6 +1497,38 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         closeDialog(importDialogIdentifier);
         cast(void) refresh();
         showStatus(withWarning("Imported " ~ baseName(imported) ~ "."));
+    }
+
+    private void beginClone()
+    {
+        if (!captureSelection())
+        {
+            return;
+        }
+        setField(cloneMessageIdentifier, "Starts a new project with the artwork, audio, fonts and video of " ~
+            pendingName ~ ".");
+        setField(cloneNameIdentifier, pendingName ~ " clone");
+        setField(cloneDirectoryIdentifier, "");
+        setField(cloneLocationIdentifier, projects.projectsDirectory());
+        setField(cloneErrorIdentifier, "");
+        openDialog(cloneDialogIdentifier);
+    }
+
+    private void confirmClone()
+    {
+        string cloned;
+        size_t copied;
+        string error;
+        if (!projects.cloneProject(pendingPath, fieldText(cloneNameIdentifier), fieldText(cloneDirectoryIdentifier),
+            fieldText(cloneLocationIdentifier), cloned, copied, error))
+        {
+            failDialog(cloneErrorIdentifier, error);
+            return;
+        }
+        closeDialog(cloneDialogIdentifier);
+        cast(void) refresh();
+        showStatus(withWarning("Cloned " ~ pendingName ~ " to " ~ baseName(cloned) ~ " with " ~ copied.to!string ~
+            (copied == 1 ? " file." : " files.")));
     }
 
     private void beginExport()
@@ -1607,8 +1685,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void updateProjectActions()
     {
         bool hasSelection = selectedPath().length != 0;
-        foreach (identifier; [exportButtonIdentifier, moveButtonIdentifier, removeButtonIdentifier,
-            deleteButtonIdentifier])
+        foreach (identifier; [cloneButtonIdentifier, exportButtonIdentifier, moveButtonIdentifier,
+            removeButtonIdentifier, deleteButtonIdentifier])
         {
             cast(void) ui.setEnabled(ui.findControl(identifier), hasSelection);
         }
@@ -2035,6 +2113,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (identifier == newBrowseIdentifier)
         {
             openBrowser(newLocationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
+            return true;
+        }
+        if (identifier == cloneBrowseIdentifier)
+        {
+            openBrowser(cloneLocationIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == importBrowseIdentifier)
@@ -7699,6 +7782,9 @@ private bool commandForMenuItem(ulong item, out ProjectCommand command)
         case projectImportItem:
             command = ProjectCommand.importProject;
             return true;
+        case projectCloneItem:
+            command = ProjectCommand.cloneProject;
+            return true;
         case projectExportItem:
             command = ProjectCommand.exportProject;
             return true;
@@ -7723,6 +7809,9 @@ private bool commandForButton(string identifier, out ProjectCommand command)
 {
     switch (identifier)
     {
+        case cloneButtonIdentifier:
+            command = ProjectCommand.cloneProject;
+            return true;
         case exportButtonIdentifier:
             command = ProjectCommand.exportProject;
             return true;

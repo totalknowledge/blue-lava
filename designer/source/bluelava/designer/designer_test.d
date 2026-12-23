@@ -15,13 +15,14 @@ import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionPhase, InputActionState;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
-import std.algorithm.searching : canFind, startsWith;
+import std.algorithm.searching : canFind, countUntil, startsWith;
+import std.array : replace;
 import std.conv : to;
 import std.math : abs;
-import std.file : exists, isDir, isFile, mkdirRecurse, readText, remove, rmdirRecurse,
+import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rmdirRecurse, SpanMode,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : absolutePath, buildNormalizedPath, buildPath;
+import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
 import std.string : indexOf;
 import std.process : environment;
 import std.typecons : BlackHole;
@@ -421,14 +422,15 @@ unittest
     }
 
     auto projectMenu = findDescription(root, projectMenuIdentifier);
-    assert(projectMenu !is null && projectMenu.dropdownItems.length == 8);
-    string[] menuLabels = ["New", "Add", "Import", "Export", "Move", "Remove from list", "Delete",
-        "Projects directory"];
+    assert(projectMenu !is null && projectMenu.dropdownItems.length == 9);
+    string[] menuLabels = ["New", "Add", "Import", "Clone", "Export", "Move", "Remove from list",
+        "Delete", "Projects directory"];
     foreach (index, label; menuLabels)
     {
         assert(projectMenu.dropdownItems[index].label == label, label);
     }
     assert((projectMenu.dropdownItems[3].flags & UiDropdownItemFlag.disabled) != 0);
+    assert((projectMenu.dropdownItems[4].flags & UiDropdownItemFlag.disabled) != 0);
     auto settings = findDescription(root, settingsMenuIdentifier);
     assert(settings !is null && settings.maxWidth == 44 && settings.icon == designerIconSettings);
     assert(findDescription(root, exportButtonIdentifier) !is null);
@@ -441,7 +443,7 @@ unittest
         forceRecookIdentifier, projectNameIdentifier, projectTitleIdentifier, projectVersionIdentifier,
         projectAuthorIdentifier, projectDescriptionIdentifier, projectLicenseIdentifier,
         projectPackageIdentifier, projectIconIdentifier, statusIdentifier, newDialogIdentifier,
-        importDialogIdentifier, exportDialogIdentifier, moveDialogIdentifier,
+        importDialogIdentifier, cloneDialogIdentifier, exportDialogIdentifier, moveDialogIdentifier,
         deleteDialogIdentifier, directoryDialogIdentifier, deleteButtonIdentifier])
     {
         assert(findDescription(root, identifier) !is null, identifier);
@@ -1285,6 +1287,138 @@ unittest
     assert(ui2.texts[statusIdentifier].canFind("not a Blue Lava project"));
 }
 
+// Clone starts a fresh project from a project's artwork and audio, which its pickers then use in place
+unittest
+{
+    string root = scratchDirectory("clone");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    string source;
+    assert(projects.createProject("Trench", null, null, source, error), error);
+    string game = buildPath(source, "project", "game");
+    string clone;
+    size_t copied;
+    assert(!projects.cloneProject(source, "Empty", null, null, clone, copied, error));
+    assert(error.canFind("no artwork"));
+    assert(!exists(buildPath(root, "projects", "empty")));
+
+    string[] kept = ["asset/icon.png", "asset/backgrounds/sea floor.svg", "asset/licenses/art.txt",
+        "audio/sonar.wav", "audio/creatures/whale.wav", "font/ocean.ttf", "video/intro.webm"];
+    foreach (index, file; kept)
+    {
+        mkdirRecurse(dirName(buildPath(game, file)));
+        write(buildPath(game, file), [ubyte(0), ubyte(255), ubyte(13), ubyte(10), cast(ubyte) index]);
+    }
+    string artwork = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"/></svg>`;
+    write(buildPath(game, "asset", "backgrounds", "sea floor.svg"), artwork);
+    write(buildPath(game, "manifest.json"), `{"identifier":"trench","title":"Trench","version":"3.1.0",
+        "icon":"content://@asset:icon.png","scripts":["@script:game"],"startupDomains":[{"identifier":"sea"}],
+        "startupInterfaces":[{"interfaceIdentifier":"content://@ui:menu"}]}`);
+    string[] dropped = ["ui/menu.json", "script/game.js", "script/game.json", "scene/sub.glb", "prefab/sub.json",
+        "input/keys.json", "configuration/game-defaults.json"];
+    foreach (file; dropped)
+    {
+        write(buildPath(game, file), "{}");
+    }
+    mkdirRecurse(buildPath(source, "build"));
+    write(buildPath(source, "build", "cooked.bin"), "generated");
+    mkdirRecurse(buildPath(source, "bundle"));
+    write(buildPath(source, "bundle", "trench"), "bundled");
+
+    ubyte[][string] contents(string directory)
+    {
+        ubyte[][string] files;
+        foreach (entry; dirEntries(directory, SpanMode.depth))
+        {
+            if (entry.isFile)
+            {
+                files[entry.name[directory.length + 1 .. $].replace("\\", "/")] = cast(ubyte[]) read(entry.name);
+            }
+        }
+        return files;
+    }
+
+    auto original = contents(source);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    assert(!ui.enabled[cloneButtonIdentifier]);
+    ui.selectProject(source);
+    controller.onUiEvent(buttonEvent(cloneButtonIdentifier));
+    assert(ui.modals[cloneDialogIdentifier]);
+    assert(ui.texts[cloneMessageIdentifier].canFind("video of Trench"));
+    assert(ui.texts[cloneNameIdentifier] == "Trench clone");
+    ui.texts[cloneNameIdentifier] = "Trench";
+    controller.onUiEvent(dialogEvent(cloneDialogIdentifier));
+    assert(ui.modals[cloneDialogIdentifier] && ui.texts[cloneErrorIdentifier].canFind("already exists"));
+    ui.texts[cloneNameIdentifier] = "Reef";
+    ui.texts[cloneLocationIdentifier] = game;
+    controller.onUiEvent(dialogEvent(cloneDialogIdentifier));
+    assert(ui.modals[cloneDialogIdentifier] && ui.texts[cloneErrorIdentifier].canFind("inside the project"));
+    ui.texts[cloneLocationIdentifier] = "";
+    controller.onUiEvent(dialogEvent(cloneDialogIdentifier));
+    assert(!ui.modals[cloneDialogIdentifier], ui.texts[cloneErrorIdentifier]);
+    assert(ui.texts[statusIdentifier] == "Cloned Trench to reef with 7 files.");
+    clone = buildPath(root, "projects", "reef");
+    assert(projects.isListed(clone) && projects.openProjectPath().length == 0);
+    assert(contents(source) == original);
+
+    auto files = contents(clone);
+    assert(files.length == kept.length + 2);
+    foreach (file; kept)
+    {
+        assert(files["project/game/" ~ file] == original["project/game/" ~ file], file);
+    }
+    string clonedGame = buildPath(clone, "project", "game");
+    auto manifest = parseJSON(readText(buildPath(clonedGame, "manifest.json")));
+    assert(manifest["identifier"].str == "reef" && manifest["title"].str == "Reef");
+    assert(manifest["version"].str == "1.0.0");
+    foreach (key; ["icon", "scripts", "startupDomains", "startupInterfaces"])
+    {
+        assert(key !in manifest, key);
+    }
+    assert(manifest["optionalCapabilities"].array == [JSONValue("bluelava.audio")]);
+
+    auto menu = InterfaceDocument.create(clonedGame, "menu", error);
+    assert(menu !is null, error);
+    assert(menu.insert(0, "button", error) == 1, error);
+    assert(menu.save(error), error);
+    files = contents(clone);
+    assert(projects.open(clone, error), error);
+    ui = new FakeUi();
+    controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(projectIconBrowseIdentifier));
+    closeSelector(ui, controller, buildPath(clonedGame, "asset", "icon.png"));
+    assert(ui.texts[projectIconIdentifier] == "content://@asset:icon.png");
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.onUiEvent(buttonEvent(designerChooseBackgroundIdentifier));
+    auto picker = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(picker.initialDirectory == buildPath(clonedGame, "asset"));
+    closeSelector(ui, controller, buildPath(clonedGame, "asset", "backgrounds", "sea floor.svg"));
+    assert(controller.openInterface().background() == "content://@asset:backgrounds/sea floor.svg");
+    assert(contents(clone).length == files.length);
+    controller.canvasSelected(1);
+    size_t playSound = ui.dropdownLabels[buttonActionField].countUntil("Play sound…");
+    UiEvent action;
+    action.kind = UiEventKind.dropdownSelectionChanged;
+    action.controlIdentifier = buttonActionField;
+    action.itemId = playSound + 1;
+    controller.onUiEvent(action);
+    assert(ui.dropdownLabels[buttonActionTargetField] == ["creatures/whale.wav", "sonar.wav"]);
+
+    version (Posix)
+    {
+        import std.file : symlink;
+
+        symlink(buildPath(game, "video"), buildPath(game, "asset", "linked"));
+        assert(!projects.cloneProject(source, "Linked", null, null, clone, copied, error));
+        assert(error.canFind("linked folder"));
+        assert(!exists(buildPath(root, "projects", "linked")));
+    }
+}
+
 // Script languages and the Script Editor page
 unittest
 {
@@ -1617,6 +1751,7 @@ unittest
 
     foreach (pair; [
         [newBrowseIdentifier, newLocationIdentifier],
+        [cloneBrowseIdentifier, cloneLocationIdentifier],
         [importBrowseIdentifier, importSourceIdentifier],
         [exportBrowseIdentifier, exportDestinationIdentifier],
         [moveBrowseIdentifier, moveDestinationIdentifier],
