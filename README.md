@@ -58,6 +58,8 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+To start over with a game's artwork and audio, select it in **Projects** and choose **Clone**. Designer creates a separate project with the same files and paths under `asset/`, `audio/`, `font/` and `video/`, and a new manifest. Interfaces, scripts, scenes (including the 3D models in `scene/`), settings and build output are not copied, and the original project is not changed.
+
 In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs follow their viewBox settings. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file.
 
 In **UI Designer**, open the screen you want players to see first and check **Show at startup**. Select **Build → Build and Run** to see it in the player. Opening other screens leaves the choice alone. Check **Show at startup** on another screen to switch, or uncheck it on the startup screen to clear the choice. Designer saves this choice as the `bluelava.designer.startup` instance and leaves other startup entries in place. If the game has no UI capability, Designer adds `bluelava.ui` as optional so the game can still run headless.

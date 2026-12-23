@@ -302,6 +302,28 @@ final class ProjectCatalog
         out string createdPath, out string error)
     {
         begin();
+        size_t copied;
+        return addNewProject(displayName, directoryName, location, null, createdPath, copied, error);
+    }
+
+    /// Creates a project from the artwork, audio, fonts and video of the project at `source` and
+    /// leaves it closed. Files keep their bytes and their paths beneath the game folder. The manifest
+    /// is new, nothing else is carried over, and the source project is not changed.
+    bool cloneProject(string source, string displayName, string directoryName, string location,
+        out string clonedPath, out size_t copied, out string error)
+    {
+        begin();
+        string normal = requireProject(source, error);
+        if (normal.length == 0)
+        {
+            return false;
+        }
+        return addNewProject(displayName, directoryName, location, normal, clonedPath, copied, error);
+    }
+
+    private bool addNewProject(string displayName, string directoryName, string location, string mediaSource,
+        out string createdPath, out size_t copied, out string error)
+    {
         string title = displayName.strip;
         if (title.length == 0)
         {
@@ -351,8 +373,18 @@ final class ProjectCatalog
             error = "A folder named '" ~ folderName ~ "' already exists.";
             return false;
         }
+        if (mediaSource.length != 0 && pathInside(mediaSource, createdPath))
+        {
+            error = "The destination is inside the project.";
+            return false;
+        }
         if (!writeNewProject(createdPath, folderName, title, error))
         {
+            return false;
+        }
+        if (mediaSource.length != 0 && !copyProjectMedia(mediaSource, createdPath, copied, error))
+        {
+            removePartial(createdPath);
             return false;
         }
         if (!isDirectChild(createdPath))
@@ -4973,6 +5005,65 @@ private bool copyChildren(string source, string destination, const string[] excl
     }
 }
 
+/// Copies the media folders of the project at `source` into the new project at `destination`. Audio is
+/// enabled in the new manifest when there is any, as it is when a sound is saved, because choosing an
+/// existing sound for a button or a screen does not enable it.
+private bool copyProjectMedia(string source, string destination, out size_t copied, out string error)
+{
+    string sourceRoot = dirName(manifestFile(source));
+    string manifestPath = manifestFile(destination);
+    foreach (folder; mediaFolders)
+    {
+        string media = buildPath(sourceRoot, folder);
+        if (exists(media) && !copyMediaFolder(media, buildPath(dirName(manifestPath), folder), copied, error))
+        {
+            return false;
+        }
+    }
+    if (copied == 0)
+    {
+        error = "That project has no artwork, audio, fonts or video to clone.";
+        return false;
+    }
+    return projectAudioResources(dirName(manifestPath)).length == 0 ||
+        ensureManifestCapability(manifestPath, audioCapability, error);
+}
+
+private bool copyMediaFolder(string source, string destination, ref size_t copied, out string error)
+{
+    try
+    {
+        if (isSymlink(source))
+        {
+            error = "Cannot clone the linked folder " ~ source ~ ". Replace the link with the folder.";
+            return false;
+        }
+        mkdirRecurse(destination);
+        foreach (DirEntry entry; dirEntries(source, SpanMode.shallow))
+        {
+            string target = buildPath(destination, baseName(entry.name));
+            if (entry.isDir)
+            {
+                if (!copyMediaFolder(entry.name, target, copied, error))
+                {
+                    return false;
+                }
+            }
+            else if (entry.isFile)
+            {
+                copy(entry.name, target);
+                ++copied;
+            }
+        }
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
 private void removePartial(string destination)
 {
     try
@@ -5047,6 +5138,9 @@ private void addGeneratedName(JSONValue config, string key, ref string[] names)
         names ~= first;
     }
 }
+
+/// The folders beneath the game folder that a cloned project keeps.
+private immutable string[] mediaFolders = ["asset", "audio", "font", "video"];
 
 private immutable string[] contentCategories = [
     "asset",
