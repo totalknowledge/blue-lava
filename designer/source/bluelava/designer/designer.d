@@ -14,7 +14,8 @@ import bluelava.designer.input_mapping;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.pages;
-import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModScriptAccess,
+import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
+    ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createPrefabFile, duplicateEntity,
@@ -26,7 +27,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     domainShowsScene, entityComponent, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
     sceneInstanceComponentType, sceneShown, sceneViewComponentType,
     removeComponent, transformComponentType, writeComponentProperty,
-    writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
+    writeEntityEdit, isProjectDirectory, modFilesystemAccessLabel, modScriptAccessLabel, readProjectComposition,
+    readProjectDetails,
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
     readModelerDimension, writeModelerDimension,
     readIncludeReadme, writeIncludeReadme, writePackagingSettings, interfaceResource, readStartupInterface, writeStartupInterface,
@@ -206,7 +208,7 @@ interface BuildRunner
 }
 
 /// The Designer window: a project list, the open project, and the build log.
-UiControlDescription designerInterface(string versionText = "")
+UiControlDescription designerInterface(string versionText = "", const double[string] splitterSizes = null)
 {
     UiControlDescription projectMenu = {
         kind: UiControlKind.dropdown,
@@ -374,7 +376,9 @@ UiControlDescription designerInterface(string versionText = "")
     UiControlDescription details = {
         kind: UiControlKind.column,
         identifier: "designer.project-details",
+        padding: 12,
         gap: 8,
+        minHeight: 160,
         overflow: UiOverflow.scroll,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
         children: [
@@ -386,27 +390,46 @@ UiControlDescription designerInterface(string versionText = "")
             buildOptions,
             pathRow("designer.output-row", "Bundle Folder", outputFieldIdentifier, null,
                 "Leave empty to use the project's bundle folder", outputBrowseIdentifier),
+            verticalScrollbar("designer.project-details.scrollbar"),
+        ],
+    };
+
+    UiControlDescription outputPane = {
+        kind: UiControlKind.column,
+        identifier: "designer.output-pane",
+        padding: 8,
+        gap: 4,
+        minHeight: 140,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
+        children: [
+            wrappedLabel(statusIdentifier, idleStatus),
+            log,
         ],
     };
 
     UiControlDescription form = {
         kind: UiControlKind.column,
         identifier: "designer.form",
-        padding: 16,
-        gap: 8,
+        padding: 0,
+        gap: 0,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
         children: [
             details,
-            wrappedLabel(statusIdentifier, idleStatus),
-            log,
+            outputPane,
+            paneSplitter("designer.form.splitter", "designer.project-details", "designer.output-pane"),
         ],
     };
 
     UiControlDescription body = {
         kind: UiControlKind.row,
         identifier: "designer.body",
+        gap: 0,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
-        children: [projects, form],
+        children: [
+            projects,
+            form,
+            paneSplitter("designer.projects.splitter", "designer.projects", "designer.form"),
+        ],
     };
 
     auto styleDialog = dialogShell(buttonStyleDialog, "Button style", "Apply", UiModalTone.information,
@@ -504,7 +527,61 @@ UiControlDescription designerInterface(string versionText = "")
             aboutDialog(versionText),
         ],
     };
+    applySavedSplitterSizes(root, splitterSizes);
     return root;
+}
+
+private struct SplitterPaneSpec
+{
+    string splitterIdentifier;
+    string paneIdentifier;
+    bool vertical;
+    bool anchorSecond;
+}
+
+private static immutable SplitterPaneSpec[9] designerSplitters = [
+    SplitterPaneSpec("designer.projects.splitter", "designer.projects", false, false),
+    SplitterPaneSpec("designer.form.splitter", "designer.project-details", true, false),
+    SplitterPaneSpec("designer.ui.palette.splitter", "designer.ui.palette", false, false),
+    SplitterPaneSpec("designer.ui.canvas-column.splitter", "designer.ui.inspector", false, true),
+    SplitterPaneSpec("designer.modeler.hierarchy-column.splitter", "designer.modeler.hierarchy-column", false, false),
+    SplitterPaneSpec("designer.modeler.viewport.splitter", "designer.modeler.inspector", false, true),
+    SplitterPaneSpec("designer.script.files.splitter", "designer.script.files", false, false),
+    SplitterPaneSpec("designer.script.editor-column.splitter", "designer.script.trust", false, true),
+    SplitterPaneSpec("designer.input.list.splitter", "designer.input.inspector", false, true),
+];
+
+private void applySavedSplitterSizes(ref UiControlDescription node, const double[string] sizes)
+{
+    if (sizes.length == 0)
+    {
+        return;
+    }
+    foreach (spec; designerSplitters)
+    {
+        if (node.identifier == spec.paneIdentifier)
+        {
+            if (auto saved = spec.splitterIdentifier in sizes)
+            {
+                if (*saved >= 1)
+                {
+                    if (spec.vertical)
+                    {
+                        node.placement.height = UiSize(UiSizeMode.fixed, *saved);
+                    }
+                    else
+                    {
+                        node.placement.width = UiSize(UiSizeMode.fixed, *saved);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    foreach (ref child; node.children)
+    {
+        applySavedSplitterSizes(child, sizes);
+    }
 }
 
 private UiControlDescription packageDialog()
@@ -1177,6 +1254,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return;
         }
+        if (event.kind == UiEventKind.splitterResized && event.controlIdentifier.length != 0)
+        {
+            saveSplitterPosition(event);
+            return;
+        }
         if (event.kind == UiEventKind.checkboxChanged &&
             event.controlIdentifier == naturalScrollingIdentifier)
         {
@@ -1248,6 +1330,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 scriptPolicy.modAccess = ModScriptAccess.untrusted;
+            }
+            storeScriptPolicy();
+            return;
+        }
+        if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.controlIdentifier == scriptModFilesystemIdentifier)
+        {
+            if (event.itemId == scriptModFilesystemDataDir)
+            {
+                scriptPolicy.modFilesystem = ModFilesystemAccess.modDataDir;
+            }
+            else if (event.itemId == scriptModFilesystemReadOnly)
+            {
+                scriptPolicy.modFilesystem = ModFilesystemAccess.readOnly;
+            }
+            else
+            {
+                scriptPolicy.modFilesystem = ModFilesystemAccess.none;
             }
             storeScriptPolicy();
             return;
@@ -2179,31 +2279,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handlePageAction(string identifier)
     {
-        if (identifier == scriptModAllowIdentifier)
-        {
-            changeNamedEntry(fieldText(scriptModIdIdentifier), true, true);
-            return true;
-        }
-        if (identifier == scriptModDenyIdentifier)
-        {
-            changeNamedEntry(fieldText(scriptModIdIdentifier), false, true);
-            return true;
-        }
-        if (identifier == scriptModClearIdentifier)
-        {
-            scriptPolicy.allowedMods = null;
-            scriptPolicy.deniedMods = null;
-            storeScriptPolicy();
-            return true;
-        }
         if (identifier == scriptEmbeddedAllowIdentifier)
         {
-            changeNamedEntry(fieldText(scriptEmbeddedOriginIdentifier), true, false);
+            changeEmbeddedOrigin(fieldText(scriptEmbeddedOriginIdentifier), true);
             return true;
         }
         if (identifier == scriptEmbeddedDenyIdentifier)
         {
-            changeNamedEntry(fieldText(scriptEmbeddedOriginIdentifier), false, false);
+            changeEmbeddedOrigin(fieldText(scriptEmbeddedOriginIdentifier), false);
             return true;
         }
         if (identifier == scriptEmbeddedClearIdentifier)
@@ -2282,6 +2365,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return true;
         }
         return false;
+    }
+
+    private void saveSplitterPosition(const UiEvent event)
+    {
+        foreach (spec; designerSplitters)
+        {
+            if (spec.splitterIdentifier == event.controlIdentifier)
+            {
+                double size = spec.vertical
+                    ? (spec.anchorSecond ? event.secondBounds.height : event.firstBounds.height)
+                    : (spec.anchorSecond ? event.secondBounds.width : event.firstBounds.width);
+                projects.setSplitterSize(spec.splitterIdentifier, size);
+                return;
+            }
+        }
     }
 
     private void showPage(string page)
@@ -2628,40 +2726,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(target, path);
     }
 
-    private void changeNamedEntry(string name, bool allow, bool mod)
+    private void changeEmbeddedOrigin(string name, bool allow)
     {
         string entry = name.strip;
         if (entry.length == 0)
         {
-            showStatus(mod ? "Enter a mod id before changing its access." :
-                "Enter a document origin before changing its access.");
+            showStatus("Enter a document origin before changing its access.");
             return;
         }
-        if (mod)
+        removeName(scriptPolicy.embedded.allowedOrigins, entry);
+        removeName(scriptPolicy.embedded.deniedOrigins, entry);
+        if (allow)
         {
-            removeName(scriptPolicy.allowedMods, entry);
-            removeName(scriptPolicy.deniedMods, entry);
-            if (allow)
-            {
-                scriptPolicy.allowedMods ~= entry;
-            }
-            else
-            {
-                scriptPolicy.deniedMods ~= entry;
-            }
+            scriptPolicy.embedded.allowedOrigins ~= entry;
         }
         else
         {
-            removeName(scriptPolicy.embedded.allowedOrigins, entry);
-            removeName(scriptPolicy.embedded.deniedOrigins, entry);
-            if (allow)
-            {
-                scriptPolicy.embedded.allowedOrigins ~= entry;
-            }
-            else
-            {
-                scriptPolicy.embedded.deniedOrigins ~= entry;
-            }
+            scriptPolicy.embedded.deniedOrigins ~= entry;
         }
         storeScriptPolicy();
     }
@@ -8325,6 +8406,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         text ~= scriptPolicy.python.enabled ? ", Python on" : ", Python off";
         text ~= scriptPolicy.java.enabled ? ", Java on" : ", Java off";
         text ~= ". Mod scripts: " ~ modScriptAccessLabel(scriptPolicy.modAccess);
+        text ~= ", filesystem: " ~ modFilesystemAccessLabel(scriptPolicy.modFilesystem);
+        if (scriptPolicy.modNetwork)
+        {
+            text ~= ", network allowed";
+        }
+        string[] modApis = enabledModApiNames(scriptPolicy.modApis);
+        if (modApis.length != 0)
+        {
+            text ~= ", APIs: " ~ modApis.join(", ");
+        }
         if (scriptPolicy.modNativeModules)
         {
             text ~= ", native modules allowed";
@@ -8333,8 +8424,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             text ~= ", shaders allowed";
         }
-        text ~= ". Allowed mods: " ~ joinNames(scriptPolicy.allowedMods);
-        text ~= ". Denied mods: " ~ joinNames(scriptPolicy.deniedMods);
         text ~= ". Embedded X3D scripts are ";
         text ~= scriptPolicy.embedded.enabled ? "sandboxed" : "disabled";
         if (scriptPolicy.embedded.network)
@@ -8356,6 +8445,32 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             text ~= " --no-scripts is on.";
         }
         setField(scriptPolicyIdentifier, text);
+    }
+
+    private static string[] enabledModApiNames(const ModHostApis apis)
+    {
+        string[] names;
+        if (apis.scene)
+        {
+            names ~= "Scene";
+        }
+        if (apis.ui)
+        {
+            names ~= "UI";
+        }
+        if (apis.input)
+        {
+            names ~= "Input";
+        }
+        if (apis.physics)
+        {
+            names ~= "Physics";
+        }
+        if (apis.audio)
+        {
+            names ~= "Audio";
+        }
+        return names;
     }
 
     private void showPackageKind(string kind)
@@ -8465,8 +8580,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showLanguagePolicy(scriptRuntimeJavaScript, scriptPolicy.javascript, true);
         showLanguagePolicy(scriptRuntimePython, scriptPolicy.python, false);
         showLanguagePolicy(scriptRuntimeJava, scriptPolicy.java, true);
+        bool anyEnabled = scriptPolicy.wasm.enabled || scriptPolicy.javascript.enabled ||
+            scriptPolicy.python.enabled || scriptPolicy.java.enabled;
+        cast(void) ui.setVisible(ui.findControl(scriptGameMatrixIdentifier), anyEnabled);
+        cast(void) ui.setVisible(ui.findControl(scriptGameMatrixEmptyIdentifier), !anyEnabled);
+        setChecked(scriptModNetworkIdentifier, scriptPolicy.modNetwork);
         setChecked(scriptModNativeIdentifier, scriptPolicy.modNativeModules);
         setChecked(scriptModShaderIdentifier, scriptPolicy.modShaders);
+        setChecked(scriptModApiSceneIdentifier, scriptPolicy.modApis.scene);
+        setChecked(scriptModApiUiIdentifier, scriptPolicy.modApis.ui);
+        setChecked(scriptModApiInputIdentifier, scriptPolicy.modApis.input);
+        setChecked(scriptModApiPhysicsIdentifier, scriptPolicy.modApis.physics);
+        setChecked(scriptModApiAudioIdentifier, scriptPolicy.modApis.audio);
         setChecked(scriptEmbeddedEnabledIdentifier, scriptPolicy.embedded.enabled);
         setChecked(scriptEmbeddedNetworkIdentifier, scriptPolicy.embedded.network);
         setChecked(scriptEmbeddedFilesIdentifier, scriptPolicy.embedded.filesystem);
@@ -8481,6 +8606,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             access = scriptModAccessAllowed;
         }
         cast(void) ui.selectDropdownItem(ui.findControl(scriptModAccessIdentifier), access);
+        ulong filesystem = scriptModFilesystemNone;
+        if (scriptPolicy.modFilesystem == ModFilesystemAccess.modDataDir)
+        {
+            filesystem = scriptModFilesystemDataDir;
+        }
+        else if (scriptPolicy.modFilesystem == ModFilesystemAccess.readOnly)
+        {
+            filesystem = scriptModFilesystemReadOnly;
+        }
+        cast(void) ui.selectDropdownItem(ui.findControl(scriptModFilesystemIdentifier), filesystem);
         applyingFields = false;
         showTrustPolicy();
     }
@@ -8488,20 +8623,53 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void showLanguagePolicy(string runtime, ScriptLanguagePolicy policy, bool compile)
     {
         setChecked(scriptGameControl(runtime), policy.enabled);
+        cast(void) ui.setVisible(ui.findControl(scriptGameHeaderControl(runtime)), policy.enabled);
+        static foreach (permission; ["scene", "ui", "input", "physics", "compile"])
+        {
+            cast(void) ui.setVisible(ui.findControl(scriptGameCellControl(runtime, permission)), policy.enabled);
+        }
         setChecked(scriptGameControl(runtime, "scene"), policy.scene);
         setChecked(scriptGameControl(runtime, "ui"), policy.ui);
         setChecked(scriptGameControl(runtime, "input"), policy.input);
         setChecked(scriptGameControl(runtime, "physics"), policy.physics);
-        if (compile)
-        {
-            setChecked(scriptGameControl(runtime, "compile"), policy.compile);
-        }
+        setChecked(scriptGameControl(runtime, "compile"), compile && policy.compile);
+        cast(void) ui.setEnabled(ui.findControl(scriptGameControl(runtime, "compile")), compile);
     }
 
     private bool applyScriptToggle(string identifier, bool enabled)
     {
         if (applyGameToggle(identifier, enabled))
         {
+            return true;
+        }
+        if (identifier == scriptModNetworkIdentifier)
+        {
+            scriptPolicy.modNetwork = enabled;
+            return true;
+        }
+        if (identifier == scriptModApiSceneIdentifier)
+        {
+            scriptPolicy.modApis.scene = enabled;
+            return true;
+        }
+        if (identifier == scriptModApiUiIdentifier)
+        {
+            scriptPolicy.modApis.ui = enabled;
+            return true;
+        }
+        if (identifier == scriptModApiInputIdentifier)
+        {
+            scriptPolicy.modApis.input = enabled;
+            return true;
+        }
+        if (identifier == scriptModApiPhysicsIdentifier)
+        {
+            scriptPolicy.modApis.physics = enabled;
+            return true;
+        }
+        if (identifier == scriptModApiAudioIdentifier)
+        {
+            scriptPolicy.modApis.audio = enabled;
             return true;
         }
         if (identifier == scriptModNativeIdentifier)
@@ -8556,6 +8724,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (permission.length == 0)
         {
             policy.enabled = enabled;
+            showScriptPolicyControls();
         }
         else if (scriptPermission(*policy, permission) !is null)
         {
@@ -8573,7 +8742,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 *scriptPermission(*policy, permission) = enabled;
             }
         }
-        else if (permission == "compile")
+        else if (permission == "compile" && runtime != scriptRuntimePython)
         {
             policy.compile = enabled;
         }

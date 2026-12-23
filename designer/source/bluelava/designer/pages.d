@@ -272,13 +272,19 @@ enum scriptRuntimeWasm = "wasm";
 enum scriptRuntimeJavaScript = "javascript";
 enum scriptRuntimePython = "python";
 enum scriptRuntimeJava = "java";
+enum scriptGameSelectorIdentifier = "designer.script.game.selector";
+enum scriptGameMatrixIdentifier = "designer.script.game.matrix";
+enum scriptGameMatrixEmptyIdentifier = "designer.script.game.matrix.empty";
 enum scriptModAccessIdentifier = "designer.script.mod.access";
+enum scriptModFilesystemIdentifier = "designer.script.mod.filesystem";
+enum scriptModNetworkIdentifier = "designer.script.mod.network";
+enum scriptModApiSceneIdentifier = "designer.script.mod.api.scene";
+enum scriptModApiUiIdentifier = "designer.script.mod.api.ui";
+enum scriptModApiInputIdentifier = "designer.script.mod.api.input";
+enum scriptModApiPhysicsIdentifier = "designer.script.mod.api.physics";
+enum scriptModApiAudioIdentifier = "designer.script.mod.api.audio";
 enum scriptModNativeIdentifier = "designer.script.mod.native";
 enum scriptModShaderIdentifier = "designer.script.mod.shaders";
-enum scriptModIdIdentifier = "designer.script.mod.id";
-enum scriptModAllowIdentifier = "designer.script.mod.allow";
-enum scriptModDenyIdentifier = "designer.script.mod.deny";
-enum scriptModClearIdentifier = "designer.script.mod.clear";
 enum scriptEmbeddedEnabledIdentifier = "designer.script.embedded.enabled";
 enum scriptEmbeddedNetworkIdentifier = "designer.script.embedded.network";
 enum scriptEmbeddedFilesIdentifier = "designer.script.embedded.filesystem";
@@ -290,6 +296,9 @@ enum scriptEmbeddedClearIdentifier = "designer.script.embedded.clear";
 enum ulong scriptModAccessUntrusted = 1;
 enum ulong scriptModAccessSandbox = 2;
 enum ulong scriptModAccessAllowed = 3;
+enum ulong scriptModFilesystemNone = 1;
+enum ulong scriptModFilesystemDataDir = 2;
+enum ulong scriptModFilesystemReadOnly = 3;
 enum naturalScrollingIdentifier = "designer.settings.natural-scrolling";
 enum packagingToolsIdentifier = "designer.settings.packaging-tools";
 enum designerUiRootIdentifier = "designer.ui.ui-root";
@@ -310,6 +319,18 @@ string scriptGameControl(string runtime, string permission = null)
         identifier ~= "." ~ permission;
     }
     return identifier;
+}
+
+/// Identifier of a language column header in the Project / Game capability matrix.
+string scriptGameHeaderControl(string runtime)
+{
+    return "designer.script.game." ~ runtime ~ ".header";
+}
+
+/// Identifier of a capability matrix cell container for one language and permission.
+string scriptGameCellControl(string runtime, string permission)
+{
+    return "designer.script.game." ~ runtime ~ "." ~ permission ~ ".cell";
 }
 
 /// Script Editor syntax colors for the dark Designer theme. False for text that keeps the style's color.
@@ -417,7 +438,7 @@ private UiControlDescription designerPage()
     tree.collection.tree = true;
     UiControlDescription palette = sideColumn("designer.ui.palette", "Palette",
         paletteRows ~ [controlsTitle, tree], 264);
-    palette.padding = 8;
+    palette.padding = 6;
     palette.gap = 4;
 
     UiControlDescription file = {
@@ -459,7 +480,9 @@ private UiControlDescription designerPage()
     UiControlDescription fileRow = {
         kind: UiControlKind.row,
         identifier: "designer.ui.file-row",
-        gap: 6,
+        gap: 4,
+        hasPaddingInsets: true,
+        paddingInsets: UiInsets(4, 4, 4, 0),
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [file, newButton, renameButton, deleteButton, sounds, startup, clearMissing, showHidden],
     };
@@ -491,8 +514,8 @@ private UiControlDescription designerPage()
     UiControlDescription canvas = {
         kind: UiControlKind.column,
         identifier: "designer.ui.canvas-column",
-        padding: 8,
-        gap: 6,
+        padding: 0,
+        gap: 4,
         placement: fill(),
         children: [fileRow, surface],
     };
@@ -649,9 +672,11 @@ private UiControlDescription designerPage()
         spacer,
         order,
         actions,
+        verticalScrollbar("designer.ui.inspector.scrollbar"),
     ], 252);
-    inspector.padding = 8;
-    inspector.gap = 6;
+    inspector.padding = 6;
+    inspector.gap = 4;
+    inspector.overflow = UiOverflow.scroll;
     return page(designerPageIdentifier, "UI Designer", [palette, canvas, inspector]);
 }
 
@@ -980,6 +1005,7 @@ private UiControlDescription modelerPage()
         gap: 4,
         overflow: UiOverflow.scroll,
         placement: fill(),
+        children: [verticalScrollbar(modelerPropertiesIdentifier ~ ".scrollbar")],
     };
     UiControlDescription tools = {
         kind: UiControlKind.row,
@@ -1554,6 +1580,10 @@ private void smallText(ref UiControlDescription control)
     state.fields = UiStyleField.fontSize;
     state.fontSize = 12;
     control.hasStyle = true;
+    if (control.kind == UiControlKind.label)
+    {
+        control.style.variant = UiStyleVariant.flat;
+    }
     control.style.states = [state];
 }
 
@@ -1611,62 +1641,48 @@ private UiControlDescription scriptPage()
         children: [details, saveScript],
     };
 
-    UiControlDescription handlerName = field(scriptHandlerNameIdentifier, "UI handler",
-        "Zero-argument function name, e.g. startDive");
-    handlerName.enabled = false;
+    UiControlDescription handlerName = {
+        kind: UiControlKind.textField,
+        identifier: scriptHandlerNameIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "UI handler",
+        enabled: false,
+    };
+    handlerName.textField.placeholder = "Zero-argument function name, e.g. startDive";
+    designerControl(handlerName);
     UiControlDescription registerHandler = designerButton(scriptHandlerRegisterIdentifier, "Register handler",
         "Expose this zero-argument function as a UI Click action without editing the manifest");
     registerHandler.enabled = false;
     registerHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
-    UiControlDescription registerRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.script.handler.register-row",
-        gap: 8,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [handlerName, registerHandler],
-    };
+    UiControlDescription registerRow = labeledActionRow("designer.script.handler.register-row", "UI handler",
+        handlerName, [registerHandler]);
 
-    UiControlDescription handlerList = select(scriptHandlerListIdentifier, "Registered handlers");
+    UiControlDescription handlerList = inlineSelect(scriptHandlerListIdentifier, "Registered handlers");
     handlerList.enabled = false;
     UiControlDescription unregisterHandler = designerButton(scriptHandlerUnregisterIdentifier, "Unregister",
         "Remove the selected handler from this script's descriptor");
     unregisterHandler.enabled = false;
-    unregisterHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
-    UiControlDescription registeredRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.script.handler.list-row",
-        gap: 8,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [handlerList, unregisterHandler],
-    };
+    unregisterHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription registeredRow = labeledActionRow("designer.script.handler.list-row", "Registered handlers",
+        handlerList, [unregisterHandler]);
 
-    UiControlDescription attachTarget = select(scriptAttachTargetIdentifier, "Attach target");
+    UiControlDescription attachTarget = inlineSelect(scriptAttachTargetIdentifier, "Attach target");
     attachTarget.enabled = false;
     UiControlDescription attachButton = designerButton(scriptAttachIdentifier, "Attach",
         "Create or update the script descriptor and attach it to the selected game, domain, or entity");
     attachButton.enabled = false;
-    attachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
-    UiControlDescription attachRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.script.attach.target-row",
-        gap: 8,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [attachTarget, attachButton],
-    };
+    attachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription attachRow = labeledActionRow("designer.script.attach.target-row", "Attach target",
+        attachTarget, [attachButton]);
 
-    UiControlDescription attachedList = select(scriptAttachedListIdentifier, "Attached to");
+    UiControlDescription attachedList = inlineSelect(scriptAttachedListIdentifier, "Attached to");
     attachedList.enabled = false;
     UiControlDescription detachButton = designerButton(scriptDetachIdentifier, "Detach",
         "Detach this script from the selected game, domain, or entity");
     detachButton.enabled = false;
-    detachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 108), UiSize(UiSizeMode.fixed, 34));
-    UiControlDescription attachedRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.script.attach.list-row",
-        gap: 8,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [attachedList, detachButton],
-    };
+    detachButton.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription attachedRow = labeledActionRow("designer.script.attach.list-row", "Attached to",
+        attachedList, [detachButton]);
 
     UiControlDescription artifact = select(scriptArtifactIdentifier, "Compiled class or JAR");
     artifact.enabled = false;
@@ -1681,7 +1697,7 @@ private UiControlDescription scriptPage()
         children: [artifact, entryClass],
     };
 
-    UiControlDescription apiList = select(scriptApiListIdentifier, "APIs");
+    UiControlDescription apiList = inlineSelect(scriptApiListIdentifier, "APIs");
     apiList.enabled = false;
     UiControlDescription requestApi = designerButton(scriptApiRequestIdentifier, "Request",
         "Add the selected API to the ones this script asks for");
@@ -1696,13 +1712,8 @@ private UiControlDescription scriptPage()
     {
         button.enabled = false;
     }
-    UiControlDescription apiRow = {
-        kind: UiControlKind.row,
-        identifier: "designer.script.api.row",
-        gap: 8,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [apiList, requestApi, removeApi, allowApis],
-    };
+    UiControlDescription apiRow = labeledActionRow("designer.script.api.row", "APIs",
+        apiList, [requestApi, removeApi, allowApis]);
 
     UiControlDescription createBuild = designerButton(scriptBuildCreateIdentifier, "Create build script",
         "Create the project script build file in the scripts source folder");
@@ -1729,18 +1740,33 @@ private UiControlDescription scriptPage()
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };
-    UiControlDescription modAccess = {
-        kind: UiControlKind.dropdown,
-        identifier: scriptModAccessIdentifier,
-        text: "Mod access",
-        dropdownKind: UiDropdownKind.select,
-        dropdownItems: [
+    UiControlDescription modAccess = labeledDropdown(scriptModAccessIdentifier, "Sandbox tier",
+        "Mod sandbox tier", [
             UiDropdownItem(scriptModAccessUntrusted, 0, scriptModAccessUntrusted, "Untrusted"),
             UiDropdownItem(scriptModAccessSandbox, 0, scriptModAccessSandbox, "Sandbox"),
             UiDropdownItem(scriptModAccessAllowed, 0, scriptModAccessAllowed, "Allowed"),
+        ], scriptModAccessUntrusted);
+    UiControlDescription modFilesystem = labeledDropdown(scriptModFilesystemIdentifier, "Filesystem access",
+        "Mod filesystem access", [
+            UiDropdownItem(scriptModFilesystemNone, 0, scriptModFilesystemNone, "None"),
+            UiDropdownItem(scriptModFilesystemDataDir, 0, scriptModFilesystemDataDir, "Mod data dir"),
+            UiDropdownItem(scriptModFilesystemReadOnly, 0, scriptModFilesystemReadOnly, "Read-only"),
+        ], scriptModFilesystemNone);
+    UiControlDescription modApisLabel = wrappedLabel("designer.script.mod.api.label", "Host API access");
+    smallText(modApisLabel);
+    UiControlDescription modApis = {
+        kind: UiControlKind.column,
+        identifier: "designer.script.mod.api.group",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modApisLabel,
+            checkbox(scriptModApiSceneIdentifier, "Scene"),
+            checkbox(scriptModApiUiIdentifier, "UI"),
+            checkbox(scriptModApiInputIdentifier, "Input"),
+            checkbox(scriptModApiPhysicsIdentifier, "Physics"),
+            checkbox(scriptModApiAudioIdentifier, "Audio"),
         ],
-        selectedItemId: scriptModAccessUntrusted,
-        accessibilityName: "Mod script access",
     };
     UiControlDescription tiers = {
         kind: UiControlKind.tabs,
@@ -1748,20 +1774,14 @@ private UiControlDescription scriptPage()
         placement: fill(),
         accessibilityName: "Execution trust tiers",
         children: [
-            trustTab(scriptTrustGameTabIdentifier, "Project / Game", [
-                runtimeGroup(scriptRuntimeWasm, "WASM", true),
-                runtimeGroup(scriptRuntimeJavaScript, "JavaScript", true),
-                runtimeGroup(scriptRuntimePython, "Python", false),
-                runtimeGroup(scriptRuntimeJava, "Java", true),
-            ]),
+            trustTab(scriptTrustGameTabIdentifier, "Project / Game", gameTrustMatrix()),
             trustTab(scriptTrustModTabIdentifier, "Mods", [
                 modAccess,
+                modFilesystem,
+                checkbox(scriptModNetworkIdentifier, "Network access"),
                 checkbox(scriptModNativeIdentifier, "Native modules"),
                 checkbox(scriptModShaderIdentifier, "Executable shaders"),
-                field(scriptModIdIdentifier, "Mod id", "Public mod identifier"),
-                actionButton(scriptModAllowIdentifier, "Allow mod"),
-                actionButton(scriptModDenyIdentifier, "Deny mod"),
-                actionButton(scriptModClearIdentifier, "Clear mod overrides"),
+                modApis,
             ]),
             trustTab(scriptTrustEmbeddedTabIdentifier, "Embedded / X3D", [
                 checkedBox(scriptEmbeddedEnabledIdentifier, "Enable embedded scripts", true),
@@ -1780,8 +1800,48 @@ private UiControlDescription scriptPage()
             "Project and game scripts, mod scripts, and embedded X3D scripts are authorized separately."),
         tiers,
         wrappedLabel(scriptPolicyIdentifier, ""),
-    ], 380);
+    ], 420);
     return page(scriptPageIdentifier, "Script Editor", [listColumn, editorColumn, trust]);
+}
+
+private UiControlDescription inlineSelect(string identifier, string accessibilityName)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.dropdown,
+        identifier: identifier,
+        dropdownKind: UiDropdownKind.select,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: accessibilityName,
+    };
+    designerControl(control);
+    return control;
+}
+
+private UiControlDescription labeledActionRow(string rowIdentifier, string labelText,
+    UiControlDescription input, UiControlDescription[] buttons)
+{
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        text: labelText,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    designerLabel(label);
+    UiControlDescription[] children = [input] ~ buttons;
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: rowIdentifier,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        paneVertical: UiAlignment.center,
+        children: children,
+    };
+    UiControlDescription group = {
+        kind: UiControlKind.column,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [label, row],
+    };
+    return group;
 }
 
 private UiControlDescription trustTab(string identifier, string title, UiControlDescription[] children)
@@ -1799,33 +1859,223 @@ private UiControlDescription trustTab(string identifier, string title, UiControl
         identifier: identifier,
         text: title,
         placement: fill(),
-        children: [content],
+        children: [content, verticalScrollbar(identifier ~ ".scrollbar")],
     };
     tab.overflow = UiOverflow.scroll;
     return tab;
 }
 
-private UiControlDescription runtimeGroup(string runtime, string label, bool compile)
+private UiControlDescription labeledDropdown(string identifier, string labelText, string accessibilityName,
+    UiDropdownItem[] items, ulong selectedItemId)
 {
-    UiControlDescription[] children = [
-        checkbox(scriptGameControl(runtime), label),
-        checkedBox(scriptGameControl(runtime, "scene"), "Scene", true),
-        checkedBox(scriptGameControl(runtime, "ui"), "UI", true),
-        checkedBox(scriptGameControl(runtime, "input"), "Input", true),
-        checkbox(scriptGameControl(runtime, "physics"), "Physics"),
-    ];
-    if (compile)
-    {
-        children ~= checkbox(scriptGameControl(runtime, "compile"), "Compile during cook and build");
-    }
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        text: labelText,
+    };
+    smallText(label);
+    UiControlDescription dropdown = {
+        kind: UiControlKind.dropdown,
+        identifier: identifier,
+        text: labelText,
+        dropdownKind: UiDropdownKind.select,
+        dropdownItems: items,
+        selectedItemId: selectedItemId,
+        accessibilityName: accessibilityName,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
     UiControlDescription group = {
         kind: UiControlKind.column,
-        identifier: "designer.script.game." ~ runtime ~ ".group",
         gap: 4,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: children,
+        children: [label, dropdown],
     };
     return group;
+}
+
+private UiControlDescription[] gameTrustMatrix()
+{
+    struct RuntimeSpec
+    {
+        string id;
+        string label;
+        string fullLabel;
+        bool compile;
+    }
+    struct CapabilitySpec
+    {
+        string id;
+        string label;
+        bool defaultOn;
+    }
+    static immutable RuntimeSpec[4] runtimes = [
+        RuntimeSpec(scriptRuntimeWasm, "WASM", "WASM", true),
+        RuntimeSpec(scriptRuntimeJavaScript, "JS", "JavaScript", true),
+        RuntimeSpec(scriptRuntimePython, "Python", "Python", false),
+        RuntimeSpec(scriptRuntimeJava, "Java", "Java", true),
+    ];
+    static immutable CapabilitySpec[5] capabilities = [
+        CapabilitySpec("scene", "Scene", true),
+        CapabilitySpec("ui", "UI", true),
+        CapabilitySpec("input", "Input", true),
+        CapabilitySpec("physics", "Physics", false),
+        CapabilitySpec("compile", "Compile during cook and build", false),
+    ];
+
+    static immutable UiColor gridBorder = UiColor(0.28f, 0.32f, 0.39f, 1.0f);
+    static immutable UiColor headerBackground = UiColor(0.18f, 0.21f, 0.27f, 1.0f);
+    static immutable UiColor evenRowBackground = UiColor(0.11f, 0.13f, 0.17f, 1.0f);
+    static immutable UiColor oddRowBackground = UiColor(0.14f, 0.16f, 0.20f, 1.0f);
+
+    void styleTableCell(ref UiControlDescription cell, UiColor background, bool centerHorizontal)
+    {
+        cell.hasPaneAppearance = true;
+        cell.paneAppearance.background = background;
+        cell.paneAppearance.opacity = 1.0f;
+        cell.hasPaddingInsets = true;
+        cell.paddingInsets = centerHorizontal ? UiInsets(2, 2, 2, 2) : UiInsets(6, 3, 6, 3);
+        cell.paneVertical = UiAlignment.center;
+        if (centerHorizontal)
+        {
+            cell.paneHorizontal = UiAlignment.center;
+        }
+    }
+
+    void styleTableLabel(ref UiControlDescription label)
+    {
+        smallText(label);
+        label.style.states[0].fields |= UiStyleField.padding | UiStyleField.minSize;
+        label.style.states[0].paddingX = 0;
+        label.style.states[0].paddingY = 0;
+        label.style.states[0].minHeight = 16;
+    }
+
+    UiControlDescription selectorLabel = wrappedLabel("designer.script.game.languages.label", "Enabled languages");
+    smallText(selectorLabel);
+    UiControlDescription[] selectorItems;
+    UiControlDescription[] headerCells;
+
+    UiControlDescription capabilityHeaderLabel = wrappedLabel("designer.script.game.matrix.capability-header",
+        "Capability");
+    styleTableLabel(capabilityHeaderLabel);
+    UiControlDescription capabilityHeaderCell = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.game.matrix.capability-header.cell",
+        placement: UiPlacement(UiSize(UiSizeMode.fixed, 128)),
+        minWidth: 128,
+        maxWidth: 128,
+        children: [capabilityHeaderLabel],
+    };
+    styleTableCell(capabilityHeaderCell, headerBackground, false);
+    headerCells ~= capabilityHeaderCell;
+
+    foreach (runtime; runtimes)
+    {
+        UiControlDescription toggle = checkbox(scriptGameControl(runtime.id), runtime.label);
+        toggle.accessibilityName = runtime.fullLabel;
+        selectorItems ~= toggle;
+
+        UiControlDescription headerLabel = {
+            kind: UiControlKind.label,
+            text: runtime.label,
+            accessibilityName: runtime.fullLabel,
+        };
+        styleTableLabel(headerLabel);
+        UiControlDescription headerCell = {
+            kind: UiControlKind.row,
+            identifier: scriptGameHeaderControl(runtime.id),
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            minWidth: 46,
+            visible: false,
+            accessibilityName: runtime.fullLabel,
+            children: [headerLabel],
+        };
+        styleTableCell(headerCell, headerBackground, true);
+        headerCells ~= headerCell;
+    }
+
+    UiControlDescription selector = {
+        kind: UiControlKind.row,
+        identifier: scriptGameSelectorIdentifier,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: selectorItems,
+    };
+
+    UiControlDescription headerRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.game.matrix.header",
+        gap: 1,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: headerCells,
+    };
+
+    UiControlDescription[] matrixRows = [headerRow];
+    foreach (rowIndex, capability; capabilities)
+    {
+        UiColor rowBackground = (rowIndex % 2 == 0) ? evenRowBackground : oddRowBackground;
+        UiControlDescription[] rowCells;
+        UiControlDescription rowLabel = wrappedLabel("designer.script.game.matrix.label." ~ capability.id,
+            capability.label);
+        styleTableLabel(rowLabel);
+        UiControlDescription rowLabelCell = {
+            kind: UiControlKind.row,
+            identifier: "designer.script.game.matrix.label-cell." ~ capability.id,
+            placement: UiPlacement(UiSize(UiSizeMode.fixed, 128)),
+            minWidth: 128,
+            maxWidth: 128,
+            children: [rowLabel],
+        };
+        styleTableCell(rowLabelCell, rowBackground, false);
+        rowCells ~= rowLabelCell;
+
+        foreach (runtime; runtimes)
+        {
+            bool applicable = capability.id != "compile" || runtime.compile;
+            UiControlDescription toggle = checkedBox(scriptGameControl(runtime.id, capability.id), "",
+                applicable && capability.defaultOn);
+            toggle.enabled = applicable;
+            toggle.accessibilityName = applicable
+                ? runtime.fullLabel ~ " " ~ capability.label
+                : runtime.fullLabel ~ " " ~ capability.label ~ " (not applicable)";
+            UiControlDescription cell = {
+                kind: UiControlKind.row,
+                identifier: scriptGameCellControl(runtime.id, capability.id),
+                placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+                minWidth: 46,
+                visible: false,
+                children: [toggle],
+            };
+            styleTableCell(cell, rowBackground, true);
+            rowCells ~= cell;
+        }
+        UiControlDescription row = {
+            kind: UiControlKind.row,
+            identifier: "designer.script.game.matrix.row." ~ capability.id,
+            gap: 1,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: rowCells,
+        };
+        matrixRows ~= row;
+    }
+
+    UiControlDescription matrix = {
+        kind: UiControlKind.column,
+        identifier: scriptGameMatrixIdentifier,
+        gap: 1,
+        padding: 1,
+        visible: false,
+        hasPaneAppearance: true,
+        paneAppearance: UiPaneAppearance(gridBorder, gridBorder, 2.0f, 1.0f),
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Script language capabilities matrix",
+        children: matrixRows,
+    };
+
+    UiControlDescription empty = wrappedLabel(scriptGameMatrixEmptyIdentifier,
+        "Enable one or more languages above to configure capabilities.");
+    smallText(empty);
+
+    return [selectorLabel, selector, empty, matrix];
 }
 
 private UiControlDescription checkedBox(string identifier, string text, bool on)
@@ -1888,6 +2138,7 @@ private UiControlDescription inputPage()
         gap: 4,
         overflow: UiOverflow.scroll,
         placement: fill(),
+        children: [verticalScrollbar(inputSettingsIdentifier ~ ".scrollbar")],
     };
     UiControlDescription inspector = sideColumn("designer.input.inspector", "Property Inspector",
         [selection, settings], 320);
@@ -1958,8 +2209,48 @@ private UiControlDescription settingsPage()
     return description;
 }
 
+/// A draggable divider between two adjacent panes in a row or column.
+UiControlDescription paneSplitter(string identifier, string firstIdentifier, string secondIdentifier)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.splitter,
+        identifier: identifier,
+        splitterFirst: firstIdentifier,
+        splitterSecond: secondIdentifier,
+        accessibilityName: "Resize pane divider",
+    };
+    control.splitter.thickness = 6.0;
+    control.splitter.hitSize = 10.0;
+    control.splitter.resettable = true;
+    return control;
+}
+
+/// A vertical scrollbar attached to the scrollable pane that owns it (or `targetIdentifier`).
+UiControlDescription verticalScrollbar(string identifier, string targetIdentifier = null)
+{
+    UiControlDescription control = {
+        kind: UiControlKind.scrollbar,
+        identifier: identifier,
+        scrollbarVertical: true,
+        scrollbarTarget: targetIdentifier,
+        accessibilityName: "Vertical scrollbar",
+    };
+    control.scrollbar.visibility = UiScrollbarVisibility.automatic;
+    control.scrollbar.thickness = 10.0;
+    return control;
+}
+
 private UiControlDescription page(string identifier, string title, UiControlDescription[] columns)
 {
+    UiControlDescription[] rowChildren = columns.dup;
+    for (size_t index = 0; index + 1 < columns.length; ++index)
+    {
+        if (columns[index].identifier.length != 0 && columns[index + 1].identifier.length != 0)
+        {
+            rowChildren ~= paneSplitter(columns[index].identifier ~ ".splitter",
+                columns[index].identifier, columns[index + 1].identifier);
+        }
+    }
     UiControlDescription description = {
         kind: UiControlKind.pane,
         identifier: identifier,
@@ -1969,9 +2260,9 @@ private UiControlDescription page(string identifier, string title, UiControlDesc
         children: [
             {
                 kind: UiControlKind.row,
-                gap: 8,
+                gap: columns.length > 1 ? 0 : 8,
                 placement: fill(),
-                children: columns,
+                children: rowChildren,
             },
         ],
     };
