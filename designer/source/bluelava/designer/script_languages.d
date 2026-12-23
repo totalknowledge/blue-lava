@@ -202,34 +202,50 @@ ScriptSyntax[] creatableScriptLanguages()
     return result;
 }
 
-/// Minimal starter source for a newly created script.
+/// Minimal starter source for a newly created script. Lifecycle methods match the runtime
+/// contract in `core/source/bluelava/core/scripting_runtime.d` (`callEntry`), which passes
+/// `(domain, entity, deltaNs)` as three `i64` (`long`) values to every `ScriptEntryPoints` phase.
 string scriptTemplate(const ScriptSyntax language, string stem)
 {
     switch (language.id)
     {
         case "javascript":
             return "// " ~ stem ~ "\n" ~
-                "function on_init() {\n}\n\n" ~
-                "function on_update(dt) {\n}\n";
+                "// Descriptor entryPoints: {\"initialize\": \"on_init\", \"update\": \"on_update\"}\n" ~
+                "function on_init(domain, entity, deltaNs) {\n}\n\n" ~
+                "function on_update(domain, entity, deltaNs) {\n" ~
+                "    const dt = Number(deltaNs) / 1e9;\n" ~
+                "}\n";
         case "python":
             return "# " ~ stem ~ "\n" ~
-                "def on_init():\n    pass\n\n" ~
-                "def on_update(dt):\n    pass\n";
+                "# Descriptor entryPoints: {\"initialize\": \"on_init\", \"update\": \"on_update\"}\n" ~
+                "def on_init(domain, entity, delta_ns):\n    pass\n\n" ~
+                "def on_update(domain, entity, delta_ns):\n    dt = delta_ns / 1e9\n";
         case "java":
             string className = javaClassName(stem);
             return "// " ~ stem ~ "\n" ~
+                "// Descriptor entryPoints: {\"initialize\": \"on_init\", \"update\": \"on_update\"}\n" ~
                 "public class " ~ className ~ " {\n" ~
-                "    public static void on_init() {}\n\n" ~
-                "    public static void on_update(double dt) {}\n" ~
+                "    public static void on_init(long domain, long entity, long deltaNs) {\n" ~
+                "    }\n\n" ~
+                "    public static void on_update(long domain, long entity, long deltaNs) {\n" ~
+                "        double dt = deltaNs / 1e9;\n" ~
+                "    }\n" ~
                 "}\n";
         case "d":
             return "// " ~ stem ~ "\n" ~
+                "// Descriptor entryPoints: {\"initialize\": \"on_init\", \"update\": \"on_update\"}\n" ~
                 "module " ~ safeModuleName(stem) ~ ";\n\n" ~
-                "void start()\n{\n}\n";
+                "void on_init(long domain, long entity, long deltaNs)\n{\n}\n\n" ~
+                "void on_update(long domain, long entity, long deltaNs)\n{\n" ~
+                "    double dt = deltaNs / 1e9;\n}\n";
         case "typescript":
             return "// " ~ stem ~ "\n" ~
-                "export function on_init(): void {\n}\n\n" ~
-                "export function on_update(dt: number): void {\n}\n";
+                "// Descriptor entryPoints: {\"initialize\": \"on_init\", \"update\": \"on_update\"}\n" ~
+                "export function on_init(domain: number | bigint, entity: number | bigint, deltaNs: number | bigint): void {\n}\n\n" ~
+                "export function on_update(domain: number | bigint, entity: number | bigint, deltaNs: number | bigint): void {\n" ~
+                "    const dt = Number(deltaNs) / 1e9;\n" ~
+                "}\n";
         default:
             return "";
     }
@@ -363,6 +379,10 @@ bool validateNewScript(string projectRoot, string rawName, string rawFolder, con
     {
         error = "Scripts must be placed inside " ~ defaultScriptFolder ~ ".";
         return false;
+    }
+    if (language.id == "java")
+    {
+        fileName = javaClassName(stem) ~ ".java";
     }
     scriptPath = buildNormalizedPath(targetDir, fileName);
     if (exists(scriptPath))
