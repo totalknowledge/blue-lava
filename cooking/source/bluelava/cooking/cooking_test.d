@@ -4,6 +4,7 @@
 module bluelava.cooking.cooking_test;
 
 import bluelava.cooking;
+import bluelava.cooking.packaging : writeZip;
 import bluelava.core.content_package;
 import bluelava.core.content_verification : ContentVerificationStatus;
 import bluelava.core.context : EngineContext, ModuleActivationStatus, ModuleRegistrationStatus;
@@ -25,6 +26,7 @@ import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS;
 import bluelava.wardrobe;
 import std.algorithm.searching : canFind;
 import std.file : exists, mkdirRecurse, read, remove, rmdirRecurse, tempDir, write;
+import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 import std.process : execute;
 import std.uuid : randomUUID;
@@ -1251,4 +1253,139 @@ unittest
     string[] problems = ContentCooker.scriptApiProblems(root, config);
     assert(problems.length == 2 && problems[0].canFind("audio") && problems[1].canFind("component"),
         problems.length != 0 ? problems[0] : "none");
+}
+
+private PackageProject samplePackageProject(string root)
+{
+    PackageProject project = {projectRoot: root, bundleDirectory: buildPath(root, "bundle"), executableName: "tide",
+        identifier: "Tide Pool", title: "Tide & Pool", versionText: "1.2", description: "Swim.\n\nEat 50% of <fish>.",
+        author: "Reef Dev", license: "MIT"};
+    project.settings.fields = ["maintainer": "Reef Dev <reef@example.com>", "identityName": "Reef.TidePool",
+        "publisher": "CN=Reef", "assets": "logos", "upgradeCode": "{048E6FD3-40E7-46DD-A771-E0FBB3A7021D}",
+        "productName": "Tide: $(Pool)"];
+    return project;
+}
+
+unittest
+{
+    // One version, written the way each format needs it.
+    uint[3] parts;
+    assert(parsePackageVersion("1.2", parts) && parts == [1, 2, 0]);
+    foreach (text; ["", "1.", "1.2.3.4", "1.2.3-beta", "v1", "99999999999"])
+    {
+        assert(!parsePackageVersion(text, parts), text);
+    }
+    assert(packageVersion(PackageFormat.deb, "1.2") == "1.2.0");
+    assert(packageVersion(PackageFormat.msix, "1.2.3") == "1.2.3.0");
+
+    // Saved choices keep only what differs from the project's own details.
+    PackageProject project = samplePackageProject("/work");
+    project.settings.formats = ["deb", "msi"];
+    project.settings.rebuild = false;
+    project.settings.outputDirectory = "out";
+    project.settings.fields["manufacturer"] = "Reef Dev";
+    JSONValue saved = JSONValue(["packaging": packagingSettingsJson(project.settings, project)]);
+    assert("manufacturer" !in saved["packaging"] && "summary" !in saved["packaging"]);
+    PackagingSettings read = parsePackagingSettings(saved);
+    assert(read.formats == ["deb", "msi"] && !read.rebuild && read.outputDirectory == "out");
+    assert(read.fields["publisher"] == "CN=Reef");
+    assert(parsePackagingSettings(parseJSON(`{}`)).rebuild);
+    assert(parsePackagingSettings(parseJSON(`{"packaging":{"formats":["deb","floppy",3]}}`)).formats == ["deb"]);
+    assert(packageFieldValue(project, "packageName") == "tide-pool");
+
+    assert(packageFormatUnavailable(PackageFormat.zip, null, PackagePlatform.linux) == "Needs Windows");
+    assert(packageFormatUnavailable(PackageFormat.tarGz, null, PackagePlatform.windows) == "Needs Linux");
+    assert(packageFormatUnavailable(PackageFormat.zip, null, PackagePlatform.windows).length == 0);
+}
+
+unittest
+{
+    string root = buildPath(tempDir(), "bluelava-package-check-" ~ randomUUID().toString());
+    mkdirRecurse(buildPath(root, "logos"));
+    scope (exit) rmdirRecurse(root);
+    PackageProject project = samplePackageProject(root);
+
+    void refused(PackageFormat format, string key, string value, string reason)
+    {
+        PackageProject changed = project;
+        changed.settings.fields = project.settings.fields.dup;
+        changed.settings.fields[key] = value;
+        string problem = packageProblem(format, changed);
+        assert(problem.canFind(reason), key ~ ": " ~ problem);
+    }
+    assert(packageProblem(PackageFormat.deb, project) is null);
+    assert(packageProblem(PackageFormat.rpm, project) is null);
+    assert(packageProblem(PackageFormat.msi, project) is null);
+    refused(PackageFormat.deb, "maintainer", "Reef Dev", "Maintainer must look like");
+    refused(PackageFormat.deb, "packageName", "Tide", "Package ID");
+    refused(PackageFormat.deb, "summary", "a\nPriority: x", "one line");
+    refused(PackageFormat.rpm, "rpmRelease", "1-2", "RPM release");
+    refused(PackageFormat.msi, "upgradeCode", "123", "GUID");
+    refused(PackageFormat.exe, "productName", "???", "Product name");
+
+    assert(packageProblem(PackageFormat.msix, project).canFind("StoreLogo.png"));
+    foreach (logo; msixLogos)
+    {
+        write(buildPath(root, "logos", logo), "png");
+    }
+    assert(packageProblem(PackageFormat.msix, project) is null);
+    refused(PackageFormat.msix, "publisher", "Reef", "CN=");
+    refused(PackageFormat.msix, "identityName", "a_b", "Identity name");
+    project.versionText = "0.9.0";
+    assert(packageProblem(PackageFormat.msix, project).canFind("1.0.0"));
+    assert(packageProblem(PackageFormat.deb, project) is null);
+    project.versionText = "300.0.0";
+    assert(packageProblem(PackageFormat.msi, project).canFind("255"));
+    project.versionText = "one";
+    assert(packageProblem(PackageFormat.zip, project).canFind("major.minor.patch"));
+}
+
+unittest
+{
+    // Package descriptions escape the project's text for each tool.
+    string root = buildPath(tempDir(), "bluelava-package-files-" ~ randomUUID().toString());
+    mkdirRecurse(buildPath(root, "lib"));
+    scope (exit) rmdirRecurse(root);
+    write(buildPath(root, "tide.exe"), "game");
+    write(buildPath(root, "lib", ".cost$.dll"), "library");
+    PackageProject project = samplePackageProject(root);
+
+    string control = debianControl(project, 12);
+    assert(control.canFind("Package: tide-pool\nVersion: 1.2.0\n") && control.canFind("Installed-Size: 12\n"));
+    assert(control.canFind("Description: Tide & Pool\n Swim.\n .\n Eat 50% of <fish>.\n"), control);
+
+    string spec = rpmSpec(project, "/stage/it's");
+    assert(spec.canFind("Eat 50%% of <fish>.") && spec.canFind(`cp -a '/stage/it'\''s/.'`), spec);
+    JSONValue nfpm = parseJSON(nfpmConfiguration(PackageFormat.rpm, project, root));
+    assert(nfpm["version"].str == "1.2.0" && nfpm["license"].str == "MIT");
+
+    string manifest = appxManifest(project, "tide.exe");
+    assert(manifest.canFind(`<Identity Name="Reef.TidePool" Publisher="CN=Reef" Version="1.2.0.0"`), manifest);
+    assert(manifest.canFind("Tide &amp; Pool") && manifest.canFind(`<rescap:Capability Name="runFullTrust"/>`));
+
+    string wix = wixSource(project, root, "tide.exe");
+    assert(wix.canFind(`Name="Tide: $$(Pool)"`) && wix.canFind(`Name="Tide $$(Pool)"`), wix);
+    assert(wix.canFind(`UpgradeCode="048E6FD3-40E7-46DD-A771-E0FBB3A7021D"`) && wix.canFind(".cost$.dll"));
+
+    string inno = innoScript(project, root, "tide.exe", "/out/setup.exe");
+    assert(inno.canFind("AppId={{048E6FD3-40E7-46DD-A771-E0FBB3A7021D}\n"), inno);
+    assert(inno.canFind(".cost$.dll\"; DestDir: \"{app}\\lib\""), inno);
+    string nsis = nsisScript(project, root, "tide.exe", "/out/setup.exe");
+    assert(nsis.canFind(`Delete "$INSTDIR\lib\.cost$$.dll"`) && !nsis.canFind("RMDir /r"), nsis);
+}
+
+unittest
+{
+    import std.zip : ZipArchive;
+
+    string root = buildPath(tempDir(), "bluelava-package-zip-" ~ randomUUID().toString());
+    mkdirRecurse(buildPath(root, "bundle", "lib"));
+    scope (exit) rmdirRecurse(root);
+    write(buildPath(root, "bundle", "tide.exe"), "game");
+    write(buildPath(root, "bundle", "lib", "a.dll"), "library");
+    string archive = buildPath(root, "tide.zip");
+    writeZip(buildPath(root, "bundle"), "tide-1.0.0", archive);
+    auto zip = new ZipArchive(read(archive));
+    assert(zip.directory.length == 2);
+    assert(zip.expand(zip.directory["tide-1.0.0/lib/a.dll"]) == cast(ubyte[]) "library".dup);
 }

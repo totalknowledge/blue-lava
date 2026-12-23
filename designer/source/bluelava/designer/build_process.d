@@ -33,6 +33,29 @@ private enum systemCallPidfdOpen = 434;
 
 private extern (C) long syscall(long number, ...) nothrow @nogc;
 
+/// Shows a folder in the desktop's file manager without waiting for it.
+bool openFolder(string path, out string error)
+{
+    version (Windows)
+    {
+        enum opener = "explorer.exe";
+    }
+    else
+    {
+        enum opener = "xdg-open";
+    }
+    try
+    {
+        cast(void) spawnProcess([opener, path], null, Config.detached);
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = "unable to open '" ~ path ~ "': " ~ ex.msg;
+        return false;
+    }
+}
+
 /// Runs one child process on the owner thread's Sulfur event loop: its combined standard output
 /// and error arrive through `onOutput` as they are written, and `onFinished` receives its exit
 /// status once it has exited and closed its output. Nothing blocks the loop while it runs.

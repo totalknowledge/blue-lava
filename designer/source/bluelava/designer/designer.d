@@ -3,6 +3,10 @@
 
 module bluelava.designer.designer;
 
+import bluelava.cooking.packaging : packageFormats, defaultPackageDirectory, hostPackagePlatform,
+    loadPackageProject, packageExecutable, packageFields, packageFieldValue, packageFileName, packageFormatUnavailable,
+    PackageFormat, PackagePlatform, packageProblem, PackageProject, packageVersion, packagingSettingsJson;
+import bluelava.cooking.project_model : resolveProjectPath;
 import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
@@ -25,7 +29,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
     readModelerDimension, writeModelerDimension,
-    readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
+    readIncludeReadme, writeIncludeReadme, writePackagingSettings, interfaceResource, readStartupInterface, writeStartupInterface,
     findStartupInterfaceReferences, renameStartupInterfaceReferences,
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
@@ -45,8 +49,10 @@ import std.array : join, replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText, write;
 import std.json : JSONType, JSONValue;
-import std.path : baseName, buildPath, extension, stripExtension;
-import std.string : indexOf, strip, toLower;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
+import std.string : indexOf, split, strip, toLower;
+import std.uni : toUpper;
+import std.uuid : randomUUID;
 
 enum designerApplicationName = "Blue Lava Designer";
 enum designerWindowTitle = designerApplicationName;
@@ -130,6 +136,29 @@ enum directoryDialogIdentifier = "designer.dialog.directory";
 enum directoryPathIdentifier = "designer.dialog.directory.path";
 enum directoryErrorIdentifier = "designer.dialog.directory.error";
 
+enum packageDialogIdentifier = "designer.dialog.package";
+enum packagePlatformIdentifier = "designer.dialog.package.platform";
+enum packageVersionIdentifier = "designer.dialog.package.version";
+enum packageFieldsIdentifier = "designer.dialog.package.fields";
+enum packageRebuildIdentifier = "designer.dialog.package.rebuild";
+enum packageOutputIdentifier = "designer.dialog.package.output";
+enum packageBrowseIdentifier = "designer.dialog.package.browse";
+enum packageErrorIdentifier = "designer.dialog.package.error";
+enum packageDoneDialogIdentifier = "designer.dialog.package-done";
+enum packageDoneMessageIdentifier = "designer.dialog.package-done.message";
+
+/// The checkbox of one package format, by its name in `project.json`.
+string packageFormatControl(string format)
+{
+    return "designer.dialog.package.format." ~ format;
+}
+
+/// The text field of one package value, by its key in `project.json`.
+string packageFieldControl(string key)
+{
+    return "designer.dialog.package.field." ~ key;
+}
+
 enum ulong projectNewItem = 1;
 enum ulong projectAddItem = 2;
 enum ulong projectImportItem = 3;
@@ -144,6 +173,9 @@ enum ulong buildRunItem = 1;
 enum ulong buildBuildAndRunItem = 2;
 enum ulong buildBuildItem = 3;
 enum ulong buildCleanItem = 4;
+enum ulong buildPackageItem = 5;
+enum ulong packageLinuxItem = 1;
+enum ulong packageWindowsItem = 2;
 enum ulong settingsAboutItem = 1;
 enum ulong settingsPageItem = 2;
 
@@ -194,6 +226,7 @@ UiControlDescription designerInterface(string versionText = "")
             UiDropdownItem(buildRunItem, 0, buildRunItem, "Run"),
             UiDropdownItem(buildBuildAndRunItem, 0, buildBuildAndRunItem, "Build and Run"),
             UiDropdownItem(buildBuildItem, 0, buildBuildItem, "Build"),
+            UiDropdownItem(buildPackageItem, 0, buildPackageItem, "Package..."),
             UiDropdownItem(buildCleanItem, 0, buildCleanItem, "Clean"),
         ],
         accessibilityName: "Build menu",
@@ -441,6 +474,8 @@ UiControlDescription designerInterface(string versionText = "")
                 browseButton(directoryBrowseIdentifier),
                 wrappedLabel(directoryErrorIdentifier, ""),
             ]),
+            packageDialog(),
+            packageDoneDialog(),
             modelerAddDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
                 wrappedLabel("designer.dialog.designer-new.hint",
@@ -470,6 +505,91 @@ UiControlDescription designerInterface(string versionText = "")
         ],
     };
     return root;
+}
+
+private UiControlDescription packageDialog()
+{
+    UiControlDescription platform = {
+        kind: UiControlKind.dropdown,
+        identifier: packagePlatformIdentifier,
+        dropdownKind: UiDropdownKind.select,
+        dropdownItems: [
+            UiDropdownItem(packageLinuxItem, 0, packageLinuxItem, "Linux"),
+            UiDropdownItem(packageWindowsItem, 0, packageWindowsItem, "Windows"),
+        ],
+        selectedItemId: packageLinuxItem,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Target platform",
+    };
+    UiControlDescription platformRow = {
+        kind: UiControlKind.row,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inlineLabel("Platform", false), platform],
+    };
+    UiControlDescription[] formats;
+    foreach (ref format; packageFormats)
+    {
+        string control = packageFormatControl(format.identifier);
+        UiControlDescription hint = wrappedLabel(control ~ ".hint", "");
+        hint.placement.alignVertical = true;
+        hint.placement.vertical = UiAlignment.center;
+        UiControlDescription row = {
+            kind: UiControlKind.row,
+            identifier: control ~ ".row",
+            gap: 12,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: [checkbox(control, format.label), hint],
+        };
+        formats ~= row;
+    }
+    UiControlDescription[][2] fields;
+    foreach (index, ref field; packageFields)
+    {
+        string control = packageFieldControl(field.key);
+        UiControlDescription row = inlineField(control, field.label, field.placeholder,
+            field.key == "assets" ? control ~ ".browse" : null);
+        row.identifier = control ~ ".row";
+        fields[index % 2] ~= row;
+    }
+    UiControlDescription formatList = fieldColumn("designer.dialog.package.formats", formats);
+    formatList.gap = 2;
+    UiControlDescription target = {
+        kind: UiControlKind.row,
+        gap: 16,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [platformRow, inlineField(packageVersionIdentifier, "Version", "1.0.0")],
+    };
+    UiControlDescription fieldList = {
+        kind: UiControlKind.row,
+        identifier: packageFieldsIdentifier,
+        gap: 16,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            fieldColumn("designer.dialog.package.fields.left", fields[0]),
+            fieldColumn("designer.dialog.package.fields.right", fields[1]),
+        ],
+    };
+    auto dialog = dialogShell(packageDialogIdentifier, "Package game", "Package", UiModalTone.information, [
+        target,
+        formatList,
+        fieldList,
+        checkbox(packageRebuildIdentifier, "Rebuild before packaging"),
+        inlineField(packageOutputIdentifier, "Output folder", "Defaults to dist in the project",
+            packageBrowseIdentifier),
+        wrappedLabel(packageErrorIdentifier, ""),
+    ]);
+    dialog.minWidth = 920;
+    return dialog;
+}
+
+private UiControlDescription packageDoneDialog()
+{
+    auto dialog = dialogShell(packageDoneDialogIdentifier, "Packages ready", "Open folder", UiModalTone.information, [
+        wrappedLabel(packageDoneMessageIdentifier, ""),
+    ]);
+    dialog.modalActions[1].label = "Close";
+    return dialog;
 }
 
 private UiControlDescription scriptNewDialog()
@@ -908,6 +1028,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string projectViewPath;
     private DesignerCommand activeCommand;
     private bool runAfterBuild;
+    private PackageProject packaging;
+    private string[] requestedPackages;
+    private string packageOutput;
+    private bool delegate(string path, out string error) folderOpener;
     private string packageKindValue = "game";
     private UiSelectionGroupHandle moduleGroup;
     private UiControlHandle selector;
@@ -937,6 +1061,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    /// How Open folder shows finished packages.
+    void attachFolderOpener(bool delegate(string path, out string error) opener)
+    {
+        folderOpener = opener;
+    }
+
     /// The text of the build log shown in the window.
     string buildLog() const
     {
@@ -956,6 +1086,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         installModuleBar();
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
+        setField(packagingToolsIdentifier, projects.packagingToolDirectories());
         if (!opened)
         {
             showStatus(openError);
@@ -1005,10 +1136,27 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 startDesignerCommand(DesignerCommand.build);
             }
+            else if (event.itemId == buildPackageItem)
+            {
+                beginPackage();
+            }
             else if (event.itemId == buildCleanItem)
             {
                 startDesignerCommand(DesignerCommand.clean);
             }
+            return;
+        }
+        if ((event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.controlIdentifier == packagePlatformIdentifier) ||
+            (event.kind == UiEventKind.checkboxChanged && isPackageFormatControl(event.controlIdentifier)))
+        {
+            showPackageChoices();
+            return;
+        }
+        if ((event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+            event.controlIdentifier == packagingToolsIdentifier)
+        {
+            projects.setPackagingToolDirectories(fieldText(packagingToolsIdentifier).strip);
             return;
         }
         if ((event.kind == UiEventKind.sliderValueChanged || event.kind == UiEventKind.sliderPreviewChanged) &&
@@ -1228,6 +1376,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 showStatus("Bundle built.");
             }
+            else if (activeCommand == DesignerCommand.package_)
+            {
+                showPackages();
+            }
             else if (activeCommand == DesignerCommand.clean)
             {
                 showStatus("Clean finished.");
@@ -1260,6 +1412,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         request.noScripts = scriptsDisabled(scriptPolicy);
         request.allowMods = scriptPolicy.allowedMods;
         request.denyMods = scriptPolicy.deniedMods;
+        if (command == DesignerCommand.package_)
+        {
+            request.packageFormats = requestedPackages;
+            request.packageOutputPath = packageOutput;
+            request.toolDirectories = packagingTools();
+            request.packageWithoutBuild = !packaging.settings.rebuild;
+        }
         string[] arguments;
         if (!designerCommandArguments(cliExecutable, request, arguments, error) ||
             !runner.start(arguments, error))
@@ -1460,8 +1619,213 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case scriptNewDialogIdentifier:
                 confirmNewScript();
                 return;
+            case packageDialogIdentifier:
+                confirmPackage();
+                return;
+            case packageDoneDialogIdentifier:
+                openPackageFolder();
+                return;
             default:
                 return;
+        }
+    }
+
+    private string[] packagingTools()
+    {
+        string[] directories;
+        foreach (directory; projects.packagingToolDirectories().split(pathSeparator))
+        {
+            if (directory.strip.length != 0)
+            {
+                directories ~= directory.strip;
+            }
+        }
+        return directories;
+    }
+
+    private void beginPackage()
+    {
+        string path = projects.openProjectPath();
+        if (path.length == 0)
+        {
+            showStatus("Open a project first.");
+            return;
+        }
+        if (buildInProgress())
+        {
+            return;
+        }
+        string error;
+        if (!loadPackageProject(path, packaging, error))
+        {
+            showStatus("The project cannot be packaged: " ~ error);
+            return;
+        }
+        if (packageFieldValue(packaging, "upgradeCode").length == 0)
+        {
+            packaging.settings.fields["upgradeCode"] = randomUUID().toString().toUpper;
+        }
+        foreach (ref field; packageFields)
+        {
+            setField(packageFieldControl(field.key), packageFieldValue(packaging, field.key));
+        }
+        foreach (ref format; packageFormats)
+        {
+            setChecked(packageFormatControl(format.identifier),
+                packaging.settings.formats.canFind(format.identifier) &&
+                packageFormatUnavailable(format.format, packagingTools()).length == 0);
+        }
+        cast(void) ui.selectDropdownItem(ui.findControl(packagePlatformIdentifier),
+            hostPackagePlatform() == PackagePlatform.windows ? packageWindowsItem : packageLinuxItem);
+        setField(packageVersionIdentifier, packaging.versionText);
+        setChecked(packageRebuildIdentifier, packaging.settings.rebuild);
+        setField(packageOutputIdentifier, packaging.settings.outputDirectory);
+        setField(packageErrorIdentifier, "");
+        showPackageChoices();
+        openDialog(packageDialogIdentifier);
+    }
+
+    private PackagePlatform packagePlatform()
+    {
+        UiDropdownChoice choice;
+        cast(void) ui.dropdownSelection(ui.findControl(packagePlatformIdentifier), choice);
+        return choice.itemId == packageWindowsItem ? PackagePlatform.windows : PackagePlatform.linux;
+    }
+
+    /// Lists the chosen platform's formats, explains the ones this computer cannot make, and shows
+    /// only the fields that the checked formats need.
+    private void showPackageChoices()
+    {
+        PackagePlatform platform = packagePlatform();
+        PackageFormat[] chosen;
+        foreach (ref format; packageFormats)
+        {
+            string control = packageFormatControl(format.identifier);
+            string reason = packageFormatUnavailable(format.format, packagingTools());
+            cast(void) ui.setVisible(ui.findControl(control ~ ".row"), format.platform == platform);
+            cast(void) ui.setEnabled(ui.findControl(control), reason.length == 0);
+            setField(control ~ ".hint", reason);
+            if (format.platform == platform && reason.length == 0 && isChecked(control))
+            {
+                chosen ~= format.format;
+            }
+        }
+        foreach (ref field; packageFields)
+        {
+            cast(void) ui.setVisible(ui.findControl(packageFieldControl(field.key) ~ ".row"),
+                chosen.canFind!(format => field.formats.canFind(format)));
+        }
+        cast(void) ui.setVisible(ui.findControl(packageFieldsIdentifier), chosen.length != 0);
+    }
+
+    private void confirmPackage()
+    {
+        if (buildInProgress())
+        {
+            return;
+        }
+        PackageFormat[] chosen;
+        string[] names;
+        string[] saved;
+        foreach (ref format; packageFormats)
+        {
+            // A choice this computer cannot make stays saved for the one that can.
+            if (packageFormatUnavailable(format.format, packagingTools()).length != 0)
+            {
+                if (packaging.settings.formats.canFind(format.identifier))
+                {
+                    saved ~= format.identifier;
+                }
+            }
+            else if (format.platform == packagePlatform() && isChecked(packageFormatControl(format.identifier)))
+            {
+                chosen ~= format.format;
+                names ~= format.identifier;
+                saved ~= format.identifier;
+            }
+        }
+        if (chosen.length == 0)
+        {
+            failDialog(packageErrorIdentifier, "Choose at least one package format.");
+            return;
+        }
+        PackageProject next = packaging;
+        next.settings.formats = saved;
+        next.settings.rebuild = isChecked(packageRebuildIdentifier);
+        next.settings.outputDirectory = fieldText(packageOutputIdentifier).strip;
+        next.settings.fields = null;
+        foreach (ref field; packageFields)
+        {
+            next.settings.fields[field.key] = fieldText(packageFieldControl(field.key)).strip;
+        }
+        next.versionText = fieldText(packageVersionIdentifier).strip;
+        foreach (format; chosen)
+        {
+            string problem = packageProblem(format, next);
+            if (problem.length != 0)
+            {
+                failDialog(packageErrorIdentifier, problem);
+                return;
+            }
+        }
+        string bundle = fieldText(outputFieldIdentifier).strip;
+        if (bundle.length != 0)
+        {
+            next.bundleDirectory = buildNormalizedPath(absolutePath(bundle));
+        }
+        if (!next.settings.rebuild && !exists(buildPath(next.bundleDirectory, packageExecutable(next))))
+        {
+            failDialog(packageErrorIdentifier, "The game has not been built yet. Turn on Rebuild before packaging.");
+            return;
+        }
+        string error;
+        string path = projects.openProjectPath();
+        if (next.versionText != packaging.versionText)
+        {
+            ProjectDetails details = readProjectDetails(path);
+            details.versionName = packageVersion(PackageFormat.tarGz, next.versionText);
+            if (!writeProjectDetails(path, details, error))
+            {
+                failDialog(packageErrorIdentifier, error);
+                return;
+            }
+            next.versionText = details.versionName;
+            setField(projectVersionIdentifier, details.versionName);
+        }
+        if (!writePackagingSettings(path, packagingSettingsJson(next.settings, next), error))
+        {
+            failDialog(packageErrorIdentifier, error);
+            return;
+        }
+        packaging = next;
+        requestedPackages = names;
+        packageOutput = resolveProjectPath(path, next.settings.outputDirectory.length != 0
+            ? next.settings.outputDirectory : defaultPackageDirectory);
+        closeDialog(packageDialogIdentifier);
+        startDesignerCommand(DesignerCommand.package_);
+    }
+
+    private void showPackages()
+    {
+        string[] files;
+        foreach (ref format; packageFormats)
+        {
+            if (requestedPackages.canFind(format.identifier))
+            {
+                files ~= packageFileName(format.format, packaging);
+            }
+        }
+        showStatus("Packaged " ~ files.join(", ") ~ ".");
+        setField(packageDoneMessageIdentifier, files.join(", ") ~ " saved in " ~ packageOutput ~ ".");
+        openDialog(packageDoneDialogIdentifier);
+    }
+
+    private void openPackageFolder()
+    {
+        string error;
+        if (folderOpener !is null && !folderOpener(packageOutput, error))
+        {
+            showStatus(error);
         }
     }
 
@@ -2180,6 +2544,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (identifier == outputBrowseIdentifier)
         {
             openBrowser(outputFieldIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
+            return true;
+        }
+        if (identifier == packageBrowseIdentifier)
+        {
+            openBrowser(packageOutputIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
+            return true;
+        }
+        if (identifier == packageFieldControl("assets") ~ ".browse")
+        {
+            openBrowser(packageFieldControl("assets"), UiFileSelectorMode.directory, "Select Folder", null);
             return true;
         }
         if (identifier == projectIconBrowseIdentifier)
@@ -8357,6 +8731,8 @@ private string commandName(DesignerCommand command)
             return "Run";
         case DesignerCommand.build:
             return "Build";
+        case DesignerCommand.package_:
+            return "Packaging";
         case DesignerCommand.clean:
             return "Clean";
     }
@@ -8370,6 +8746,8 @@ private string commandProgress(DesignerCommand command)
             return "Running";
         case DesignerCommand.build:
             return "Building";
+        case DesignerCommand.package_:
+            return "Packaging";
         case DesignerCommand.clean:
             return "Cleaning";
     }
@@ -8383,9 +8761,23 @@ private string commandVerb(DesignerCommand command)
             return "run";
         case DesignerCommand.build:
             return "build";
+        case DesignerCommand.package_:
+            return "package";
         case DesignerCommand.clean:
             return "clean";
     }
+}
+
+private bool isPackageFormatControl(string identifier)
+{
+    foreach (ref format; packageFormats)
+    {
+        if (identifier == packageFormatControl(format.identifier))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 private bool commandForMenuItem(ulong item, out ProjectCommand command)

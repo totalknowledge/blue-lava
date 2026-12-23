@@ -591,6 +591,78 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     return 0;
 }
 
+/// Builds the bundle unless told not to, then packages it. Problems with the choices are reported before the build.
+private int runPackage(const CliOptions options, const CliRuntimeLocator locator)
+{
+    string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
+    PackageProject project;
+    string err;
+    if (!loadPackageProject(projectRoot, project, err))
+    {
+        stderr.writeln("bluelavacli: ", err);
+        return 1;
+    }
+    if (options.outputDir.length != 0)
+    {
+        project.bundleDirectory = buildNormalizedPath(absolutePath(options.outputDir));
+    }
+    PackageFormat[] formats;
+    foreach (name; options.packageFormats.length != 0 ? options.packageFormats : project.settings.formats)
+    {
+        PackageFormatInfo info;
+        if (!findPackageFormat(name, info))
+        {
+            stderr.writeln("bluelavacli: unknown package format '", name, "'. Run 'bluelavacli help package'.");
+            return 1;
+        }
+        if (!formats.canFind(info.format))
+        {
+            formats ~= info.format;
+        }
+    }
+    if (formats.length == 0)
+    {
+        stderr.writeln("bluelavacli: choose a package format with --format, or in Designer's Package dialog.");
+        return 1;
+    }
+    bool ready = true;
+    foreach (format; formats)
+    {
+        string problem = packageFormatUnavailable(format, options.toolPaths);
+        if (problem.length == 0)
+        {
+            problem = packageProblem(format, project);
+        }
+        if (problem.length != 0)
+        {
+            stderr.writeln("bluelavacli: ", packageFormatInfo(format).label, ": ", problem);
+            ready = false;
+        }
+    }
+    if (!ready)
+    {
+        return 1;
+    }
+    if (!options.packageWithoutBuild)
+    {
+        int status = runBuild(options, locator);
+        if (status != 0)
+        {
+            return status;
+        }
+    }
+    string saved = project.settings.outputDirectory;
+    string outputDir = options.packageOutputDir.length != 0
+        ? buildNormalizedPath(absolutePath(options.packageOutputDir))
+        : resolveProjectPath(projectRoot, saved.length != 0 ? saved : defaultPackageDirectory);
+    if (!createPackages(project, formats, outputDir, options.toolPaths, err))
+    {
+        stderr.writeln("bluelavacli: packaging failed: ", err);
+        return 1;
+    }
+    return 0;
+}
+
 private int runClean(const CliOptions options)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
@@ -687,6 +759,8 @@ int runCli(const CliOptions options)
             return runDevelopment(options, locator);
         case CliCommand.build:
             return runBuild(options, locator);
+        case CliCommand.package_:
+            return runPackage(options, locator);
         case CliCommand.clean:
             return runClean(options);
     }

@@ -9,6 +9,7 @@ import std.uni : toLower;
 import bluelava.designer.projects : PropertyEditor;
 import std.json : JSONType, JSONValue;
 import bluelava.modules.ui.api;
+import std.path : pathSeparator;
 import std.string : indexOf;
 
 enum pagesIdentifier = "designer.pages";
@@ -290,6 +291,7 @@ enum ulong scriptModAccessUntrusted = 1;
 enum ulong scriptModAccessSandbox = 2;
 enum ulong scriptModAccessAllowed = 3;
 enum naturalScrollingIdentifier = "designer.settings.natural-scrolling";
+enum packagingToolsIdentifier = "designer.settings.packaging-tools";
 enum designerUiRootIdentifier = "designer.ui.ui-root";
 enum designerBackgroundIdentifier = "designer.ui.background";
 enum designerChooseBackgroundIdentifier = "designer.ui.background.choose";
@@ -1936,6 +1938,8 @@ private UiControlDescription settingsPage()
 {
     UiControlDescription scrolling = checkbox(naturalScrollingIdentifier, "Natural scrolling");
     scrolling.accessibilityDescription = "Invert scroll direction. Off uses traditional scrolling.";
+    auto tools = designerField(packagingToolsIdentifier, "Packaging tool folders",
+        "Extra folders for tools such as rpmbuild, makeappx or iscc, separated by " ~ pathSeparator);
     UiControlDescription body = {
         kind: UiControlKind.column,
         identifier: "designer.settings.body",
@@ -1946,6 +1950,7 @@ private UiControlDescription settingsPage()
             wrappedLabel("designer.settings.heading", "Settings"),
             scrolling,
             wrappedLabel(settingsDirectoryIdentifier, "Projects directory: not set"),
+            tools,
         ],
     };
     UiControlDescription description = page(settingsPageIdentifier, "Settings", [body]);

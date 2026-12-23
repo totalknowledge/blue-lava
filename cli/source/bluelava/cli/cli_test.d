@@ -6,14 +6,16 @@ module bluelava.cli.cli_test;
 import bluelava.cli.commands : isSafeCleanTarget;
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
-import std.algorithm.searching : canFind, startsWith;
-import std.array : replace;
+import std.algorithm.iteration : map;
+import std.algorithm.searching : any, canFind, endsWith, startsWith;
+import std.array : array, replace;
+import std.conv : to;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
     rmdirRecurse, SpanMode, tempDir, write;
 import std.json : JSONValue, parseJSON;
 import std.path : absolutePath, buildPath, dirName, relativePath;
 import std.process : Config, environment, execute;
-import std.string : indexOf;
+import std.string : indexOf, lineSplitter;
 import std.uuid : randomUUID;
 
 private void copyTree(string srcDir, string dstDir)
@@ -131,6 +133,16 @@ unittest
     assert(!parseCliOptions(["build", "p1", "--output"], opts, err));
     assert(!parseCliOptions(["cook", "p1", "--headless"], opts, err));
     assert(!parseCliOptions(["build", "p1", "--expansion-db", "badformat"], opts, err));
+
+    assert(parseCliOptions(["package", "myproj", "--format", "deb", "--format", "tar.gz", "-o", "out",
+        "--bundle", "dist/game", "--tool-path", "/opt/nfpm", "--no-build", "--dev-trust"], opts, err), err);
+    assert(opts.command == CliCommand.package_ && opts.projectPath == "myproj");
+    assert(opts.packageFormats == ["deb", "tar.gz"] && opts.toolPaths == ["/opt/nfpm"]);
+    assert(opts.packageOutputDir == "out" && opts.outputDir == "dist/game");
+    assert(opts.packageWithoutBuild && opts.devTrust);
+    assert(!parseCliOptions(["build", "--format", "deb"], opts, err));
+    assert(!parseCliOptions(["build", "--no-build"], opts, err));
+    assert(!parseCliOptions(["package", "--executable-name", "game"], opts, err));
 }
 
 // 2. Unit tests for `clean` safety guards: never remove source, project root, saves, or user config.
@@ -415,6 +427,20 @@ cp bootstrap.input ../bootstrap.js
     assert(!exists(buildPath(headlessBundle, "share", "applications")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
+
+    string packages = buildPath(work, "packages");
+    auto packaged = execute([cliExe, "package", projDir, "--no-build", "--format", "tar.gz", "--output", packages]);
+    assert(packaged.status == 0, packaged.output);
+    string[] produced = dirEntries(packages, SpanMode.shallow).map!(entry => entry.name.idup).array;
+    assert(produced.length == 1 && produced[0].endsWith(".tar.gz"), produced.to!string);
+    auto listing = execute(["tar", "-tvzf", produced[0]]);
+    assert(listing.status == 0, listing.output);
+    assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/frontier")),
+        listing.output);
+    auto unknownFormat = execute([cliExe, "package", projDir, "--format", "floppy"]);
+    assert(unknownFormat.status == 1 && unknownFormat.output.canFind("unknown package format"));
+    auto wrongHost = execute([cliExe, "package", projDir, "--format", "msix"]);
+    assert(wrongHost.status == 1 && wrongHost.output.canFind("Needs Windows"), wrongHost.output);
     string windowedNotices = readText(buildPath(windowedBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
     assert(windowedNotices.indexOf("xdg-toplevel-icon") >= 0);
     assert(windowedNotices.indexOf("CPython") < 0 && windowedNotices.indexOf("Temurin") < 0);

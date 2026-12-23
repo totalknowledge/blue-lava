@@ -204,6 +204,20 @@ unittest
     assert(designerCommandArguments("/bin/bluelavacli", request, arguments, error), error);
     assert(arguments == ["/bin/bluelavacli", "clean", buildNormalizedPath(absolutePath("game")),
         "--output", buildNormalizedPath(absolutePath("out"))]);
+
+    request.command = DesignerCommand.package_;
+    request.packageFormats = ["deb", "tar.gz"];
+    request.packageOutputPath = "dist";
+    request.toolDirectories = ["/opt/nfpm"];
+    request.packageWithoutBuild = true;
+    assert(designerCommandArguments("/bin/bluelavacli", request, arguments, error), error);
+    assert(arguments[0 .. 3] == ["/bin/bluelavacli", "package", buildNormalizedPath(absolutePath("game"))]);
+    foreach (expected; [["--format", "deb", "--format", "tar.gz"],
+        ["--output", buildNormalizedPath(absolutePath("dist"))],
+        ["--bundle", buildNormalizedPath(absolutePath("out"))], ["--tool-path", "/opt/nfpm"], ["--no-build"]])
+    {
+        assert(arguments.canFind(expected), arguments.join(" "));
+    }
 }
 
 unittest
@@ -395,9 +409,9 @@ unittest
     auto menu = findDescription(root, buildMenuIdentifier);
     assert(menu !is null);
     assert(menu.kind == UiControlKind.dropdown && menu.dropdownKind == UiDropdownKind.menu);
-    assert(menu.dropdownItems.length == 4);
-    string[] buildLabels = ["Run", "Build and Run", "Build", "Clean"];
-    ulong[] buildIds = [buildRunItem, buildBuildAndRunItem, buildBuildItem, buildCleanItem];
+    assert(menu.dropdownItems.length == 5);
+    string[] buildLabels = ["Run", "Build and Run", "Build", "Package...", "Clean"];
+    ulong[] buildIds = [buildRunItem, buildBuildAndRunItem, buildBuildItem, buildPackageItem, buildCleanItem];
     foreach (index, label; buildLabels)
     {
         assert(menu.dropdownItems[index].id == buildIds[index], label);
@@ -885,6 +899,118 @@ unittest
     runner.refuse = true;
     controller.onUiEvent(menuEvent(buildBuildItem));
     assert(ui.texts[statusIdentifier].canFind("no such program"));
+}
+
+// The Package dialog shows what the checked formats need, saves it, packages, and offers the folder
+version (linux) unittest
+{
+    import std.conv : octal;
+    import std.file : setAttributes;
+
+    string root = scratchDirectory("package-ui");
+    scope (exit) rmdirRecurse(root);
+    string tools = buildPath(root, "tools");
+    mkdirRecurse(tools);
+    foreach (tool; ["dpkg-deb", "tar", "gzip"])
+    {
+        write(buildPath(tools, tool), "");
+        setAttributes(buildPath(tools, tool), octal!755);
+    }
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    auto ui = new FakeUi();
+    auto runner = new FakeRunner();
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli", projects);
+    string opened;
+    controller.attachFolderOpener((string path, out string openError) { opened = path; return true; });
+    controller.startup(null);
+    controller.onUiEvent(menuEvent(buildPackageItem));
+    assert(ui.texts[statusIdentifier].canFind("Open a project"));
+
+    string created;
+    string error;
+    assert(projects.createProject("Reef", null, null, created, error), error);
+    assert(projects.open(created, error), error);
+    controller.startup(null);
+    ui.texts[packagingToolsIdentifier] = tools;
+    UiEvent toolsChanged;
+    toolsChanged.kind = UiEventKind.focusLost;
+    toolsChanged.controlIdentifier = packagingToolsIdentifier;
+    controller.onUiEvent(toolsChanged);
+    assert(new ProjectCatalog(buildPath(root, "settings.json"), root).packagingToolDirectories() == tools);
+
+    controller.onUiEvent(menuEvent(buildPackageItem));
+    assert(ui.modals[packageDialogIdentifier]);
+    assert(ui.dropdownChoice[packagePlatformIdentifier] == packageLinuxItem);
+    assert(ui.visible[packageFormatControl("deb") ~ ".row"] && !ui.visible[packageFormatControl("msix") ~ ".row"]);
+    assert(ui.enabled[packageFormatControl("deb")] && !ui.enabled[packageFormatControl("msix")]);
+    assert(!ui.visible[packageFieldsIdentifier]);
+    assert(ui.values[packageRebuildIdentifier] == 1);
+
+    UiEvent platform;
+    platform.kind = UiEventKind.dropdownSelectionChanged;
+    platform.controlIdentifier = packagePlatformIdentifier;
+    ui.dropdownChoice[packagePlatformIdentifier] = packageWindowsItem;
+    controller.onUiEvent(platform);
+    assert(!ui.visible[packageFormatControl("deb") ~ ".row"] && ui.visible[packageFormatControl("msix") ~ ".row"]);
+    assert(ui.texts[packageFormatControl("msix") ~ ".hint"] == "Needs Windows");
+    ui.dropdownChoice[packagePlatformIdentifier] = packageLinuxItem;
+    controller.onUiEvent(platform);
+
+    controller.onUiEvent(dialogEvent(packageDialogIdentifier));
+    assert(ui.texts[packageErrorIdentifier].canFind("Choose at least one"));
+    foreach (format; ["deb", "tar.gz"])
+    {
+        ui.values[packageFormatControl(format)] = 1;
+        UiEvent checked;
+        checked.kind = UiEventKind.checkboxChanged;
+        checked.controlIdentifier = packageFormatControl(format);
+        checked.value = 1;
+        controller.onUiEvent(checked);
+    }
+    assert(ui.visible[packageFieldControl("maintainer") ~ ".row"]);
+    assert(!ui.visible[packageFieldControl("rpmRelease") ~ ".row"]);
+    ui.texts[packageFieldControl("maintainer")] = "Reef Dev";
+    ui.texts[packageVersionIdentifier] = "2.1";
+    controller.onUiEvent(dialogEvent(packageDialogIdentifier));
+    assert(ui.texts[packageErrorIdentifier].canFind("Maintainer must look like"));
+    assert(runner.started.length == 0);
+
+    ui.texts[packageFieldControl("maintainer")] = "Reef Dev <reef@example.com>";
+    ui.values[packageRebuildIdentifier] = 0;
+    controller.onUiEvent(dialogEvent(packageDialogIdentifier));
+    assert(ui.texts[packageErrorIdentifier].canFind("not been built"));
+    ui.values[packageRebuildIdentifier] = 1;
+    controller.onUiEvent(dialogEvent(packageDialogIdentifier));
+    assert(!ui.modals[packageDialogIdentifier]);
+    string output = buildPath(created, "dist");
+    assert(runner.started == ["/bin/bluelavacli", "package", created, "--format", "deb", "--format", "tar.gz",
+        "--output", output, "--tool-path", tools], runner.started.join(" "));
+    JSONValue saved = parseJSON(readText(buildPath(created, "project.json")))["packaging"];
+    assert(saved["maintainer"].str == "Reef Dev <reef@example.com>" && saved["formats"].array.length == 2);
+    assert(saved["upgradeCode"].str.length == 36);
+    assert(readProjectDetails(created).versionName == "2.1.0");
+
+    runner.running = false;
+    controller.buildFinished(1);
+    assert(!ui.modals.get(packageDoneDialogIdentifier, false));
+    controller.onUiEvent(menuEvent(buildPackageItem));
+    assert(ui.values[packageFormatControl("deb")] == 1);
+    controller.onUiEvent(dialogEvent(packageDialogIdentifier));
+    controller.buildFinished(0);
+    assert(ui.modals[packageDoneDialogIdentifier]);
+    assert(ui.texts[packageDoneMessageIdentifier].canFind(".tar.gz saved in " ~ output));
+    controller.onUiEvent(dialogEvent(packageDoneDialogIdentifier));
+    assert(opened == output);
+
+    // Exported projects leave finished packages behind.
+    mkdirRecurse(output);
+    write(buildPath(output, "old.deb"), "package");
+    string exported = buildPath(root, "exported");
+    ui.selectProject(created);
+    controller.onUiEvent(buttonEvent(exportButtonIdentifier));
+    ui.texts[exportDestinationIdentifier] = exported;
+    controller.onUiEvent(dialogEvent(exportDialogIdentifier));
+    assert(isFile(buildPath(exported, "project.json")) && !exists(buildPath(exported, "dist")));
 }
 
 // A child process reports its combined output and exit status through the event loop

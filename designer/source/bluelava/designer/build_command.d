@@ -163,10 +163,11 @@ enum DesignerCommand
 {
     run,
     build,
+    package_,
     clean,
 }
 
-/// The choices the Designer passes to `bluelavacli run`, `build`, or `clean`.
+/// The choices the Designer passes to `bluelavacli run`, `build`, `package`, or `clean`.
 struct DesignerCommandRequest
 {
     DesignerCommand command;
@@ -178,9 +179,14 @@ struct DesignerCommandRequest
     bool noScripts;
     string[] allowMods;
     string[] denyMods;
+    /// `package` only: format names, the folder for finished packages, and where to look for tools.
+    string[] packageFormats;
+    string packageOutputPath;
+    string[] toolDirectories;
+    bool packageWithoutBuild;
 }
 
-/// The command line for Run, Build, or Clean.
+/// The command line for Run, Build, Package, or Clean.
 bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest request,
     out string[] arguments, out string error)
 {
@@ -199,6 +205,9 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
         case DesignerCommand.build:
             verb = "build";
             break;
+        case DesignerCommand.package_:
+            verb = "package";
+            break;
         case DesignerCommand.clean:
             verb = "clean";
             break;
@@ -216,6 +225,26 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
     if (request.command == DesignerCommand.build && output.length != 0)
     {
         arguments ~= ["--output", buildNormalizedPath(absolutePath(output))];
+    }
+    if (request.command == DesignerCommand.package_)
+    {
+        foreach (format; request.packageFormats)
+        {
+            arguments ~= ["--format", format];
+        }
+        arguments ~= ["--output", buildNormalizedPath(absolutePath(request.packageOutputPath))];
+        if (output.length != 0)
+        {
+            arguments ~= ["--bundle", buildNormalizedPath(absolutePath(output))];
+        }
+        foreach (directory; request.toolDirectories)
+        {
+            arguments ~= ["--tool-path", directory];
+        }
+        if (request.packageWithoutBuild)
+        {
+            arguments ~= "--no-build";
+        }
     }
     if (request.headless)
     {
