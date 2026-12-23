@@ -6,29 +6,7 @@
     "gameDatabaseName": "causal-horizon",
     "projectIdentifier": "causal-horizon",
     "scriptPolicy": {
-        "java": {
-            "enabled": true,
-            "input": true,
-            "physics": false,
-            "scene": true,
-            "ui": true
-        },
         "javascript": {
-            "compile": false,
-            "enabled": true,
-            "input": true,
-            "physics": false,
-            "scene": true,
-            "ui": true
-        },
-        "python": {
-            "enabled": true,
-            "input": true,
-            "physics": false,
-            "scene": true,
-            "ui": true
-        },
-        "wasm": {
             "compile": false,
             "enabled": true,
             "input": true,
