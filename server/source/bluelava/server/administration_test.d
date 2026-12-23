@@ -471,6 +471,12 @@ unittest
     assert(!rendered.canFind("super-secret-value"));
     assert(!rendered.canFind("hidden"));
 
+    AdminReply unset = request(adminLink.client, network, admin, "configuration.inspect",
+        propMap([PropertyMapEntry("key", propString("scripting.webassembly.instructionLimit"))]));
+    assert(unset.status == AdminStatus.success, unset.diagnostic);
+    PropertyValue unsetValue;
+    assert(!propMapGet(unset.result, "value", unsetValue));
+
     ubyte[4] huge = [0x00, 0x00, 0x20, 0x00];
     assert(adminLink.send(huge) == ProtocolStatus.success);
     network.pump();

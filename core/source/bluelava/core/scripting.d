@@ -96,6 +96,10 @@ struct ScriptSandboxLimits
 
 private enum scriptingSandboxSettingPrefix = "scripting.sandbox.";
 
+/// Optional game-controlled limit on the instructions one WebAssembly call may execute. Sulfur owns
+/// the default, which applies when the game does not set it, and enforces the limit.
+enum scriptingWebAssemblyInstructionLimitSetting = "scripting.webassembly.instructionLimit";
+
 /// Language enable flags and Sulfur execution-policy inputs for one engine context.
 struct ScriptingConfig
 {
@@ -355,6 +359,22 @@ ManifestStatus registerScriptingSettings(ConfigurationManager configuration)
         {
             return registered;
         }
+    }
+    ConfigurationSettingPolicy instructionLimit;
+    instructionLimit.identifier = scriptingWebAssemblyInstructionLimitSetting;
+    instructionLimit.displayName = instructionLimit.identifier;
+    instructionLimit.description = "Most instructions one WebAssembly call may execute. " ~
+        "Sulfur's default applies when the game sets no value.";
+    instructionLimit.valueKind = PropertyValueKind.unsignedInteger;
+    instructionLimit.hasDefault = false;
+    instructionLimit.hasMinimum = true;
+    instructionLimit.minimum = 1;
+    instructionLimit.hasMaximum = true;
+    instructionLimit.maximum = int.max;
+    ManifestStatus limited = configuration.registerGameControlledSetting(instructionLimit);
+    if (limited != ManifestStatus.success)
+    {
+        return limited;
     }
     ManifestStatus status = configuration.registerEngineDefault(stringSetting(
         scriptingProfileSetting, executionProfileNames[defaults.profile]));

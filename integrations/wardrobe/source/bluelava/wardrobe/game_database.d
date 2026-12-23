@@ -107,7 +107,7 @@ bool applyStoredConfiguration(ConfigurationManager configuration, WardrobeResour
         if (status != ManifestStatus.success)
         {
             error = "Configuration layer '" ~ layer.sourceIdentifier ~ "' was rejected: " ~
-                status.to!string ~ ".";
+                status.to!string ~ ": " ~ configuration.rejectionReason() ~ ".";
             return false;
         }
     }

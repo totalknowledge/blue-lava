@@ -1099,3 +1099,42 @@ unittest
     assert(inferMediaType("scripts/game.jar") == "application/java-archive");
     assert(inferMediaType("scripts/game.wasm") == "application/wasm");
 }
+
+// The documented ways for a game to set the WebAssembly instruction limit parse and apply.
+unittest
+{
+    import bluelava.core.context : ManifestFailure;
+
+    enum setting = "scripting.webassembly.instructionLimit";
+    GameManifest manifest;
+    string error;
+    assert(parseManifestJson(`{
+        "identifier": "bluelava.test.limit",
+        "title": "Limit",
+        "version": "1.0.0",
+        "supportedEnvironments": ["headless"],
+        "settings": [
+            {
+                "identifier": "scripting.webassembly.instructionLimit",
+                "valueKind": "unsignedInteger",
+                "defaultValue": 25000000
+            }
+        ]
+    }`, manifest, error), error);
+    ConfigurationLayer layer;
+    assert(parseConfigurationLayerJson(`{
+        "scopeLevel": "gameDeveloper",
+        "sourceIdentifier": "my-game-defaults",
+        "entries": { "scripting.webassembly.instructionLimit": 30000000 }
+    }`, "game-defaults", ConfigurationScope.gameDeveloper, layer, error), error);
+
+    auto context = EngineContext.create();
+    scope (exit) context.destroy();
+    ManifestFailure failure;
+    assert(context.applyManifest(manifest, failure) == ManifestStatus.success, failure.describe());
+    PropertyValue value;
+    assert(context.configuration().get(setting, value) && value.unsignedValue == 25_000_000);
+    assert(context.configuration().applyLayer(layer) == ManifestStatus.success,
+        context.configuration().rejectionReason());
+    assert(context.configuration().get(setting, value) && value.unsignedValue == 30_000_000);
+}

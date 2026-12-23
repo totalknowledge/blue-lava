@@ -59,6 +59,8 @@ struct EngineConfig
 struct ManifestFailure
 {
     ManifestStatus status = ManifestStatus.success;
+    /// Why a manifest setting was refused, if one was.
+    string settingRejection;
     /// Startup domain being created or populated, if any.
     string domainIdentifier;
     /// Startup prefab being instantiated, if any.
@@ -87,7 +89,7 @@ struct ManifestFailure
             return "the startup prefab '" ~ prefabIdentifier ~ "' could not be instantiated in the domain '" ~
                 domainIdentifier ~ "': " ~ prefab.describe();
         default:
-            return status.to!string;
+            return settingRejection.length == 0 ? status.to!string : status.to!string ~ ": " ~ settingRejection;
         }
     }
 }
@@ -395,6 +397,7 @@ final class EngineContext
         if (bound != ManifestStatus.success)
         {
             failure.status = bound;
+            failure.settingRejection = configurationManager.rejectionReason();
             return bound;
         }
 

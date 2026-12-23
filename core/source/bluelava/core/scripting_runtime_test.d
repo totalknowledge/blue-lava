@@ -779,3 +779,177 @@ unittest
     scope (exit) runtime.destroy();
     assert(runtime.serializationLimits().max_nodes == 100);
 }
+
+// Exports count(n: i64) -> i64, which loops n times.
+private static immutable ubyte[] countModule = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+    0x01, 0x7e, 0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x09, 0x01, 0x05,
+    0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x00, 0x0a, 0x17, 0x01, 0x15, 0x01,
+    0x01, 0x7e, 0x03, 0x40, 0x20, 0x01, 0x42, 0x01, 0x7c, 0x22, 0x01, 0x20,
+    0x00, 0x54, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b,
+];
+
+private alias WebAssemblyExecutor = sulfur_status delegate(ref sulfur_embed_request request,
+    sulfur_embed_value* result, ref sulfur_embed_diagnostic diagnostic);
+
+private void loadCount(scope WebAssemblyExecutor execute)
+{
+    sulfur_embed_diagnostic diagnostic;
+    sulfur_embed_request request;
+    request.operation = SULFUR_EMBED_LOAD_ARTIFACT;
+    request.as.artifact.data = countModule.ptr;
+    request.as.artifact.size = countModule.length;
+    assert(execute(request, null, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+}
+
+/// Whether `count(iterations)` completes; the only accepted failure is Sulfur's instruction limit.
+private bool countCompletes(scope WebAssemblyExecutor execute, long iterations)
+{
+    import std.algorithm.searching : canFind;
+
+    sulfur_embed_value argument;
+    argument.kind = SULFUR_EMBED_I64;
+    argument.as.i64 = iterations;
+    sulfur_embed_request request;
+    request.operation = SULFUR_EMBED_CALL;
+    request.as.call.name = "count";
+    request.as.call.arguments = &argument;
+    request.as.call.count = 1;
+    sulfur_embed_value result;
+    scope (exit) sulfur_embed_value_release(&result);
+    sulfur_embed_diagnostic diagnostic;
+    if (execute(request, &result, diagnostic) == SULFUR_STATUS_SUCCESS)
+    {
+        assert(result.as.i64 == iterations);
+        return true;
+    }
+    assert(diagnosticMessage(diagnostic).canFind("instruction limit"), diagnosticMessage(diagnostic));
+    return false;
+}
+
+private void setInstructionLimit(EngineContext context, ulong limit)
+{
+    import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ManifestStatus;
+    import bluelava.core.persistence_model : propUint;
+
+    auto layer = ConfigurationLayer(ConfigurationScope.gameDeveloper, "game",
+        [ConfigurationEntry(scriptingWebAssemblyInstructionLimitSetting, propUint(limit))]);
+    assert(context.configuration().applyLayer(layer) == ManifestStatus.success);
+}
+
+// Sulfur's default WebAssembly instruction limit applies until the game sets one. An override
+// lowers or raises it in trusted and restricted contexts, and each call gets the whole budget.
+unittest
+{
+    import std.string : toStringz;
+
+    sulfur_embed_context* reference;
+    sulfur_embed_diagnostic diagnostic;
+    sulfur_embed_config defaults;
+    assert(sulfur_embed_context_open("webassembly".toStringz, &defaults, &reference, &diagnostic) ==
+        SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+    scope (exit) sulfur_embed_context_destroy(reference);
+    WebAssemblyExecutor sulfur = (ref request, result, ref failure) {
+        sulfur_status status = sulfur_embed_execute(reference, &request, result);
+        if (status != SULFUR_STATUS_SUCCESS)
+            failure = *sulfur_embed_last_diagnostic(reference);
+        return status;
+    };
+    loadCount(sulfur);
+    long beyondDefault = 1_000;
+    while (countCompletes(sulfur, beyondDefault))
+        beyondDefault *= 2;
+    immutable long withinDefault = beyondDefault / 2;
+
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    foreach (mode; [ScriptExecutionModeSelection.trusted, ScriptExecutionModeSelection.restricted])
+    {
+        ScriptingConfig config;
+        config.languages[ScriptLanguage.webassembly] = true;
+        config.mode = mode;
+        void check(bool runsWithin, bool runsBeyond)
+        {
+            ScriptRuntime runtime;
+            assert(ScriptRuntime.create(context, config, ScriptLanguage.webassembly, sulfur_embed_config.init,
+                null, runtime, diagnostic) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+            scope (exit) runtime.destroy();
+            loadCount(&runtime.execute);
+            foreach (repeat; 0 .. 3)
+            {
+                assert(countCompletes(&runtime.execute, withinDefault) == runsWithin);
+                assert(countCompletes(&runtime.execute, beyondDefault) == runsBeyond);
+            }
+            assert(countCompletes(&runtime.execute, 10));
+        }
+
+        check(true, false);
+        setInstructionLimit(context, 1_000);
+        check(false, false);
+        setInstructionLimit(context, int.max);
+        check(true, true);
+        context.configuration().clearScope(ConfigurationScope.gameDeveloper);
+        check(true, false);
+    }
+}
+
+// The range Blue Lava accepts is the range of the acquired Sulfur SDK.
+unittest
+{
+    import std.string : toStringz;
+
+    foreach (limit, accepted; [cast(uint) int.max: true, cast(uint) int.max + 1: false])
+    {
+        sulfur_embed_webassembly_config webAssembly;
+        webAssembly.instruction_limit = limit;
+        sulfur_embed_config config;
+        config.adapter_config = &webAssembly;
+        sulfur_embed_context* context;
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status = sulfur_embed_context_open("webassembly".toStringz, &config, &context, &diagnostic);
+        assert((status == SULFUR_STATUS_SUCCESS) == accepted);
+        if (accepted)
+            sulfur_embed_context_destroy(context);
+    }
+}
+
+version (Posix)
+{
+    // Sulfur's WebAssembly worker always runs with Sulfur's default, so an override is refused
+    // there instead of being ignored. Other languages' workers are unaffected.
+    unittest
+    {
+        import std.algorithm.searching : canFind;
+
+        EngineContext context = EngineContext.create(EngineConfig.init);
+        scope (exit) context.destroy();
+        ScriptingConfig config;
+        config.mode = ScriptExecutionModeSelection.sandboxed;
+        sulfur_embed_diagnostic diagnostic;
+
+        sulfur_status open(string language, out ScriptRuntime runtime)
+        {
+            string worker = scriptWorkerPath(language);
+            assert(worker.length != 0);
+            return ScriptRuntime.create(context, config, language, sulfur_embed_config.init, null,
+                runtime, diagnostic, null, worker);
+        }
+
+        ScriptRuntime runtime;
+        assert(open("webassembly", runtime) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        loadCount(&runtime.execute);
+        assert(countCompletes(&runtime.execute, 1_000));
+        assert(!countCompletes(&runtime.execute, long.max));
+        assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
+
+        setInstructionLimit(context, 5_000);
+        assert(open("webassembly", runtime) == SULFUR_STATUS_UNSUPPORTED);
+        assert(runtime is null);
+        assert(diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
+        assert(diagnosticMessage(diagnostic).canFind(scriptingWebAssemblyInstructionLimitSetting),
+            diagnosticMessage(diagnostic));
+
+        assert(open("javascript", runtime) == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
+    }
+}

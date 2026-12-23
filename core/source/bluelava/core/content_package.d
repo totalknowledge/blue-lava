@@ -1364,7 +1364,8 @@ final class ContentPackageManager
                         if (applySt != ManifestStatus.success)
                         {
                             result.warnings ~= "Configuration layer '" ~ layer.sourceIdentifier ~
-                                "' from package '" ~ pkgId ~ "' was rejected: " ~ applySt.to!string;
+                                "' from package '" ~ pkgId ~ "' was rejected: " ~ applySt.to!string ~
+                                ": " ~ engine.configuration().rejectionReason();
                         }
                     }
                 }

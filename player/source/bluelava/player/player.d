@@ -453,7 +453,8 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         ManifestStatus applied = context.configuration().applyLayer(layer, environment);
         if (applied != ManifestStatus.success)
         {
-            error = "unable to apply user preferences: " ~ applied.to!string;
+            error = "unable to apply user preferences: " ~ applied.to!string ~ ": " ~
+                context.configuration().rejectionReason();
             return false;
         }
         context.configuration().setUserPreferenceStore(preferences);

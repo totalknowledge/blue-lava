@@ -1,14 +1,41 @@
 {
-  "projectIdentifier": "causal-horizon",
-  "displayName": "Causal Horizon",
-  "sourceRoot": "project",
-  "buildRoot": "build",
-  "bundleRoot": "bundle",
-  "gameDatabaseName": "causal-horizon",
-  "developmentTrustEnabled": true,
-  "scriptPolicy": {
-    "javascript": {
-      "enabled": true
-    }
-  }
+    "buildRoot": "build",
+    "bundleRoot": "bundle",
+    "developmentTrustEnabled": false,
+    "displayName": "Causal Horizon",
+    "gameDatabaseName": "causal-horizon",
+    "projectIdentifier": "causal-horizon",
+    "scriptPolicy": {
+        "java": {
+            "enabled": true,
+            "input": true,
+            "physics": false,
+            "scene": true,
+            "ui": true
+        },
+        "javascript": {
+            "compile": false,
+            "enabled": true,
+            "input": true,
+            "physics": false,
+            "scene": true,
+            "ui": true
+        },
+        "python": {
+            "enabled": true,
+            "input": true,
+            "physics": false,
+            "scene": true,
+            "ui": true
+        },
+        "wasm": {
+            "compile": false,
+            "enabled": true,
+            "input": true,
+            "physics": false,
+            "scene": true,
+            "ui": true
+        }
+    },
+    "sourceRoot": "project"
 }

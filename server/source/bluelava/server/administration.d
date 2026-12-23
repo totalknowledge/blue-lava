@@ -885,7 +885,7 @@ final class AdministrationService
         entries ~= PropertyMapEntry("key", propString(identifier));
         entries ~= PropertyMapEntry("scope", propString(state.winningScope.to!string));
         entries ~= PropertyMapEntry("redacted", propBool(hidden));
-        if (!hidden)
+        if (!hidden && state.effective.kind != PropertyValueKind.unsupported)
         {
             entries ~= PropertyMapEntry("value", state.effective);
         }

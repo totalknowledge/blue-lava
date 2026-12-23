@@ -70,6 +70,7 @@ final class ScriptRuntime
     private sulfur_embed_config embedConfiguration;
     private ScriptExecutionPolicy executionPolicy;
     private sulfur_embed_value_limits valueLimits;
+    private sulfur_embed_webassembly_config webAssemblyConfiguration;
     private ScriptContextLoader contextLoader;
     private sulfur_status delegate(sulfur_embed_context*, ref sulfur_embed_diagnostic) artifactLoader;
     private sulfur_status delegate(ScriptRuntime, ref sulfur_embed_diagnostic) workerLoader;
@@ -179,6 +180,19 @@ final class ScriptRuntime
                 .local(SerializationWorkload.scripting).limits();
         }
         created.embedConfiguration.value_limits = &created.valueLimits;
+        PropertyValue instructionLimit;
+        if (language == ScriptLanguage.webassembly.to!string && embedConfig.adapter_config is null &&
+            engine.configuration().get(scriptingWebAssemblyInstructionLimitSetting, instructionLimit))
+        {
+            if (worker.length != 0)
+            {
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "the Sulfur WebAssembly sandbox worker " ~
+                    "cannot apply the game's " ~ scriptingWebAssemblyInstructionLimitSetting);
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+            created.webAssemblyConfiguration.instruction_limit = cast(uint) instructionLimit.unsignedValue;
+            created.embedConfiguration.adapter_config = &created.webAssemblyConfiguration;
+        }
         ScriptFunction[] permitted = permittedScriptFunctions(created.executionPolicy, functions);
         if (worker.length != 0)
         {
