@@ -16,7 +16,7 @@ import bluelava.modules.input.api : InputActionPhase, InputActionState;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
 import std.algorithm.searching : canFind, countUntil, startsWith;
-import std.array : replace;
+import std.array : join, replace;
 import std.conv : to;
 import std.math : abs;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rmdirRecurse, SpanMode,
@@ -2501,6 +2501,129 @@ unittest
     selectRow("Buoy");
     controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
     assert(controller.undo() && readText(prefabPath) == original && readText(manifestPath) == originalManifest);
+}
+
+// The game shows a 2D scene behind its screens once the scene has a view, and the Designer names what
+// still keeps a scene, or a game started from a menu, from being seen.
+unittest
+{
+    import bluelava.designer.interface_designer : ButtonAction;
+    import bluelava.designer.modeling : NewEntity, builtinSceneText;
+
+    string root = scratchDirectory("modeler-scene-view");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "dive");
+    writeBareProject(project, "dive", "Dive");
+    string game = buildPath(project, "project", "game");
+    string manifestPath = buildPath(game, "manifest.json");
+    string prefabPath = buildPath(game, "prefab", "ocean.json");
+    string worldPath = buildPath(game, "scene", "designer", "world-2d.x3d");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "scene", "designer"));
+    write(manifestPath, `{"identifier": "dive", "title": "Dive",
+        "startupDomains": [{"identifier": "ocean", "name": "Ocean"}],
+        "startupInstances": [{"domainIdentifier": "ocean", "prefabIdentifier": "ocean"}],
+        "session": {"gameplayDomains": ["ocean"]}}`);
+    enum mounted = `"components": [{"typeIdentifier": "bluelava.scene.mount",
+        "properties": {"scene": "content://@scene:designer/quad-2d.x3d"}}]`;
+    enum world = `{"localId": "world", "name": "World 2D", "components": [{"typeIdentifier": "bluelava.scene.instance",
+        "properties": {"scene": "content://@scene:designer/world-2d.x3d"}}]}`;
+    write(prefabPath, `{"identifier": "ocean", "displayName": "Ocean", "entities": [` ~ world ~ `,
+        {"localId": "diver", "name": "Diver", ` ~ mounted ~ `,
+            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]},
+        {"localId": "crab", "name": "Crab", ` ~ mounted ~ `}]}`);
+    string lit = builtinSceneText(NewEntity.world2D);
+    assert(lit.canFind(`headlight="true"`));
+    write(worldPath, lit.replace(`headlight="true"`, `headlight="false"`));
+
+    string[] problems = readProjectComposition(project).problems;
+    assert(problems.length == 2, problems.join("\n"));
+    assert(problems[0].canFind("'World 2D'") && problems[0].canFind("Show in game"));
+    assert(problems[1].canFind("'Crab'") && problems[1].canFind("Add a 2D Scene"));
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+
+    controller.startDesignerCommand(DesignerCommand.build);
+    assert(ui.texts[logIdentifier].canFind("warning: " ~ problems[0]), ui.texts[logIdentifier]);
+    controller.buildFinished(1);
+
+    selectRow("Diver");
+    assert(!ui.visible[modelerSceneViewIdentifier], "only an entity with a scene of its own can show it");
+    selectRow("World 2D");
+    assert(ui.visible[modelerSceneViewIdentifier] && ui.texts[modelerSceneViewIdentifier] == "Show in game");
+    string before = readText(prefabPath);
+    string beforeManifest = readText(manifestPath);
+
+    // Showing the scene adds its view and the capability, takes in the stray entity and lights the scene.
+    controller.onUiEvent(buttonEvent(modelerSceneViewIdentifier));
+    assert(ui.texts[modelerSceneViewIdentifier] == "Hide from game", ui.texts[statusIdentifier]);
+    JSONValue prefab = parseJSON(readText(prefabPath));
+    JSONValue view = prefab["entities"][0]["components"][1];
+    assert(view["typeIdentifier"].str == "bluelava.scene.view");
+    assert(view["properties"]["enabled"].boolean && view["properties"]["stackingOrder"].integer == -10);
+    assert(prefab["entities"][1]["relationships"].array.length == 1);
+    assert(prefab["entities"][2]["relationships"][0]["targetLocalId"].str == "world");
+    assert(readText(manifestPath).canFind("bluelava.scene.presentation"));
+    assert(readText(worldPath) == lit);
+    assert(readProjectComposition(project).problems.length == 0);
+
+    controller.onUiEvent(buttonEvent(modelerSceneViewIdentifier));
+    assert(ui.texts[modelerSceneViewIdentifier] == "Show in game");
+    assert(readProjectComposition(project).problems.length == 1);
+    assert(controller.undo() && controller.undo());
+    assert(readText(prefabPath) == before && readText(manifestPath) == beforeManifest);
+    assert(readText(worldPath) != lit);
+
+    // A button that starts the game must also leave its screen, and the game must have a scene to show.
+    auto start = ButtonAction("newGame");
+    auto show = ButtonAction("showScreen", "content://@ui:hud");
+    assert(gameStartGuidance(game, [show]).length == 0);
+    assert(gameStartGuidance(game, [start]).canFind("leaves this screen on top"));
+    assert(gameStartGuidance(game, [start, show]) == problems[0]);
+    controller.onUiEvent(buttonEvent(modelerSceneViewIdentifier));
+    assert(gameStartGuidance(game, [start, show]).canFind("add a menu domain"));
+    assert(appendStartupDomain(manifestPath, "menu", "Menu", false, error), error);
+    assert(gameStartGuidance(game, [start, show]).canFind("startInMainMenu"));
+    write(manifestPath, readText(manifestPath).replace(`"gameplayDomains"`, `"startInMainMenu": true, "gameplayDomains"`));
+    assert(gameStartGuidance(game, [start, show]).length == 0);
+
+    // A cutscene that shows a scene stands in for a view, and a scene without its capability is named.
+    write(prefabPath, before.replace(`"name": "Crab"`, `"name": "Crab", "relationships": [{"name":
+        "bluelava.scene.host", "targetLocalId": "world"}]`));
+    assert(readProjectComposition(project).problems.length == 1);
+    mkdirRecurse(buildPath(game, "cutscene"));
+    write(buildPath(game, "cutscene", "view.json"), `{"identifier": "view", "segments": [{"identifier": "view",
+        "cues": [{"identifier": "scene", "kind": "scene", "entity": 1}]}]}`);
+    assert(readProjectComposition(project).problems.length == 0);
+    write(prefabPath, before.replace(`"components": [{"typeIdentifier": "bluelava.scene.instance"`,
+        `"components": [{"typeIdentifier": "bluelava.scene.view"}, {"typeIdentifier": "bluelava.scene.instance"`)
+        .replace(`"name": "Crab"`, `"name": "Crab", "relationships": [{"name":
+        "bluelava.scene.host", "targetLocalId": "world"}]`));
+    write(manifestPath, beforeManifest);
+    problems = readProjectComposition(project).problems;
+    assert(problems.length == 1 && problems[0].canFind("bluelava.scene.presentation"), problems.join("\n"));
 }
 
 // The Domain Modeler's view is saved in each project, and its 2D end is a mode of its own.
@@ -5374,6 +5497,7 @@ unittest
     assert(exists(buildPath(bareGame, "scene", "designer", "world-2d.x3d")));
     auto prefab = parseJSON(readText(buildPath(bareGame, "prefab", "world.json")));
     assert(prefab["entities"][0]["components"][0]["typeIdentifier"].str == "bluelava.scene.instance");
+    assert(prefab["entities"][0]["components"][1]["typeIdentifier"].str == "bluelava.scene.view");
 
     // Importing a model file from a manifest-only project creates the domain/prefab and imports it as an entity.
     string modelProject = buildPath(root, "baremodel");

@@ -3,16 +3,19 @@
 
 module bluelava.modules.scene.presentation_sulfur_provider;
 
+import bluelava.core.component : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
-import bluelava.core.entity_model : EntityReference;
+import bluelava.core.domain : Domain;
+import bluelava.core.domain_types : DomainLifecycleState;
+import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReference, EntityStatus;
 import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
-import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, componentIdentifierOf;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.scene.api;
-import bluelava.modules.scene.entity_api : SceneEntityAssociation;
+import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneViewComponent;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess, SulfurSceneDocumentAccess,
     sceneInstanceDestroyingEventType, sulfurSceneModuleIdentifier;
@@ -51,6 +54,9 @@ interface SulfurScenePresentationInput
 /// shader reads the previous result in texture slot 0 through `sulfur_graphics_draw_post_process`,
 /// alternating between two offscreen targets, the last writing the surface. Shader execution
 /// stays in Sulfur.
+///
+/// Each entity with a `SceneViewComponent` has its own scene presented in a window pane that this
+/// module creates, resizes with the window and destroys with the view.
 final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, ScenePresentationCapability,
     ScenePresentationPicking, SulfurScenePresentationInput, PersistenceParticipant
 {
@@ -107,12 +113,26 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         uint section;
     }
 
+    /// The window pane of one entity's `SceneViewComponent`.
+    private static final class SceneView
+    {
+        Domain domain;
+        EntityReference entity;
+        SceneInstanceHandle instance;
+        ScenePresentationHandle presentation;
+        GraphicsHandle surface;
+        PaneBounds bounds;
+        int stackingOrder;
+        ScenePresentationFailure failure;
+    }
+
     private EngineContext context;
     private SulfurSceneAccess scene;
     private SulfurSceneDocumentAccess documentInput;
     private GraphicsCapability graphics;
     private SulfurGraphicsAccess graphicsAccess;
     private Presentation[] presentations;
+    private SceneView[] views;
     private ulong nextHandle = 1;
     private sulfur_runtime_hook prepareHook;
     private bool prepareHookAdded;
@@ -122,6 +142,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
     private bool presentHookAdded;
     private sulfur_event_subscription instanceSubscription;
     private bool instanceSubscribed;
+    private sulfur_event_subscription componentSubscription;
+    private bool componentSubscribed;
     private sulfur_status drawFailure = SULFUR_STATUS_SUCCESS;
     private string drawFailureReason;
 
@@ -144,6 +166,10 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             cast(void*) this, &instanceSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         instanceSubscribed = true;
+        if (context.registerEvent(&componentLifecycleEventType, 0, &followViewComponent,
+            cast(void*) this, &componentSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        componentSubscribed = true;
         if (context.registerRuntimeHook(SULFUR_RUNTIME_PREPARE, sceneEvaluationPriority + 1,
             &updateDocumentViewports, cast(void*) this, &viewportHook) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -257,6 +283,12 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             cast(void) context.unregisterEvent(instanceSubscription);
             instanceSubscribed = false;
         }
+        if (componentSubscribed)
+        {
+            cast(void) context.unregisterEvent(componentSubscription);
+            componentSubscribed = false;
+        }
+        views = null;
         foreach_reverse (presentation; presentations)
             cast(void) release(presentation, false);
         presentations = null;
@@ -1293,6 +1325,114 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
     }
 
+    private static extern(C) sulfur_event_flow followViewComponent(const(void)* payload, void* user)
+    {
+        try
+        {
+            SulfurScenePresentationModule self = cast(SulfurScenePresentationModule) user;
+            auto event = cast(const(ComponentLifecycleEvent)*) payload;
+            if (event.contextIdentifier != self.context.id() ||
+                event.typeIdentifierBuffer[0 .. event.typeIdentifierLength] !=
+                    componentIdentifierOf!SceneViewComponent)
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            if (event.kind == ComponentLifecycleEventKind.removed)
+            {
+                self.forgetView(event.domainIdentifier, event.entityIdentifier);
+                return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+            }
+            foreach (domain; self.context.domains().enumerate())
+            {
+                if (domain.id() != event.domainIdentifier)
+                    continue;
+                SceneView view = new SceneView;
+                view.domain = domain;
+                view.entity = EntityReference(domain.identifier(), event.domainIdentifier, event.entityIdentifier,
+                    event.contextIdentifier, event.entityGeneration);
+                self.views ~= view;
+                cast(void) self.context.requestRender();
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return sulfur_event_flow.SULFUR_EVENT_CONTINUE;
+    }
+
+    private void forgetView(ulong domainIdentifier, ulong entityIdentifier)
+    {
+        foreach (index, view; views)
+        {
+            if (view.entity.domainIdentifier == domainIdentifier && view.entity.entityIdentifier == entityIdentifier)
+            {
+                cast(void) destroyPresentation(view.presentation);
+                views = views[0 .. index] ~ views[index + 1 .. $];
+                return;
+            }
+        }
+    }
+
+    /// The settings of a view that is to be shown, or null.
+    private static SceneViewComponent* shownView(SceneView view)
+    {
+        DomainLifecycleState state = view.domain.state();
+        Entity live;
+        if ((state != DomainLifecycleState.running && state != DomainLifecycleState.paused) ||
+            view.domain.entities().resolve(view.entity, live) != EntityStatus.success ||
+            live.state() != EntityLifecycleState.active)
+            return null;
+        SceneViewComponent* component = view.domain.components().get!SceneViewComponent(view.entity);
+        return component !is null && component.enabled ? component : null;
+    }
+
+    /// Creates, moves or destroys the view's pane to match its component, its entity's scene instance
+    /// and the window. A failure is reported once; only a missing camera is tried again, because the
+    /// scene can still bind one.
+    private void refreshView(SceneView view)
+    {
+        SceneViewComponent* component = graphics.windowed() ? shownView(view) : null;
+        auto association = cast(SceneEntityAssociation) scene;
+        SceneInstanceHandle instance = component is null || association is null ? SceneInstanceHandle.init :
+            association.entityInstance(view.entity);
+        if (instance != view.instance)
+        {
+            cast(void) destroyPresentation(view.presentation);
+            view.presentation = ScenePresentationHandle.init;
+            view.instance = instance;
+            view.failure = ScenePresentationFailure.init;
+        }
+        auto window = cast(GraphicsWindowExtent) graphics;
+        GraphicsExtent extent;
+        if (!instance.isValid() || window is null || !window.windowExtent(extent) || extent.width == 0 ||
+            extent.height == 0)
+            return;
+        PaneBounds bounds = PaneBounds(0, 0, extent.width, extent.height);
+        if (view.presentation.isValid())
+        {
+            if (bounds != view.bounds && graphics.setPaneBounds(view.surface, bounds))
+                view.bounds = bounds;
+            if (component.stackingOrder != view.stackingOrder &&
+                graphics.setPaneStackingOrder(view.surface, component.stackingOrder))
+                view.stackingOrder = component.stackingOrder;
+            return;
+        }
+        if (view.failure.status != ScenePresentationStatus.success &&
+            view.failure.status != ScenePresentationStatus.invalidCamera)
+            return;
+        ScenePresentationFailure failure;
+        if (presentInPane(instance, PaneDescription(bounds, component.stackingOrder), ScenePresentationDescription.init,
+            view.presentation, view.surface, failure) != ScenePresentationStatus.success)
+        {
+            if (failure != view.failure)
+                stderr.writeln(sulfurScenePresentationModuleIdentifier, ": cannot show the scene of entity ",
+                    view.entity.entityIdentifier, " in domain '", view.entity.domainName, "': ",
+                    failure.describe(), ".");
+            view.failure = failure;
+            return;
+        }
+        view.bounds = bounds;
+        view.stackingOrder = component.stackingOrder;
+    }
+
     private static extern(C) sulfur_status updateDocumentViewports(sulfur_runtime* runtime,
         const(sulfur_runtime_context)* tick, void* user)
     {
@@ -1339,6 +1479,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         try
         {
             SulfurScenePresentationModule self = cast(SulfurScenePresentationModule) user;
+            foreach (view; self.views)
+                self.refreshView(view);
             foreach (presentation; self.presentations)
             {
                 if (presentation.renderer is null)

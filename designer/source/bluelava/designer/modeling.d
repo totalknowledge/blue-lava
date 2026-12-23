@@ -207,7 +207,7 @@ string builtinSceneText(NewEntity kind)
     {
         case NewEntity.none, NewEntity.empty: return null;
         case NewEntity.world2D:
-            content = `<NavigationInfo headlight="false"/>` ~
+            content = `<NavigationInfo headlight="true"/>` ~
                 `<Background skyColor="0.04 0.06 0.1"/>` ~
                 `<Transform translation="0 0 40"><OrthoViewpoint position="0 0 0" fieldOfView="-16 -9 16 9"/></Transform>`;
             break;

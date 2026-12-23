@@ -292,6 +292,26 @@ unittest
     assert(graphics.destroyBuffer(replacement.indices));
 }
 
+// A scene view needs a window. Without one a prefab that holds a view still works, and draws nothing.
+unittest
+{
+    Modules modules = presentationModules();
+    scope (exit) modules.context.destroy();
+    Domain domain = manualDomain(modules.context);
+    EntityConfig config;
+    config.identifier = 1;
+    config.name = "world";
+    Entity world;
+    assert(domain.entities().create(config, world) == EntityStatus.success);
+    assert(domain.components().attach(world.reference(), SceneInstanceComponent("memory://scenes/box.x3d")) ==
+        ComponentStatus.success);
+    assert(domain.components().attach(world.reference(), SceneViewComponent.init) == ComponentStatus.success);
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(domain.components().remove!SceneViewComponent(world.reference()) == ComponentStatus.success);
+    assert(domain.components().attach(world.reference(), SceneViewComponent.init) == ComponentStatus.success);
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+}
+
 // Particles of an entity's emitter are drawn by the presentation of its scene, and the surface is
 // drawn again once they are gone.
 unittest

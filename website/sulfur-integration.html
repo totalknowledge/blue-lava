@@ -83,6 +83,7 @@ dependencies with Core's cache. The Runtime uses document readiness and deadline
 evaluation and rendering. Scene also queries whether the document uses scripting or audio and
 attaches audio while the document runs.</p>
 <p>Attach <code>bluelava.scene.environment</code> to an entity that owns a scene instance. Set <code>source</code> to <code>panorama</code> for an equirectangular image or <code>cubemap</code> for a cubemap image, and set <code>texture</code> to its resource URI. The component exposes quaternion rotation, background visibility and intensity, diffuse and specular intensity, ambient participation, and exposure. Sulfur handles environment sampling and rendering.</p>
+<p>Attach <code>bluelava.scene.view</code> to an entity that owns a scene instance to draw the scene across the window while its domain runs. Set <code>stackingOrder</code> below 0, such as the default -10, to keep it behind the interface, and clear <code>enabled</code> to hide it. The scene needs a camera and a light. No script is needed.</p>
 <ul>
 <li>The native pane router forwards pointer, keyboard, and text. <code>sulfur_pane_route_input</code> does not
   dispatch touch contact events, and <code>sulfur_scene_document_runtime_input</code> has no touch-contact

@@ -555,7 +555,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         }
         if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
             !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent() ||
-            !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent())
+            !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent() ||
+            !registerComponentType!SceneViewComponent())
             return false;
         events = context.eventContext();
         if (context.registerEvent(&domainDestroyedEventType, 0, &releaseDestroyedDomain,
