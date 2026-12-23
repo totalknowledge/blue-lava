@@ -4715,3 +4715,89 @@ unittest
     assert(ui.texts[designerProblemIdentifier].canFind("ui/menu.json"));
     assert(projectInterfaceFiles(game) == ["ui/menu.json", "ui/new-dive.json"]);
 }
+
+// Designer accounts for project/game/script/src/build.sh across compiled languages (including Java
+// bytecode and WebAssembly): creation, discovery, guidance, and dev-trust compile toggles.
+unittest
+{
+    UiControlDescription rootUi = designerInterface();
+    assert(findDescription(rootUi, scriptGameControl(scriptRuntimeJava, "compile")) !is null);
+    assert(findDescription(rootUi, scriptBuildCreateIdentifier) !is null);
+
+    ScriptSyntax javaLang;
+    ScriptSyntax pyLang;
+    assert(languageById("java", javaLang) && javaLang.compilesToBytecode && usesScriptBuildScript(javaLang));
+    assert(languageById("python", pyLang) && !usesScriptBuildScript(pyLang));
+    assert(scriptLanguageSummary(javaLang, true).canFind(scriptBuildScript));
+    assert(!scriptLanguageSummary(pyLang, true).canFind(scriptBuildScript));
+
+    string root = scratchDirectory("script-build-accounting");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    writeBareProject(project, "reef", "Reef");
+    mkdirRecurse(buildPath(project, "project", "game", "script"));
+    string diveJava = buildPath(project, "project", "game", "script", "Dive.java");
+    write(diveJava, "public class Dive { public static void on_init() {} }\n");
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+
+    // Create build script is enabled when project/game/script/src/build.sh does not exist.
+    assert(ui.enabled[scriptBuildCreateIdentifier]);
+
+    // Selecting Dive.java flags the missing build script in both details and registration guidance.
+    ulong diveId;
+    foreach (id, item; ui.items)
+    {
+        if (item.text.canFind("Dive.java"))
+        {
+            diveId = id;
+        }
+    }
+    assert(diveId != 0);
+    UiEvent pickDive;
+    pickDive.kind = UiEventKind.collectionActivated;
+    pickDive.controlIdentifier = scriptListIdentifier;
+    pickDive.itemId = diveId;
+    controller.onUiEvent(pickDive);
+    assert(ui.texts[scriptDetailsIdentifier].canFind("Missing " ~ scriptBuildScript));
+    assert(ui.texts[scriptRegistrationIdentifier].canFind("bytecode"));
+    assert(ui.texts[scriptRegistrationIdentifier].canFind(scriptBuildScript ~ " is missing"));
+
+    // Create build script writes project/game/script/src/build.sh, disables the button, refuses overwrite.
+    controller.onUiEvent(buttonEvent(scriptBuildCreateIdentifier));
+    string buildPathFull = buildPath(project, scriptBuildScript);
+    assert(exists(buildPathFull));
+    assert(!ui.enabled[scriptBuildCreateIdentifier]);
+    assert(ui.texts[scriptEditorIdentifier].canFind("javac"));
+    assert(ui.texts[scriptDetailsIdentifier].canFind("Compile during cook and build"));
+    FoundScript duplicate;
+    assert(!createScriptBuildScript(project, duplicate, error) && error.canFind("already exists"));
+
+    bool sawGenericLabel;
+    foreach (script; findProjectScripts(project))
+    {
+        if (script.buildScript)
+        {
+            sawGenericLabel = script.label == scriptBuildScript ~ " - Script build";
+        }
+    }
+    assert(sawGenericLabel);
+
+    // Enabling Java "Compile during cook and build" sets scriptsNeedDevTrust and persists.
+    UiEvent enableJavaCompile;
+    enableJavaCompile.kind = UiEventKind.checkboxChanged;
+    enableJavaCompile.controlIdentifier = scriptGameControl(scriptRuntimeJava, "compile");
+    enableJavaCompile.value = 1;
+    controller.onUiEvent(enableJavaCompile);
+    ProjectScriptPolicy saved = readScriptPolicy(project);
+    assert(saved.java.compile && scriptsNeedDevTrust(saved));
+    assert(parseJSON(readText(buildPath(project, "project.json")))["developmentTrustEnabled"].boolean);
+    assert(scriptRegistrationGuidance(FoundScript(diveJava, "project/game/script/Dive.java", "", "java",
+        false, false), javaLang, true, true).canFind("is present and enabled"));
+}

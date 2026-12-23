@@ -2158,7 +2158,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 scriptListIds ~= id;
             }
         }
+        string buildScriptPath = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
+        bool hasBuildScript = buildScriptPath.length != 0 && exists(buildScriptPath) && isFile(buildScriptPath);
         cast(void) ui.setEnabled(ui.findControl(scriptNewIdentifier), projectPath.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(scriptBuildCreateIdentifier),
+            projectPath.length != 0 && !hasBuildScript);
         if (hasOpenScript && !exists(openScript.path))
         {
             hasOpenScript = false;
@@ -5791,6 +5795,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case designerRenameIdentifier: beginRenameInterface(); return true;
             case designerDeleteInterfaceIdentifier: beginDeleteInterface(); return true;
             case scriptNewIdentifier: beginNewScript(); return true;
+            case scriptBuildCreateIdentifier: createBuildScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;
             case scriptHandlerRegisterIdentifier: registerOpenScriptHandler(); return true;
             case scriptHandlerUnregisterIdentifier: unregisterOpenScriptHandler(); return true;
@@ -6012,6 +6017,28 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         showStatus("Created " ~ created.relative ~ ".");
+    }
+
+    private void createBuildScript()
+    {
+        string projectPath = projects.openProjectPath();
+        FoundScript created;
+        string error;
+        if (!createScriptBuildScript(projectPath, created, error))
+        {
+            showStatus(error);
+            return;
+        }
+        refreshScripts();
+        foreach (id, script; scriptsById)
+        {
+            if (script.path == created.path)
+            {
+                openListedScript(id);
+                break;
+            }
+        }
+        showStatus("Created " ~ created.relative ~ ". Enable \"Compile during cook and build\" under Execution trust to run it.");
     }
 
     private void saveOpenScript()
@@ -6315,7 +6342,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         ScriptSyntax language;
         if (languageForPath(script.path, language))
         {
-            setField(scriptRegistrationIdentifier, scriptRegistrationGuidance(script, language));
+            string projectPath = projects.openProjectPath();
+            string buildScriptPath = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
+            bool hasBuildScript = buildScriptPath.length != 0 && exists(buildScriptPath) && isFile(buildScriptPath);
+            setField(scriptRegistrationIdentifier,
+                scriptRegistrationGuidance(script, language, hasBuildScript, scriptsNeedDevTrust(scriptPolicy)));
         }
         else
         {
@@ -6358,6 +6389,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             string buildScript = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
             bool hasBuildScript = buildScript.length != 0 && exists(buildScript) && isFile(buildScript);
             details = scriptLanguageSummary(language, hasBuildScript);
+            if (usesScriptBuildScript(language) && !hasBuildScript)
+            {
+                details ~= " Missing " ~ scriptBuildScript ~ " (use Create build script to add it).";
+            }
+            else if (usesScriptBuildScript(language) && !scriptsNeedDevTrust(scriptPolicy))
+            {
+                details ~= " Enable \"Compile during cook and build\" under Execution trust to run " ~
+                    scriptBuildScript ~ ".";
+            }
         }
         else
         {
@@ -6365,7 +6405,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (script.buildScript)
         {
-            details ~= " Cook, build, and bundle run this script when the project is trusted.";
+            details ~= scriptsNeedDevTrust(scriptPolicy)
+                ? " Cook, build, and bundle run this script (compiling WebAssembly, Java bytecode, or other artifacts)."
+                : " Enable \"Compile during cook and build\" under Execution trust so cook, build, and bundle run this script.";
         }
         else if (script.embeddedDocument)
         {
@@ -6563,7 +6605,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showLanguagePolicy(scriptRuntimeWasm, scriptPolicy.wasm, true);
         showLanguagePolicy(scriptRuntimeJavaScript, scriptPolicy.javascript, true);
         showLanguagePolicy(scriptRuntimePython, scriptPolicy.python, false);
-        showLanguagePolicy(scriptRuntimeJava, scriptPolicy.java, false);
+        showLanguagePolicy(scriptRuntimeJava, scriptPolicy.java, true);
         setChecked(scriptModNativeIdentifier, scriptPolicy.modNativeModules);
         setChecked(scriptModShaderIdentifier, scriptPolicy.modShaders);
         setChecked(scriptEmbeddedEnabledIdentifier, scriptPolicy.embedded.enabled);
