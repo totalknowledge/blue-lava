@@ -33,6 +33,18 @@ struct SceneInstanceComponent
     @Editable double unitMeters = 0;
 }
 
+/// Shows the entity's own scene (`SceneInstanceComponent`) across the whole window while the entity is
+/// active and its domain is running or paused. The scene is seen through the viewpoint it binds, so
+/// no script or cutscene is needed. Views are drawn lowest `stackingOrder` first and the UI is at 0,
+/// so a negative order keeps the scene behind the menus and the HUD. The active
+/// `bluelava.scene.presentation` provider draws the view; without a window there is none.
+@Component("bluelava.scene.view")
+struct SceneViewComponent
+{
+    @Editable bool enabled = true;
+    @Editable int stackingOrder = -10;
+}
+
 /// Represents an entity by the authored node named `node` in the scene instance of its host. The
 /// node stays part of the host's scene: binding it neither creates nor removes anything in the scene.
 @Component("bluelava.scene.node")

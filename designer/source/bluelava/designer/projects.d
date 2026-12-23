@@ -1025,6 +1025,8 @@ struct CompositionNode
     string prefabIdentifier;
     string prefabPath;
     string localId;
+    /// For an entity: the local identifier of the entity whose scene it is placed in.
+    string sceneHost;
     bool hasTransform;
     /// For a component: its place in the entity's `components`, and its `properties` object.
     size_t componentIndex = size_t.max;
@@ -1062,8 +1064,13 @@ string compositionLabel(const CompositionNode node)
 /// Reads the project's manifest and the prefabs its startup instances place in each domain.
 ProjectComposition readProjectComposition(string projectRoot)
 {
+    return readSourceComposition(dirName(manifestFile(projectRoot)), baseName(projectRoot));
+}
+
+private ProjectComposition readSourceComposition(string sourceRoot, string defaultName = null)
+{
     ProjectComposition composition;
-    string manifestPath = manifestFile(projectRoot);
+    string manifestPath = buildPath(sourceRoot, "manifest.json");
     composition.manifestPath = manifestPath;
     composition.sourceRoot = dirName(manifestPath);
     if (!exists(manifestPath))
@@ -1081,7 +1088,7 @@ ProjectComposition readProjectComposition(string projectRoot)
 
     CompositionNode root = {
         kind: CompositionNodeKind.manifest,
-        name: jsonText(manifest, "title", jsonText(manifest, "identifier", baseName(projectRoot))),
+        name: jsonText(manifest, "title", jsonText(manifest, "identifier", defaultName)),
     };
     root.details ~= "Identifier: " ~ jsonText(manifest, "identifier", "");
     root.details ~= "Version: " ~ jsonText(manifest, "version", "");
@@ -1124,7 +1131,126 @@ ProjectComposition readProjectComposition(string projectRoot)
             }
         }
     }
+    reportHiddenScenes(composition, capabilities ~ jsonTexts(manifest, "optionalCapabilities"));
     return composition;
+}
+
+/// Whether row `entity` has a component of type `typeIdentifier`; `component` is its row.
+bool entityComponent(const ProjectComposition composition, size_t entity, string typeIdentifier, out size_t component)
+{
+    foreach (index, node; composition.nodes)
+    {
+        if (node.kind == CompositionNodeKind.component && node.parent == entity && node.name == typeIdentifier)
+        {
+            component = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether the entity in row `entity` holds a scene that the game shows without a cutscene.
+bool sceneShown(const ProjectComposition composition, size_t entity)
+{
+    size_t instance, view;
+    return entityComponent(composition, entity, sceneInstanceComponentType, instance) &&
+        entityComponent(composition, entity, sceneViewComponentType, view) &&
+        (composition.nodes[view].properties.type != JSONType.object ||
+            jsonFlag(composition.nodes[view].properties, "enabled", true));
+}
+
+/// Whether the game shows a scene of the domain in row `domain` without a cutscene.
+bool domainShowsScene(const ProjectComposition composition, size_t domain)
+{
+    foreach (index, node; composition.nodes)
+    {
+        if (node.kind == CompositionNodeKind.entity && compositionDomain(composition, index) == domain &&
+            sceneShown(composition, index))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Reports, in the project's problems and on the entity, each placed scene that the game leaves out: an
+/// entity in no scene, and a scene that entities are placed in but that neither a scene view nor a
+/// cutscene shows.
+private void reportHiddenScenes(ref ProjectComposition composition, const string[] capabilities)
+{
+    bool cutscenes = showsScenesInCutscenes(composition.sourceRoot);
+    bool viewed;
+    foreach (index, ref node; composition.nodes)
+    {
+        if (node.kind != CompositionNodeKind.entity)
+        {
+            continue;
+        }
+        size_t component;
+        string problem;
+        if (sceneShown(composition, index))
+        {
+            viewed = true;
+        }
+        else if (entityComponent(composition, index, sceneInstanceComponentType, component))
+        {
+            bool host = composition.nodes.canFind!(other => other.kind == CompositionNodeKind.entity &&
+                other.parent == node.parent && other.sceneHost == node.localId);
+            if (host && !cutscenes)
+            {
+                problem = domainShowsScene(composition, compositionDomain(composition, index)) ?
+                    "The game does not show the scene '" ~ node.name ~ "', because its domain already shows " ~
+                        "another one. Place its entities in that scene's prefab." :
+                    "The game does not show the scene '" ~ node.name ~
+                        "'. Select it in the Domain Modeler and choose Show in game.";
+            }
+        }
+        else if (entityComponent(composition, index, sceneMountComponentType, component) &&
+            !composition.nodes.canFind!(other => other.kind == CompositionNodeKind.component &&
+                other.name == sceneInstanceComponentType && other.localId == node.sceneHost &&
+                composition.nodes[other.parent].parent == node.parent))
+        {
+            problem = "The game does not show '" ~ node.name ~ "', because it is in no scene. Add a 2D Scene to the prefab '" ~
+                composition.nodes[node.parent].name ~ "'.";
+        }
+        if (problem.length != 0)
+        {
+            node.details ~= problem;
+            composition.problems ~= problem;
+        }
+    }
+    if (viewed && !capabilities.canFind(scenePresentationCapabilityName))
+    {
+        composition.problems ~= "The game shows no scene, because manifest.json does not list " ~
+            scenePresentationCapabilityName ~ " in requiredCapabilities or optionalCapabilities.";
+    }
+}
+
+/// Whether a cutscene of the project shows a scene, as games that switch views from scripts do.
+private bool showsScenesInCutscenes(string sourceRoot)
+{
+    string folder = buildPath(sourceRoot, "cutscene");
+    if (!exists(folder) || !isDir(folder))
+    {
+        return false;
+    }
+    foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        JSONValue cutscene;
+        string error;
+        if (!readJsonObject(entry.name, cutscene, error))
+        {
+            continue;
+        }
+        foreach (segment; jsonObjects(cutscene, "segments"))
+        {
+            if (jsonObjects(segment, "cues").canFind!(cue => jsonText(cue, "kind", "") == "scene"))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /// The prefab files of the project's prefab folder by identifier.
@@ -1212,6 +1338,10 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
         foreach (JSONValue relationship; jsonObjects(entityValue, "relationships"))
         {
             entity.details ~= jsonText(relationship, "name", "") ~ " → " ~ jsonText(relationship, "targetLocalId", "");
+            if (jsonText(relationship, "name", "") == sceneHostRelationshipName)
+            {
+                entity.sceneHost = jsonText(relationship, "targetLocalId", "");
+            }
         }
         size_t entityIndex = composition.nodes.length;
         composition.nodes ~= entity;
@@ -1276,6 +1406,13 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
 
 /// Component type of an entity's transform, which the Domain Modeler edits.
 enum transformComponentType = "bluelava.scene.transform";
+/// Component type of an entity that holds a scene of its own.
+enum sceneInstanceComponentType = "bluelava.scene.instance";
+/// Component type of an entity placed in another entity's scene.
+enum sceneMountComponentType = "bluelava.scene.mount";
+/// Component type that shows its entity's scene in the game window, behind the interfaces.
+enum sceneViewComponentType = "bluelava.scene.view";
+private enum scenePresentationCapabilityName = "bluelava.scene.presentation";
 /// Relationship from an entity placed in a scene to the entity holding that scene.
 enum sceneHostRelationshipName = "bluelava.scene.host";
 private immutable string[3] translationKeys = ["translationX", "translationY", "translationZ"];
@@ -2013,6 +2150,61 @@ JSONValue newEntity(string name, JSONValue[] components, double[3] translation, 
             `","targetLocalId":"` ~ hostLocalId ~ `"}]`, JSONOptions.preserveObjectOrder));
     }
     return entity;
+}
+
+/// A new component that shows its entity's scene behind the interfaces. A scene in a menu domain is
+/// drawn first, so the scene of a running game covers it.
+JSONValue newSceneView(bool menuDomain)
+{
+    return parseJSON(`{"typeIdentifier":"` ~ sceneViewComponentType ~ `","properties":{"enabled":true,` ~
+        `"stackingOrder":` ~ (menuDomain ? "-20" : "-10") ~ `}}`, JSONOptions.preserveObjectOrder);
+}
+
+/// Whether the manifest at `manifestPath` lists `domainIdentifier` among the session's menu domains.
+bool isMenuDomain(string manifestPath, string domainIdentifier)
+{
+    JSONValue manifest;
+    string error;
+    if (!readJsonObject(manifestPath, manifest, error))
+    {
+        return false;
+    }
+    JSONValue* session = "session" in manifest;
+    return session !is null && session.type == JSONType.object &&
+        jsonTexts(*session, "menuDomains").canFind(domainIdentifier);
+}
+
+/// Places every entity of the prefab at `prefabPath` that shows a scene but is in none into the scene
+/// of the entity `hostLocalId`.
+bool placeEntitiesInScene(string prefabPath, string hostLocalId, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entities = member(prefab, "entities");
+    bool changed;
+    if (entities !is null && entities.type == JSONType.array)
+    {
+        foreach (ref JSONValue entity; entities.array)
+        {
+            if (entity.type != JSONType.object ||
+                !jsonObjects(entity, "components").canFind!(component =>
+                    jsonText(component, "typeIdentifier", "") == sceneMountComponentType) ||
+                jsonObjects(entity, "relationships").canFind!(relationship =>
+                    jsonText(relationship, "name", "") == sceneHostRelationshipName))
+            {
+                continue;
+            }
+            JSONValue placement = parseJSON(`{"name":"` ~ sceneHostRelationshipName ~ `"}`,
+                JSONOptions.preserveObjectOrder);
+            setMember(placement, "targetLocalId", JSONValue(hostLocalId));
+            setMember(entity, "relationships", JSONValue(jsonObjects(entity, "relationships") ~ placement));
+            changed = true;
+        }
+    }
+    return !changed || writeOrderedPrefab(prefabPath, prefab, error);
 }
 
 /// A component object of type `typeIdentifier` with one string property.
@@ -2841,6 +3033,42 @@ string sessionActionPrerequisite(string sourceRoot, string kind)
         }
         return "Configure at least one gameplay domain in manifest.json session.gameplayDomains " ~
             "(distinct from menuDomains) before using " ~ ButtonAction(kind).label() ~ ".";
+    }
+    return null;
+}
+
+/// What the author still has to set up so that a button whose click runs `actions` leads from its
+/// screen into the game, or null. Starting a game changes no screen, and shows only the scenes that
+/// the project presents.
+string gameStartGuidance(string sourceRoot, const ButtonAction[] actions)
+{
+    if (!actions.canFind!(action => action.kind == "newGame" || action.kind == "continueGame"))
+    {
+        return null;
+    }
+    if (!actions.canFind!(action => ["showScreen", "handler", "popOverlay", "back", "hideControl"].canFind(action.kind)))
+    {
+        return "This starts the game but leaves this screen on top of it. Add a click action that shows the " ~
+            "game's HUD screen.";
+    }
+    JSONValue manifest;
+    string error;
+    if (!readJsonObject(buildPath(sourceRoot, "manifest.json"), manifest, error))
+    {
+        return null;
+    }
+    const problems = readSourceComposition(sourceRoot).problems;
+    if (problems.length != 0)
+    {
+        return problems[0];
+    }
+    JSONValue* session = "session" in manifest;
+    bool menu = session !is null && session.type == JSONType.object && jsonTexts(*session, "menuDomains").length != 0;
+    if (!menu || !jsonFlag(*session, "startInMainMenu", false))
+    {
+        return "The game also runs behind this screen from launch. To start it here, " ~
+            (menu ? "" : "add a menu domain in the Domain Modeler and ") ~
+            "set session.startInMainMenu to true in manifest.json.";
     }
     return null;
 }

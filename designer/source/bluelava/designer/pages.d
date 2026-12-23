@@ -145,6 +145,8 @@ enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
 /// Adds an audio source to the selection, or removes the selected one.
 enum modelerAudioSourceIdentifier = "designer.modeler.audio-source";
+/// Shows the selected scene in the game, or stops showing it.
+enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
 enum modelerArtworkIdentifier = "designer.modeler.artwork";
 enum modelerArtworkNameIdentifier = "designer.modeler.artwork.name";
@@ -507,8 +509,7 @@ private UiControlDescription designerPage()
     designerLabel(selection);
     UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
     designerLabel(location);
-    UiControlDescription problem = wrappedLabel(designerProblemIdentifier, "");
-    designerLabel(problem);
+    UiControlDescription problem = inspectorMessage(designerProblemIdentifier, "Problem");
     UiControlDescription order = {
         kind: UiControlKind.row,
         identifier: "designer.ui.order",
@@ -659,6 +660,21 @@ private void inspectorLabel(ref UiControlDescription label, double height)
     label.style.states[0].fields |= UiStyleField.padding | UiStyleField.minSize;
     label.style.states[0].paddingX = 4;
     label.style.states[0].minHeight = height;
+}
+
+/// Small read-only text over several lines. A label draws its text on one line and cuts off the rest.
+private UiControlDescription inspectorMessage(string identifier, string accessibilityName)
+{
+    UiControlDescription message = {
+        kind: UiControlKind.textField,
+        identifier: identifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 112)),
+        accessibilityName: accessibilityName,
+    };
+    message.textField.multiline = true;
+    message.textField.readOnly = true;
+    inspectorLabel(message, 22);
+    return message;
 }
 
 /// Use the same height for the file selector, buttons and text inputs on the UI Designer page.
@@ -915,11 +931,13 @@ private UiControlDescription modelerPage()
     UiControlDescription selection = wrappedLabel(modelerSelectionIdentifier,
         "Select a domain, prefab, entity, or component to inspect it.");
     inspectorLabel(selection, 22);
-    UiControlDescription details = wrappedLabel(modelerDetailsIdentifier, "");
-    inspectorLabel(details, 22);
+    UiControlDescription details = inspectorMessage(modelerDetailsIdentifier, "Details");
     UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
         "Add an audio source to the selection, or remove the selected one");
     audioSource.visible = false;
+    UiControlDescription sceneView = modelerButton(modelerSceneViewIdentifier, "Show in game",
+        "Show this scene in the game behind its screens, or stop showing it");
+    sceneView.visible = false;
     UiControlDescription artworkName = wrappedLabel(modelerArtworkNameIdentifier, "");
     inspectorLabel(artworkName, 22);
     UiControlDescription artworkPreview = {
@@ -1023,6 +1041,7 @@ private UiControlDescription modelerPage()
             modelerRotationZIdentifier]),
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
         artwork,
+        sceneView,
         audioSource,
         details,
         properties,

@@ -18,6 +18,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
     componentProperties, newAudioSource, propertyNumber, registerInputDefinition,
+    domainShowsScene, entityComponent, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
+    sceneInstanceComponentType, sceneShown, sceneViewComponentType,
     removeComponent, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
@@ -39,7 +41,7 @@ import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
 import std.conv : to;
-import std.file : exists, getSize, isFile, readText;
+import std.file : exists, getSize, isFile, readText, write;
 import std.json : JSONType, JSONValue;
 import std.path : baseName, buildPath, extension, stripExtension;
 import std.string : indexOf, strip, toLower;
@@ -1253,6 +1255,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         else
         {
             log = line;
+            if (command != DesignerCommand.clean)
+            {
+                foreach (problem; readProjectComposition(projectPath).problems)
+                {
+                    log ~= "warning: " ~ problem ~ "\n";
+                }
+            }
         }
         cast(void) ui.setText(ui.findControl(logIdentifier), log);
         cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), false);
@@ -2718,6 +2727,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         bool audioSource = selectedAudioSource();
         cast(void) ui.setVisible(ui.findControl(modelerAudioSourceIdentifier), composition.nodes.length != 0);
         setField(modelerAudioSourceIdentifier, audioSource ? "Remove audio source" : "Add audio source");
+        size_t entity = compositionEntity(composition, selectedNode);
+        size_t instance;
+        cast(void) ui.setVisible(ui.findControl(modelerSceneViewIdentifier), entity != size_t.max &&
+            entityComponent(composition, entity, sceneInstanceComponentType, instance));
+        setField(modelerSceneViewIdentifier, entity != size_t.max && sceneShown(composition, entity) ?
+            "Hide from game" : "Show in game");
         if (selectedNode >= composition.nodes.length)
         {
             return;
@@ -2832,6 +2847,81 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         return false;
+    }
+
+    private string worldScenePath()
+    {
+        return buildPath(composition.sourceRoot, "scene", designerSceneDirectory, builtinSceneFile(NewEntity.world2D));
+    }
+
+    /// Earlier Designers wrote the 2D scene without a light, which draws plain shapes black. Lights
+    /// the project's copy when the author has not changed it.
+    private void lightWorldScene()
+    {
+        string lit = builtinSceneText(NewEntity.world2D);
+        string path = worldScenePath();
+        try
+        {
+            if (exists(path) && readText(path) == lit.replace(`headlight="true"`, `headlight="false"`))
+            {
+                write(path, lit);
+                if (viewport !is null)
+                {
+                    viewport.refreshResources(["content://@scene:" ~ designerSceneDirectory ~ "/" ~ baseName(path)]);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            showStatus("Could not light " ~ path ~ ": " ~ ex.msg);
+        }
+    }
+
+    /// Shows the selected entity's scene in the game behind the interfaces, or stops showing it.
+    private void toggleSceneView()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        size_t instance;
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0 ||
+            !entityComponent(composition, entity, sceneInstanceComponentType, instance))
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        bool show = !sceneShown(composition, entity);
+        FileState[] before = modelerSnapshot() ~ captureFiles([worldScenePath()]);
+        size_t view;
+        bool existing = entityComponent(composition, entity, sceneViewComponentType, view);
+        size_t index;
+        string error;
+        bool written;
+        if (!show)
+        {
+            written = removeComponent(node.prefabPath, node.localId, composition.nodes[view].componentIndex, error);
+        }
+        else
+        {
+            written = existing ?
+                writeComponentProperty(node.prefabPath, node.localId, composition.nodes[view].componentIndex, "enabled",
+                    JSONValue(true), error) :
+                appendComponent(node.prefabPath, node.localId,
+                    newSceneView(isMenuDomain(composition.manifestPath, node.domainIdentifier)), index, error);
+            written = written && placeEntitiesInScene(node.prefabPath, node.localId, error) &&
+                ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error);
+        }
+        if (!written)
+        {
+            showStatus(error);
+            return;
+        }
+        if (show)
+        {
+            lightWorldScene();
+        }
+        recordModeler((show ? "Show " : "Hide ") ~ node.name ~ (show ? " in game" : " from game"), before);
+        showStatus(show ? "The game now shows " ~ node.name ~ " behind its screens." :
+            "The game no longer shows " ~ node.name ~ ".");
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
     }
 
     private bool selectedAudioSource()
@@ -3777,6 +3867,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case modelerDeleteIdentifier: deleteSelection(); return true;
             case modelerArtworkChooseIdentifier: chooseArtwork(); return true;
             case modelerArtworkClearIdentifier: clearArtwork(); return true;
+            case modelerSceneViewIdentifier: toggleSceneView(); return true;
             case modelerAudioSourceIdentifier:
                 if (selectedAudioSource())
                 {
@@ -4186,6 +4277,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     failDialog(modelerAddErrorIdentifier, error);
                     return;
                 }
+                if (asSceneInstance)
+                {
+                    lightWorldScene();
+                }
                 scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
             }
         }
@@ -4218,6 +4313,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             // The scene module resolves `content://` resources through the project's provider.
             string componentType = asSceneInstance ? "bluelava.scene.instance" : "bluelava.scene.mount";
             components ~= newComponent(componentType, "scene", "content://" ~ scene);
+            size_t domain = compositionDomain(composition, prefab);
+            if (asSceneInstance && !domainShowsScene(composition, domain))
+            {
+                components ~= newSceneView(isMenuDomain(composition.manifestPath,
+                    composition.nodes[domain].domainIdentifier));
+            }
             if (!ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error))
             {
                 return false;
@@ -4234,7 +4335,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string localId;
         string base = name.toLower.replace(" ", "-");
         if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
-            localId, error))
+            localId, error) ||
+            (asSceneInstance && !placeEntitiesInScene(composition.nodes[prefab].prefabPath, localId, error)))
         {
             return false;
         }
@@ -5184,6 +5286,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (selected != 0 && actionIsSessionFlow(saved.kind) && fieldText(designerProblemIdentifier).length == 0)
         {
             string prerequisite = sessionActionPrerequisite(interfaceSourceRoot(), saved.kind);
+            if (prerequisite.length == 0 && (saved.kind == "newGame" || saved.kind == "continueGame"))
+            {
+                ButtonAction[] actions;
+                foreach (index; 0 .. count)
+                {
+                    actions ~= uiDocument.buttonAction(uiSelected, index);
+                }
+                prerequisite = gameStartGuidance(interfaceSourceRoot(), actions);
+            }
             if (prerequisite.length != 0)
             {
                 setField(designerProblemIdentifier, prerequisite);
@@ -6943,7 +7054,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         try
         {
-            import std.file : write;
             write(openScript.path, fieldText(scriptEditorIdentifier));
             scriptDirty = false;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
