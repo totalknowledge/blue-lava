@@ -145,6 +145,13 @@ enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
 /// Adds an audio source to the selection, or removes the selected one.
 enum modelerAudioSourceIdentifier = "designer.modeler.audio-source";
+/// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
+enum modelerArtworkIdentifier = "designer.modeler.artwork";
+enum modelerArtworkNameIdentifier = "designer.modeler.artwork.name";
+enum modelerArtworkPreviewIdentifier = "designer.modeler.artwork.preview";
+enum modelerArtworkImageIdentifier = "designer.modeler.artwork.image";
+enum modelerArtworkChooseIdentifier = "designer.modeler.artwork.choose";
+enum modelerArtworkClearIdentifier = "designer.modeler.artwork.clear";
 enum modelerInspectorSpacerIdentifier = "designer.modeler.inspector.spacer";
 enum modelerPropertiesIdentifier = "designer.modeler.properties";
 /// Prefix of the property editors' identifiers: `<prefix><index>`, or `<prefix><index>.<element>`.
@@ -913,6 +920,31 @@ private UiControlDescription modelerPage()
     UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
         "Add an audio source to the selection, or remove the selected one");
     audioSource.visible = false;
+    UiControlDescription artworkName = wrappedLabel(modelerArtworkNameIdentifier, "");
+    inspectorLabel(artworkName, 22);
+    UiControlDescription artworkPreview = {
+        kind: UiControlKind.column,
+        identifier: modelerArtworkPreviewIdentifier,
+        visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    UiControlDescription artworkButtons = {
+        kind: UiControlKind.row,
+        gap: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(modelerArtworkChooseIdentifier, "Choose artwork", "Choose the image this entity shows"),
+            modelerButton(modelerArtworkClearIdentifier, "Clear", "Show the plain quad again"),
+        ],
+    };
+    UiControlDescription artwork = {
+        kind: UiControlKind.column,
+        identifier: modelerArtworkIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inspectorRow("Artwork", [artworkName]), artworkPreview, artworkButtons],
+    };
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: modelerPropertiesIdentifier,
@@ -990,6 +1022,7 @@ private UiControlDescription modelerPage()
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
             modelerRotationZIdentifier]),
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
+        artwork,
         audioSource,
         details,
         properties,
@@ -1260,8 +1293,8 @@ string modelerDimensionName(double dimension)
 
 /// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, a model
 /// file, and the project's prefabs, whose item ids run from `modelerAddPrefabBase`. Group rows
-/// have value 0.
-UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
+/// have value 0. In 2D mode the 3D shapes, lights and camera are left out.
+UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional = false)
 {
     UiCollectionItem item(ulong id, ulong parent, string text, uint flags = 0)
     {
@@ -1287,18 +1320,30 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
     items ~= [
         item(modelerAddBasicGroup, 0, "Entity"),
         item(modelerAddEmpty, modelerAddBasicGroup, "Empty Entity"),
-        item(modelerAddCamera, modelerAddBasicGroup, "Camera"),
+    ];
+    if (!twoDimensional)
+    {
+        items ~= item(modelerAddCamera, modelerAddBasicGroup, "Camera");
+    }
+    items ~= [
         item(modelerAddWorld2D, modelerAddBasicGroup, "2D Scene"),
         item(modelerAddQuad2D, modelerAddBasicGroup, "2D Quad"),
         item(modelerAddAudioSource, modelerAddBasicGroup, "Audio Source"),
-        item(modelerAddShapeGroup, 0, "Shape / Primitive"),
-        item(modelerAddBox, modelerAddShapeGroup, "Box"),
-        item(modelerAddSphere, modelerAddShapeGroup, "Sphere"),
-        item(modelerAddCylinder, modelerAddShapeGroup, "Cylinder"),
-        item(modelerAddPlane, modelerAddShapeGroup, "Plane"),
-        item(modelerAddLightGroup, 0, "Light"),
-        item(modelerAddDirectionalLight, modelerAddLightGroup, "Directional Light"),
-        item(modelerAddPointLight, modelerAddLightGroup, "Point Light"),
+    ];
+    if (!twoDimensional)
+    {
+        items ~= [
+            item(modelerAddShapeGroup, 0, "Shape / Primitive"),
+            item(modelerAddBox, modelerAddShapeGroup, "Box"),
+            item(modelerAddSphere, modelerAddShapeGroup, "Sphere"),
+            item(modelerAddCylinder, modelerAddShapeGroup, "Cylinder"),
+            item(modelerAddPlane, modelerAddShapeGroup, "Plane"),
+            item(modelerAddLightGroup, 0, "Light"),
+            item(modelerAddDirectionalLight, modelerAddLightGroup, "Directional Light"),
+            item(modelerAddPointLight, modelerAddLightGroup, "Point Light"),
+        ];
+    }
+    items ~= [
         item(modelerAddAssetGroup, 0, "Mesh / 3D Asset"),
         item(modelerAddAssetFile, modelerAddAssetGroup, "Model file…"),
     ];

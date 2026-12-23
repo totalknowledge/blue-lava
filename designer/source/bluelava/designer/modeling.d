@@ -60,6 +60,17 @@ interface DomainViewport
     void setNaturalScrolling(bool natural);
     /// How 2D or 3D the view is, from 0 (2D) to 1 (3D).
     void setDimension(double dimension);
+    /// Draws the SVG file `source` into the PNG file `destination`, `width` by `height` pixels.
+    bool drawSvg(string source, string destination, uint width, uint height, out string error);
+    /// Reads the project resources `resources` again the next time they are shown.
+    void refreshResources(const(string)[] resources);
+}
+
+/// True when a Domain Modeler view at `dimension`, from 0 (2D) to 1 (3D), is in 2D mode: flat,
+/// front-on, and editing only in the XY plane.
+bool twoDimensionalView(double dimension)
+{
+    return dimension < 1.0 / 6;
 }
 
 /// The tool a toolbar button or shortcut letter stands for.

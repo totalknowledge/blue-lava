@@ -20,6 +20,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     componentProperties, newAudioSource, propertyNumber, registerInputDefinition,
     removeComponent, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
+    artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
+    readModelerDimension, writeModelerDimension,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
     findStartupInterfaceReferences, renameStartupInterfaceReferences,
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
@@ -901,6 +903,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string packageKindValue = "game";
     private UiSelectionGroupHandle moduleGroup;
     private UiControlHandle selector;
+    private UiControlHandle artworkPreview;
     private void delegate(string) onSelection;
 
     this(UiCapability ui, BuildRunner runner, string cliExecutable, ProjectCatalog projects)
@@ -921,7 +924,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             viewport.setListener(this);
             viewport.setTool(activeTool);
             viewport.setNaturalScrolling(projects.naturalScrolling());
-            viewport.setDimension(projects.modelerDimension());
+            viewport.setDimension(modelerView);
             updateViewportVisibility();
         }
     }
@@ -945,7 +948,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         installModuleBar();
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
-        showModelerDimension(projects.modelerDimension(), true);
         if (!opened)
         {
             showStatus(openError);
@@ -1009,7 +1011,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 double dimension = event.value / 100;
                 dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
                 showModelerDimension(dimension, false);
-                projects.setModelerDimension(dimension);
+                string path = projects.openProjectPath();
+                string error;
+                if (event.kind == UiEventKind.sliderValueChanged && path.length != 0 &&
+                    readModelerDimension(path) != dimension && !writeModelerDimension(path, dimension, error))
+                {
+                    showStatus("The view could not be saved in the project: " ~ error);
+                }
             }
             return;
         }
@@ -2426,7 +2434,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.removeCollectionItem(list, id);
         }
         addKindIds = null;
-        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs))
+        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs, twoDimensionalView(modelerView)))
         {
             // Offset so the rows never share ids with the Designer's other collections.
             item.id += addKindIdBase;
@@ -2513,7 +2521,169 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
         showTransformFields(entity.length != 0, transform);
+        showArtwork();
         showComponentProperties(details);
+    }
+
+    // --- Artwork ---
+
+    /// The row of the component that shows the selected entity as a 2D quad, plain or with artwork,
+    /// or `size_t.max` when the selection is not a 2D entity.
+    private size_t artworkMount()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        foreach (index, node; composition.nodes)
+        {
+            if (entity != size_t.max && node.kind == CompositionNodeKind.component && node.parent == entity &&
+                node.name == "bluelava.scene.mount" && node.prefabPath.length != 0)
+            {
+                string scene = mountedScene(node);
+                return scene == plainQuadScene || sceneArtwork(scene).length != 0 ? index : size_t.max;
+            }
+        }
+        return size_t.max;
+    }
+
+    private static string mountedScene(const CompositionNode node)
+    {
+        auto scene = node.properties.type == JSONType.object ? "scene" in node.properties : null;
+        return scene !is null && scene.type == JSONType.string ? scene.str : null;
+    }
+
+    /// Shows the name and a preview of the selected 2D entity's artwork.
+    private void showArtwork()
+    {
+        enum double previewSize = 96;
+
+        if (artworkPreview.isValid())
+        {
+            cast(void) ui.destroyControl(artworkPreview);
+            artworkPreview = UiControlHandle.init;
+        }
+        size_t mount = artworkMount();
+        cast(void) ui.setVisible(ui.findControl(modelerArtworkIdentifier), mount != size_t.max);
+        if (mount == size_t.max)
+        {
+            return;
+        }
+        string artwork = sceneArtwork(mountedScene(composition.nodes[mount]));
+        string path = artwork.length == 0 ? null : contentPath(composition.sourceRoot, artwork);
+        bool found = path.length != 0 && exists(path);
+        setField(modelerArtworkNameIdentifier, artwork.length == 0 ? "None" :
+            (found ? "" : "Missing: ") ~ artwork["content://@asset:".length .. $]);
+        setField(modelerArtworkChooseIdentifier, artwork.length == 0 ? "Choose artwork" : "Replace");
+        cast(void) ui.setEnabled(ui.findControl(modelerArtworkClearIdentifier), artwork.length != 0);
+        double width, height;
+        string error;
+        bool previewed = found && artworkSize(path, width, height, error);
+        cast(void) ui.setVisible(ui.findControl(modelerArtworkPreviewIdentifier), previewed);
+        if (!previewed)
+        {
+            return;
+        }
+        double scale = previewSize / (width > height ? width : height);
+        UiControlDescription image = {
+            kind: UiControlKind.label,
+            identifier: modelerArtworkImageIdentifier,
+            accessibilityName: "Preview of " ~ baseName(path),
+            icon: artwork,
+            iconWidth: width * scale,
+            iconHeight: height * scale,
+        };
+        UiFailure failure;
+        cast(void) ui.createControl(ui.findControl(modelerArtworkPreviewIdentifier), image, artworkPreview, failure);
+    }
+
+    private void chooseArtwork()
+    {
+        size_t mount = artworkMount();
+        if (mount == size_t.max)
+        {
+            return;
+        }
+        string manifestPath = composition.manifestPath;
+        string prefabPath = composition.nodes[mount].prefabPath;
+        string localId = composition.nodes[mount].localId;
+        string artwork = sceneArtwork(mountedScene(composition.nodes[mount]));
+        string start = artwork.length == 0 ? null : contentPath(composition.sourceRoot, artwork);
+        if (start.length == 0 || !exists(start))
+        {
+            start = buildPath(composition.sourceRoot, "asset");
+        }
+        openSelector("Choose artwork", UiFileSelectorMode.file, start, artworkExtensions, (string path) {
+            size_t chosen = artworkMount();
+            if (composition.manifestPath != manifestPath || chosen == size_t.max ||
+                composition.nodes[chosen].prefabPath != prefabPath || composition.nodes[chosen].localId != localId)
+            {
+                showStatus("The selection changed. Select the entity and choose its artwork again.");
+                return;
+            }
+            setArtwork(path);
+        });
+    }
+
+    /// Shows the image file at `path` on the selected 2D entity.
+    void setArtwork(string path)
+    {
+        bool drawSvg(string source, string destination, uint width, uint height, out string problem)
+        {
+            if (viewport is null)
+            {
+                problem = "SVG artwork needs the live viewport's graphics.";
+                return false;
+            }
+            return viewport.drawSvg(source, destination, width, height, problem);
+        }
+
+        string error;
+        string[] changed;
+        string scene = importEntityArtwork(composition, path, &drawSvg, changed, error);
+        if (scene.length == 0)
+        {
+            showStatus(error);
+            return;
+        }
+        if (viewport !is null)
+        {
+            viewport.refreshResources(changed);
+        }
+        mountArtwork(scene, "Set artwork of ", "Set the artwork of ");
+    }
+
+    private void clearArtwork()
+    {
+        string error;
+        if (ensureSourceFile(composition, buildPath("scene", designerSceneDirectory, builtinSceneFile(NewEntity.quad2D)),
+            builtinSceneText(NewEntity.quad2D), error) is null)
+        {
+            showStatus(error);
+            return;
+        }
+        mountArtwork(plainQuadScene, "Clear artwork of ", "Cleared the artwork of ");
+    }
+
+    /// Changes only which scene the selected 2D entity mounts, so its transform, scripts, sounds and
+    /// identity stay as they are.
+    private void mountArtwork(string scene, string label, string notice)
+    {
+        size_t mount = artworkMount();
+        if (mount == size_t.max)
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[mount];
+        string entity = composition.nodes[node.parent].name;
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (mountedScene(node) != scene &&
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "scene", JSONValue(scene), error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler(label ~ entity, before);
+        showStatus(notice ~ entity ~ ".");
+        reloadComposition(null, null, CompositionNodeKind.manifest);
     }
 
     // --- Component properties ---
@@ -3605,6 +3775,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case modelerDuplicateIdentifier: duplicateSelection(); return true;
             case modelerDeleteIdentifier: deleteSelection(); return true;
+            case modelerArtworkChooseIdentifier: chooseArtwork(); return true;
+            case modelerArtworkClearIdentifier: clearArtwork(); return true;
             case modelerAudioSourceIdentifier:
                 if (selectedAudioSource())
                 {
@@ -3804,7 +3976,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         addDefaultName = null;
         ulong initial = firstDomain() == size_t.max ? modelerAddGameplayDomain
             : targetPrefab() == size_t.max ? modelerAddNewPrefab
-            : modelerAddEmpty;
+            : twoDimensionalView(modelerView) ? modelerAddQuad2D : modelerAddEmpty;
         cast(void) ui.selectCollectionItem(ui.findControl(modelerAddKindsIdentifier), addKindIdBase + initial, true);
         chooseAddKind(initial);
         openDialog(modelerAddDialogIdentifier);
@@ -7427,6 +7599,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             details = readProjectDetails(path);
         }
+        showModelerDimension(readModelerDimension(path), true);
         applyingFields = true;
         setChecked(includeReadmeIdentifier, readIncludeReadme(path));
         cast(void) ui.setEnabled(ui.findControl(includeReadmeIdentifier), path.length != 0);
@@ -7645,9 +7818,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     private bool showingDimension;
+    /// How 2D or 3D the Domain Modeler's view is, from 0 (2D) to 1 (3D).
+    private double modelerView = 1;
 
     /// Shows the Domain Modeler's view at `dimension`, from 0 (2D) to 1 (3D): the stage name,
-    /// the viewport, and, when `moveSlider`, the slider.
+    /// the viewport, and, when `moveSlider`, the slider. In 2D mode the Property Inspector does not
+    /// offer to turn an entity out of the XY plane or scale its depth.
     private void showModelerDimension(double dimension, bool moveSlider)
     {
         showingDimension = true;
@@ -7657,6 +7833,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.setValue(ui.findControl(modelerDimensionIdentifier), dimension * 100);
         }
         cast(void) ui.setText(ui.findControl(modelerDimensionLabelIdentifier), modelerDimensionName(dimension));
+        modelerView = dimension;
+        foreach (identifier; [modelerRotationXIdentifier, modelerRotationYIdentifier, modelerScaleZIdentifier])
+        {
+            cast(void) ui.setEnabled(ui.findControl(identifier), !twoDimensionalView(dimension));
+        }
         if (viewport !is null)
         {
             viewport.setDimension(dimension);

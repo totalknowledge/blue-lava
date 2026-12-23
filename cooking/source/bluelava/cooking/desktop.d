@@ -89,9 +89,15 @@ private ubyte[] iconPng(const(ubyte)[] pixels, const sulfur_image_info info, uin
         }
     }
 
+    return pngFile(size, size, rows);
+}
+
+/// The PNG file holding `rows` of straight-alpha RGBA pixels, each row after its filter byte.
+ubyte[] pngFile(uint width, uint height, const(ubyte)[] rows)
+{
     ubyte[] png = [137, 80, 78, 71, 13, 10, 26, 10];
-    ubyte[] header = nativeToBigEndian(size).dup;
-    header ~= nativeToBigEndian(size);
+    ubyte[] header = nativeToBigEndian(width).dup;
+    header ~= nativeToBigEndian(height);
     ubyte[5] format = [8, 6, 0, 0, 0];
     header ~= format[];
     pngChunk(png, "IHDR", header);

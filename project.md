@@ -20,7 +20,7 @@ Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a
 ./bin/bluelavacli build examples/causal-horizon
 ```
 
-Open the Domain Modeler to inspect a scene, change a component property and undo the edit. The 2D–3D slider changes the view. The interface canvas edits UI layouts. The Build menu calls the CLI for run, build and clean operations.
+Open the Domain Modeler to inspect a scene, change a component property and undo the edit. The 2D–3D slider changes the view, and its 2D end is a 2D editing mode. Each project keeps its slider position. Choose PNG or SVG artwork for a 2D entity in the Property Inspector. The interface canvas edits UI layouts. The Build menu calls the CLI for run, build and clean operations.
 
 Causal Horizon uses an orthographic camera and JavaScript to simulate gravity around a collapsing star. Classic Chess and the 3D Platformer show two approaches to 3D scenes, menus and input. A production build writes a game to the example’s `bundle/` directory. Distribute the whole bundle with its notices.
 
