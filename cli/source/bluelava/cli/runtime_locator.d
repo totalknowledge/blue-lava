@@ -944,6 +944,8 @@ struct CliRuntimeLocator
         }
         maybeAddWorker("libsulfur-embed-javascript.so.0", "sulfur-embed-javascript-worker");
         maybeAddWorker("libsulfur-embed-webassembly.so.0", "sulfur-embed-webassembly-worker");
+        maybeAddWorker("libsulfur-embed-java.so.0", "sulfur-embed-java-worker");
+        maybeAddWorker("libsulfur-embed-python.so.0", "sulfur-embed-python-worker");
 
         // Collect Blue Lava MIT runtime license notices (never GPL development-tool license).
         bool foundMit = false;

@@ -22,6 +22,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
+    ScriptAttachmentKind, ScriptAttachmentTarget, listScriptAttachmentTargets, listScriptAttachments,
+    attachGameplayScript, detachGameplayScript,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -818,6 +820,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong addKind;
     private string addDefaultName;
     private ulong nextScriptId = 100_000;
+    private ScriptAttachmentTarget[] scriptTargets;
+    private ScriptAttachmentTarget[] openScriptAttachments;
     private ProjectScriptPolicy scriptPolicy;
     /// Language of the file in the Script Editor. Highlighting applies only while `editorHighlighted`.
     private ScriptSyntax editorLanguage;
@@ -2173,6 +2177,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(scriptRegistrationIdentifier, "");
         }
         refreshScriptHandlers();
+        refreshScriptAttachments();
         showTrustPolicy();
     }
 
@@ -5799,6 +5804,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case scriptSaveIdentifier: saveOpenScript(); return true;
             case scriptHandlerRegisterIdentifier: registerOpenScriptHandler(); return true;
             case scriptHandlerUnregisterIdentifier: unregisterOpenScriptHandler(); return true;
+            case scriptAttachIdentifier: attachOpenScript(); return true;
+            case scriptDetachIdentifier: detachOpenScript(); return true;
             case designerClearMissingStartup: changeStartupInterface(false); return true;
             case buttonStyleEdit:
                 if (uiDocument !is null && uiDocument.isButton(uiSelected))
@@ -6294,6 +6301,166 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus("Unregistered UI handler " ~ target ~ ".");
     }
 
+    private void refreshScriptAttachments()
+    {
+        auto targetControl = ui.findControl(scriptAttachTargetIdentifier);
+        auto attachControl = ui.findControl(scriptAttachIdentifier);
+        auto attachedControl = ui.findControl(scriptAttachedListIdentifier);
+        auto detachControl = ui.findControl(scriptDetachIdentifier);
+
+        string projectPath = projects.openProjectPath();
+        scriptTargets = projectPath.length != 0 ? listScriptAttachmentTargets(projectPath) : null;
+        UiDropdownItem[] targetItems;
+        foreach (index, target; scriptTargets)
+        {
+            ulong id = index + 1;
+            targetItems ~= UiDropdownItem(id, 0, id, target.label);
+        }
+        cast(void) ui.setDropdownItems(targetControl, targetItems);
+        if (targetItems.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(targetControl, 1);
+        }
+
+        ScriptSyntax language;
+        bool known = hasOpenScript && languageForPath(openScript.path, language);
+        bool canAttach = hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument &&
+            known && language.embedAdapter.length != 0 && scriptTargets.length != 0;
+
+        openScriptAttachments = (hasOpenScript && projectPath.length != 0)
+            ? listScriptAttachments(projectPath, openScript.relative) : null;
+        UiDropdownItem[] attachedItems;
+        foreach (index, target; openScriptAttachments)
+        {
+            ulong id = index + 1;
+            attachedItems ~= UiDropdownItem(id, 0, id, target.label);
+        }
+        cast(void) ui.setDropdownItems(attachedControl, attachedItems);
+        if (attachedItems.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(attachedControl, 1);
+        }
+
+        cast(void) ui.setEnabled(targetControl, canAttach);
+        cast(void) ui.setEnabled(attachControl, canAttach);
+        cast(void) ui.setEnabled(attachedControl, attachedItems.length != 0);
+        cast(void) ui.setEnabled(detachControl, attachedItems.length != 0);
+
+        string status;
+        if (hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument && known)
+        {
+            if (language.embedAdapter.length == 0)
+            {
+                status = language.displayName ~ " must be compiled to WebAssembly before attaching.";
+            }
+            else
+            {
+                string runtime = gameRuntimeLabel(openScript);
+                string policyKey;
+                switch (language.id)
+                {
+                    case "javascript": policyKey = scriptRuntimeJavaScript; break;
+                    case "python": policyKey = scriptRuntimePython; break;
+                    case "java": policyKey = scriptRuntimeJava; break;
+                    case "webassembly": policyKey = scriptRuntimeWasm; break;
+                    default: policyKey = null; break;
+                }
+                ScriptLanguagePolicy* policy = policyKey.length != 0 ? languagePolicy(policyKey) : null;
+                if (policy !is null && !policy.enabled)
+                {
+                    status = "Warning: " ~ runtime ~
+                        " is disabled in Execution trust; attached script will not run until enabled.";
+                }
+                else if (usesScriptBuildScript(language) && !scriptsNeedDevTrust(scriptPolicy))
+                {
+                    string buildScriptPath = projectPath.length != 0
+                        ? buildPath(projectPath, scriptBuildScript) : null;
+                    if (buildScriptPath.length != 0 && exists(buildScriptPath))
+                    {
+                        status = "Note: Enable \"Compile during cook and build\" under Execution trust to run " ~
+                            scriptBuildScript ~ ".";
+                    }
+                }
+            }
+        }
+        setField(scriptAttachStatusIdentifier, status);
+    }
+
+    private void attachOpenScript()
+    {
+        if (!hasOpenScript)
+        {
+            showStatus("Open a project script before attaching.");
+            return;
+        }
+        if (scriptDirty && !scriptReadOnly)
+        {
+            saveOpenScript();
+            if (scriptDirty)
+            {
+                return;
+            }
+        }
+        if (scriptTargets.length == 0)
+        {
+            showStatus("Open a project before attaching a script.");
+            return;
+        }
+        ulong choice = layoutChoice(scriptAttachTargetIdentifier);
+        size_t idx = (choice >= 1 && choice <= scriptTargets.length) ? cast(size_t) (choice - 1) : 0;
+        ScriptAttachmentTarget target = scriptTargets[idx];
+
+        string[string] entryPoints;
+        ScriptSyntax language;
+        if (languageForPath(openScript.path, language) && language.id != "webassembly" &&
+            exists(openScript.path) && isFile(openScript.path))
+        {
+            try
+            {
+                entryPoints = detectScriptEntryPoints(language, readText(openScript.path));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        string scriptId;
+        string error;
+        if (!attachGameplayScript(projects.openProjectPath(), openScript.relative, target,
+            entryPoints, scriptId, error))
+        {
+            setField(scriptAttachStatusIdentifier, error);
+            showStatus(error);
+            return;
+        }
+        refreshScriptAttachments();
+        refreshComposition();
+        showStatus("Attached @script:" ~ scriptId ~ " to " ~ target.label ~ ".");
+    }
+
+    private void detachOpenScript()
+    {
+        if (!hasOpenScript || openScriptAttachments.length == 0)
+        {
+            showStatus("Select an attached target to detach.");
+            return;
+        }
+        ulong choice = layoutChoice(scriptAttachedListIdentifier);
+        size_t idx = (choice >= 1 && choice <= openScriptAttachments.length)
+            ? cast(size_t) (choice - 1) : 0;
+        ScriptAttachmentTarget target = openScriptAttachments[idx];
+        string error;
+        if (!detachGameplayScript(projects.openProjectPath(), openScript.relative, target, error))
+        {
+            setField(scriptAttachStatusIdentifier, error);
+            showStatus(error);
+            return;
+        }
+        refreshScriptAttachments();
+        refreshComposition();
+        showStatus("Detached script from " ~ target.label ~ ".");
+    }
+
     private void openListedScript(ulong itemId)
     {
         if ((itemId in scriptsById) is null)
@@ -6354,6 +6521,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         highlightEditor();
         refreshScriptHandlers();
+        refreshScriptAttachments();
     }
 
     /// Colors the Script Editor's keywords, strings, comments, numbers, and type names for the
@@ -6746,6 +6914,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         showTrustPolicy();
         refreshScriptHandlers();
+        refreshScriptAttachments();
         string path = projects.openProjectPath();
         if (path.length == 0)
         {

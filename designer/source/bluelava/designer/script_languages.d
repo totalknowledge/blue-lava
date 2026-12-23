@@ -579,6 +579,24 @@ bool validHandlerName(string name)
     return true;
 }
 
+/// Detects standard gameplay lifecycle entry points (`on_init`, `on_update`) in `source`.
+string[string] detectScriptEntryPoints(const ScriptSyntax language, string source)
+{
+    string[string] entryPoints;
+    foreach (fn; discoverScriptFunctions(language, source))
+    {
+        if (fn.name == "on_init")
+        {
+            entryPoints["initialize"] = "on_init";
+        }
+        else if (fn.name == "on_update")
+        {
+            entryPoints["update"] = "on_update";
+        }
+    }
+    return entryPoints;
+}
+
 /// Discovers top-level callable function declarations in `source` for `language`.
 /// Uses `tokenize` so comments and string literals are ignored.
 ScriptFunctionInfo[] discoverScriptFunctions(const ScriptSyntax language, string source)

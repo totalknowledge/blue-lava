@@ -4820,3 +4820,136 @@ unittest
     assert(scriptRegistrationGuidance(FoundScript(diveJava, "project/game/script/Dive.java", "", "java",
         false, false), javaLang, true, true).canFind("is present and enabled"));
 }
+
+// Attaching and detaching gameplay scripts on Game, Domains, and Entities/Prefabs creates or
+// updates script descriptors (with detected entryPoints), preserves unrelated fields, and
+// surfaces Execution trust warnings (issue #93).
+unittest
+{
+    UiControlDescription rootUi = designerInterface();
+    foreach (id; [scriptAttachTargetIdentifier, scriptAttachIdentifier,
+        scriptAttachedListIdentifier, scriptDetachIdentifier, scriptAttachStatusIdentifier])
+    {
+        assert(findDescription(rootUi, id) !is null, id);
+    }
+
+    string root = scratchDirectory("attach-gameplay-scripts");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "script"));
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(project, "project.json"), `{"identifier":"reef","title":"Reef"}`);
+    write(buildPath(game, "manifest.json"), `{
+  "identifier": "reef",
+  "description": "Keep this description",
+  "startupDomains": [
+    {"identifier": "world", "title": "World", "keepField": 42}
+  ]
+}
+`);
+    write(buildPath(game, "prefab", "world.json"), `{
+  "identifier": "world",
+  "extraPrefabField": true,
+  "entities": [
+    {"localId": "fish", "name": "HeroFish", "extraEntityField": "ok", "components": []}
+  ]
+}
+`);
+    string playerJs = buildPath(game, "script", "player.js");
+    write(playerJs,
+        "function on_init(domain, entity, deltaNs) {}\n" ~
+        "function on_update(domain, entity, deltaNs) {}\n" ~
+        "function jump() {}\n");
+
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string error;
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+
+    ulong jsId;
+    foreach (id, item; ui.items)
+    {
+        if (item.text.canFind("player.js"))
+        {
+            jsId = id;
+        }
+    }
+    assert(jsId != 0);
+    UiEvent pickJs;
+    pickJs.kind = UiEventKind.collectionActivated;
+    pickJs.controlIdentifier = scriptListIdentifier;
+    pickJs.itemId = jsId;
+    controller.onUiEvent(pickJs);
+
+    assert(ui.enabled[scriptAttachIdentifier]);
+    assert(ui.dropdownLabels[scriptAttachTargetIdentifier] == [
+        "Game (manifest.json)",
+        "Domain: world",
+        "Entity: world / HeroFish",
+    ]);
+
+    // Attach to Game (creates descriptor with detected entryPoints and preserves manifest description).
+    ui.dropdownChoice[scriptAttachTargetIdentifier] = 1;
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    string descPath = buildPath(game, "script", "player.json");
+    assert(exists(descPath));
+    auto desc = parseJSON(readText(descPath));
+    assert(desc["identifier"].str == "player");
+    assert(desc["resource"].str == "game://@script:player.js");
+    assert(desc["language"].str == "javascript");
+    assert(desc["entryPoints"]["initialize"].str == "on_init");
+    assert(desc["entryPoints"]["update"].str == "on_update");
+
+    // Register a handler, then attach to Domain and Entity: existing handlers & unrelated fields stay intact.
+    ui.texts[scriptHandlerNameIdentifier] = "jump";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    ui.dropdownChoice[scriptAttachTargetIdentifier] = 2;
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    ui.dropdownChoice[scriptAttachTargetIdentifier] = 3;
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+    // Re-attaching to the same entity does not duplicate the entry.
+    controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
+
+    desc = parseJSON(readText(descPath));
+    assert(desc["handlers"].array == [JSONValue("jump")]);
+    assert(desc["entryPoints"]["initialize"].str == "on_init");
+
+    auto manifest = parseJSON(readText(buildPath(game, "manifest.json")));
+    assert(manifest["description"].str == "Keep this description");
+    assert(manifest["scripts"].array == [JSONValue("@script:player")]);
+    assert(manifest["startupDomains"][0]["keepField"].integer == 42);
+    assert(manifest["startupDomains"][0]["scripts"].array == [JSONValue("@script:player")]);
+
+    auto prefab = parseJSON(readText(buildPath(game, "prefab", "world.json")));
+    assert(prefab["extraPrefabField"].boolean == true);
+    assert(prefab["entities"][0]["extraEntityField"].str == "ok");
+    assert(prefab["entities"][0]["scripts"].array == [JSONValue("@script:player")]);
+
+    // Attached list shows all 3 targets; detaching from Game removes only Game attachment.
+    assert(ui.dropdownLabels[scriptAttachedListIdentifier] == [
+        "Game (manifest.json)",
+        "Domain: world",
+        "Entity: world / HeroFish",
+    ]);
+    ui.dropdownChoice[scriptAttachedListIdentifier] = 1;
+    controller.onUiEvent(buttonEvent(scriptDetachIdentifier));
+    manifest = parseJSON(readText(buildPath(game, "manifest.json")));
+    assert(("scripts" in manifest.object) is null);
+    assert(manifest["startupDomains"][0]["scripts"].array == [JSONValue("@script:player")]);
+    assert(ui.dropdownLabels[scriptAttachedListIdentifier] == [
+        "Domain: world",
+        "Entity: world / HeroFish",
+    ]);
+
+    // Disabling JavaScript in Execution trust warns in the attach status line.
+    UiEvent disableJs;
+    disableJs.kind = UiEventKind.checkboxChanged;
+    disableJs.controlIdentifier = scriptGameControl(scriptRuntimeJavaScript);
+    disableJs.value = 0;
+    controller.onUiEvent(disableJs);
+    assert(ui.texts[scriptAttachStatusIdentifier].canFind("disabled in Execution trust"));
+}
