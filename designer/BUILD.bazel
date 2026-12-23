@@ -64,6 +64,7 @@ d_library(
     name = "designer_viewport",
     srcs = [
         "source/bluelava/designer/interface_canvas.d",
+        "source/bluelava/designer/recorded_layer.d",
         "source/bluelava/designer/viewport.d",
     ],
     imports = ["source"],
@@ -107,6 +108,28 @@ d_binary(
     ],
     data = DESIGNER_RUNTIME_DATA,
     linkopts = DESIGNER_LINKOPTS + windows_gui_linkopts(),
+)
+
+# Command list replay on offscreen targets: needs a Vulkan device, not a display.
+d_test(
+    name = "recorded_layer_test",
+    srcs = [
+        "source/bluelava/designer/recorded_layer.d",
+        "source/bluelava/designer/recorded_layer_test.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/graphics:graphics_api",
+        "@sulfur_sdk//:sulfur_graphics",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+    ]),
 )
 
 d_test(

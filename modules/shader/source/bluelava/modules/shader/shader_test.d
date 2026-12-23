@@ -695,6 +695,33 @@ unittest
         graphicsComputeFailure.describe());
     assert(graphicsBuffers.readBuffer(sharedBuffer, 0, cast(ubyte[]) numbers[]));
     assert(numbers == [3.0f, 5.0f, 7.0f, 9.0f]);
+
+    GraphicsShaderHandle doubling;
+    assert(computations.createGraphicsCompute("memory://scale_offset", null, doubling, graphicsComputeFailure) ==
+        ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(computations.setGraphicsComputeParameter(doubling, "offset", [0], graphicsComputeFailure) ==
+        ShaderStatus.success, graphicsComputeFailure.describe());
+    const sharedBinding = [GraphicsShaderBufferBinding(0, sharedBuffer)];
+    // The shader computes value * 2 + 1 and value * 2, so another order gives another result.
+    assert(computations.dispatchGraphicsComputeBatch([
+        GraphicsComputeStage(workload, [1, 1, 1], sharedBinding),
+        GraphicsComputeStage(doubling, [1, 1, 1], sharedBinding),
+        GraphicsComputeStage(workload, [1, 1, 1], sharedBinding),
+    ], graphicsComputeFailure) == ShaderStatus.success, graphicsComputeFailure.describe());
+    assert(computations.waitGraphicsCompute(doubling, graphicsComputeFailure) == ShaderStatus.success,
+        graphicsComputeFailure.describe());
+    assert(graphicsBuffers.readBuffer(sharedBuffer, 0, cast(ubyte[]) numbers[]));
+    assert(numbers == [29.0f, 45.0f, 61.0f, 77.0f]);
+    assert(computations.dispatchGraphicsComputeBatch(null, graphicsComputeFailure) ==
+        ShaderStatus.invalidDefinition);
+    assert(computations.dispatchGraphicsComputeBatch([
+        GraphicsComputeStage(workload, [1, 1, 1], sharedBinding),
+        GraphicsComputeStage(GraphicsShaderHandle(ulong.max), [1, 1, 1], sharedBinding),
+    ], graphicsComputeFailure) == ShaderStatus.resourceUnavailable);
+    assert(graphicsComputeFailure.subject == "stage 1");
+    assert(graphicsBuffers.readBuffer(sharedBuffer, 0, cast(ubyte[]) numbers[]));
+    assert(numbers == [29.0f, 45.0f, 61.0f, 77.0f]);
+    assert(computations.destroyGraphicsCompute(doubling));
     assert(computations.destroyGraphicsCompute(workload));
     assert(graphicsBuffers.destroyBuffer(sharedBuffer));
 

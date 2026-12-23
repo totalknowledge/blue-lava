@@ -23,6 +23,7 @@ import bluelava.modules.shader.resource;
 import bluelava.modules.shader.sulfur_api;
 import bluelava.sulfur.native;
 import core.memory : GC;
+import std.conv : to;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
@@ -256,7 +257,38 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
         const(GraphicsShaderBufferBinding)[] buffers, const(GraphicsShaderTextureBinding)[] textures,
         out ShaderFailure failure)
     {
-        auto found = handle.value in graphicsCompute;
+        const GraphicsComputeStage[1] stages = [GraphicsComputeStage(handle, workgroups, buffers, textures)];
+        return dispatchGraphicsComputeBatch(stages[], failure);
+    }
+
+    ShaderStatus dispatchGraphicsComputeBatch(const(GraphicsComputeStage)[] stages, out ShaderFailure failure)
+    {
+        if (stages.length == 0)
+            return fail(failure, ShaderStatus.invalidDefinition, "the batch needs at least one stage");
+        auto nativeStages = new sulfur_graphics_compute_stage[stages.length];
+        foreach (index, ref stage; stages)
+        {
+            const status = describeComputeStage(stage, nativeStages[index], failure);
+            if (status != ShaderStatus.success)
+            {
+                if (stages.length > 1)
+                    failure.subject = "stage " ~ index.to!string;
+                return status;
+            }
+            nativeStages[index].dependencies = index == 0 ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                : SULFUR_COMPUTE_DEPENDENCY_ALL;
+        }
+        const status = sulfur_graphics_shader_dispatch_compute_batch(graphicsShaders.graphics.nativeGraphics(),
+            nativeStages.ptr, nativeStages.length);
+        return status == SULFUR_STATUS_SUCCESS ? ShaderStatus.success : fail(failure, ShaderStatus.failed, statusText(status));
+    }
+
+    private ShaderStatus describeComputeStage(ref const GraphicsComputeStage stage,
+        out sulfur_graphics_compute_stage native, out ShaderFailure failure)
+    {
+        const buffers = stage.buffers;
+        const textures = stage.textures;
+        auto found = stage.workload.value in graphicsCompute;
         if (found is null)
             return fail(failure, ShaderStatus.resourceUnavailable, "unknown graphics compute workload");
         auto workload = *found;
@@ -294,11 +326,11 @@ final class SulfurShaderModule : EngineModule, ScriptBindingProvider, ModuleLife
             nativeTextures ~= sulfur_graphics_shader_image_binding(binding.binding, texture, SULFUR_GRAPHICS_FILTER_LINEAR);
         }
         auto parameters = workload.parameters.bytes();
-        sulfur_graphics_shader_dispatch dispatch = sulfur_graphics_shader_dispatch(nativeBuffers.ptr,
-            cast(uint) nativeBuffers.length, nativeTextures.ptr, cast(uint) nativeTextures.length, workgroups,
+        native.shader = workload.native;
+        native.dispatch = sulfur_graphics_shader_dispatch(nativeBuffers.ptr,
+            cast(uint) nativeBuffers.length, nativeTextures.ptr, cast(uint) nativeTextures.length, stage.workgroups,
             parameters.ptr, cast(uint) parameters.length);
-        auto status = sulfur_graphics_shader_dispatch_compute(workload.native, &dispatch);
-        return status == SULFUR_STATUS_SUCCESS ? ShaderStatus.success : fail(failure, ShaderStatus.failed, statusText(status));
+        return ShaderStatus.success;
     }
 
     ShaderStatus waitGraphicsCompute(GraphicsShaderHandle handle, out ShaderFailure failure)

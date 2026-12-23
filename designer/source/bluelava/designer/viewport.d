@@ -6,6 +6,7 @@ module bluelava.designer.viewport;
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.pages : modelerSurfaceIdentifier;
+import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
 import bluelava.cooking.desktop : pngFile;
 import bluelava.core.component_pool : ComponentStatus;
@@ -266,6 +267,17 @@ final class SulfurDomainViewport : DomainViewport
     private ScenePresentationHandle presented;
     private GraphicsHandle sceneSurface;
     private GraphicsHandle overlay;
+
+    private struct GridKey
+    {
+        double[3] target;
+        double distance, yaw, pitch, dimension;
+        PaneBounds bounds;
+        GraphicsExtent extent;
+        double scale;
+    }
+
+    private RecordedLayer!GridKey grid;
     private sulfur_scene_instance* instance;
     private uint viewpoint = uint.max;
     private PaneBounds bounds;
@@ -514,6 +526,7 @@ final class SulfurDomainViewport : DomainViewport
         if (overlay.isValid())
             cast(void) graphics.destroy(overlay);
         overlay = GraphicsHandle.init;
+        grid.release();
         panesVisible = false;
         if (domain !is null)
             cast(void) context.domains().destroy(viewDomainIdentifier);
@@ -1453,7 +1466,15 @@ final class SulfurDomainViewport : DomainViewport
             return;
         GraphicsExtent extent = frame.extent();
         cast(void) sulfur_graphics_set_orthographic(target, 0, cast(float) extent.width, 0, cast(float) extent.height);
-        drawGrid(target);
+        const status = grid.draw(graphicsAccess.nativeGraphics(), target, extent, frame.scale(),
+            GridKey(this.target, distance, yaw, pitch, dimension, bounds, extent, frame.scale()),
+            (sulfur_graphics_target* layer) {
+                cast(void) sulfur_graphics_set_orthographic(layer, 0, cast(float) extent.width, 0,
+                    cast(float) extent.height);
+                drawGrid(layer);
+            });
+        if (status != SULFUR_STATUS_SUCCESS)
+            report("Could not replay the viewport's grid: " ~ status.to!string);
         drawSelection(target);
     }
 

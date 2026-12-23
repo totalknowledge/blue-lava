@@ -34,6 +34,15 @@ struct GraphicsShaderTextureBinding
     GraphicsTextureHandle texture;
 }
 
+/// One dispatch of a graphics compute batch.
+struct GraphicsComputeStage
+{
+    GraphicsShaderHandle workload;
+    uint[3] workgroups;
+    const(GraphicsShaderBufferBinding)[] buffers;
+    const(GraphicsShaderTextureBinding)[] textures;
+}
+
 interface GraphicsShaderWorkloads
 {
     ShaderStatus createGraphicsCompute(string identifier, const(GraphicsShaderImage)[] images,
@@ -43,6 +52,10 @@ interface GraphicsShaderWorkloads
     ShaderStatus dispatchGraphicsCompute(GraphicsShaderHandle workload, uint[3] workgroups,
         const(GraphicsShaderBufferBinding)[] buffers, const(GraphicsShaderTextureBinding)[] textures,
         out ShaderFailure failure);
+    /// Submits `stages` in order in one call. Each stage sees the writes of the stages before it. A
+    /// workload used by several stages runs with the same parameters in all of them. Stages that bind
+    /// textures are submitted one by one, so earlier stages may have run when a later one fails.
+    ShaderStatus dispatchGraphicsComputeBatch(const(GraphicsComputeStage)[] stages, out ShaderFailure failure);
     ShaderStatus waitGraphicsCompute(GraphicsShaderHandle workload, out ShaderFailure failure);
     bool destroyGraphicsCompute(GraphicsShaderHandle workload);
 }

@@ -5,7 +5,7 @@ module bluelava.modules.window.sulfur_provider;
 
 import bluelava.core.configuration;
 import bluelava.core.builtin_resource : builtinBrandingIcon;
-import bluelava.core.context : EngineContext;
+import bluelava.core.context : EngineContext, EventBatchSubscription;
 import bluelava.core.module_descriptors;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.window.api;
@@ -43,9 +43,9 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     private sulfur_window* window;
     private sulfur_graphics_context* graphics;
     private bool eventLoopAttached;
-    private sulfur_event_subscription windowSubscription;
+    private EventBatchSubscription windowSubscription;
     private bool windowSubscribed;
-    private sulfur_event_subscription inputSubscription;
+    private EventBatchSubscription inputSubscription;
     private bool inputSubscribed;
     private sulfur_runtime_hook renderHook;
     private bool renderHookAdded;
@@ -86,11 +86,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             cast(void) applyTitleIcon(builtinBrandingIcon);
         }
 
-        if (context.registerEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
+        if (context.registerBatchedEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
             cast(void*) this, &windowSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         windowSubscribed = true;
-        if (context.registerEvent(&sulfur_input_event_type, 50, &routePaneInput,
+        if (context.registerBatchedEvent(&sulfur_input_event_type, 50, &routePaneInput,
             cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
             return false;
         inputSubscribed = true;
@@ -134,12 +134,12 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         }
         if (windowSubscribed)
         {
-            cast(void) context.unregisterEvent(windowSubscription);
+            cast(void) context.unregisterBatchedEvent(windowSubscription);
             windowSubscribed = false;
         }
         if (inputSubscribed)
         {
-            cast(void) context.unregisterEvent(inputSubscription);
+            cast(void) context.unregisterBatchedEvent(inputSubscription);
             inputSubscribed = false;
         }
         frameRenderers = null;
