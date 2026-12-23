@@ -5,6 +5,7 @@ module bluelava.designer.designer;
 
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
+import bluelava.designer.input_mapping;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.pages;
@@ -12,10 +13,12 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createPrefabFile, duplicateEntity,
-    designerSceneDirectory, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
+    designerSceneDirectory, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
     importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
-    PropertyEditor, propertyEditor, propertyNumber, transformComponentType, writeComponentProperty,
+    ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
+    componentProperties, newAudioSource, propertyNumber, registerInputDefinition,
+    removeComponent, transformComponentType, writeComponentProperty,
     writeEntityEdit, isProjectDirectory, modScriptAccessLabel, readProjectComposition, readProjectDetails,
     readIncludeReadme, writeIncludeReadme, interfaceResource, readStartupInterface, writeStartupInterface,
     findStartupInterfaceReferences, renameStartupInterfaceReferences,
@@ -812,6 +815,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string[] propertyKeys;
     private PropertyEditor[] propertyKinds;
     private size_t[] propertyWidths;
+    /// The value each editor was filled with, the name messages use, and a dropdown's choices.
+    private JSONValue[] propertyValues;
+    private string[] propertyNames;
+    private string[][] propertyChoices;
+    /// A message to show above the editors the next time the Property Inspector fills, once.
+    private string propertyNotice;
+    /// The Input page: the project's files, the open one, the selected row and its editors.
+    private string[] inputFiles;
+    private InputDocument inputDocument;
+    private size_t inputSelected = size_t.max;
+    private string[] inputRowLabels;
+    private InputSetting[] inputSettings;
+    private UiControlHandle[] inputSettingRows;
+    private string[] inputNotes;
+    private UiControlHandle[] inputNoteRows;
+    private enum ulong inputIdBase = 600_000;
+    /// The input definitions listed in the manifest by an edit here, by the manifest's path.
+    private string[string] listedInputs;
     private bool[string] openModals;
     private string[] addPrefabs;
     private enum ulong addKindIdBase = 900_000;
@@ -901,7 +922,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onUiEvent(const UiEvent event)
     {
-        if (handleModelerEvent(event) || handleDesignerEvent(event))
+        if (handleModelerEvent(event) || handleDesignerEvent(event) || handleInputEvent(event))
         {
             return;
         }
@@ -1226,6 +1247,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshScripts();
         refreshComposition();
         refreshInterfaces();
+        refreshInput();
         updateProjectActions();
         return error;
     }
@@ -1631,6 +1653,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void showStatus(string text)
     {
         cast(void) ui.setText(ui.findControl(statusIdentifier), text);
+        if (shownPage == inputPageIdentifier)
+        {
+            setField(inputStatusIdentifier, text);
+        }
     }
 
     private void setField(string identifier, string text)
@@ -1734,7 +1760,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 foreach (identifier; [moduleProjectsIdentifier, moduleDesignerIdentifier,
-                    moduleModelerIdentifier, moduleScriptIdentifier])
+                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier])
                 {
                     cast(void) ui.addToSelectionGroup(moduleGroup, ui.findControl(identifier));
                 }
@@ -1769,6 +1795,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showPage(scriptPageIdentifier);
             return true;
         }
+        if (identifier == moduleInputIdentifier)
+        {
+            refreshInput();
+            setField(inputStatusIdentifier, "");
+            showPage(inputPageIdentifier);
+            return true;
+        }
         return false;
     }
 
@@ -1781,7 +1814,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
         }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
-            scriptPageIdentifier, settingsPageIdentifier])
+            scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
@@ -2422,7 +2455,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         propertyKeys = null;
         propertyKinds = null;
         propertyWidths = null;
+        propertyValues = null;
+        propertyNames = null;
+        propertyChoices = null;
+        string notice = propertyNotice;
+        propertyNotice = null;
         cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), true);
+        showPropertyList(false);
+        bool audioSource = selectedAudioSource();
+        cast(void) ui.setVisible(ui.findControl(modelerAudioSourceIdentifier), composition.nodes.length != 0);
+        setField(modelerAudioSourceIdentifier, audioSource ? "Remove audio source" : "Add audio source");
         if (selectedNode >= composition.nodes.length)
         {
             return;
@@ -2437,33 +2479,176 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(modelerDetailsIdentifier, "Edit the transform with Position, Rotation and Scale.");
             return;
         }
-        if (node.properties.type != JSONType.object || node.properties.object.length == 0)
+        ComponentProperty[] properties = componentProperties(node.name, node.properties, entityShowsScene(node.parent));
+        if (properties.length == 0)
         {
             setField(modelerDetailsIdentifier, "This component has no properties.");
             return;
         }
         setField(modelerDetailsIdentifier, "");
         UiControlHandle parent = ui.findControl(modelerPropertiesIdentifier);
-        foreach (key; node.properties.object.keys.sort)
+        if (notice.length != 0)
         {
-            JSONValue value = node.properties.object[key];
-            PropertyEditor kind = propertyEditor(value);
-            size_t index = propertyKeys.length;
             UiControlHandle row;
             UiFailure failure;
-            if (ui.createControl(parent, componentPropertyEditor(index, key, value, kind), row, failure) !=
+            if (ui.createControl(parent, inspectorLines(modelerNoticeIdentifier, notice), row, failure) ==
                 UiStatus.success)
+            {
+                propertyRows ~= row;
+            }
+        }
+        foreach (property; properties)
+        {
+            size_t index = propertyKeys.length;
+            string[] choices;
+            UiDropdownItem[] items;
+            ulong chosen;
+            if (property.kind == PropertyEditor.choice)
+            {
+                items = soundChoices(property.value.str, choices, chosen);
+            }
+            UiControlHandle row;
+            UiFailure failure;
+            if (ui.createControl(parent, componentPropertyEditor(index, property.key, property.value, property.kind,
+                property.label, items), row, failure) != UiStatus.success)
             {
                 setField(modelerDetailsIdentifier, details);
                 continue;
             }
+            if (chosen != 0)
+            {
+                cast(void) ui.selectDropdownItem(ui.findControl(propertyFieldIdentifier(index)), chosen);
+            }
             propertyRows ~= row;
-            propertyKeys ~= key;
-            propertyKinds ~= kind;
-            propertyWidths ~= kind == PropertyEditor.vector ? value.array.length : 1;
+            propertyKeys ~= property.key;
+            propertyKinds ~= property.kind;
+            propertyWidths ~= property.kind == PropertyEditor.vector ? property.value.array.length : 1;
+            propertyValues ~= property.value;
+            propertyNames ~= property.label.length != 0 ? property.label : property.key;
+            propertyChoices ~= choices;
         }
+        showPropertyList(propertyKeys.length != 0);
         // The editors stand in for the details; an empty details label would leave a blank box.
-        cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), propertyRows.length == 0);
+        cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), propertyKeys.length == 0);
+    }
+
+    /// Gives the free height of the column to the property editors, which scroll in it, or to the
+    /// spacer above the tool buttons.
+    private void showPropertyList(bool shown)
+    {
+        cast(void) ui.setVisible(ui.findControl(modelerPropertiesIdentifier), shown);
+        cast(void) ui.setVisible(ui.findControl(modelerInspectorSpacerIdentifier), !shown);
+    }
+
+    /// The items of a dropdown that chooses one of the project's sounds: no sound, each file in
+    /// audio/, and `saved` when it is none of them. `chosen` is the item of `saved`.
+    private UiDropdownItem[] soundChoices(string saved, out string[] resources, out ulong chosen)
+    {
+        enum audioPrefix = "content://@audio:";
+        resources = [""] ~ projectAudioResources(composition.sourceRoot);
+        UiDropdownItem[] items;
+        foreach (index, resource; resources)
+        {
+            string caption = resource.length == 0 ? "None" :
+                resource.startsWith(audioPrefix) ? resource[audioPrefix.length .. $] : resource;
+            items ~= UiDropdownItem(index + 1, 0, index + 1, caption);
+            if (resource == saved)
+            {
+                chosen = index + 1;
+            }
+        }
+        if (chosen == 0)
+        {
+            resources ~= saved;
+            chosen = resources.length;
+            items ~= UiDropdownItem(chosen, 0, chosen, saved.startsWith(audioPrefix) ?
+                "Missing: " ~ saved[audioPrefix.length .. $] : saved);
+        }
+        return items;
+    }
+
+    /// Whether the entity in row `entity` shows a scene, which a spatial sound on it follows.
+    private bool entityShowsScene(size_t entity)
+    {
+        foreach (node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.component && node.parent == entity &&
+                (node.name == "bluelava.scene.mount" || node.name == "bluelava.scene.instance"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool selectedAudioSource()
+    {
+        return selectedNode < composition.nodes.length &&
+            composition.nodes[selectedNode].kind == CompositionNodeKind.component &&
+            composition.nodes[selectedNode].name == audioSourceComponentType;
+    }
+
+    /// Adds an audio source to the selected entity, or to a new entity when a domain or prefab is
+    /// selected. An entity has one component of each type, so its own audio source is selected
+    /// instead when it has one.
+    private void addAudioSource()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        string error;
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
+        {
+            if (!addEntity("Sound", null, [0, 0, 0], error, false, true))
+            {
+                showStatus(error);
+            }
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        foreach (index, component; composition.nodes)
+        {
+            if (component.kind == CompositionNodeKind.component && component.parent == entity &&
+                component.name == audioSourceComponentType)
+            {
+                reloadComposition(component.prefabPath, component.localId, component.kind, component.componentIndex);
+                showStatus(node.name ~ " already has an audio source.");
+                return;
+            }
+        }
+        FileState[] before = modelerSnapshot();
+        size_t componentIndex;
+        if (!enableManifestAudio(composition.manifestPath, error) ||
+            !appendComponent(node.prefabPath, node.localId, newAudioSource([0, 0, 0]), componentIndex, error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Add audio source to " ~ node.name, before);
+        propertyNotice = addedAudioSourceStatus(node.name);
+        showStatus(propertyNotice);
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, componentIndex);
+    }
+
+    private string addedAudioSourceStatus(string entity)
+    {
+        return "Added an audio source to " ~ entity ~ ". " ~
+            (projectAudioResources(composition.sourceRoot).length != 0 ? "Choose its sound below." :
+                "The project has no sounds yet. Import one with Sounds in the UI Designer.");
+    }
+
+    private void removeAudioSource()
+    {
+        CompositionNode node = composition.nodes[selectedNode];
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!removeComponent(node.prefabPath, node.localId, node.componentIndex, error))
+        {
+            showStatus(error);
+            return;
+        }
+        string entity = composition.nodes[node.parent].name;
+        recordModeler("Remove audio source from " ~ entity, before);
+        showStatus("Removed the audio source from " ~ entity ~ ".");
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
     }
 
     /// The index of the property whose editor `identifier` names, or `size_t.max`.
@@ -2490,7 +2675,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     /// Writes property `index` of the selected component from its editor, through the undo history,
     /// and shows the result in the viewport. A value that cannot be read is put back.
-    private void commitComponentProperty(size_t index, double checkboxValue = double.nan)
+    private void commitComponentProperty(size_t index, double checkboxValue = double.nan, ulong choice = 0)
     {
         import std.json : JSONException, parseJSON;
         import std.math : isNaN;
@@ -2501,8 +2686,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         CompositionNode node = composition.nodes[selectedNode];
         string key = propertyKeys[index];
-        JSONValue current = node.properties.type == JSONType.object && (key in node.properties.object) ?
-            node.properties.object[key] : JSONValue(null);
+        string name = propertyNames[index];
         JSONValue value;
         string problem;
         final switch (propertyKinds[index])
@@ -2519,7 +2703,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 double number;
                 if (!readNumber(propertyFieldIdentifier(index), number))
                 {
-                    problem = key ~ " must be a number.";
+                    problem = name ~ " must be a number.";
                     break;
                 }
                 value = propertyNumber(number);
@@ -2534,7 +2718,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     double number;
                     if (!readNumber(propertyFieldIdentifier(index, element), number))
                     {
-                        problem = key ~ " must be numbers.";
+                        problem = name ~ " must be numbers.";
                         break;
                     }
                     numbers ~= propertyNumber(number);
@@ -2548,30 +2732,45 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 }
                 catch (JSONException)
                 {
-                    problem = key ~ " must be valid JSON.";
+                    problem = name ~ " must be valid JSON.";
                 }
                 break;
+            case PropertyEditor.choice:
+                if (choice == 0 || choice > propertyChoices[index].length)
+                {
+                    return;
+                }
+                value = JSONValue(propertyChoices[index][choice - 1]);
+                break;
+        }
+        bool audioSource = node.name == audioSourceComponentType;
+        if (problem.length == 0 && audioSource)
+        {
+            string reason = audioSourceProblem(key, value);
+            problem = reason.length == 0 ? null : name ~ " " ~ reason ~ ".";
         }
         if (problem.length != 0)
         {
             showStatus(problem);
+            propertyNotice = problem;
             showInspector();
             return;
         }
-        if (value == current)
+        if (value == propertyValues[index])
         {
             return;
         }
         FileState[] before = modelerSnapshot();
         string error;
-        if (!writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, key, value, error))
+        if ((audioSource && !enableManifestAudio(composition.manifestPath, error)) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, key, value, error))
         {
             showStatus(error);
             showInspector();
             return;
         }
-        recordModeler("Edit " ~ key, before);
-        showStatus("Saved " ~ key ~ " in " ~ baseName(node.prefabPath) ~ ".");
+        recordModeler("Edit " ~ name, before);
+        showStatus("Saved " ~ name ~ " in " ~ baseName(node.prefabPath) ~ ".");
         // The viewport presents the prefab files again, so a changed mount or scene shows at once.
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
     }
@@ -2591,6 +2790,380 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         catch (Exception)
         {
             return false;
+        }
+    }
+
+    // --- Input ---
+
+    private string inputHistoryKey()
+    {
+        return "input:" ~ inputDocument.path;
+    }
+
+    private string relativeInput(string path)
+    {
+        import std.path : relativePath;
+        return relativePath(path, composition.sourceRoot).replace("\\", "/");
+    }
+
+    /// Lists the project's input definition files and reads the open one again, or opens the first.
+    private void refreshInput()
+    {
+        bool open = projects.openProjectPath().length != 0;
+        inputFiles = open ? projectInputFiles(composition.sourceRoot) : null;
+        UiDropdownItem[] items;
+        foreach (index, file; inputFiles)
+        {
+            items ~= UiDropdownItem(index + 1, 0, index + 1, file);
+        }
+        UiControlHandle list = ui.findControl(inputFileIdentifier);
+        cast(void) ui.setDropdownItems(list, items);
+        cast(void) ui.setVisible(list, items.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(inputAddContextIdentifier), open);
+        string keep = inputDocument is null ? null : inputDocument.path;
+        foreach (file; inputFiles)
+        {
+            if (buildPath(composition.sourceRoot, file) == keep)
+            {
+                openInputFile(file);
+                return;
+            }
+        }
+        openInputFile(inputFiles.length == 0 ? null : inputFiles[0]);
+    }
+
+    /// Shows the input definition file `file`, relative to the project's source folder. The selected
+    /// row stays selected when the same file is read again.
+    private void openInputFile(string file)
+    {
+        string previous = inputDocument is null ? null : inputDocument.path;
+        string error;
+        inputDocument = file.length == 0 ? null : InputDocument.load(buildPath(composition.sourceRoot, file), error);
+        if (inputDocument is null || inputDocument.path != previous)
+        {
+            inputSelected = size_t.max;
+        }
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        foreach (index, listed; inputFiles)
+        {
+            if (listed == file)
+            {
+                cast(void) ui.selectDropdownItem(ui.findControl(inputFileIdentifier), index + 1);
+            }
+        }
+        showInput(inputSelected, error);
+    }
+
+    /// Shows the open file with row `selected` selected.
+    private void showInput(size_t selected, string problem = null)
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        InputNode[] nodes = inputDocument is null ? null : inputDocument.nodes;
+        string[] labels;
+        foreach (node; nodes)
+        {
+            labels ~= node.parent.to!string ~ " " ~ node.label;
+        }
+        UiControlHandle tree = ui.findControl(inputTreeIdentifier);
+        if (labels != inputRowLabels)
+        {
+            foreach_reverse (index; 0 .. inputRowLabels.length)
+            {
+                cast(void) ui.removeCollectionItem(tree, inputIdBase + index + 1);
+            }
+            foreach (index, node; nodes)
+            {
+                UiCollectionItem item;
+                item.id = inputIdBase + index + 1;
+                item.parentId = node.parent == size_t.max ? 0 : inputIdBase + node.parent + 1;
+                item.text = node.label;
+                cast(void) ui.insertCollectionItem(tree, item);
+            }
+            foreach (index, node; nodes)
+            {
+                if (node.kind != InputNodeKind.binding)
+                {
+                    cast(void) ui.expandCollectionItem(tree, inputIdBase + index + 1, true);
+                }
+            }
+            inputRowLabels = labels;
+        }
+        inputSelected = selected < nodes.length ? selected : nodes.length == 0 ? size_t.max : 0;
+        if (inputSelected != size_t.max)
+        {
+            cast(void) ui.selectCollectionItem(tree, inputIdBase + inputSelected + 1, true);
+            cast(void) ui.scrollCollectionToItem(tree, inputIdBase + inputSelected + 1);
+        }
+        bool editable = problem.length == 0;
+        cast(void) ui.setEnabled(ui.findControl(inputAddContextIdentifier),
+            editable && composition.nodes.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(inputAddActionIdentifier),
+            editable && inputDocument !is null && inputDocument.contextOf(inputSelected) != size_t.max);
+        cast(void) ui.setEnabled(ui.findControl(inputAddBindingIdentifier), inputActionRow() != size_t.max);
+        cast(void) ui.setEnabled(ui.findControl(inputDeleteIdentifier), inputSelected != size_t.max);
+        showInputSettings(problem);
+    }
+
+    /// The action row that a new key goes to: the selected one, or the selected binding's.
+    private size_t inputActionRow()
+    {
+        if (inputDocument is null || inputSelected >= inputDocument.nodes.length)
+        {
+            return size_t.max;
+        }
+        InputNode node = inputDocument.nodes[inputSelected];
+        return node.kind == InputNodeKind.action ? inputSelected :
+            node.kind == InputNodeKind.binding ? node.parent : size_t.max;
+    }
+
+    /// Shows the selected row's settings and what is wrong with it. Editors that still fit are
+    /// filled in place, so a field that was just clicked keeps the keyboard.
+    private void showInputSettings(string problem)
+    {
+        bool selected = inputDocument !is null && inputSelected < inputDocument.nodes.length;
+        InputSetting[] settings = selected ? inputDocument.settings(inputSelected) : null;
+        string[] notes = problem.length != 0 ? [problem] : selected ? inputDocument.notes(inputSelected) : null;
+        setField(inputSelectionIdentifier, !selected ? "Nothing is selected." :
+            ["Context", "Action", "Binding"][inputDocument.nodes[inputSelected].kind]);
+        bool same = settings.length == inputSettings.length && notes == inputNotes;
+        foreach (index, setting; settings)
+        {
+            same = same && setting.key == inputSettings[index].key && setting.kind == inputSettings[index].kind &&
+                setting.choices == inputSettings[index].choices;
+        }
+        inputSettings = settings;
+        if (!same)
+        {
+            foreach (row; inputNoteRows ~ inputSettingRows)
+            {
+                cast(void) ui.destroyControl(row);
+            }
+            inputNoteRows = null;
+            inputSettingRows = null;
+            inputNotes = notes;
+            UiControlHandle parent = ui.findControl(inputSettingsIdentifier);
+            UiControlHandle row;
+            UiFailure failure;
+            foreach (index, note; notes)
+            {
+                if (ui.createControl(parent, inspectorLines(inputNotePrefix ~ index.to!string, note, 280), row,
+                    failure) == UiStatus.success)
+                {
+                    inputNoteRows ~= row;
+                }
+            }
+            foreach (index, setting; settings)
+            {
+                UiDropdownItem[] items;
+                foreach (position, caption; setting.captions)
+                {
+                    items ~= UiDropdownItem(position + 1, 0, position + 1, caption);
+                }
+                if (ui.createControl(parent, componentPropertyEditor(index, setting.key, setting.value, setting.kind,
+                    setting.label, items, inputSettingPrefix), row, failure) == UiStatus.success)
+                {
+                    inputSettingRows ~= row;
+                }
+            }
+        }
+        foreach (index, setting; settings)
+        {
+            string identifier = inputSettingPrefix ~ index.to!string;
+            if (setting.kind == PropertyEditor.choice)
+            {
+                foreach (position, choice; setting.choices)
+                {
+                    if (choice == setting.value.str)
+                    {
+                        cast(void) ui.selectDropdownItem(ui.findControl(identifier), position + 1);
+                    }
+                }
+            }
+            else if (setting.kind == PropertyEditor.checkbox)
+            {
+                setChecked(identifier, setting.value.boolean);
+            }
+            else
+            {
+                setField(identifier, setting.kind == PropertyEditor.text ? setting.value.str :
+                    setting.value.toString());
+            }
+        }
+    }
+
+    /// Makes an edit of the open file undoable. `change` returns whether it changed the file and the
+    /// row to select. The manifest lists the file from its first edit on. False when nothing changed.
+    private bool changeInput(string label, string done, scope bool delegate(out size_t, out string) change)
+    {
+        FileState[] before = captureFiles([inputDocument.path]);
+        size_t selected = inputSelected;
+        string error;
+        if (!registerInputDefinition(composition.manifestPath, inputDocument.identifier(), error) ||
+            !change(selected, error))
+        {
+            openInputFile(relativeInput(inputDocument.path));
+            showStatus(error);
+            return false;
+        }
+        listedInputs[composition.manifestPath] = inputDocument.identifier();
+        cast(void) history(inputHistoryKey()).record(label, before);
+        showInput(selected);
+        showStatus(done);
+        return true;
+    }
+
+    private void commitInputSetting(size_t index, JSONValue value)
+    {
+        InputSetting setting = inputSettings[index];
+        if (value == setting.value)
+        {
+            return;
+        }
+        InputNode node = inputDocument.nodes[inputSelected];
+        bool renamed = setting.key == "identifier" && node.kind != InputNodeKind.binding;
+        changeInput("Edit " ~ setting.label, "Saved " ~ setting.label ~ " in " ~ baseName(inputDocument.path) ~ "." ~
+            (renamed ? " Scripts that use the old identifier need the new one." : ""),
+            (out size_t selected, out string error) {
+                bool changed = inputDocument.set(inputSelected, setting.key, value, error);
+                selected = changed ? inputDocument.nodeOf(node.kind, node.index) : inputSelected;
+                return changed;
+            });
+    }
+
+    private void addInputContext()
+    {
+        if (inputDocument is null)
+        {
+            string path = buildPath(composition.sourceRoot, "input", "controls.json");
+            string error;
+            if (!createInputFile(path, "controls", error))
+            {
+                showStatus(error);
+                return;
+            }
+            refreshInput();
+            if (inputDocument is null)
+            {
+                return;
+            }
+        }
+        changeInput("Add context", "Added a context. Give it actions with Add action.",
+            (out size_t selected, out string error) => inputDocument.addContext(selected, error));
+    }
+
+    /// Handles the Input page. True when handled.
+    private bool handleInputEvent(const UiEvent event)
+    {
+        if (event.controlIdentifier == inputTreeIdentifier)
+        {
+            if (event.kind == UiEventKind.collectionSelectionChanged && !applyingFields &&
+                event.itemId > inputIdBase && event.itemId - inputIdBase != inputSelected + 1)
+            {
+                showInput(cast(size_t)(event.itemId - inputIdBase - 1));
+            }
+            return true;
+        }
+        if (event.controlIdentifier == inputFileIdentifier)
+        {
+            if (event.kind == UiEventKind.dropdownSelectionChanged && !applyingFields && event.itemId != 0 &&
+                event.itemId <= inputFiles.length &&
+                (inputDocument is null || relativeInput(inputDocument.path) != inputFiles[event.itemId - 1]))
+            {
+                openInputFile(inputFiles[event.itemId - 1]);
+            }
+            return true;
+        }
+        if (event.controlIdentifier.startsWith(inputSettingPrefix))
+        {
+            size_t index = size_t.max;
+            try
+            {
+                index = event.controlIdentifier[inputSettingPrefix.length .. $].to!size_t;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+            if (applyingFields || index >= inputSettings.length)
+            {
+                return true;
+            }
+            InputSetting setting = inputSettings[index];
+            bool left = event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated;
+            if (setting.kind == PropertyEditor.checkbox && event.kind == UiEventKind.checkboxChanged)
+            {
+                commitInputSetting(index, JSONValue(event.value != 0));
+            }
+            else if (setting.kind == PropertyEditor.choice && event.kind == UiEventKind.dropdownSelectionChanged &&
+                event.itemId != 0 && event.itemId <= setting.choices.length)
+            {
+                commitInputSetting(index, JSONValue(setting.choices[event.itemId - 1]));
+            }
+            else if (setting.kind == PropertyEditor.text && left)
+            {
+                commitInputSetting(index, JSONValue(fieldText(event.controlIdentifier)));
+            }
+            else if (setting.kind == PropertyEditor.number && left)
+            {
+                double number;
+                if (readNumber(event.controlIdentifier, number))
+                {
+                    commitInputSetting(index, propertyNumber(number));
+                }
+                else
+                {
+                    showInputSettings(null);
+                    showStatus(setting.label ~ " must be a number.");
+                }
+            }
+            return true;
+        }
+        if (event.kind != UiEventKind.activated)
+        {
+            return false;
+        }
+        switch (event.controlIdentifier)
+        {
+            case inputAddContextIdentifier:
+                if (projects.openProjectPath().length != 0)
+                {
+                    addInputContext();
+                }
+                return true;
+            case inputAddActionIdentifier:
+                if (inputDocument !is null && inputDocument.contextOf(inputSelected) != size_t.max)
+                {
+                    changeInput("Add action", "Added an action. Give it a key with Add key.",
+                        (out size_t selected, out string error) =>
+                            inputDocument.addAction(inputDocument.contextOf(inputSelected), selected, error));
+                }
+                return true;
+            case inputAddBindingIdentifier:
+                if (inputActionRow() != size_t.max)
+                {
+                    changeInput("Add key", "Added a key. Choose which one in the Property Inspector.",
+                        (out size_t selected, out string error) =>
+                            inputDocument.addBinding(inputActionRow(), selected, error));
+                }
+                return true;
+            case inputDeleteIdentifier:
+                if (inputDocument !is null && inputSelected < inputDocument.nodes.length)
+                {
+                    size_t above = inputDocument.nodes[inputSelected].parent;
+                    string removed;
+                    if (changeInput("Delete", null, (out size_t selected, out string error) {
+                        selected = above;
+                        return inputDocument.remove(inputSelected, removed, error);
+                    }))
+                    {
+                        showStatus("Deleted the " ~ removed ~ ". Press Ctrl+Z to undo.");
+                    }
+                }
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -2645,6 +3218,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return history("ui:" ~ uiDocument.path);
         }
+        if (shownPage == inputPageIdentifier && inputDocument !is null)
+        {
+            return history(inputHistoryKey());
+        }
         return null;
     }
 
@@ -2679,7 +3256,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (shownPage == modelerPageIdentifier)
         {
+            // The Modeler puts back the whole manifest, also from before the Input page was used.
+            if (auto listed = composition.manifestPath in listedInputs)
+            {
+                string problem;
+                if (!registerInputDefinition(composition.manifestPath, *listed, problem))
+                {
+                    showStatus(problem);
+                    return false;
+                }
+            }
             reloadComposition(null, null, CompositionNodeKind.manifest);
+        }
+        else if (shownPage == inputPageIdentifier)
+        {
+            openInputFile(relativeInput(inputDocument.path));
         }
         else
         {
@@ -2902,6 +3493,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 commitComponentProperty(property, event.value);
             }
+            else if (event.kind == UiEventKind.dropdownSelectionChanged)
+            {
+                commitComponentProperty(property, double.nan, event.itemId);
+            }
             else if ((event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
                 propertyKinds[property] != PropertyEditor.checkbox)
             {
@@ -2927,6 +3522,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case modelerDuplicateIdentifier: duplicateSelection(); return true;
             case modelerDeleteIdentifier: deleteSelection(); return true;
+            case modelerAudioSourceIdentifier:
+                if (selectedAudioSource())
+                {
+                    removeAudioSource();
+                }
+                else
+                {
+                    addAudioSource();
+                }
+                return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
             case modelerAddBrowseIdentifier:
                 openBrowser(modelerAddFileIdentifier, UiFileSelectorMode.file, "Select", modelerAssetExtensions,
@@ -3329,7 +3934,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
             }
         }
-        if (addEntity(name, scene, position, error, asSceneInstance))
+        if (addEntity(name, scene, position, error, asSceneInstance, addKind == modelerAddAudioSource))
         {
             closeDialog(modelerAddDialogIdentifier);
         }
@@ -3340,9 +3945,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// Appends an entity named `name` at `position` to the target prefab (creating the first domain
-    /// and prefab if needed), mounting `scene` or instantiating it as the prefab's scene host.
+    /// and prefab if needed), mounting `scene` or instantiating it as the prefab's scene host, or
+    /// giving it an audio source.
     private bool addEntity(string name, string scene, double[3] position, out string error,
-        bool asSceneInstance = false)
+        bool asSceneInstance = false, bool asAudioSource = false)
     {
         FileState[] before = modelerSnapshot();
         size_t prefab = ensureTargetPrefab(name, error);
@@ -3362,6 +3968,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return false;
             }
         }
+        if (asAudioSource)
+        {
+            components ~= newAudioSource(position);
+            if (!enableManifestAudio(composition.manifestPath, error))
+            {
+                return false;
+            }
+        }
         string localId;
         string base = name.toLower.replace(" ", "-");
         if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
@@ -3371,7 +3985,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         recordModeler("Add " ~ name, before);
         showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
-        reloadComposition(composition.nodes[prefab].prefabPath, localId, CompositionNodeKind.entity);
+        if (asAudioSource)
+        {
+            propertyNotice = addedAudioSourceStatus(name);
+            showStatus(propertyNotice);
+            reloadComposition(composition.nodes[prefab].prefabPath, localId, CompositionNodeKind.component, 0);
+        }
+        else
+        {
+            reloadComposition(composition.nodes[prefab].prefabPath, localId, CompositionNodeKind.entity);
+        }
         return true;
     }
 

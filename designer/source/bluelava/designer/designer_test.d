@@ -6,6 +6,7 @@ module bluelava.designer.designer_test;
 import bluelava.designer.build_command;
 import bluelava.designer.build_process : BuildProcess;
 import bluelava.designer.designer;
+import bluelava.designer.input_mapping : inputKeyCaption, inputKeys;
 import bluelava.designer.interface_designer;
 import bluelava.designer.options;
 import bluelava.designer.pages;
@@ -17,7 +18,7 @@ import bluelava.sulfur.native;
 import std.algorithm.searching : canFind, startsWith;
 import std.conv : to;
 import std.math : abs;
-import std.file : exists, isDir, isFile, mkdirRecurse, readText, rmdirRecurse,
+import std.file : exists, isDir, isFile, mkdirRecurse, readText, remove, rmdirRecurse,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, buildNormalizedPath, buildPath;
@@ -2134,6 +2135,569 @@ unittest
     assert(controller.redo() && readText(hud).canFind("Score"));
 }
 
+// The Property Inspector's captions: readable names, on as many lines as they need, with the key
+// from the file in each control's description.
+unittest
+{
+    import bluelava.designer.projects : PropertyEditor;
+    import std.algorithm.iteration : map;
+    import std.array : array, join;
+    import std.json : JSONValue, parseJSON;
+
+    assert(propertyDisplayName("intensity") == "Intensity");
+    assert(propertyDisplayName("fixedDeltaNanoseconds") == "Fixed delta nanoseconds");
+    assert(propertyDisplayName("translationX") == "Translation X");
+    assert(propertyDisplayName("max_angular-speed") == "Max angular speed");
+    assert(propertyDisplayName("meshURL") == "Mesh URL");
+    assert(propertyDisplayName("URLPath") == "URL path");
+    assert(propertyDisplayName("world2D") == "World 2D");
+    assert(propertyDisplayName("x") == "X" && propertyDisplayName("_") == "_");
+
+    // Every letter stays, words stay whole while they fit, and each line fits.
+    enum key = "enableContinuousCollisionDetectionForFastMovingBodies";
+    string name = propertyDisplayName(key);
+    string[] lines = propertyNameLines(name, 212);
+    assert(lines.length > 1 && lines.join(" ") == name, lines.to!string);
+    assert(propertyNameLines("Volume", 212) == ["Volume"] && propertyNameLines("", 212) == [""]);
+    string unbroken = "supercalifragilisticexpialidocioussupercalifragilistic";
+    assert(propertyNameLines(unbroken, 212).length > 1 && propertyNameLines(unbroken, 212).join == unbroken);
+    assert(propertyNameLines("ééééééééééé", 30).join == "ééééééééééé");
+
+    const(string)[] shownLines(const UiControlDescription row, string identifier)
+    {
+        const(UiControlDescription)* found = findDescription(row, identifier);
+        assert(found !is null, identifier);
+        return found.children.map!(child => child.text).array;
+    }
+    // A long name is above its input, in a column, so the two cannot overlap.
+    UiControlDescription number = componentPropertyEditor(3, key, JSONValue(2), PropertyEditor.number);
+    assert(number.kind == UiControlKind.column && number.children.length == 2);
+    assert(shownLines(number, "designer.modeler.property.3.name") == lines);
+    assert(number.children[1].children[0].identifier == "designer.modeler.property.3");
+    assert(number.children[1].children[0].accessibilityName == name);
+    assert(number.children[1].children[0].accessibilityDescription.canFind(key));
+    assert(number.children[0].children[0].accessibilityDescription.canFind(key));
+
+    // A short checkbox name is the checkbox's own text; a long one stands beside it on lines.
+    UiControlDescription box = componentPropertyEditor(0, "allowSleep", JSONValue(true), PropertyEditor.checkbox);
+    assert(box.children[0].text == "Allow sleep" && box.children[0].value == 1);
+    box = componentPropertyEditor(0, key, JSONValue(false), PropertyEditor.checkbox);
+    const(UiControlDescription)* control = findDescription(box, "designer.modeler.property.0");
+    assert(control.kind == UiControlKind.checkbox && control.text.length == 0 && control.accessibilityName == name);
+    assert(shownLines(box, "designer.modeler.property.0.name").join(" ") == name);
+
+    // The editors scroll in the height the inspector has left.
+    UiControlDescription root = designerInterface();
+    assert(findDescription(root, modelerPropertiesIdentifier).overflow == UiOverflow.scroll);
+}
+
+// Audio sources in the Domain Modeler: added to the selected entity or to a new one, edited with
+// the project's sounds and the runtime's defaults, removed, undone, and kept when reopened.
+unittest
+{
+    import bluelava.designer.projects : audioSourceProblem;
+    import std.array : replace;
+    import std.json : JSONValue, parseJSON;
+
+    assert(audioSourceProblem("gain", JSONValue(0)) is null && audioSourceProblem("gain", JSONValue(-1)) !is null);
+    assert(audioSourceProblem("gain", JSONValue(double.nan)) !is null);
+    assert(audioSourceProblem("pitch", JSONValue(4)) is null && audioSourceProblem("pitch", JSONValue(0)) !is null);
+    assert(audioSourceProblem("pitch", JSONValue(4.5)) !is null);
+    assert(audioSourceProblem("group", JSONValue(" ")) !is null);
+
+    string root = scratchDirectory("modeler-audio");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "audio", "sea"));
+    write(buildPath(game, "audio", "bell.wav"), "RIFF");
+    write(buildPath(game, "audio", "sea", "waves.ogg"), "OggS");
+    string manifestPath = buildPath(game, "manifest.json");
+    write(manifestPath, `{"identifier": "harbor", "title": "Harbor", "custom": {"keep": [1, 2]},
+        "requiredCapabilities": ["bluelava.scene.presentation"],
+        "startupDomains": [{"identifier": "dock", "name": "Dock"}],
+        "startupInstances": [{"domainIdentifier": "dock", "prefabIdentifier": "harbor"}]}`);
+    string prefabPath = buildPath(game, "prefab", "harbor.json");
+    write(prefabPath, `{"identifier": "harbor", "displayName": "Harbor", "note": "mine", "entities": [
+        {"localId": "buoy", "name": "Buoy", "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:buoy.x3d"}}]}]}`);
+    string original = readText(prefabPath);
+    string originalManifest = readText(manifestPath);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    FakeUi ui;
+    DesignerController controller;
+    void openDesigner()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    JSONValue component(size_t entity)
+    {
+        return parseJSON(readText(prefabPath))["entities"].array[entity]["components"].array[$ - 1];
+    }
+    // The settings in the order the inspector shows them.
+    enum { sound, volume, loop, autoplay, spatial, x, y, z, group, pitch, streaming }
+    string field(size_t index)
+    {
+        return DesignerController.propertyFieldIdentifier(index);
+    }
+    void commit(size_t index, string text)
+    {
+        ui.texts[field(index)] = text;
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.controlIdentifier = field(index);
+        controller.onUiEvent(left);
+    }
+    void check(size_t index, bool on)
+    {
+        UiEvent toggled;
+        toggled.kind = UiEventKind.checkboxChanged;
+        toggled.controlIdentifier = field(index);
+        toggled.value = on ? 1 : 0;
+        controller.onUiEvent(toggled);
+    }
+    void choose(ulong item)
+    {
+        UiEvent chosen;
+        chosen.kind = UiEventKind.dropdownSelectionChanged;
+        chosen.controlIdentifier = field(sound);
+        chosen.itemId = item;
+        controller.onUiEvent(chosen);
+    }
+
+    openDesigner();
+    selectRow("Buoy");
+    assert(ui.texts[modelerAudioSourceIdentifier] == "Add audio source");
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(component(0)["typeIdentifier"].str == "bluelava.audio.source");
+    JSONValue manifest = parseJSON(readText(manifestPath));
+    assert(manifest["optionalCapabilities"].array.canFind(JSONValue("bluelava.audio")));
+    // Without this setting the Player renders a domain's sounds but sends them nowhere.
+    JSONValue output = manifest["settings"].array[0];
+    assert(output["identifier"].str == "bluelava.audio.output" && output["defaultValue"].boolean);
+    assert(manifest["requiredCapabilities"].array.length == 1 && manifest["custom"]["keep"].array.length == 2);
+
+    // The new source is selected and shows every setting, with the runtime's defaults.
+    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+    assert(ui.created[field(sound)].kind == UiControlKind.dropdown);
+    assert(ui.created[field(sound)].dropdownItems.length == 3);
+    assert(ui.created[field(sound)].dropdownItems[0].label == "None");
+    assert(ui.created[field(sound)].dropdownItems[2].label == "sea/waves.ogg");
+    assert(ui.dropdownChoice[field(sound)] == 1);
+    assert(ui.texts[field(volume)] == "1" && ui.texts[field(pitch)] == "1" && ui.texts[field(group)] == "effects");
+    foreach (index; [loop, autoplay, spatial, streaming])
+    {
+        assert(ui.created[field(index)].kind == UiControlKind.checkbox && ui.values[field(index)] == 0);
+    }
+
+    // A project that turned the output off keeps its choice.
+    string silent = readText(manifestPath).replace(`"defaultValue": true`, `"defaultValue": false`);
+    write(manifestPath, silent);
+    choose(3);
+    assert(readText(manifestPath) == silent && silent.canFind("false"));
+    commit(volume, "0.4");
+    check(loop, true);
+    check(autoplay, true);
+    check(spatial, true);
+    commit(x, "2.5");
+    commit(group, "ambient");
+    JSONValue saved = component(0)["properties"];
+    assert(saved["resource"].str == "content://@audio:sea/waves.ogg" && saved["gain"].floating == 0.4);
+    assert(saved["looping"].boolean && saved["autoplay"].boolean && saved["spatial"].boolean);
+    assert(saved["x"].floating == 2.5 && saved["group"].str == "ambient");
+    assert("streaming" !in saved.object, "an untouched setting is not written");
+
+    // Values the Player would stop at are refused and put back.
+    string good = readText(prefabPath);
+    commit(volume, "-1");
+    assert(ui.texts[statusIdentifier] == "Volume must be 0 or more." && ui.texts[field(volume)] == "0.4");
+    assert(ui.created[modelerNoticeIdentifier].children[0].text == "Volume must be 0 or more.");
+    commit(volume, "inf");
+    commit(pitch, "0");
+    commit(group, "");
+    assert(readText(prefabPath) == good && ui.texts[field(group)] == "ambient");
+    selectRow("Buoy");
+    assert(modelerNoticeIdentifier !in ui.created);
+
+    // One source for each entity: adding again selects it.
+    selectRow("Buoy");
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(readText(prefabPath) == good && ui.texts[statusIdentifier] == "Buoy already has an audio source.");
+    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+
+    // Everything is there after reopening, and a sound whose file is gone is named.
+    openDesigner();
+    selectRow("audio.source");
+    assert(ui.dropdownChoice[field(sound)] == 3 && ui.texts[field(volume)] == "0.4");
+    assert(ui.values[field(loop)] == 1 && ui.values[field(autoplay)] == 1 && ui.values[field(spatial)] == 1);
+    remove(buildPath(game, "audio", "sea", "waves.ogg"));
+    selectRow("audio.source");
+    assert(ui.created[field(sound)].dropdownItems[$ - 1].label == "Missing: sea/waves.ogg");
+    assert(readText(prefabPath) == good);
+
+    // Removing leaves the entity's other components, and undo brings the source back.
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(component(0)["typeIdentifier"].str == "bluelava.scene.mount");
+    assert(controller.undo() && readText(prefabPath) == good);
+
+    // With a domain selected the source goes on an entity of its own, also from the Add dialog.
+    selectRow("Domain: Dock");
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    JSONValue entity = parseJSON(readText(prefabPath))["entities"].array[1];
+    assert(entity["name"].str == "Sound" && entity["localId"].str == "sound");
+    assert(entity["components"].array[0]["typeIdentifier"].str == "bluelava.audio.source");
+    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+    assert(controller.undo() && readText(prefabPath) == good);
+    assert(parseJSON(readText(prefabPath))["note"].str == "mine");
+
+    // The first undo step of adding also takes the capability back out of the manifest.
+    write(prefabPath, original);
+    write(manifestPath, originalManifest);
+    openDesigner();
+    selectRow("Buoy");
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(controller.undo() && readText(prefabPath) == original && readText(manifestPath) == originalManifest);
+}
+
+// The Input page: contexts, actions and keyboard bindings are created, edited and deleted in the
+// project's input definitions, checked for duplicates and conflicts, and kept when reopened.
+unittest
+{
+    import bluelava.modules.input.api : canonicalControlCode;
+    import std.array : replace;
+    import std.json : JSONValue, parseJSON;
+
+    // Every key is named the way the game's input names it, once.
+    bool[string] seen;
+    foreach (key; inputKeys())
+    {
+        assert(key.control.startsWith("key.") && key.control !in seen, key.control);
+        assert(canonicalControlCode(key.control) != 0 || key.control["key.".length .. $].to!uint != 0);
+        seen[key.control] = true;
+    }
+    assert(inputKeyCaption("key.space") == "Space" && inputKeyCaption("key.a") == "A" &&
+        inputKeyCaption("key.0") == "0" && inputKeyCaption("key.f12") == "F12" &&
+        inputKeyCaption("key.78") == "Keypad +");
+
+    string root = scratchDirectory("input-page");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(game);
+    string manifestPath = buildPath(game, "manifest.json");
+    write(manifestPath, `{"identifier": "harbor", "title": "Harbor", "custom": {"keep": [1, 2]}}`);
+    string path = buildPath(game, "input", "controls.json");
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    FakeUi ui;
+    DesignerController controller;
+    void openDesigner()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleInputIdentifier));
+    }
+    JSONValue file()
+    {
+        return parseJSON(readText(path));
+    }
+    string[] rows()
+    {
+        string[] result;
+        foreach (id; ui.itemsByControl.get(inputTreeIdentifier, null))
+        {
+            result ~= ui.items[id].text;
+        }
+        return result;
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[inputTreeIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = inputTreeIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no row " ~ text ~ " in " ~ rows().to!string);
+    }
+    // The editor whose control describes property `key`.
+    string field(string key)
+    {
+        foreach (index; 0 .. 20)
+        {
+            string identifier = inputSettingPrefix ~ index.to!string;
+            if (auto found = identifier in ui.created)
+            {
+                if (found.accessibilityDescription == "Property " ~ key)
+                {
+                    return identifier;
+                }
+            }
+        }
+        assert(false, "no setting " ~ key);
+    }
+    void type(string key, string text)
+    {
+        string identifier = field(key);
+        ui.texts[identifier] = text;
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.controlIdentifier = identifier;
+        controller.onUiEvent(left);
+    }
+    void check(string key, bool on)
+    {
+        UiEvent toggled;
+        toggled.kind = UiEventKind.checkboxChanged;
+        toggled.controlIdentifier = field(key);
+        toggled.value = on ? 1 : 0;
+        controller.onUiEvent(toggled);
+    }
+    void choose(string key, string caption)
+    {
+        string identifier = field(key);
+        foreach (item; ui.created[identifier].dropdownItems)
+        {
+            if (item.label == caption)
+            {
+                UiEvent chosen;
+                chosen.kind = UiEventKind.dropdownSelectionChanged;
+                chosen.controlIdentifier = identifier;
+                chosen.itemId = item.id;
+                controller.onUiEvent(chosen);
+                return;
+            }
+        }
+        assert(false, "no choice " ~ caption);
+    }
+    string note()
+    {
+        string text;
+        for (size_t index; ; ++index)
+        {
+            auto lines = (inputNotePrefix ~ index.to!string) in ui.created;
+            if (lines is null)
+            {
+                return text;
+            }
+            foreach (line; lines.children)
+            {
+                text ~= line.text ~ " ";
+            }
+        }
+    }
+
+    // The first context creates the file and lists it in the manifest with the input capability.
+    openDesigner();
+    assert(rows().length == 0 && !exists(path));
+    controller.onUiEvent(buttonEvent(inputAddContextIdentifier));
+    JSONValue manifest = parseJSON(readText(manifestPath));
+    assert(manifest["inputDefinitions"].array == [JSONValue("content://@input:controls")]);
+    assert(manifest["optionalCapabilities"].array.canFind(JSONValue("bluelava.input")));
+    assert(manifest["custom"]["keep"].array.length == 2);
+    assert(file()["contexts"].array[0]["identifier"].str == "gameplay");
+    assert(file()["contexts"].array[0]["activeByDefault"].boolean);
+
+    controller.onUiEvent(buttonEvent(inputAddActionIdentifier));
+    type("identifier", "jump");
+    type("displayName", "Jump");
+    controller.onUiEvent(buttonEvent(inputAddBindingIdentifier));
+    choose("primary", "Space");
+    assert(rows() == ["Context: Gameplay (gameplay)", "Jump (jump)", "Key: Space"], rows().to!string);
+    JSONValue binding = file()["bindings"].array[0];
+    assert(binding["identifier"].str == "jump-key" && binding["action"].str == "jump");
+    assert(binding["context"].str == "gameplay" && binding["primary"]["control"].str == "key.space");
+    assert(binding["primary"]["deviceClass"].str == "keyboard" && binding["primary"]["controlKind"].str == "key");
+    check("requiredModifiers.control", true);
+    check("requiredModifiers.superKey", true);
+    assert(file()["bindings"].array[0]["requiredModifiers"].array ==
+        [JSONValue("control"), JSONValue("superKey")]);
+    assert(rows()[2] == "Key: Ctrl+Super+Space");
+    check("requiredModifiers.control", false);
+    check("requiredModifiers.superKey", false);
+    assert("requiredModifiers" !in file()["bindings"].array[0].object);
+
+    // A new key is one the context does not use; sharing a key with the same modifiers is a conflict.
+    selectRow("Context: Gameplay (gameplay)");
+    controller.onUiEvent(buttonEvent(inputAddActionIdentifier));
+    controller.onUiEvent(buttonEvent(inputAddBindingIdentifier));
+    assert(file()["bindings"].array[1]["primary"]["control"].str == "key.a" && note().length == 0);
+    choose("primary", "Space");
+    assert(note().canFind("Conflict: Space also triggers jump"), note());
+    assert(rows().canFind("Key: Space  (conflict)"));
+    check("requiredModifiers.shift", true);
+    assert(note().length == 0 && !rows().canFind("Key: Space  (conflict)"));
+
+    // Duplicate and empty identifiers are refused and put back.
+    string good = readText(path);
+    type("identifier", "jump-key");
+    assert(ui.texts[inputStatusIdentifier] == "Another binding is already called 'jump-key'.");
+    assert(ui.texts[field("identifier")] == "action-key" && readText(path) == good);
+    selectRow("Action (action)");
+    type("identifier", "jump");
+    type("identifier", " ");
+    assert(readText(path) == good && ui.texts[field("identifier")] == "action");
+
+    // Two and four keys, and the value they need.
+    type("identifier", "walk");
+    selectRow("Key: Shift+Space");
+    choose("kind", "Four keys (directions)");
+    assert(note().canFind("Direction (2D)"));
+    selectRow("Action (walk)");
+    choose("valueKind", "Direction (2D)");
+    selectRow("Key: Shift+W / S / A / D");
+    assert(note().length == 0);
+    binding = file()["bindings"].array[1];
+    assert(binding["kind"].str == "composite2D" && binding["left"]["control"].str == "key.a");
+    assert("primary" !in binding.object && binding["action"].str == "walk");
+    choose("up", "None");
+    choose("down", "None");
+    choose("left", "None");
+    choose("right", "None");
+    assert(ui.texts[statusIdentifier] == "A binding needs at least one key.");
+    assert(file()["bindings"].array[1]["right"]["control"].str == "key.d");
+    choose("kind", "Two keys (less and more)");
+    binding = file()["bindings"].array[1];
+    assert(binding["negative"]["control"].str != binding["primary"]["control"].str && "right" !in binding.object);
+
+    // Renaming a context follows into its actions and bindings.
+    selectRow("Context: Gameplay (gameplay)");
+    type("identifier", "field");
+    type("priority", "7");
+    check("globalContext", true);
+    JSONValue saved = file();
+    assert(saved["contexts"].array[0]["priority"].integer == 7 && saved["contexts"].array[0]["globalContext"].boolean);
+    foreach (section, key; ["actions": "contextIdentifier", "bindings": "context"])
+    {
+        foreach (item; saved[section].array)
+        {
+            assert(item[key].str == "field");
+        }
+    }
+    string beforePriority = readText(path);
+    type("priority", "high");
+    assert(ui.texts[statusIdentifier] == "Priority must be a number.");
+    type("priority", "1.5");
+    assert(readText(path) == beforePriority && ui.texts[field("priority")] == "7");
+
+    // Undo in the Domain Modeler puts back an older manifest but keeps the input definitions in it.
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(readText(manifestPath).canFind("bluelava.audio"));
+    assert(controller.undo() && !readText(manifestPath).canFind("bluelava.audio"));
+    assert(readText(manifestPath).canFind("content://@input:controls"));
+    controller.onUiEvent(buttonEvent(moduleInputIdentifier));
+
+    // Reopening shows the same rows.
+    string[] before = rows();
+    openDesigner();
+    assert(rows() == before && before.length == 5, rows().to!string);
+
+    // Deleting an action takes its keys, deleting a context takes both, and undo brings them back.
+    string full = readText(path);
+    selectRow("Jump (jump)");
+    controller.onUiEvent(buttonEvent(inputDeleteIdentifier));
+    assert(ui.texts[statusIdentifier].startsWith("Deleted the action jump with 1 binding."));
+    assert(file()["actions"].array.length == 1 && file()["bindings"].array.length == 1);
+    selectRow("Context: Gameplay (field)");
+    controller.onUiEvent(buttonEvent(inputDeleteIdentifier));
+    assert(rows().length == 0 && file()["bindings"].array.length == 0);
+    assert(controller.undo() && controller.undo() && readText(path) == full && rows() == before);
+    assert(controller.redo() && file()["actions"].array.length == 1);
+    assert(controller.undo() && readText(path) == full);
+
+    // Bindings of other devices, members the page does not show and untouched lines stay as they are.
+    string hand = `{
+  "identifier": "controls", "origin": "mine",
+  "contexts": [
+    { "identifier": "play", "activeByDefault": true, "extra": 1 }
+  ],
+  "actions": [
+    { "identifier": "go", "valueKind": "scalar", "context": "play", "repeatDelaySeconds": 0.25 }
+  ],
+  "bindings": [
+    { "identifier": "go-pad", "action": "go", "primary": { "deviceClass": "controller", "controlKind": "absoluteAxis", "control": "controller.left_x" }, "deadZone": 0.20 },
+    { "identifier": "go-key", "action": "go", "primary": "key.d", "scale": 0.5, "requiredModifiers": ["numLock"] },
+    { "identifier": "go-code", "action": "go", "primary": { "nativeCode": 78 } }
+  ]
+}
+`;
+    write(path, hand);
+    openDesigner();
+    assert(rows() == ["Context: play", "go", "Other device: controller.left_x", "Key: D", "Key: Keypad +"],
+        rows().to!string);
+    selectRow("Other device: controller.left_x");
+    assert(note().canFind("not a keyboard binding"));
+    selectRow("Key: D");
+    choose("primary", "Right");
+    check("requiredModifiers.alt", true);
+    string written = readText(path);
+    foreach (line; [`{ "identifier": "play", "activeByDefault": true, "extra": 1 }`,
+        `{ "identifier": "go", "valueKind": "scalar", "context": "play", "repeatDelaySeconds": 0.25 }`,
+        `"control": "controller.left_x" }, "deadZone": 0.20 }`, `{ "nativeCode": 78 }`])
+    {
+        assert(written.canFind(line), written);
+    }
+    binding = file()["bindings"].array[1];
+    assert(binding["primary"].str == "key.right" && binding["scale"].floating == 0.5);
+    assert(binding["requiredModifiers"].array == [JSONValue("alt"), JSONValue("numLock")]);
+    assert(file()["origin"].str == "mine");
+    selectRow("Context: play");
+    type("identifier", "run");
+    assert(file()["actions"].array[0]["context"].str == "run" &&
+        "contextIdentifier" !in file()["actions"].array[0].object);
+    assert(controller.undo() && controller.undo() && controller.undo() && readText(path) == hand);
+
+    // A file changed elsewhere is read again before anything is written over it.
+    string outside = hand.replace("mine", "theirs");
+    write(path, outside);
+    controller.onUiEvent(buttonEvent(inputAddContextIdentifier));
+    assert(readText(path) == outside && ui.texts[statusIdentifier].canFind("changed outside the Designer"));
+    controller.onUiEvent(buttonEvent(inputAddContextIdentifier));
+    assert(file()["contexts"].array.length == 2 && file()["origin"].str == "theirs");
+
+    // A file that is not an input definition is named and left alone.
+    write(path, `{"contexts": {}}`);
+    openDesigner();
+    assert(rows().length == 0 && note().canFind("Expected contexts in controls.json to be an array"), note());
+    controller.onUiEvent(buttonEvent(inputAddContextIdentifier));
+    assert(readText(path) == `{"contexts": {}}`);
+}
+
 // The Add dialog groups what can be added and lists the project's prefabs under "Prefab".
 unittest
 {
@@ -2156,7 +2720,8 @@ unittest
         groups.to!string);
     assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
     assert(children[modelerAddPrefabGroup] == ["New Prefab", "crate", "tree"]);
-    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Quad"]);
+    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Quad",
+        "Audio Source"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
     assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
     UiCollectionItem[] none = modelerAddKinds(null);

@@ -37,6 +37,7 @@ d_library(
         "source/bluelava/designer/build_process.d",
         "source/bluelava/designer/designer.d",
         "source/bluelava/designer/edit_history.d",
+        "source/bluelava/designer/input_mapping.d",
         "source/bluelava/designer/interface_designer.d",
         "source/bluelava/designer/json_text.d",
         "source/bluelava/designer/modeling.d",

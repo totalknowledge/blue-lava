@@ -3,7 +3,7 @@
 
 module bluelava.designer.projects;
 
-import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.algorithm.searching : canFind, count, endsWith, startsWith;
 import std.conv : to;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
@@ -13,6 +13,9 @@ version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
 import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
     languageForPath, validHandlerName;
+import bluelava.core.types : componentIdentifierOf;
+import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
+import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.designer.interface_designer : ButtonAction, actionIsSessionFlow, contentPath;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
@@ -1345,6 +1348,8 @@ enum PropertyEditor
     vector,
     /// Anything else, such as an object or a longer list: its JSON in one text field.
     json,
+    /// A string chosen from a list, such as a project's sound: a dropdown.
+    choice,
 }
 
 /// The editor for a property holding `value`.
@@ -1425,6 +1430,167 @@ bool writeComponentProperty(string prefabPath, string localId, size_t componentI
         }
         setMember(*properties, key, value);
         return writeOrderedPrefab(prefabPath, prefab, error);
+    }
+    error = "The entity '" ~ localId ~ "' has no component " ~ (componentIndex + 1).to!string ~ ".";
+    return false;
+}
+
+/// One property the Property Inspector edits: its key in the file, the name shown for it (null
+/// for a name made from the key), its value and its editor.
+struct ComponentProperty
+{
+    string key;
+    string label;
+    JSONValue value;
+    PropertyEditor kind;
+}
+
+/// The type of the component that plays a sound.
+enum string audioSourceComponentType = componentIdentifierOf!SoundSourceComponent;
+
+/// The properties of a component of type `typeIdentifier` holding `properties`: the saved ones
+/// sorted by name, or for an audio source every setting it has, with the runtime's default for
+/// each one that is not saved. `placed` is whether the audio source's entity shows a scene, which
+/// a spatial sound follows.
+ComponentProperty[] componentProperties(string typeIdentifier, JSONValue properties, bool placed)
+{
+    ComponentProperty[] result;
+    JSONValue[string] saved;
+    if (properties.type == JSONType.object)
+    {
+        saved = properties.object;
+    }
+    if (typeIdentifier == audioSourceComponentType)
+    {
+        void setting(T)(string key, string label, T initial)
+        {
+            JSONValue value;
+            static if (is(T : double) && !is(T == bool))
+            {
+                value = propertyNumber(initial);
+            }
+            else
+            {
+                value = JSONValue(initial);
+            }
+            if (auto found = key in saved)
+            {
+                value = *found;
+            }
+            PropertyEditor kind = propertyEditor(value);
+            result ~= ComponentProperty(key, label, value,
+                key == "resource" && kind == PropertyEditor.text ? PropertyEditor.choice : kind);
+        }
+        string place = placed ? "Offset " : "Position ";
+        SoundSourceComponent source;
+        setting("resource", "Sound", source.resource);
+        setting("gain", "Volume", source.gain);
+        setting("looping", "Loop", source.looping);
+        setting("autoplay", "Autoplay", source.autoplay);
+        setting("spatial", "Spatial (3D)", source.spatial);
+        setting("x", place ~ "X (spatial)", source.x);
+        setting("y", place ~ "Y (spatial)", source.y);
+        setting("z", place ~ "Z (spatial)", source.z);
+        setting("group", "Volume group", source.group);
+        setting("pitch", "Pitch", source.pitch);
+        setting("streaming", "Stream from disk", source.streaming);
+    }
+    foreach (key; saved.keys.sort)
+    {
+        if (!result.canFind!(property => property.key == key))
+        {
+            result ~= ComponentProperty(key, null, saved[key], propertyEditor(saved[key]));
+        }
+    }
+    return result;
+}
+
+/// Why `value` cannot be setting `key` of an audio source, or null. The Player stops at a sound
+/// it cannot create.
+string audioSourceProblem(string key, const JSONValue value)
+{
+    import std.math : isFinite;
+
+    double number = value.type == JSONType.float_ ? value.floating :
+        value.type == JSONType.integer ? value.integer : 0;
+    if (!isFinite(number))
+    {
+        return "must be a finite number";
+    }
+    switch (key)
+    {
+        case "gain":
+            return number < 0 ? "must be 0 or more" : null;
+        case "pitch":
+            return number <= 0 || number > maximumPitch ? "must be more than 0 and at most 4" : null;
+        case "group":
+            return value.type == JSONType.string && value.str.strip.length == 0 ? "needs a name" : null;
+        default:
+            return null;
+    }
+}
+
+/// The highest pitch Sulfur's mixer plays.
+private enum double maximumPitch = 4;
+
+/// A new component that plays a sound at `position`, with no sound chosen yet.
+JSONValue newAudioSource(double[3] position)
+{
+    JSONValue component = newComponent(audioSourceComponentType, "resource", "");
+    foreach (axis, key; ["x", "y", "z"])
+    {
+        setNumber(*member(component, "properties"), key, position[axis], 0);
+    }
+    return component;
+}
+
+/// Appends `component` to the entity with `localId` in the prefab at `prefabPath`. `index` is its
+/// place among the entity's components.
+bool appendComponent(string prefabPath, string localId, JSONValue component, out size_t index, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    if (entity is null)
+    {
+        error = "No entity '" ~ localId ~ "' in " ~ prefabPath ~ ".";
+        return false;
+    }
+    JSONValue* components = member(*entity, "components");
+    if (components is null || components.type != JSONType.array)
+    {
+        setMember(*entity, "components", JSONValue(JSONValue[].init));
+        components = member(*entity, "components");
+    }
+    index = components.array.count!(existing => existing.type == JSONType.object);
+    components.array ~= component;
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Removes component `componentIndex` of the entity with `localId` from the prefab at `prefabPath`.
+bool removeComponent(string prefabPath, string localId, size_t componentIndex, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    JSONValue* components = entity is null ? null : member(*entity, "components");
+    if (components !is null && components.type == JSONType.array)
+    {
+        size_t seen;
+        foreach (index, component; components.array)
+        {
+            if (component.type == JSONType.object && seen++ == componentIndex)
+            {
+                components.array = components.array[0 .. index] ~ components.array[index + 1 .. $];
+                return writeOrderedPrefab(prefabPath, prefab, error);
+            }
+        }
     }
     error = "The entity '" ~ localId ~ "' has no component " ~ (componentIndex + 1).to!string ~ ".";
     return false;
@@ -1648,6 +1814,106 @@ bool ensureManifestCapability(string manifestPath, string capability, out string
         !ensureCapability(manifest, capability, changed, error))
     {
         return false;
+    }
+    if (!changed)
+    {
+        return true;
+    }
+    try
+    {
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
+/// Enables the audio capability in the manifest and declares the setting that lets the Player send a
+/// domain's sounds to the speakers, which it does not do without one. A setting that the project
+/// already declares keeps its value.
+bool enableManifestAudio(string manifestPath, out string error)
+{
+    enum outputSetting = audioCapability ~ ".output";
+    JSONValue manifest;
+    JsonLayout layout;
+    bool changed;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout) ||
+        !ensureCapability(manifest, audioCapability, changed, error))
+    {
+        return false;
+    }
+    JSONValue* settings = member(manifest, "settings");
+    if (settings is null)
+    {
+        setMember(manifest, "settings", JSONValue(JSONValue[].init));
+        settings = member(manifest, "settings");
+    }
+    else if (settings.type != JSONType.array)
+    {
+        error = "Expected settings in manifest.json to be an array.";
+        return false;
+    }
+    bool declared;
+    foreach (ref setting; settings.array)
+    {
+        JSONValue* identifier = member(setting, "identifier");
+        declared = declared || (identifier !is null && identifier.type == JSONType.string &&
+            identifier.str == outputSetting);
+    }
+    if (!declared)
+    {
+        settings.array ~= parseJSON(`{"identifier":"` ~ outputSetting ~ `","displayName":"Play sound",` ~
+            `"valueKind":"boolean","defaultValue":true,"overridableScopes":["userPreferences","deployment"]}`,
+            JSONOptions.preserveObjectOrder);
+        changed = true;
+    }
+    if (!changed)
+    {
+        return true;
+    }
+    try
+    {
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
+/// Lists the input definition `identifier` in the manifest, which the Player loads it from, and
+/// enables the input capability.
+bool registerInputDefinition(string manifestPath, string identifier, out string error)
+{
+    JSONValue manifest;
+    JsonLayout layout;
+    bool changed;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout) ||
+        !ensureCapability(manifest, inputCapability, changed, error))
+    {
+        return false;
+    }
+    JSONValue* listed = member(manifest, "inputDefinitions");
+    if (listed is null)
+    {
+        setMember(manifest, "inputDefinitions", JSONValue(JSONValue[].init));
+        listed = member(manifest, "inputDefinitions");
+    }
+    else if (listed.type != JSONType.array)
+    {
+        error = "Expected inputDefinitions in manifest.json to be an array.";
+        return false;
+    }
+    if (!listed.array.canFind!(entry => entry.type == JSONType.string &&
+        (entry.str == identifier || entry.str.endsWith("@input:" ~ identifier))))
+    {
+        listed.array ~= JSONValue("content://@input:" ~ identifier);
+        changed = true;
     }
     if (!changed)
     {
@@ -2520,7 +2786,6 @@ private ubyte[] soundWave(bool whale)
 /// Saves an imported or synthesized effect and enables audio for menu-only projects.
 string saveProjectSound(string root, string name, string source, bool whale, out string error)
 {
-    import bluelava.modules.audio.api : audioCapability;
     import bluelava.sulfur.native;
     import std.path : extension;
     import std.file : getSize, remove;
