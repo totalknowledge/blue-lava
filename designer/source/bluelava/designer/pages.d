@@ -9,6 +9,7 @@ import std.uni : toLower;
 import bluelava.designer.projects : PropertyEditor;
 import std.json : JSONType, JSONValue;
 import bluelava.modules.ui.api;
+import std.string : indexOf;
 
 enum pagesIdentifier = "designer.pages";
 enum moduleBarIdentifier = "designer.module-bar";
@@ -17,10 +18,12 @@ enum moduleProjectsIdentifier = "designer.module.projects";
 enum moduleDesignerIdentifier = "designer.module.designer";
 enum moduleModelerIdentifier = "designer.module.modeler";
 enum moduleScriptIdentifier = "designer.module.script";
+enum moduleInputIdentifier = "designer.module.input";
 enum projectsPageIdentifier = "designer.page.projects";
 enum designerPageIdentifier = "designer.page.designer";
 enum modelerPageIdentifier = "designer.page.modeler";
 enum scriptPageIdentifier = "designer.page.script";
+enum inputPageIdentifier = "designer.page.input";
 enum settingsPageIdentifier = "designer.page.settings";
 enum settingsDirectoryIdentifier = "designer.settings.directory";
 
@@ -28,6 +31,7 @@ enum designerIconProjects = "builtin://branding/designer/projects.svg";
 enum designerIconUi = "builtin://branding/designer/ui-designer.svg";
 enum designerIconModeler = "builtin://branding/designer/scene-composer.svg";
 enum designerIconScript = "builtin://branding/designer/script-editor.svg";
+enum designerIconInput = "builtin://branding/designer/input.svg";
 enum designerIconSettings = "builtin://branding/designer/settings.svg";
 
 enum designerSelectionIdentifier = "designer.ui.selection";
@@ -139,9 +143,24 @@ enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
 enum modelerViewportIdentifier = "designer.modeler.viewport-label";
 enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
+/// Adds an audio source to the selection, or removes the selected one.
+enum modelerAudioSourceIdentifier = "designer.modeler.audio-source";
+enum modelerInspectorSpacerIdentifier = "designer.modeler.inspector.spacer";
 enum modelerPropertiesIdentifier = "designer.modeler.properties";
 /// Prefix of the property editors' identifiers: `<prefix><index>`, or `<prefix><index>.<element>`.
+enum modelerNoticeIdentifier = "designer.modeler.notice";
 enum modelerPropertyPrefix = "designer.modeler.property.";
+enum inputFileIdentifier = "designer.input.file";
+enum inputTreeIdentifier = "designer.input.tree";
+enum inputAddContextIdentifier = "designer.input.add-context";
+enum inputAddActionIdentifier = "designer.input.add-action";
+enum inputAddBindingIdentifier = "designer.input.add-binding";
+enum inputStatusIdentifier = "designer.input.status";
+enum inputDeleteIdentifier = "designer.input.delete";
+enum inputSelectionIdentifier = "designer.input.selection";
+enum inputSettingsIdentifier = "designer.input.settings";
+enum inputSettingPrefix = "designer.input.setting.";
+enum inputNotePrefix = "designer.input.note.";
 enum modelerEntityIdentifier = "designer.modeler.entity";
 enum modelerXIdentifier = "designer.modeler.x";
 enum modelerYIdentifier = "designer.modeler.y";
@@ -198,6 +217,7 @@ enum ulong modelerAddMenuDomain = 18;
 enum ulong modelerAddNewPrefab = 19;
 enum ulong modelerAddWorld2D = 20;
 enum ulong modelerAddQuad2D = 21;
+enum ulong modelerAddAudioSource = 22;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
 immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
@@ -335,7 +355,7 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         kind: UiControlKind.column,
         identifier: pagesIdentifier,
         placement: fill(),
-        children: [projectsPage, designerPage(), modelerPage(), scriptPage(), settingsPage()],
+        children: [projectsPage, designerPage(), modelerPage(), scriptPage(), inputPage(), settingsPage()],
     };
     UiControlDescription workspace = {
         kind: UiControlKind.column,
@@ -620,12 +640,18 @@ private UiControlDescription designerPage()
 /// Keep captions visually distinct from the fields below them.
 private void designerLabel(ref UiControlDescription label)
 {
+    inspectorLabel(label, 22);
+    label.style.states[0].paddingY = 2;
+}
+
+/// Small text without a label's usual box and padding, which leave too little of a narrow column.
+private void inspectorLabel(ref UiControlDescription label, double height)
+{
     smallText(label);
     label.style.variant = UiStyleVariant.flat;
     label.style.states[0].fields |= UiStyleField.padding | UiStyleField.minSize;
-    label.style.states[0].paddingY = 2;
     label.style.states[0].paddingX = 4;
-    label.style.states[0].minHeight = 22;
+    label.style.states[0].minHeight = height;
 }
 
 /// Use the same height for the file selector, buttons and text inputs on the UI Designer page.
@@ -881,14 +907,19 @@ private UiControlDescription modelerPage()
     compactField(entityName);
     UiControlDescription selection = wrappedLabel(modelerSelectionIdentifier,
         "Select a domain, prefab, entity, or component to inspect it.");
-    smallText(selection);
+    inspectorLabel(selection, 22);
     UiControlDescription details = wrappedLabel(modelerDetailsIdentifier, "");
-    smallText(details);
+    inspectorLabel(details, 22);
+    UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
+        "Add an audio source to the selection, or remove the selected one");
+    audioSource.visible = false;
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: modelerPropertiesIdentifier,
+        visible: false,
         gap: 4,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        overflow: UiOverflow.scroll,
+        placement: fill(),
     };
     UiControlDescription tools = {
         kind: UiControlKind.row,
@@ -918,9 +949,9 @@ private UiControlDescription modelerPage()
     dimension.pageIncrement = 100.0 / 3;
     dimension.wheelIncrement = 100.0 / 3;
     UiControlDescription flatEnd = {kind: UiControlKind.label, text: "2D"};
-    smallText(flatEnd);
+    inspectorLabel(flatEnd, 22);
     UiControlDescription deepEnd = {kind: UiControlKind.label, text: "3D"};
-    smallText(deepEnd);
+    inspectorLabel(deepEnd, 22);
     UiControlDescription dimensionLabel = {
         kind: UiControlKind.label,
         identifier: modelerDimensionLabelIdentifier,
@@ -928,7 +959,7 @@ private UiControlDescription modelerPage()
         minWidth: 64,
         maxWidth: 64,
     };
-    smallText(dimensionLabel);
+    inspectorLabel(dimensionLabel, 22);
     UiControlDescription dimensionRow = inspectorRow("View", [flatEnd, dimension, deepEnd]);
     dimensionRow.identifier = "designer.modeler.dimension.row";
     dimensionRow.gap = 6;
@@ -949,7 +980,7 @@ private UiControlDescription modelerPage()
     // the Property Inspector shows.
     UiControlDescription inspectorSpacer = {
         kind: UiControlKind.pane,
-        identifier: "designer.modeler.inspector.spacer",
+        identifier: modelerInspectorSpacerIdentifier,
         placement: fill(),
     };
     UiControlDescription inspector = sideColumn("designer.modeler.inspector", "Property Inspector", [
@@ -959,6 +990,7 @@ private UiControlDescription modelerPage()
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
             modelerRotationZIdentifier]),
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
+        audioSource,
         details,
         properties,
         inspectorSpacer,
@@ -973,16 +1005,121 @@ private UiControlDescription modelerPage()
     return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector]);
 }
 
+/// The words of property key `key` as a readable name: "fixedDeltaNanoseconds" becomes
+/// "Fixed delta nanoseconds". Words written in capitals, such as "URL" or "X", keep them.
+string propertyDisplayName(string key)
+{
+    import std.array : join;
+    import std.uni : isLower, isNumber, isUpper, toLower, toUpper;
+    import std.utf : toUTF8, toUTF32;
+
+    dstring text = key.toUTF32;
+    dstring[] words;
+    dstring word;
+    foreach (index, letter; text)
+    {
+        if (letter == '_' || letter == '-' || letter == '.' || letter == ' ')
+        {
+            words ~= word;
+            word = null;
+            continue;
+        }
+        if (word.length != 0)
+        {
+            dchar previous = word[$ - 1];
+            bool endsCapitals = isUpper(previous) && isUpper(letter) && index + 1 < text.length &&
+                isLower(text[index + 1]);
+            if ((isLower(previous) && (isUpper(letter) || isNumber(letter))) || endsCapitals)
+            {
+                words ~= word;
+                word = null;
+            }
+        }
+        word ~= letter;
+    }
+    words ~= word;
+    string[] result;
+    foreach (part; words)
+    {
+        if (part.length == 0)
+        {
+            continue;
+        }
+        if (result.length == 0)
+        {
+            part = toUpper(part[0]) ~ part[1 .. $];
+        }
+        else if (part.length > 1 && !isUpper(part[1]))
+        {
+            part = toLower(part[0]) ~ part[1 .. $];
+        }
+        result ~= part.toUTF8;
+    }
+    return result.length == 0 ? key : result.join(" ");
+}
+
+/// Splits `name` into lines of 12-point text at most `width` pixels wide, between words where it
+/// can. A label shows one line only and ends a longer one with an ellipsis.
+string[] propertyNameLines(string name, double width)
+{
+    import std.array : split;
+    import std.utf : stride;
+
+    double letterWidth(string letter)
+    {
+        enum narrow = " !'(),.:;I[]fijlrt|";
+        enum wide = "%@MWmw";
+        return narrow.indexOf(letter) >= 0 ? 5.5 : wide.indexOf(letter) >= 0 ? 12.5 :
+            letter[0] >= 'A' && letter[0] <= 'Z' ? 9.5 : letter[0] < 0x80 ? 8 : 12.5;
+    }
+    double textWidth(string text)
+    {
+        double total = 0;
+        for (size_t index; index < text.length; index += stride(text, index))
+        {
+            total += letterWidth(text[index .. index + stride(text, index)]);
+        }
+        return total;
+    }
+    string[] lines;
+    string line;
+    foreach (word; name.split)
+    {
+        if (line.length != 0 && textWidth(line ~ " " ~ word) > width)
+        {
+            lines ~= line;
+            line = null;
+        }
+        line ~= (line.length == 0 ? "" : " ") ~ word;
+        while (textWidth(line) > width)
+        {
+            size_t end = stride(line, 0);
+            while (textWidth(line[0 .. end + stride(line, end)]) <= width)
+            {
+                end += stride(line, end);
+            }
+            lines ~= line[0 .. end];
+            line = line[end .. $];
+        }
+    }
+    return line.length == 0 && lines.length != 0 ? lines : lines ~ line;
+}
+
 /// The Property Inspector's editor for component property `key` holding `value`, as a column of
-/// the property's name and its inputs. Number fields show whole numbers without a fraction.
-UiControlDescription componentPropertyEditor(size_t index, string key, const JSONValue value, PropertyEditor kind)
+/// the property's readable name, on as many lines as it needs, and its inputs. `label` replaces
+/// the name made from the key, and `choices` are the items of a dropdown. Number fields show
+/// whole numbers without a fraction. Identifiers begin with `prefix` and `index`.
+UiControlDescription componentPropertyEditor(size_t index, string key, const JSONValue value, PropertyEditor kind,
+    string label = null, UiDropdownItem[] choices = null, string prefix = modelerPropertyPrefix)
 {
     import bluelava.designer.json_text : compactJson;
     import std.conv : to;
 
+    string shown = label.length != 0 ? label : propertyDisplayName(key);
+    string keyDescription = "Property " ~ key;
     string identifier(size_t element = size_t.max)
     {
-        return modelerPropertyPrefix ~ index.to!string ~ (element == size_t.max ? "" : "." ~ element.to!string);
+        return prefix ~ index.to!string ~ (element == size_t.max ? "" : "." ~ element.to!string);
     }
     UiControlDescription field(string id, string text, string name)
     {
@@ -991,6 +1128,7 @@ UiControlDescription componentPropertyEditor(size_t index, string key, const JSO
             identifier: id,
             text: text,
             accessibilityName: name,
+            accessibilityDescription: keyDescription,
             placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
             minWidth: 40,
         };
@@ -1000,6 +1138,10 @@ UiControlDescription componentPropertyEditor(size_t index, string key, const JSO
     string number(const JSONValue element)
     {
         return element.type == JSONType.float_ ? formatPropertyNumber(element.floating) : compactJson(element);
+    }
+    UiControlDescription name(double width)
+    {
+        return inspectorLines(identifier() ~ ".name", shown, width, keyDescription);
     }
     UiControlDescription column = {
         kind: UiControlKind.column,
@@ -1012,15 +1154,28 @@ UiControlDescription componentPropertyEditor(size_t index, string key, const JSO
         UiControlDescription box = {
             kind: UiControlKind.checkbox,
             identifier: identifier(),
-            text: key,
+            accessibilityName: shown,
+            accessibilityDescription: keyDescription,
             value: value.type == JSONType.true_ ? 1 : 0,
         };
         smallText(box);
-        column.children = [box];
+        if (propertyNameLines(shown, checkboxNameWidth).length == 1)
+        {
+            box.text = shown;
+            box.placement.width = UiSize(UiSizeMode.fill, 1);
+            column.children = [box];
+            return column;
+        }
+        box.placement.width = UiSize(UiSizeMode.fixed, 26);
+        UiControlDescription row = {
+            kind: UiControlKind.row,
+            gap: 2,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: [box, name(checkboxNameWidth)],
+        };
+        column.children = [row];
         return column;
     }
-    UiControlDescription name = {kind: UiControlKind.label, text: key};
-    smallText(name);
     UiControlDescription inputs = {
         kind: UiControlKind.row,
         gap: 2,
@@ -1031,24 +1186,59 @@ UiControlDescription componentPropertyEditor(size_t index, string key, const JSO
         case PropertyEditor.checkbox:
             break;
         case PropertyEditor.number:
-            inputs.children = [field(identifier(), number(value), key)];
+            inputs.children = [field(identifier(), number(value), shown)];
             break;
         case PropertyEditor.text:
-            inputs.children = [field(identifier(), value.str, key)];
+            inputs.children = [field(identifier(), value.str, shown)];
             break;
         case PropertyEditor.vector:
             foreach (element, part; value.array)
             {
-                inputs.children ~= field(identifier(element), number(part), key ~ " " ~ (element + 1).to!string);
+                inputs.children ~= field(identifier(element), number(part), shown ~ " " ~ (element + 1).to!string);
             }
             break;
         case PropertyEditor.json:
-            inputs.children = [field(identifier(), compactJson(value), key)];
+            inputs.children = [field(identifier(), compactJson(value), shown)];
+            break;
+        case PropertyEditor.choice:
+            UiControlDescription list = field(identifier(), null, shown);
+            list.kind = UiControlKind.dropdown;
+            list.dropdownKind = UiDropdownKind.select;
+            list.dropdownItems = choices;
+            inputs.children = [list];
             break;
     }
-    column.children = [name, inputs];
+    column.children = [name(propertyNameWidth), inputs];
     return column;
 }
+
+/// `text` in small type on as many lines of at most `width` pixels as it needs.
+UiControlDescription inspectorLines(string identifier, string text, double width = propertyNameWidth,
+    string description = null)
+{
+    UiControlDescription lines = {
+        kind: UiControlKind.column,
+        identifier: identifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    foreach (part; propertyNameLines(text, width))
+    {
+        UiControlDescription line = {
+            kind: UiControlKind.label,
+            text: part,
+            accessibilityDescription: description,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 17)),
+        };
+        inspectorLabel(line, 16);
+        lines.children ~= line;
+    }
+    return lines;
+}
+
+/// The width left for a property's name in the 252-pixel Property Inspector, inside its padding
+/// and beside its scroll bar, and beside a checkbox.
+private enum double propertyNameWidth = 212;
+private enum double checkboxNameWidth = 184;
 
 /// A number for a property field: at most six decimals, without trailing zeros.
 string formatPropertyNumber(double value)
@@ -1100,6 +1290,7 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs)
         item(modelerAddCamera, modelerAddBasicGroup, "Camera"),
         item(modelerAddWorld2D, modelerAddBasicGroup, "2D Scene"),
         item(modelerAddQuad2D, modelerAddBasicGroup, "2D Quad"),
+        item(modelerAddAudioSource, modelerAddBasicGroup, "Audio Source"),
         item(modelerAddShapeGroup, 0, "Shape / Primitive"),
         item(modelerAddBox, modelerAddShapeGroup, "Box"),
         item(modelerAddSphere, modelerAddShapeGroup, "Sphere"),
@@ -1126,6 +1317,7 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddWorld2D: return "World 2D";
         case modelerAddQuad2D: return "Quad";
         case modelerAddCamera: return "Camera";
+        case modelerAddAudioSource: return "Sound";
         case modelerAddBox: return "Box";
         case modelerAddSphere: return "Sphere";
         case modelerAddCylinder: return "Cylinder";
@@ -1248,10 +1440,10 @@ private UiControlDescription inspectorRow(string labelText, UiControlDescription
     UiControlDescription label = {
         kind: UiControlKind.label,
         text: labelText,
-        minWidth: 56,
-        maxWidth: 56,
+        minWidth: 70,
+        maxWidth: 70,
     };
-    smallText(label);
+    inspectorLabel(label, 22);
     UiControlDescription row = {
         kind: UiControlKind.row,
         gap: 2,
@@ -1533,6 +1725,64 @@ private UiControlDescription checkedBox(string identifier, string text, bool on)
     return control;
 }
 
+private UiControlDescription inputPage()
+{
+    UiControlDescription file = {
+        kind: UiControlKind.dropdown,
+        identifier: inputFileIdentifier,
+        accessibilityName: "Input definition file",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    file.dropdownKind = UiDropdownKind.select;
+    file.allowEmptySelection = true;
+    designerControl(file);
+    UiControlDescription tree = {
+        kind: UiControlKind.collection,
+        identifier: inputTreeIdentifier,
+        placement: fill(),
+        accessibilityName: "Input contexts, actions and bindings",
+        minHeight: 160,
+    };
+    tree.collection.allowEmpty = true;
+    tree.collection.emptyText = "Choose Add context to start the game's input controls.";
+    tree.collection.tree = true;
+    UiControlDescription buttons = {
+        kind: UiControlKind.row,
+        identifier: "designer.input.actions",
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            designerButton(inputAddContextIdentifier, "Add context", "Add a group of actions that is active together"),
+            designerButton(inputAddActionIdentifier, "Add action", "Add an action to the selected context"),
+            designerButton(inputAddBindingIdentifier, "Add key", "Add a keyboard binding to the selected action"),
+            designerButton(inputDeleteIdentifier, "Delete", "Delete the selected context, action or binding"),
+        ],
+    };
+    UiControlDescription list = {
+        kind: UiControlKind.column,
+        identifier: "designer.input.list",
+        padding: 8,
+        gap: 8,
+        placement: fill(),
+        children: [wrappedLabel("designer.input.list.title", "Contexts, actions and keys"), file, buttons, tree,
+            wrappedLabel(inputStatusIdentifier, "")],
+    };
+    UiControlDescription selection = wrappedLabel(inputSelectionIdentifier, "");
+    inspectorLabel(selection, 22);
+    UiControlDescription settings = {
+        kind: UiControlKind.column,
+        identifier: inputSettingsIdentifier,
+        gap: 4,
+        overflow: UiOverflow.scroll,
+        placement: fill(),
+    };
+    UiControlDescription inspector = sideColumn("designer.input.inspector", "Property Inspector",
+        [selection, settings], 320);
+    inspector.padding = 8;
+    inspector.gap = 4;
+    return page(inputPageIdentifier, "Input", [list, inspector]);
+}
+
 private UiControlDescription moduleBar()
 {
     UiControlDescription bar = {
@@ -1546,6 +1796,7 @@ private UiControlDescription moduleBar()
             moduleButton(moduleDesignerIdentifier, "UI Designer", designerIconUi),
             moduleButton(moduleModelerIdentifier, "Domain Modeler", designerIconModeler),
             moduleButton(moduleScriptIdentifier, "Script Editor", designerIconScript),
+            moduleButton(moduleInputIdentifier, "Input", designerIconInput),
         ],
     };
     return bar;
