@@ -16,8 +16,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: website/
+
+  # A separate job, because GitHub can take a moment to list a new artifact and
+  # deploy-pages fails without retrying when it finds none.
+  deploy:
+    needs: build
     runs-on: ubuntu-24.04
     permissions:
       pages: write
@@ -26,12 +39,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: website/
       - uses: actions/deploy-pages@v4
         id: deployment
