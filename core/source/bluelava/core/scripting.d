@@ -148,7 +148,7 @@ struct ScriptFunction
     ScriptApiSurface surface;
     string name;
     ScriptSignature* signature;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void* user;
     ScriptSignature* portableSignature;
     string namedSurface;
@@ -160,7 +160,7 @@ struct ScriptEvent
     ScriptApiSurface surface;
     string name;
     const(sulfur_event_type)* type;
-    sulfur_embed_event_convert_fn convert;
+    sulfur_embed_event_convert_function convert;
     string namedSurface;
 }
 

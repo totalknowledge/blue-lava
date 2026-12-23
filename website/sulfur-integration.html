@@ -110,7 +110,7 @@ script callers can save and restore pose, velocity, and sleep state.</p>
   visitor. A native conversion or import API is also needed to convert an authored body description
   and its shape data to a differently configured physics world.</li>
 <li>Sulfur has in-place setters for mass, motion, material, filters, and shapes. It has no live setters
-  for <code>sulfur_physics_body_desc.continuous</code> or <code>allow_sleep</code>, and no atomic update covering multiple
+  for <code>sulfur_physics_body_description.continuous</code> or <code>allow_sleep</code>, and no atomic update covering multiple
   body properties. <code>sulfur_scene_physics_body_add</code> derives a scene mesh at creation. A corresponding
   operation that derives colliders for an existing body is needed.</li>
 <li>Full native world snapshots and restore, including joint and solver state, are unavailable.

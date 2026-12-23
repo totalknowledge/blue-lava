@@ -14,8 +14,8 @@ load("//tools:sdks.bzl", "windows_sulfur")
 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _ARCHIVE_NAME = "sulfur-linux-x86_64.tar.gz"
-_SELECTOR_RELEASE = "0.26.1221"
-_SELECTOR_SHA256 = "3a276ab58f974a9e37c04ba5eb8e6a979e608e57d13b8bf002530c4931a76fc8"
+_SELECTOR_RELEASE = "0.26.1223"
+_SELECTOR_SHA256 = "4576a6c37074090290b1cb3134a98587c0320da0624496f2671a491fb7b5ad07"
 
 def _version_numbers(version):
     numbers = []
@@ -107,7 +107,7 @@ def _sulfur_release_repository_impl(rctx):
     minimum = _version_numbers(_SELECTOR_RELEASE)
     release_numbers = _version_numbers(release_version)
     if release_numbers == None or release_numbers < minimum:
-        fail("The Designer file selector requires Sulfur %s or newer." % _SELECTOR_RELEASE)
+        fail("Blue Lava requires Sulfur %s or newer." % _SELECTOR_RELEASE)
     installed_numbers = _version_numbers(installed_version) if installed_version != None else None
     if installed_numbers == None or release_numbers > installed_numbers:
         installed_subsystems = []
@@ -117,7 +117,7 @@ def _sulfur_release_repository_impl(rctx):
 
     resolved = _version_numbers(rctx.read(installed_version_file))
     if resolved == None or resolved < minimum:
-        fail("The installed Sulfur SDK lacks the file selector. Required version: " + _SELECTOR_RELEASE)
+        fail("The installed Sulfur SDK is too old. Required version: " + _SELECTOR_RELEASE)
     for entry in sdk_path.readdir():
         rctx.symlink(entry, entry.basename)
 

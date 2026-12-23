@@ -115,7 +115,7 @@ diff --git a/src/window/win32.c b/src/window/win32.c
 +}
 +
 +sulfur_status sulfur_window_get_display(const sulfur_window_context *context, size_t index,
-+                                        sulfur_window_display_info *info)
++                                        sulfur_window_display_information *info)
 +{
 +    if (!context || !info) return SULFUR_STATUS_INVALID_ARGUMENT;
 +    display_query query = {.index = index};
@@ -123,7 +123,7 @@ diff --git a/src/window/win32.c b/src/window/win32.c
 +    if (!query.match) return SULFUR_STATUS_INVALID_RANGE;
 +    MONITORINFOEXW monitor = {.cbSize = sizeof(monitor)};
 +    if (!GetMonitorInfoW(query.match, (MONITORINFO *)&monitor)) return SULFUR_STATUS_TRANSFER_FAILED;
-+    *info = (sulfur_window_display_info){
++    *info = (sulfur_window_display_information){
 +        .id = (uint64_t)(uintptr_t)query.match,
 +        .mode_width = (uint32_t)(monitor.rcMonitor.right - monitor.rcMonitor.left),
 +        .mode_height = (uint32_t)(monitor.rcMonitor.bottom - monitor.rcMonitor.top),
@@ -163,7 +163,7 @@ diff --git a/src/window/win32.c b/src/window/win32.c
 +    win32_window *native = window->native;
 +    if (window->confirmed.close_requested || native->fullscreen ||
 +        sulfur_graphics_target_has_active_frame(native->target)) return SULFUR_STATUS_RESOURCE_BUSY;
-+    const sulfur_window_info *info = &window->requested;
++    const sulfur_window_information *info = &window->requested;
 +    RECT size;
 +    if (!width || !height || width < info->min_width || height < info->min_height ||
 +        (info->max_width && width > info->max_width) || (info->max_height && height > info->max_height) ||
@@ -186,11 +186,11 @@ diff --git a/src/window/win32.c b/src/window/win32.c
 +    return sulfur_graphics_target_set_presentation_preference(native->target, preference);
 +}
 +
-+sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window, sulfur_graphics_presentation_info *info)
++sulfur_status sulfur_window_get_presentation_information(const sulfur_window *window, sulfur_graphics_presentation_information *info)
 +{
 +    if (!window || !window->native || !info) return SULFUR_STATUS_INVALID_ARGUMENT;
 +    const win32_window *native = window->native;
-+    return sulfur_graphics_target_get_presentation_info(native->target, info);
++    return sulfur_graphics_target_get_presentation_information(native->target, info);
 +}
 diff --git a/src/audio/wasapi.c b/src/audio/wasapi.c
 new file mode 100644
@@ -301,7 +301,7 @@ new file mode 100644
 +
 +static sulfur_status wasapi_enumerate_devices(void *state, sulfur_audio_device_report_fn report, void *target)
 +{
-+    sulfur_audio_device_info info;
++    sulfur_audio_device_information info;
 +    (void)state;
 +    memset(&info, 0, sizeof(info));
 +    info.id = 1;
@@ -440,7 +440,7 @@ new file mode 100644
 +    return 0;
 +}
 +
-+static sulfur_status wasapi_open_playback(void *state, const sulfur_audio_playback_desc *desc,
++static sulfur_status wasapi_open_playback(void *state, const sulfur_audio_playback_description *desc,
 +                                          sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
 +                                          void *target, void **result)
 +{

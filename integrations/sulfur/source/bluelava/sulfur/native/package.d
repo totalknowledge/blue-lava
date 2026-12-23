@@ -56,7 +56,7 @@ unittest
     assert(eventCount == 1);
     sulfur_event_context_destroy(events);
 
-    sulfur_runtime_config config;
+    sulfur_runtime_configuration config;
     config.mode = sulfur_runtime_mode.SULFUR_RUNTIME_MANUAL;
     config.render_on_demand = true;
 

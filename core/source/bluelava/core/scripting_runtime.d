@@ -67,10 +67,10 @@ final class ScriptRuntime
     private EngineContext engine;
     private ScriptApi api;
     private string adapterName;
-    private sulfur_embed_config embedConfiguration;
+    private sulfur_embed_configuration embedConfiguration;
     private ScriptExecutionPolicy executionPolicy;
     private sulfur_embed_value_limits valueLimits;
-    private sulfur_embed_webassembly_config webAssemblyConfiguration;
+    private sulfur_embed_webassembly_configuration webAssemblyConfiguration;
     private ScriptContextLoader contextLoader;
     private sulfur_status delegate(sulfur_embed_context*, ref sulfur_embed_diagnostic) artifactLoader;
     private sulfur_status delegate(ScriptRuntime, ref sulfur_embed_diagnostic) workerLoader;
@@ -108,7 +108,7 @@ final class ScriptRuntime
     /// limits; its execution policy is replaced by the one built from `config`.
     /// `additionalFunctions` adds functions of other engine surfaces, such as the resource surface.
     static sulfur_status create(EngineContext engine, const ScriptingConfig config, ScriptLanguage language,
-        sulfur_embed_config embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
+        sulfur_embed_configuration embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
         out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null)
     {
         if (!config.languageEnabled(language))
@@ -123,7 +123,7 @@ final class ScriptRuntime
     }
 
     package static sulfur_status create(EngineContext engine, const ScriptingConfig config, string language,
-        sulfur_embed_config embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
+        sulfur_embed_configuration embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
         out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null, string worker = null,
         bool managedCallbacks = false)
     {
@@ -895,7 +895,7 @@ final class ScriptRuntime
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const(sulfur_event_type)* eventType;
-        sulfur_embed_event_convert_fn convert;
+        sulfur_embed_event_convert_function convert;
         if (kind == "entity_lifecycle")
         {
             eventType = &entityLifecycleEventType;
@@ -1201,7 +1201,7 @@ private final class ScriptSystem
 /// functions with Sulfur's typed bindings, which every language takes, and the others with
 /// dynamic bindings where the language takes them. On failure the context is destroyed and
 /// `diagnostic` explains why.
-private sulfur_status openBoundContext(string language, sulfur_embed_config config,
+private sulfur_status openBoundContext(string language, sulfur_embed_configuration config,
     ScriptFunction[] permitted, out sulfur_embed_context* context, out sulfur_embed_binding[] bindings,
     ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false, ScriptFunction[]* registered = null)
 {
@@ -2127,7 +2127,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             openScriptAdapter(language);
         }
         sulfur_embed_diagnostic diagnostic;
-        status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
+        status = ScriptRuntime.create(engine, config, language, sulfur_embed_configuration.init,
             bindings, script.runtime, diagnostic, events, worker, true);
         if (status == SULFUR_STATUS_SUCCESS && worker.length == 0 && script.definition.compiled)
         {
@@ -2149,7 +2149,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             if (worker.length != 0)
             {
                 config.mode = ScriptExecutionModeSelection.sandboxed;
-                status = ScriptRuntime.create(engine, config, language, sulfur_embed_config.init,
+                status = ScriptRuntime.create(engine, config, language, sulfur_embed_configuration.init,
                     bindings, script.runtime, diagnostic, events, worker, true);
             }
             else if (diagnostic.message.ptr.fromStringz.startsWith("No available adapter"))
@@ -2331,7 +2331,7 @@ private final class GameplayCallback
     sulfur_embed_value callable;
     sulfur_event_context* events;
     sulfur_event_subscription subscription;
-    sulfur_embed_event_convert_fn convert;
+    sulfur_embed_event_convert_function convert;
     bool useHandle;
     sulfur_embed_value[] deferredEvents;
     sulfur_event_timer deferredTimer;

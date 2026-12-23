@@ -2327,8 +2327,8 @@ immutable string[] imageExtensions = [
 bool validateScreenArtwork(string path, out string error)
 {
     import bluelava.sulfur.native : sulfur_visual, sulfur_visual_load_memory, sulfur_visual_destroy,
-        sulfur_visual_get_svg, sulfur_visual_get_image, sulfur_image_get_png_info, sulfur_image_png_info,
-        sulfur_image_get_jpeg_info, sulfur_image_jpeg_info, SULFUR_STATUS_SUCCESS;
+        sulfur_visual_get_svg, sulfur_visual_get_image, sulfur_image_get_png_information, sulfur_image_png_information,
+        sulfur_image_get_jpeg_information, sulfur_image_jpeg_information, SULFUR_STATUS_SUCCESS;
     import std.path : extension;
 
     string suffix = extension(path).toLower();
@@ -2362,10 +2362,10 @@ bool validateScreenArtwork(string path, out string error)
             error = "Image contents do not match " ~ suffix ~ ".";
             return false;
         }
-        sulfur_image_png_info png;
-        sulfur_image_jpeg_info jpeg;
-        if ((suffix == ".png" && sulfur_image_get_png_info(image, &png) != SULFUR_STATUS_SUCCESS) ||
-            ((suffix == ".jpg" || suffix == ".jpeg") && sulfur_image_get_jpeg_info(image, &jpeg) != SULFUR_STATUS_SUCCESS))
+        sulfur_image_png_information png;
+        sulfur_image_jpeg_information jpeg;
+        if ((suffix == ".png" && sulfur_image_get_png_information(image, &png) != SULFUR_STATUS_SUCCESS) ||
+            ((suffix == ".jpg" || suffix == ".jpeg") && sulfur_image_get_jpeg_information(image, &jpeg) != SULFUR_STATUS_SUCCESS))
         {
             error = "Image contents do not match " ~ suffix ~ ".";
             return false;
@@ -2418,8 +2418,8 @@ string sceneArtwork(string scene)
 /// The width and height of the image file at `path`, in pixels or, for an SVG, in its own units.
 bool artworkSize(string path, out double width, out double height, out string error)
 {
-    import bluelava.sulfur.native : sulfur_image_get_info, sulfur_image_info, sulfur_svg_get_info,
-        sulfur_svg_info, sulfur_visual, sulfur_visual_destroy, sulfur_visual_get_image,
+    import bluelava.sulfur.native : sulfur_image_get_information, sulfur_image_information, sulfur_svg_get_information,
+        sulfur_svg_information, sulfur_visual, sulfur_visual_destroy, sulfur_visual_get_image,
         sulfur_visual_get_svg, sulfur_visual_load_memory, SULFUR_STATUS_SUCCESS;
 
     ubyte[] bytes;
@@ -2441,18 +2441,18 @@ bool artworkSize(string path, out double width, out double height, out string er
     scope (exit) sulfur_visual_destroy(visual);
     if (auto svg = sulfur_visual_get_svg(visual))
     {
-        sulfur_svg_info info;
+        sulfur_svg_information info;
         width = height = 1;
-        if (sulfur_svg_get_info(svg, &info) == SULFUR_STATUS_SUCCESS && info.has_aspect_ratio &&
+        if (sulfur_svg_get_information(svg, &info) == SULFUR_STATUS_SUCCESS && info.has_aspect_ratio &&
             info.aspect_ratio > 0)
         {
             width = info.aspect_ratio;
         }
         return true;
     }
-    sulfur_image_info info;
+    sulfur_image_information info;
     auto image = sulfur_visual_get_image(visual);
-    if (image is null || sulfur_image_get_info(image, &info) != SULFUR_STATUS_SUCCESS || info.width == 0 ||
+    if (image is null || sulfur_image_get_information(image, &info) != SULFUR_STATUS_SUCCESS || info.width == 0 ||
         info.height == 0)
     {
         error = "Cannot decode " ~ baseName(path) ~ ".";
@@ -3239,9 +3239,9 @@ string saveProjectSound(string root, string name, string source, bool whale, out
                 return null;
             }
             scope (exit) sulfur_audio_decoder_destroy(decoder);
-            sulfur_audio_decoder_info info;
+            sulfur_audio_decoder_information info;
             sulfur_audio_resource* resource;
-            if (sulfur_audio_decoder_get_info(decoder, &info) != SULFUR_STATUS_SUCCESS ||
+            if (sulfur_audio_decoder_get_information(decoder, &info) != SULFUR_STATUS_SUCCESS ||
                 sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
                     &resource) != SULFUR_STATUS_SUCCESS)
             {

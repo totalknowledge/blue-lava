@@ -463,9 +463,9 @@ private final class FullscreenKey : InputListener
         }
         // The requested state already includes a toggle the compositor has not applied yet, so a
         // quick second press undoes the first instead of asking for the same state again.
-        sulfur_window_info info;
-        if (sulfur_window_get_requested_info(window, &info) != SULFUR_STATUS_SUCCESS &&
-            sulfur_window_get_info(window, &info) != SULFUR_STATUS_SUCCESS)
+        sulfur_window_information info;
+        if (sulfur_window_get_requested_information(window, &info) != SULFUR_STATUS_SUCCESS &&
+            sulfur_window_get_information(window, &info) != SULFUR_STATUS_SUCCESS)
         {
             return;
         }

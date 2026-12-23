@@ -152,7 +152,7 @@ final class ResourceCache
         }
         auto created = new ResourceCache();
         created.providers = resourceProviders;
-        sulfur_cache_desc desc;
+        sulfur_cache_description desc;
         desc.budget_bytes = budgetBytes;
         sulfur_status st = sulfur_cache_create(&desc, &created.nativeCache);
         if (st != SULFUR_STATUS_SUCCESS)

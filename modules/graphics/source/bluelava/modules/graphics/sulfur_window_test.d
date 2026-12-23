@@ -101,8 +101,8 @@ unittest
     PaneInputProbe input;
     auto nativePane = (cast(SulfurGraphicsAccess) graphics).nativePane(pane);
     assert(sulfur_pane_set_input_handler(nativePane, &receivePaneInput, &input) == SULFUR_STATUS_SUCCESS);
-    sulfur_window_info windowInfo;
-    assert(sulfur_window_get_info(window.nativeWindow(), &windowInfo) == SULFUR_STATUS_SUCCESS);
+    sulfur_window_information windowInfo;
+    assert(sulfur_window_get_information(window.nativeWindow(), &windowInfo) == SULFUR_STATUS_SUCCESS);
     sulfur_input_event event;
     event.window_id = windowInfo.id;
     event.device_id = 1;

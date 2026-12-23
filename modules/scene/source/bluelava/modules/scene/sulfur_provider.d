@@ -204,8 +204,8 @@ private final class SulfurSceneLoader : ResourceLoader
         }
         const(ubyte)[] bytes = source.bytes();
 
-        sulfur_scene_document_config config;
-        sulfur_scene_document_config_default(&config);
+        sulfur_scene_document_configuration config;
+        sulfur_scene_document_configuration_default(&config);
         config.retain_scripts = true;
         auto entry = new CachedSceneDocument;
         entry.providers = context.resources();
@@ -259,8 +259,8 @@ private final class SulfurSceneLoader : ResourceLoader
     /// reported as a warning naming the first problem.
     private static void reportRecoveredProblems(sulfur_scene_document* document, string identifier)
     {
-        sulfur_scene_document_info info;
-        if (sulfur_scene_document_get_info(document, &info) != SULFUR_STATUS_SUCCESS)
+        sulfur_scene_document_information info;
+        if (sulfur_scene_document_get_information(document, &info) != SULFUR_STATUS_SUCCESS)
             return;
         size_t problems = info.diagnostic_count + info.omitted_diagnostic_count;
         sulfur_scene_document_diagnostic first;
@@ -675,8 +675,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (target != SceneConvention.init && applyConvention(created, target, failure) != SceneStatus.success)
             return failure.status;
 
-        sulfur_scene_document_runtime_config config;
-        sulfur_scene_document_runtime_config_default(&config);
+        sulfur_scene_document_runtime_configuration config;
+        sulfur_scene_document_runtime_configuration_default(&config);
         config.start_time = domain.elapsedSimulationNanoseconds() / 1e9;
         if (scriptWorker.length != 0 && context.contentTrust().policy().documentScriptsEnabled())
             config.script_worker_path = scriptWorker.toStringz;
@@ -1496,7 +1496,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             {
                 SceneFailure failure;
                 ParticleCurves curves;
-                sulfur_scene_particle_emitter_desc description;
+                sulfur_scene_particle_emitter_description description;
                 sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
                 if (particleDescription(*component, curves, description, failure))
                 {
@@ -1569,7 +1569,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         created.parent = parent;
         created.applied = component;
         ParticleCurves curves;
-        sulfur_scene_particle_emitter_desc description;
+        sulfur_scene_particle_emitter_description description;
         if (!particleDescription(component, curves, description, failure))
             return created;
         sulfur_scene_node anchorNode = sulfur_scene_node_default();
@@ -1687,7 +1687,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     /// The Sulfur description of `component`, drawing the plain quad; `curves` holds the lifetime keys
     /// and curve points it points to.
     private static bool particleDescription(const SceneParticlesComponent component, ref ParticleCurves curves,
-        out sulfur_scene_particle_emitter_desc description, ref SceneFailure failure)
+        out sulfur_scene_particle_emitter_description description, ref SceneFailure failure)
     {
         description = sulfur_scene_particle_emitter_default();
         switch (component.shape)

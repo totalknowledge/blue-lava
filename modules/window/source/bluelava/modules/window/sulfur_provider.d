@@ -71,8 +71,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         if (sulfur_window_context_get_graphics(windowContext, &graphics) != SULFUR_STATUS_SUCCESS)
             return false;
 
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = request.title.toStringz;
         config.app_id = request.applicationId.toStringz;
         config.width = request.width;
@@ -190,7 +190,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         result.reserve(count);
         foreach (i; 0 .. count)
         {
-            sulfur_window_display_info raw;
+            sulfur_window_display_information raw;
             if (sulfur_window_get_display(windowContext, i, &raw) == SULFUR_STATUS_SUCCESS)
             {
                 WindowDisplayInfo info;
@@ -274,8 +274,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     {
         if (window is null)
             return false;
-        sulfur_graphics_presentation_info raw;
-        if (sulfur_window_get_presentation_info(window, &raw) != SULFUR_STATUS_SUCCESS)
+        sulfur_graphics_presentation_information raw;
+        if (sulfur_window_get_presentation_information(window, &raw) != SULFUR_STATUS_SUCCESS)
             return false;
         info.requested = cast(WindowPresentationPreference) raw.requested;
         info.effective = cast(WindowPresentationMode) raw.effective;
@@ -288,8 +288,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     {
         if (window is null)
             return false;
-        sulfur_window_info raw;
-        if (sulfur_window_get_info(window, &raw) != SULFUR_STATUS_SUCCESS)
+        sulfur_window_information raw;
+        if (sulfur_window_get_information(window, &raw) != SULFUR_STATUS_SUCCESS)
             return false;
         width = raw.width;
         height = raw.height;
@@ -374,8 +374,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     {
         if (window is null || context is null || context.configuration() is null)
             return;
-        sulfur_window_info info;
-        if (sulfur_window_get_info(window, &info) == SULFUR_STATUS_SUCCESS)
+        sulfur_window_information info;
+        if (sulfur_window_get_information(window, &info) == SULFUR_STATUS_SUCCESS)
         {
             PropertyValue w, h, fs, mx;
             w.kind = PropertyValueKind.unsignedInteger;
@@ -517,8 +517,8 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             return status == SULFUR_STATUS_DEVICE_LOST ? status : SULFUR_STATUS_SUCCESS;
 
         syncEffectivePresentationSettings();
-        sulfur_window_info info;
-        double scale = sulfur_window_get_info(window, &info) == SULFUR_STATUS_SUCCESS
+        sulfur_window_information info;
+        double scale = sulfur_window_get_information(window, &info) == SULFUR_STATUS_SUCCESS
             ? info.display_scale : 1.0;
         cast(void) sulfur_graphics_clear(target, clearColor);
         foreach (entry; frameRenderers)

@@ -3,8 +3,8 @@
 
 module bluelava.cooking.desktop;
 
-import bluelava.sulfur.native : sulfur_image, sulfur_image_info, sulfur_image_decode_memory,
-    sulfur_image_destroy, sulfur_image_get_info, sulfur_image_get_pixels, SULFUR_STATUS_SUCCESS;
+import bluelava.sulfur.native : sulfur_image, sulfur_image_information, sulfur_image_decode_memory,
+    sulfur_image_destroy, sulfur_image_get_information, sulfur_image_get_pixels, SULFUR_STATUS_SUCCESS;
 import std.bitmanip : nativeToBigEndian, nativeToLittleEndian;
 import std.digest.crc : crc32Of;
 import std.exception : enforce;
@@ -46,7 +46,7 @@ private void pngChunk(ref ubyte[] png, string kind, const(ubyte)[] data)
     png ~= checksum[0];
 }
 
-private ubyte[] iconPng(const(ubyte)[] pixels, const sulfur_image_info info, uint size)
+private ubyte[] iconPng(const(ubyte)[] pixels, const sulfur_image_information info, uint size)
 {
     import std.algorithm.comparison : max;
 
@@ -117,9 +117,9 @@ ubyte[][] desktopIcons(const(ubyte)[] source, bool multiple)
         return null;
     }
     scope (exit) sulfur_image_destroy(image);
-    sulfur_image_info info;
+    sulfur_image_information info;
     const(ubyte)* pixels;
-    if (sulfur_image_get_info(image, &info) != SULFUR_STATUS_SUCCESS ||
+    if (sulfur_image_get_information(image, &info) != SULFUR_STATUS_SUCCESS ||
         sulfur_image_get_pixels(image, &pixels) != SULFUR_STATUS_SUCCESS)
     {
         return null;

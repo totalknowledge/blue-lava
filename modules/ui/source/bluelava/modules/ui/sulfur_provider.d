@@ -83,11 +83,11 @@ private struct ScreenBackground
         }
         if (status == SULFUR_STATUS_SUCCESS)
         {
-            status = sulfur_ui_control_set_content_layout(label, SULFUR_UI_CONTENT_IMAGE_ONLY);
-        }
-        if (status == SULFUR_STATUS_SUCCESS)
-        {
-            status = sulfur_ui_control_set_alignment(label, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+            sulfur_ui_artwork artwork;
+            artwork.layer = SULFUR_UI_ARTWORK_BACKGROUND;
+            artwork.sizing = sulfur_visual_get_image(visual) !is null ? SULFUR_UI_SKIN_COVER : SULFUR_UI_SKIN_CONTAIN;
+            artwork.nine_slice = sulfur_ui_insets(0, 0, 0, 0);
+            status = sulfur_ui_control_set_skin(label, &artwork, visual);
         }
         return status;
     }
@@ -107,29 +107,7 @@ private struct ScreenBackground
         {
             return status;
         }
-        if (bounds.width != next.width || bounds.height != next.height)
-        {
-            double width = next.width, height = next.height;
-            if (auto image = sulfur_visual_get_image(visual))
-            {
-                // Sulfur clips the centered image to the label. SVGs use their own viewBox rules.
-                import std.algorithm.comparison : max;
-                sulfur_image_info info;
-                status = sulfur_image_get_info(image, &info);
-                if (status != SULFUR_STATUS_SUCCESS)
-                {
-                    return status;
-                }
-                double scale = max(width / info.width, height / info.height);
-                width = info.width * scale;
-                height = info.height * scale;
-            }
-            status = sulfur_ui_control_set_icon(label, visual, width, height);
-        }
-        if (status == SULFUR_STATUS_SUCCESS)
-        {
-            status = sulfur_ui_control_set_bounds(label, next);
-        }
+        status = sulfur_ui_control_set_bounds(label, next);
         if (status == SULFUR_STATUS_SUCCESS)
         {
             bounds = next;
@@ -315,14 +293,14 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 SULFUR_STATUS_SUCCESS)
             return false;
 
-        sulfur_window_info info;
-        if (sulfur_window_get_info(windowAccess.nativeWindow(), &info) != SULFUR_STATUS_SUCCESS)
+        sulfur_window_information info;
+        if (sulfur_window_get_information(windowAccess.nativeWindow(), &info) != SULFUR_STATUS_SUCCESS)
             return false;
         windowIdentifier = info.id;
         logicalWidth = info.logical_width;
         logicalHeight = info.logical_height;
 
-        sulfur_ui_config config;
+        sulfur_ui_configuration config;
         config.events = context.eventContext();
         config.input = inputAccess.nativeInput();
         config.loop = context.eventLoop();
@@ -354,7 +332,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             &sulfur_ui_collection_event_type,
             &sulfur_ui_progress_event_type,
         ];
-        sulfur_event_handler_fn[11] handlers = [
+        sulfur_event_handler_function[11] handlers = [
             &receiveUiEvent,
             &receiveCheckboxEvent,
             &receiveSwitchEvent,
@@ -498,7 +476,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         previewMode = true;
         logicalWidth = width > 0 ? width : 1;
         logicalHeight = height > 0 ? height : 1;
-        sulfur_ui_config config;
+        sulfur_ui_configuration config;
         config.events = ownedEvents;
         config.graphics = graphics;
         config.context_id = contextId;
@@ -1109,8 +1087,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
         if (found.progress !is null)
         {
-            sulfur_ui_progress_config cfg;
-            sulfur_status st = sulfur_ui_progress_get_config(found.progress, &cfg);
+            sulfur_ui_progress_configuration cfg;
+            sulfur_status st = sulfur_ui_progress_get_configuration(found.progress, &cfg);
             outVal = cfg.value;
             return result(st);
         }
@@ -1865,8 +1843,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 
     private UiStatus applyCollectionView(ref SulfurControl ctrl)
     {
-        sulfur_ui_collection_filter_fn filterFn = ctrl.viewState.hasFilter ? &collectionFilterCallback : null;
-        sulfur_ui_collection_compare_fn compareFn = ctrl.viewState.hasSort ? &collectionCompareCallback : null;
+        sulfur_ui_collection_filter_function filterFn = ctrl.viewState.hasFilter ? &collectionFilterCallback : null;
+        sulfur_ui_collection_compare_function compareFn = ctrl.viewState.hasSort ? &collectionCompareCallback : null;
         return result(sulfur_ui_collection_set_view(ctrl.collection, filterFn, compareFn,
             cast(void*) ctrl.viewState));
     }
@@ -1916,7 +1894,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
-        sulfur_ui_tab_config nativeCfg;
+        sulfur_ui_tab_configuration nativeCfg;
         nativeCfg.label = config.label.toStringz;
         nativeCfg.icon = loadOwnedSvg(*tabs, config.icon);
         nativeCfg.disabled = config.disabled;
@@ -2026,7 +2004,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = progressControl.value in controls;
         if (found is null || found.progress is null)
             return UiStatus.controlNotFound;
-        sulfur_ui_progress_config nativeCfg = toNativeProgressConfig(config);
+        sulfur_ui_progress_configuration nativeCfg = toNativeProgressConfig(config);
         return result(sulfur_ui_progress_configure(found.progress, &nativeCfg));
     }
 
@@ -2035,8 +2013,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = progressControl.value in controls;
         if (found is null || found.progress is null)
             return UiStatus.controlNotFound;
-        sulfur_ui_progress_config raw;
-        auto st = sulfur_ui_progress_get_config(found.progress, &raw);
+        sulfur_ui_progress_configuration raw;
+        auto st = sulfur_ui_progress_get_configuration(found.progress, &raw);
         if (st != SULFUR_STATUS_SUCCESS)
             return result(st);
         config.mode = cast(UiProgressMode) raw.mode;
@@ -2210,7 +2188,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     sulfur_pane_child_count(parentPane), &item);
             if (status == SULFUR_STATUS_SUCCESS)
             {
-                sulfur_ui_tabs_config cfg;
+                sulfur_ui_tabs_configuration cfg;
                 cfg.edge = cast(sulfur_ui_pane_edge) description.tabs.edge;
                 cfg.strip_size = description.tabs.stripSize;
                 cfg.tab_length = description.tabs.tabLength;
@@ -2232,7 +2210,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 return refuse(UiStatus.controlNotFound,
                     "splitter requires live pane identifiers in splitterFirst and splitterSecond");
             }
-            sulfur_ui_splitter_config sCfg;
+            sulfur_ui_splitter_configuration sCfg;
             sCfg.thickness = description.splitter.thickness;
             sCfg.hit_size = description.splitter.hitSize;
             sCfg.keyboard_step = description.splitter.keyboardStep;
@@ -2253,7 +2231,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     return refuse(UiStatus.controlNotFound, "scrollbar target pane not found");
                 targetPane = targetCtrl.pane;
             }
-            sulfur_ui_scrollbar_config sbCfg;
+            sulfur_ui_scrollbar_configuration sbCfg;
             sbCfg.visibility = cast(sulfur_ui_scrollbar_visibility) description.scrollbar.visibility;
             sbCfg.thickness = description.scrollbar.thickness;
             sbCfg.minimum_thumb = description.scrollbar.minimumThumb;
@@ -2378,7 +2356,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             status = sulfur_ui_text_field_create(ui, &control.textField);
             if (status == SULFUR_STATUS_SUCCESS)
             {
-                sulfur_ui_text_field_config tfCfg;
+                sulfur_ui_text_field_configuration tfCfg;
                 tfCfg.multiline = description.textField.multiline;
                 tfCfg.read_only = description.textField.readOnly;
                 tfCfg.insert_tab = description.textField.insertTab;
@@ -2426,7 +2404,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 const selector = description.modal.fileSelector;
                 control.fileSelector = new UiFileSelector(selector.mode, selector.initialDirectory,
                     selector.extensions);
-                sulfur_ui_file_selector_config config;
+                sulfur_ui_file_selector_configuration config;
                 config.mode = selector.mode == UiFileSelectorMode.file
                     ? SULFUR_UI_SELECT_FILE : SULFUR_UI_SELECT_DIRECTORY;
                 if (selector.initialDirectory.length)
@@ -2456,7 +2434,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             break;
 
         case UiControlKind.collection:
-            sulfur_ui_collection_config colCfg;
+            sulfur_ui_collection_configuration colCfg;
             colCfg.tree = description.collection.tree;
             colCfg.horizontal = description.collection.horizontal;
             colCfg.multiple = description.collection.multiple;
@@ -2880,7 +2858,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private sulfur_status configureModal(ref SulfurControl control, const UiControlDescription desc)
     {
         const m = desc.modal;
-        sulfur_ui_modal_variant_config vCfg;
+        sulfur_ui_modal_variant_configuration vCfg;
         vCfg.variant = cast(sulfur_ui_modal_variant) m.variant;
         vCfg.tone = cast(sulfur_ui_modal_tone) m.tone;
         vCfg.activation = m.activation;
@@ -3253,9 +3231,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return native;
     }
 
-    private static sulfur_ui_progress_config toNativeProgressConfig(const UiProgressConfig p)
+    private static sulfur_ui_progress_configuration toNativeProgressConfig(const UiProgressConfig p)
     {
-        sulfur_ui_progress_config native;
+        sulfur_ui_progress_configuration native;
         native.mode = cast(sulfur_ui_progress_mode) p.mode;
         native.state = cast(sulfur_ui_progress_state) p.state;
         native.label = cast(sulfur_ui_progress_label) p.label;
@@ -4159,7 +4137,7 @@ unittest
     scope (exit) engine.destroy();
     assert(engine.resources().add("game", new Art()));
     auto provider = new SulfurUiModule(engine);
-    sulfur_ui_config config;
+    sulfur_ui_configuration config;
     config.width = 640;
     config.height = 360;
     config.context_id = sulfurUiContextIdentifier;
@@ -4360,7 +4338,7 @@ unittest
     assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
     scope (exit) sulfur_event_context_destroy(events);
     auto provider = new SulfurUiModule(null);
-    sulfur_ui_config config;
+    sulfur_ui_configuration config;
     config.events = events;
     config.context_id = sulfurUiContextIdentifier;
     config.width = 1024;

@@ -43,7 +43,7 @@ final class WebTransportAdminLink : AdminFrameTransport
                 lastDiagnostic = "a CA file is required";
                 return false;
             }
-            sulfur_webtransport_config config;
+            sulfur_webtransport_configuration config;
             config.ca_file = caFile.toStringz;
             config.allow_native_clients = true;
             sulfur_webtransport_diagnostic detail;

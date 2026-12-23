@@ -70,8 +70,8 @@ private final class SulfurRecording : EngineModule, ModuleLifecycle, VideoRecord
             description.extent.width == 0 || description.extent.height == 0 ||
             description.frameDurationNanoseconds == 0 || description.frameDurationNanoseconds > long.max)
             return VideoStatus.invalidArgument;
-        sulfur_video_recording_config config;
-        sulfur_video_recording_config_default(&config);
+        sulfur_video_recording_configuration config;
+        sulfur_video_recording_configuration_default(&config);
         config.video.frame.width = description.extent.width;
         config.video.frame.height = description.extent.height;
         config.video.frame.duration_ns = description.frameDurationNanoseconds;

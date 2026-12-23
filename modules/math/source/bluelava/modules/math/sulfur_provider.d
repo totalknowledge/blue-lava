@@ -83,10 +83,10 @@ private final class ComputeProgramLoader : ResourceLoader
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
 
-        sulfur_compute_binding_desc[] bindings;
+        sulfur_compute_binding_description[] bindings;
         foreach (binding; source.definition.compute.bindings)
         {
-            sulfur_compute_binding_desc native;
+            sulfur_compute_binding_description native;
             native.binding = binding.binding;
             native.kind = binding.kind == ShaderBindingKind.uniformBuffer
                 ? SULFUR_COMPUTE_UNIFORM_BUFFER : SULFUR_COMPUTE_STORAGE_BUFFER;
@@ -99,7 +99,7 @@ private final class ComputeProgramLoader : ResourceLoader
             bindings ~= native;
         }
 
-        sulfur_compute_program_desc desc;
+        sulfur_compute_program_description desc;
         foreach (feature; source.definition.compute.requiredFeatures)
         {
             if (!enableFeature(desc.required_features, feature))
@@ -337,7 +337,7 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
     {
         if (description.byteSize == 0)
             return fail(failure, ComputeStatus.invalidDescription, "a buffer needs at least one byte");
-        sulfur_buffer_desc desc;
+        sulfur_buffer_description desc;
         desc.size = description.byteSize;
         desc.usage = description.usage == ComputeBufferUsage.uniform ? SULFUR_BUFFER_UNIFORM : SULFUR_BUFFER_STORAGE;
         desc.preference = SULFUR_MEMORY_AUTOMATIC;

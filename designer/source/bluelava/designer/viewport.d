@@ -378,10 +378,10 @@ final class SulfurDomainViewport : DomainViewport
         sulfur_status status = graphicsAccess is null ? SULFUR_STATUS_UNSUPPORTED :
             sulfur_graphics_svg_rasterize(graphicsAccess.nativeGraphics(), svg, &options, &image);
         scope (exit) sulfur_image_destroy(image);
-        sulfur_image_info info;
+        sulfur_image_information info;
         const(ubyte)* pixels;
         if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_image_get_info(image, &info);
+            status = sulfur_image_get_information(image, &info);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_image_get_pixels(image, &pixels);
         if (status != SULFUR_STATUS_SUCCESS)

@@ -88,9 +88,9 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
                 }
                 attachedWindowContext = windowAccess.nativeWindowContext();
                 attachedToWindow = true;
-                sulfur_window_info winInfo;
+                sulfur_window_information winInfo;
                 if (windowAccess.nativeWindow() !is null &&
-                    sulfur_window_get_info(windowAccess.nativeWindow(), &winInfo) == SULFUR_STATUS_SUCCESS)
+                    sulfur_window_get_information(windowAccess.nativeWindow(), &winInfo) == SULFUR_STATUS_SUCCESS)
                     attachedWindowId = winInfo.id;
             }
         }
@@ -270,7 +270,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         list.reserve(count);
         foreach (idx; 0 .. count)
         {
-            sulfur_input_device_info raw;
+            sulfur_input_device_information raw;
             if (sulfur_input_device_at(input, idx, &raw) == SULFUR_STATUS_SUCCESS)
                 list ~= toDeviceInfo(raw);
         }
@@ -281,7 +281,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     {
         if (input is null || !device.isValid())
             return false;
-        sulfur_input_device_info raw;
+        sulfur_input_device_information raw;
         if (sulfur_input_device_get(input, device.value, &raw) != SULFUR_STATUS_SUCCESS)
             return false;
         info = toDeviceInfo(raw);
@@ -292,7 +292,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     {
         if (input is null || !device.isValid())
             return null;
-        sulfur_input_device_info rawDev;
+        sulfur_input_device_information rawDev;
         if (sulfur_input_device_get(input, device.value, &rawDev) != SULFUR_STATUS_SUCCESS)
             return null;
         const devClass = toClassification(rawDev.classification);
@@ -366,7 +366,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
         if (input is null || !applicationBackendInitialized)
             return InputStatus.unavailable;
 
-        sulfur_input_device_info rawInfo;
+        sulfur_input_device_information rawInfo;
         rawInfo.backend = SULFUR_INPUT_BACKEND_APPLICATION;
         rawInfo.connection = toNativeConnection(info.connection == InputConnectionKind.unknown
             ? InputConnectionKind.virtualDevice : info.connection);
@@ -661,7 +661,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     {
         if (!captureActive)
             return;
-        finishCapture(InputCaptureState.cancelled, sulfur_event_loop_now_ns(context.eventLoop()));
+        finishCapture(InputCaptureState.cancelled, sulfur_event_loop_now_nanoseconds(context.eventLoop()));
     }
 
     private void finishCapture(InputCaptureState state, ulong timestamp)
@@ -680,7 +680,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     {
         auto self = cast(SulfurInputModule) user;
         self.captureTimer = 0;
-        self.finishCapture(InputCaptureState.timedOut, sulfur_event_loop_now_ns(self.context.eventLoop()));
+        self.finishCapture(InputCaptureState.timedOut, sulfur_event_loop_now_nanoseconds(self.context.eventLoop()));
     }
 
     InputCaptureResult bindingCaptureState()
@@ -1075,7 +1075,7 @@ final class SulfurInputModule : EngineModule, ModuleLifecycle, DomainModule, Scr
     // Native <-> Neutral conversion helpers
     // -------------------------------------------------------------------------
 
-    private InputDeviceInfo toDeviceInfo(const sulfur_input_device_info raw)
+    private InputDeviceInfo toDeviceInfo(const sulfur_input_device_information raw)
     {
         InputDeviceInfo info;
         info.handle = InputDeviceHandle(raw.id);
