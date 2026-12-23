@@ -60,6 +60,7 @@ final class ProjectCatalog
     private uint windowWidth;
     private uint windowHeight;
     private bool windowMaximized;
+    private double[string] splitterSizes;
     /// Mod and embedded-script authorization, keyed by project path. This is a user preference.
     private JSONValue userScriptTrust;
 
@@ -150,6 +151,38 @@ final class ProjectCatalog
         windowWidth = width;
         windowHeight = height;
         windowMaximized = maximized;
+        saveSettings();
+    }
+
+    /// The last saved size (width or height) of splitter `identifier`, or 0 when none is saved.
+    double splitterSize(string identifier) const
+    {
+        return splitterSizes.get(identifier, 0);
+    }
+
+    /// All saved splitter sizes keyed by splitter identifier.
+    const(double[string]) allSplitterSizes() const
+    {
+        return splitterSizes;
+    }
+
+    /// Remembers the size of a splitter's anchored pane. Invalid or unchanged sizes are ignored.
+    void setSplitterSize(string identifier, double size)
+    {
+        import std.math : isFinite;
+        if (identifier.length == 0 || !isFinite(size) || size < 1 || size > maximumWindowExtent)
+        {
+            return;
+        }
+        double rounded = cast(double) cast(long)(size + 0.5);
+        if (auto existing = identifier in splitterSizes)
+        {
+            if (*existing == rounded)
+            {
+                return;
+            }
+        }
+        splitterSizes[identifier] = rounded;
         saveSettings();
     }
 
@@ -893,6 +926,33 @@ final class ProjectCatalog
                 userScriptTrust = *trust;
             }
         }
+        if (auto splitters = "splitters" in root)
+        {
+            if (splitters.type == JSONType.object)
+            {
+                import std.math : isFinite;
+                foreach (key, value; splitters.object)
+                {
+                    double size = 0;
+                    if (value.type == JSONType.integer)
+                    {
+                        size = cast(double) value.integer;
+                    }
+                    else if (value.type == JSONType.uinteger && value.uinteger <= maximumWindowExtent)
+                    {
+                        size = cast(double) value.uinteger;
+                    }
+                    else if (value.type == JSONType.float_)
+                    {
+                        size = value.floating;
+                    }
+                    if (key.length != 0 && isFinite(size) && size >= 1 && size <= maximumWindowExtent)
+                    {
+                        splitterSizes[key] = cast(double) cast(long)(size + 0.5);
+                    }
+                }
+            }
+        }
         if (openPath.length != 0 && !isDirectChild(openPath) && !containsExternal(openPath))
         {
             externalProjects ~= openPath;
@@ -967,6 +1027,15 @@ final class ProjectCatalog
             if (userScriptTrust.type == JSONType.object)
             {
                 root["scriptTrust"] = userScriptTrust;
+            }
+            if (splitterSizes.length != 0)
+            {
+                JSONValue splitters = JSONValue(string[string].init);
+                foreach (key, size; splitterSizes)
+                {
+                    splitters[key] = JSONValue(size);
+                }
+                root["splitters"] = splitters;
             }
             write(settingsPath, root.toPrettyString() ~ "\n");
         }
@@ -2872,6 +2941,23 @@ enum ModScriptAccess
     allowed,
 }
 
+enum ModFilesystemAccess
+{
+    none,
+    modDataDir,
+    readOnly,
+}
+
+/// Host API surfaces a mod script may access inside the sandbox.
+struct ModHostApis
+{
+    bool scene;
+    bool ui;
+    bool input;
+    bool physics;
+    bool audio;
+}
+
 /// Embedded X3D and other document scripts. They stay in Sulfur's sandbox unless disabled.
 struct EmbeddedScriptPolicy
 {
@@ -2891,6 +2977,9 @@ struct ProjectScriptPolicy
     ScriptLanguagePolicy python;
     ScriptLanguagePolicy java;
     ModScriptAccess modAccess;
+    ModFilesystemAccess modFilesystem;
+    bool modNetwork;
+    ModHostApis modApis;
     bool modNativeModules;
     bool modShaders;
     string[] allowedMods;
@@ -2923,6 +3012,19 @@ string modScriptAccessLabel(ModScriptAccess access)
             return "sandbox";
         case ModScriptAccess.allowed:
             return "allowed";
+    }
+}
+
+string modFilesystemAccessLabel(ModFilesystemAccess access)
+{
+    final switch (access)
+    {
+        case ModFilesystemAccess.none:
+            return "none";
+        case ModFilesystemAccess.modDataDir:
+            return "mod data dir";
+        case ModFilesystemAccess.readOnly:
+            return "read-only";
     }
 }
 
@@ -5538,6 +5640,17 @@ private void applyUserScriptTrust(JSONValue entry, ref ProjectScriptPolicy polic
     if (mods !is null && mods.type == JSONType.object)
     {
         policy.modAccess = modAccessFromLabel(jsonText(*mods, "access", "untrusted"), policy.modAccess);
+        policy.modFilesystem = modFilesystemFromLabel(jsonText(*mods, "filesystem", "none"), policy.modFilesystem);
+        policy.modNetwork = jsonFlag(*mods, "network", policy.modNetwork);
+        auto apis = "apis" in *mods;
+        if (apis !is null && apis.type == JSONType.object)
+        {
+            policy.modApis.scene = jsonFlag(*apis, "scene", policy.modApis.scene);
+            policy.modApis.ui = jsonFlag(*apis, "ui", policy.modApis.ui);
+            policy.modApis.input = jsonFlag(*apis, "input", policy.modApis.input);
+            policy.modApis.physics = jsonFlag(*apis, "physics", policy.modApis.physics);
+            policy.modApis.audio = jsonFlag(*apis, "audio", policy.modApis.audio);
+        }
         policy.modNativeModules = jsonFlag(*mods, "nativeModules", policy.modNativeModules);
         policy.modShaders = jsonFlag(*mods, "shaders", policy.modShaders);
         policy.allowedMods = jsonTexts(*mods, "allowed");
@@ -5559,6 +5672,15 @@ private JSONValue userScriptTrustJson(const ProjectScriptPolicy policy)
 {
     JSONValue mods = JSONValue(string[string].init);
     mods["access"] = JSONValue(modScriptAccessLabel(policy.modAccess));
+    mods["filesystem"] = JSONValue(modFilesystemStorageKey(policy.modFilesystem));
+    mods["network"] = JSONValue(policy.modNetwork);
+    JSONValue apis = JSONValue(string[string].init);
+    apis["scene"] = JSONValue(policy.modApis.scene);
+    apis["ui"] = JSONValue(policy.modApis.ui);
+    apis["input"] = JSONValue(policy.modApis.input);
+    apis["physics"] = JSONValue(policy.modApis.physics);
+    apis["audio"] = JSONValue(policy.modApis.audio);
+    mods["apis"] = apis;
     mods["nativeModules"] = JSONValue(policy.modNativeModules);
     mods["shaders"] = JSONValue(policy.modShaders);
     mods["allowed"] = jsonStringArray(policy.allowedMods);
@@ -5574,6 +5696,36 @@ private JSONValue userScriptTrustJson(const ProjectScriptPolicy policy)
     entry["mods"] = mods;
     entry["embedded"] = embedded;
     return entry;
+}
+
+private string modFilesystemStorageKey(ModFilesystemAccess access)
+{
+    final switch (access)
+    {
+        case ModFilesystemAccess.none:
+            return "none";
+        case ModFilesystemAccess.modDataDir:
+            return "modDataDir";
+        case ModFilesystemAccess.readOnly:
+            return "readOnly";
+    }
+}
+
+private ModFilesystemAccess modFilesystemFromLabel(string label, ModFilesystemAccess fallback)
+{
+    switch (label)
+    {
+        case "none":
+            return ModFilesystemAccess.none;
+        case "modDataDir":
+        case "mod data dir":
+            return ModFilesystemAccess.modDataDir;
+        case "readOnly":
+        case "read-only":
+            return ModFilesystemAccess.readOnly;
+        default:
+            return fallback;
+    }
 }
 
 private ModScriptAccess modAccessFromLabel(string label, ModScriptAccess fallback)

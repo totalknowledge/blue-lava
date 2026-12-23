@@ -252,6 +252,43 @@ unittest
     assert(windowWidth == 1400 && windowHeight == 900 && windowMaximized);
     assert(reopened.naturalScrolling());
 
+    // Splitter positions persist across restarts and are applied to the rebuilt interface.
+    UiEvent splitLeft;
+    splitLeft.kind = UiEventKind.splitterResized;
+    splitLeft.controlIdentifier = "designer.projects.splitter";
+    splitLeft.firstBounds = UiRect(0, 0, 412.4, 700);
+    splitLeft.secondBounds = UiRect(418, 0, 800, 700);
+    controller.onUiEvent(splitLeft);
+    UiEvent splitRight;
+    splitRight.kind = UiEventKind.splitterResized;
+    splitRight.controlIdentifier = "designer.ui.canvas-column.splitter";
+    splitRight.firstBounds = UiRect(0, 0, 620, 700);
+    splitRight.secondBounds = UiRect(626, 0, 310.6, 700);
+    controller.onUiEvent(splitRight);
+    UiEvent splitVertical;
+    splitVertical.kind = UiEventKind.splitterResized;
+    splitVertical.controlIdentifier = "designer.form.splitter";
+    splitVertical.firstBounds = UiRect(0, 0, 800, 295.2);
+    splitVertical.secondBounds = UiRect(0, 301, 800, 400);
+    controller.onUiEvent(splitVertical);
+    // Invalid sizes are ignored and do not overwrite saved positions.
+    projects.setSplitterSize("designer.projects.splitter", 0);
+    projects.setSplitterSize("designer.projects.splitter", double.nan);
+    projects.setSplitterSize("designer.projects.splitter", maximumWindowExtent + 1);
+    auto splitReloaded = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(splitReloaded.splitterSize("designer.projects.splitter") == 412);
+    assert(splitReloaded.splitterSize("designer.ui.canvas-column.splitter") == 311);
+    assert(splitReloaded.splitterSize("designer.form.splitter") == 295);
+    UiControlDescription rebuilt = designerInterface("", splitReloaded.allSplitterSizes());
+    assert(findDescription(rebuilt, "designer.projects").placement.width.mode == UiSizeMode.fixed);
+    assert(findDescription(rebuilt, "designer.projects").placement.width.value == 412);
+    assert(findDescription(rebuilt, "designer.ui.inspector").placement.width.mode == UiSizeMode.fixed);
+    assert(findDescription(rebuilt, "designer.ui.inspector").placement.width.value == 311);
+    assert(findDescription(rebuilt, "designer.ui.canvas-column").placement.width.mode == UiSizeMode.fill);
+    assert(findDescription(rebuilt, "designer.project-details").placement.height.mode == UiSizeMode.fixed);
+    assert(findDescription(rebuilt, "designer.project-details").placement.height.value == 295);
+    assert(findDescription(rebuilt, "designer.output-pane").placement.height.mode == UiSizeMode.fill);
+
     string created;
     string error;
     assert(projects.createProject("Tide Pool", null, null, created, error), error);
@@ -461,12 +498,81 @@ unittest
         modelerPageIdentifier, scriptPageIdentifier, scriptEditorIdentifier, scriptTrustTabsIdentifier,
         scriptTrustGameTabIdentifier, scriptTrustModTabIdentifier, scriptTrustEmbeddedTabIdentifier,
         scriptListIdentifier, scriptPolicyIdentifier, designerSelectionIdentifier, designerUiRootIdentifier,
-        modelerSelectionIdentifier, scriptGameControl(scriptRuntimeWasm), scriptGameControl(scriptRuntimeJavaScript),
-        scriptGameControl(scriptRuntimePython), scriptGameControl(scriptRuntimeJava),
-        scriptGameControl(scriptRuntimeWasm, "compile"), scriptModAccessIdentifier,
-        scriptEmbeddedEnabledIdentifier])
+        modelerSelectionIdentifier, scriptGameSelectorIdentifier, scriptGameMatrixIdentifier,
+        scriptGameMatrixEmptyIdentifier, scriptGameControl(scriptRuntimeWasm),
+        scriptGameControl(scriptRuntimeJavaScript), scriptGameControl(scriptRuntimePython),
+        scriptGameControl(scriptRuntimeJava), scriptGameControl(scriptRuntimeWasm, "compile"),
+        scriptGameControl(scriptRuntimePython, "compile"), scriptGameHeaderControl(scriptRuntimeWasm),
+        scriptGameCellControl(scriptRuntimeJava, "scene"), scriptModAccessIdentifier,
+        scriptModFilesystemIdentifier, scriptModNetworkIdentifier, scriptModNativeIdentifier,
+        scriptModShaderIdentifier, scriptModApiSceneIdentifier, scriptModApiUiIdentifier,
+        scriptModApiInputIdentifier, scriptModApiPhysicsIdentifier, scriptModApiAudioIdentifier,
+        scriptEmbeddedEnabledIdentifier, scriptEmbeddedNetworkIdentifier, scriptEmbeddedFilesIdentifier,
+        scriptEmbeddedNativeIdentifier, scriptEmbeddedOriginIdentifier, scriptEmbeddedAllowIdentifier,
+        scriptEmbeddedDenyIdentifier, scriptEmbeddedClearIdentifier])
     {
         assert(findDescription(root, identifier) !is null, identifier);
+    }
+    foreach (removed; ["designer.script.mod.id", "designer.script.mod.allow",
+        "designer.script.mod.deny", "designer.script.mod.clear"])
+    {
+        assert(findDescription(root, removed) is null, removed);
+    }
+    assert(!findDescription(root, scriptGameControl(scriptRuntimePython, "compile")).enabled);
+    assert(findDescription(root, scriptGameControl(scriptRuntimeWasm, "compile")).enabled);
+    assert(findDescription(root, scriptGameControl(scriptRuntimeJava, "compile")).enabled);
+    assert(findDescription(root, scriptGameControl(scriptRuntimeJavaScript)).text == "JS");
+    assert(findDescription(root, scriptGameMatrixIdentifier).hasPaneAppearance);
+    assert(findDescription(root, scriptGameMatrixIdentifier).gap == 1);
+    assert(findDescription(root, "designer.script.game.matrix.capability-header").style.variant ==
+        UiStyleVariant.flat);
+    assert(findDescription(root, scriptGameHeaderControl(scriptRuntimeJavaScript)).children[0].text == "JS");
+    assert(findDescription(root, scriptGameHeaderControl(scriptRuntimeJavaScript)).children[0].style.variant ==
+        UiStyleVariant.flat);
+    // Inputs under the script editor sit directly beside their buttons at matching 34px height.
+    foreach (rowId; ["designer.script.handler.register-row", "designer.script.handler.list-row",
+        "designer.script.attach.target-row", "designer.script.attach.list-row", "designer.script.api.row"])
+    {
+        auto row = findDescription(root, rowId);
+        assert(row !is null && row.kind == UiControlKind.row && row.paneVertical == UiAlignment.center, rowId);
+        assert(row.children.length >= 2, rowId);
+        assert(row.children[0].kind == UiControlKind.textField || row.children[0].kind == UiControlKind.dropdown,
+            rowId);
+        assert(row.children[0].placement.height.value == 34, rowId);
+        assert(row.children[1].kind == UiControlKind.button && row.children[1].placement.height.value == 34, rowId);
+    }
+    // Multi-pane pages have draggable splitters between adjacent panes.
+    foreach (pair; [
+        ["designer.projects.splitter", "designer.projects", "designer.form"],
+        ["designer.form.splitter", "designer.project-details", "designer.output-pane"],
+        ["designer.ui.palette.splitter", "designer.ui.palette", "designer.ui.canvas-column"],
+        ["designer.ui.canvas-column.splitter", "designer.ui.canvas-column", "designer.ui.inspector"],
+        ["designer.modeler.hierarchy-column.splitter", "designer.modeler.hierarchy-column",
+            "designer.modeler.viewport"],
+        ["designer.modeler.viewport.splitter", "designer.modeler.viewport", "designer.modeler.inspector"],
+        ["designer.script.files.splitter", "designer.script.files", "designer.script.editor-column"],
+        ["designer.script.editor-column.splitter", "designer.script.editor-column", "designer.script.trust"],
+        ["designer.input.list.splitter", "designer.input.list", "designer.input.inspector"],
+    ])
+    {
+        auto split = findDescription(root, pair[0]);
+        assert(split !is null && split.kind == UiControlKind.splitter, pair[0]);
+        assert(split.splitterFirst == pair[1] && split.splitterSecond == pair[2], pair[0]);
+    }
+    assert(findDescription(root, "designer.ui.canvas-column").padding == 0);
+    assert(findDescription(root, "designer.ui.palette").padding == 6);
+    assert(findDescription(root, "designer.ui.inspector").padding == 6);
+    assert(findDescription(root, "designer.ui.inspector").gap == 4);
+    // Every scrollable pane carries an automatic vertical scrollbar.
+    foreach (paneId; ["designer.project-details", "designer.ui.inspector", modelerPropertiesIdentifier,
+        scriptTrustGameTabIdentifier, scriptTrustModTabIdentifier, scriptTrustEmbeddedTabIdentifier,
+        inputSettingsIdentifier])
+    {
+        auto pane = findDescription(root, paneId);
+        assert(pane !is null && pane.overflow == UiOverflow.scroll, paneId);
+        auto bar = findDescription(root, paneId ~ ".scrollbar");
+        assert(bar !is null && bar.kind == UiControlKind.scrollbar && bar.scrollbarVertical &&
+            bar.scrollbar.visibility == UiScrollbarVisibility.automatic, paneId ~ ".scrollbar");
     }
     assert(!descriptionContains(root, "Trust project scripts"));
     assert(!descriptionContains(root, "Force full recook"));
@@ -1810,15 +1916,65 @@ unittest
     assert(controller.openInterface() is null);
     assert(ui.texts[designerCanvasStatusIdentifier].canFind("New"));
 
-    ui.texts[scriptModIdIdentifier] = "mod.example";
-    controller.onUiEvent(buttonEvent(scriptModAllowIdentifier));
-    assert(ui.texts[scriptPolicyIdentifier].canFind("Allowed mods: mod.example"));
-    controller.onUiEvent(buttonEvent(scriptModDenyIdentifier));
-    assert(ui.texts[scriptPolicyIdentifier].canFind("Denied mods: mod.example"));
-    assert(!ui.texts[scriptPolicyIdentifier].canFind("Allowed mods: mod.example"));
-    controller.onUiEvent(buttonEvent(scriptModClearIdentifier));
-    assert(ui.texts[scriptPolicyIdentifier].canFind("Allowed mods: none"));
-    assert(ui.texts[scriptPolicyIdentifier].canFind("Denied mods: none"));
+    // Mods tab exposes sandbox tier, filesystem, network, native modules, shaders, and host APIs
+    // (no per-mod override controls), and persists them in user settings.
+    UiEvent modFilesystem;
+    modFilesystem.kind = UiEventKind.dropdownSelectionChanged;
+    modFilesystem.controlIdentifier = scriptModFilesystemIdentifier;
+    modFilesystem.itemId = scriptModFilesystemDataDir;
+    controller.onUiEvent(modFilesystem);
+    assert(ui.texts[scriptPolicyIdentifier].canFind("filesystem: mod data dir"));
+    modFilesystem.itemId = scriptModFilesystemReadOnly;
+    controller.onUiEvent(modFilesystem);
+    assert(ui.texts[scriptPolicyIdentifier].canFind("filesystem: read-only"));
+
+    UiEvent modToggle;
+    modToggle.kind = UiEventKind.checkboxChanged;
+    modToggle.value = 1;
+    modToggle.controlIdentifier = scriptModNetworkIdentifier;
+    controller.onUiEvent(modToggle);
+    modToggle.controlIdentifier = scriptModApiSceneIdentifier;
+    controller.onUiEvent(modToggle);
+    modToggle.controlIdentifier = scriptModApiAudioIdentifier;
+    controller.onUiEvent(modToggle);
+    assert(ui.texts[scriptPolicyIdentifier].canFind("network allowed"));
+    assert(ui.texts[scriptPolicyIdentifier].canFind("APIs: Scene, Audio"));
+
+    auto reloadedModsCatalog = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    ProjectScriptPolicy reloadedPolicy;
+    reloadedModsCatalog.loadUserScriptTrust(project, reloadedPolicy);
+    assert(reloadedPolicy.modFilesystem == ModFilesystemAccess.readOnly);
+    assert(reloadedPolicy.modNetwork);
+    assert(reloadedPolicy.modApis.scene && reloadedPolicy.modApis.audio && !reloadedPolicy.modApis.ui);
+
+    // Embedded / X3D per-origin override controls remain functional.
+    ui.texts[scriptEmbeddedOriginIdentifier] = "https://scene.example";
+    controller.onUiEvent(buttonEvent(scriptEmbeddedAllowIdentifier));
+    assert(ui.texts[scriptPolicyIdentifier].canFind("Allowed origins: https://scene.example"));
+    controller.onUiEvent(buttonEvent(scriptEmbeddedDenyIdentifier));
+    assert(ui.texts[scriptPolicyIdentifier].canFind("Denied origins: https://scene.example"));
+    assert(!ui.texts[scriptPolicyIdentifier].canFind("Allowed origins: https://scene.example"));
+    controller.onUiEvent(buttonEvent(scriptEmbeddedClearIdentifier));
+    assert(ui.texts[scriptPolicyIdentifier].canFind("Allowed origins: none"));
+    assert(ui.texts[scriptPolicyIdentifier].canFind("Denied origins: none"));
+
+    // Enabling a language reveals its matrix column; disabling all hides the matrix and shows empty state.
+    UiEvent enablePython;
+    enablePython.kind = UiEventKind.checkboxChanged;
+    enablePython.controlIdentifier = scriptGameControl(scriptRuntimePython);
+    enablePython.value = 1;
+    controller.onUiEvent(enablePython);
+    assert(ui.visible[scriptGameMatrixIdentifier]);
+    assert(!ui.visible[scriptGameMatrixEmptyIdentifier]);
+    assert(ui.visible[scriptGameHeaderControl(scriptRuntimePython)]);
+    assert(ui.visible[scriptGameCellControl(scriptRuntimePython, "compile")]);
+    assert(!ui.enabled[scriptGameControl(scriptRuntimePython, "compile")]);
+    UiEvent pythonCompile;
+    pythonCompile.kind = UiEventKind.checkboxChanged;
+    pythonCompile.controlIdentifier = scriptGameControl(scriptRuntimePython, "compile");
+    pythonCompile.value = 1;
+    controller.onUiEvent(pythonCompile);
+    assert(!readScriptPolicy(project).python.compile);
 
     foreach (runtime; [scriptRuntimeWasm, scriptRuntimeJavaScript, scriptRuntimePython, scriptRuntimeJava])
     {
@@ -1827,7 +1983,10 @@ unittest
         disableRuntime.controlIdentifier = scriptGameControl(runtime);
         disableRuntime.value = 0;
         controller.onUiEvent(disableRuntime);
+        assert(!ui.visible[scriptGameHeaderControl(runtime)]);
     }
+    assert(!ui.visible[scriptGameMatrixIdentifier]);
+    assert(ui.visible[scriptGameMatrixEmptyIdentifier]);
     UiEvent disableEmbedded;
     disableEmbedded.kind = UiEventKind.checkboxChanged;
     disableEmbedded.controlIdentifier = scriptEmbeddedEnabledIdentifier;

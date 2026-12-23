@@ -234,7 +234,8 @@ private int runDesigner(const DesignerOptions options)
     }
     UiControlHandle root;
     UiFailure uiFailure;
-    if (ui.createControl(UiControlHandle.init, designerInterface(designerVersion()), root, uiFailure) !=
+    if (ui.createControl(UiControlHandle.init,
+            designerInterface(designerVersion(), projects.allSplitterSizes()), root, uiFailure) !=
         UiStatus.success)
     {
         return fail("unable to build the Designer interface: " ~ uiFailure.describe() ~ ".");
