@@ -20,6 +20,17 @@
 </header>
 <main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Project</p><h1 id="changelog">Changelog</h1>
 <p>Download published releases from <a href="downloads.html">Downloads</a> or <a href="https://github.com/totalknowledge/blue-lava/releases">GitHub Releases</a>.</p>
+<h2 id="0261223">0.26.1223</h2>
+<p>Linux and native Windows x86-64 · <time datetime="2026-12-23">December 23, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
+<ul>
+<li>Updated to Sulfur 0.26.1223 with native file and directory selection, native image decoding, and native screen-background skin sizing.</li>
+<li>Rendered the UI Designer canvas through Sulfur UI with aligned hit testing and dragging, declarative UI Flow actions (including ordered multi-step button actions, session/option actions, and ambient screen sounds), sound creation/import, typography/layout/button-style/SVG/motion editing, startup screen selection, screen backgrounds, interface rename/delete, and tighter margins.</li>
+<li>Expanded Domain Modeler to create domains, prefabs, 2D scenes, and imported model entities, attach PNG/SVG artwork to 2D entities, edit keyboard input and audio sources, and show 2D scenes behind HUDs.</li>
+<li>Refactored the Script Editor’s Execution trust panel into a compact bordered Project / Game capability matrix (<code>WASM</code>, <code>JS</code>, <code>Python</code>, <code>Java</code>), expanded Mods sandbox settings (filesystem, network, host APIs) while removing per-mod overrides from Designer, and kept Embedded / X3D origin overrides.</li>
+<li>Added draggable pane splitters across all multi-pane Designer pages (including between Options and Output on Projects) with persistent positions in <code>designer.json</code>, plus automatic vertical scrollbars on scrollable panes.</li>
+<li>Added <code>src/build.sh</code> accounting for compiled languages (including Java bytecode), compiled Java artifact attachment and API selection, UI Click handler registration, the New Script dialog, and aligned script-editor action rows.</li>
+<li>Added <code>bluelavacli new</code> and <code>bluelavacli info</code>, Designer’s <strong>Build → Package...</strong> dialog, project <strong>Clone</strong>, opt-in Linux script language packages, configurable WebAssembly instruction limits, and the <strong>Include README.md</strong> build option.</li>
+</ul>
 <h2 id="0261219">0.26.1219</h2>
 <p>Linux and native Windows x86-64 · <a href="downloads.html">Download packages and checksums</a></p>
 <ul>

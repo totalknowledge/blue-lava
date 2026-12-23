@@ -1,14 +1,15 @@
-# Blue Lava 0.26.1219
+# Blue Lava 0.26.1223
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- Native Windows builds join Linux for both the runtime and authoring tools.
-- Designer adds property editing, undo and redo, a 2D–3D view slider and fixes for the UI canvas.
-- Causal Horizon joins Classic Chess and the 3D Platformer as an editable example.
-- Server Admin offers commands, an interactive prompt and a graphical console on Linux.
-- Player supplies per-game default saves. The examples include input and menu fixes.
+- **Updated to Sulfur 0.26.1223** with native file and directory selection, native image decoding, and native screen-background skin sizing.
+- **UI Designer**: Renders the canvas through Sulfur UI with aligned hit testing and dragging, declarative UI Flow actions (including ordered multi-step button actions, session/option actions, and ambient screen sounds), sound creation/import, typography/layout/button-style/SVG/motion editing, startup screen selection, screen backgrounds, interface rename/delete, and tighter margins matching Domain Modeler.
+- **Domain Modeler**: Create domains, prefabs, 2D scenes, and imported model entities from the Add dialog; attach PNG/SVG artwork to 2D entities; edit keyboard input and audio sources; show 2D scenes behind HUDs.
+- **Script Editor & Execution trust**: New Script dialog, syntax/registration guidance, `src/build.sh` accounting for compiled languages (including Java bytecode), compiled Java artifact attachment and API selection, UI Click handler registration, a compact bordered Project / Game capability matrix (`WASM`, `JS`, `Python`, `Java`), expanded Mods sandbox settings (filesystem, network, host APIs) with per-mod overrides removed from the Designer, and Embedded / X3D origin overrides.
+- **Designer layout**: Draggable pane splitters across all multi-pane pages (including between Options and Output on Projects) with persistent positions in `designer.json`, plus automatic vertical scrollbars on scrollable panes.
+- **CLI, packaging, and projects**: `bluelavacli new` and `bluelavacli info` commands; **Build → Package...** dialog for `.deb`, `.rpm`, `.tar.gz`, `.tar.xz`, `.AppImage`, `.msix`, `.msi`, `.exe`, and `.zip`; project **Clone** command; opt-in script language bundles on Linux (`javascript`, `webassembly`, `java`, `python`); configurable WebAssembly instruction limit; and **Include README.md** build option.
 
 ## Try the release
 
