@@ -453,6 +453,47 @@ struct CliRuntimeLocator
         return dirs;
     }
 
+    package string[] librarySearchDirectories() const
+    {
+        return candidateLibraryDirs();
+    }
+
+    package string[] sdkSearchRoots() const
+    {
+        string[] roots;
+        void addIfDir(string p)
+        {
+            if (p.length != 0 && exists(p) && isDir(p))
+            {
+                string norm = buildNormalizedPath(absolutePath(p));
+                if (!roots.canFind(norm))
+                {
+                    roots ~= norm;
+                }
+            }
+        }
+
+        foreach (dir; candidateLibraryDirs())
+        {
+            addIfDir(dirName(dir));
+        }
+        foreach (rf; runfilesRoots)
+        {
+            addIfDir(buildPath(rf, "+sulfur_release_repository+sulfur_sdk"));
+            addIfDir(buildPath(rf, "+local_repository+wardrobe_sdk"));
+        }
+        if (executablePath.length != 0)
+        {
+            string exeDir = dirName(executablePath);
+            addIfDir(buildNormalizedPath(exeDir, ".."));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+wardrobe_sdk"));
+        }
+        addIfDir(buildPath("external", "sulfur"));
+        addIfDir(buildPath("external", "wardrobe"));
+        return roots;
+    }
+
     package string findAudioBackendDirectory() const
     {
         foreach (dir; candidateLibraryDirs())

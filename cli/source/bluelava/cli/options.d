@@ -12,6 +12,8 @@ enum CliCommand
 {
     help,
     version_,
+    new_,
+    info,
     run,
     build,
     package_,
@@ -27,6 +29,7 @@ struct CliOptions
     bool showHelp;
     string projectPath = ".";
     bool hasProjectPath;
+    string projectTitle;
     string outputDir;
     string buildDir;
     string executableName;
@@ -53,6 +56,8 @@ struct CliOptions
 enum globalUsage = `Usage: bluelavacli <command> [project] [options]
 
 Commands:
+  new <path>          Scaffold a new Blue Lava authoring project directory.
+  info [project]      Inspect the project and host environment toolchains and SDKs.
   run [project]       Incrementally cook and launch the development Player with live updates.
   build [project]     Cook and assemble a self-contained redistributable production bundle.
   package [project]   Build the project and make Linux or Windows packages from it.
@@ -68,6 +73,31 @@ string commandUsage(string topic)
 {
     switch (topic.toLower())
     {
+        case "new":
+            return `Usage: bluelavacli new <path> [options]
+
+Scaffolds a clean Blue Lava authoring project with project.json, standard
+project/game/ category directories, manifest.json, configuration defaults,
+and starter scene, prefab, UI, and JavaScript gameplay files.
+
+Options:
+  --title TITLE                 Display name for the project (default: folder name).
+  --help, -h                    Show this help.`;
+
+        case "info":
+            return `Usage: bluelavacli info [project] [options]
+
+Inspects the optional project directory (or current directory if it contains a
+project) and reports host environment details: D compiler (informational only),
+Sulfur SDK libraries and headers, Wardrobe bindings, Vulkan driver and AV1
+support, and Android/Windows cross-compilation toolchains.
+
+Exits non-zero only if required runtime SDKs (Sulfur or Wardrobe) are missing
+or an explicitly specified project path is invalid.
+
+Options:
+  --help, -h                    Show this help.`;
+
         case "run":
             return `Usage: bluelavacli run [project] [options] [-- <player-args>...]
 
@@ -295,6 +325,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
 
     switch (first)
     {
+        case "new": options.command = CliCommand.new_; break;
+        case "info": options.command = CliCommand.info; break;
         case "run": options.command = CliCommand.run; break;
         case "build": options.command = CliCommand.build; break;
         case "package": options.command = CliCommand.package_; break;
@@ -429,7 +461,7 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
 
         // Flags taking a value.
         bool isCliValueFlag = (arg == "-o" || arg == "--output" || arg == "--build-dir" ||
-            arg == "--executable-name" || arg == "--game-db-name" ||
+            arg == "--title" || arg == "--executable-name" || arg == "--game-db-name" ||
             arg == "--expansion-db" || arg == "--mod-db" ||
             arg == "--resources" || arg == "--player-binary" ||
             arg == "--script-sdk" || arg == "--script-runtime" ||
@@ -455,7 +487,21 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             continue;
         }
 
-        if (arg == "--format" || arg == "--bundle" || arg == "--tool-path")
+        if (arg == "--title")
+        {
+            if (options.command != CliCommand.new_)
+            {
+                error = "--title is only valid for 'new'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = "--title requires a non-empty name.";
+                return false;
+            }
+            options.projectTitle = val;
+        }
+        else if (arg == "--format" || arg == "--bundle" || arg == "--tool-path")
         {
             if (options.command != CliCommand.package_)
             {
@@ -632,6 +678,12 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             }
             options.scriptRuntimes[language] = home;
         }
+    }
+
+    if (options.command == CliCommand.new_ && !options.hasProjectPath)
+    {
+        error = "Command 'new' requires a target project name or path.";
+        return false;
     }
 
     if (options.cleanBuildOnly && options.cleanBundleOnly)
