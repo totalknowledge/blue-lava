@@ -80,6 +80,32 @@ bluelavacli<span class="w"> </span>build<span class="w"> </span>path/to/myprojec
 <p>On Windows the bundler embeds a dependency on <code>lib/lib.manifest</code> in the staged Player. Supply a Player without an embedded application manifest and sign the executable after bundling.</p>
 <p>For a custom Player or built-in resource tree, supply a sibling <code>&lt;executable&gt;.notices.json</code> or <code>&lt;resource-directory&gt;.notices.json</code>. Use format <code>1</code> and key the <code>artifacts</code> object by paths relative to the sidecar. Each entry supplies a lowercase <code>sha256</code> digest and a <code>notices</code> array. Each notice has a <code>component</code> and a relative <code>path</code>. Use <code>separate</code> for a notice that requires a standalone filename.</p>
 <p>Launching <code>&lt;bundle&gt;/&lt;executableName&gt;</code> detects bundled mode from the adjacent <code>content/game/</code> directory, resolves shared libraries from <code>&lt;bundle&gt;/lib/</code>, and discovers cooked packages under <code>&lt;bundle&gt;/content/</code> and <code>&lt;bundle&gt;/mod/</code> without requiring Bazel, development tools, or editable source files.</p>
+<h3 id="bluelavacli-package-project-options"><code>bluelavacli package [project] [options]</code></h3>
+<p>Builds the project, then packages the bundle for players. Linux formats are made on Linux and Windows formats on Windows. Package details come from the game manifest and from <code>packaging</code> in <code>project.json</code>, which Designer's <strong>Build → Package...</strong> dialog edits.</p>
+<div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>package<span class="w"> </span>path/to/myproject<span class="w"> </span>--format<span class="w"> </span>deb<span class="w"> </span>--format<span class="w"> </span>tar.gz
+bluelavacli<span class="w"> </span>package<span class="w"> </span>.<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>releases
+</code></pre></div>
+
+<table>
+<thead><tr><th>Format</th><th>Tool</th></tr></thead>
+<tbody>
+<tr><td><code>deb</code></td><td><code>dpkg-deb</code> or <code>nfpm</code></td></tr>
+<tr><td><code>rpm</code></td><td><code>rpmbuild</code> or <code>nfpm</code></td></tr>
+<tr><td><code>tar.gz</code>, <code>tar.xz</code></td><td><code>tar</code> with <code>gzip</code> or <code>xz</code></td></tr>
+<tr><td><code>appimage</code></td><td><code>appimagetool</code></td></tr>
+<tr><td><code>msix</code></td><td><code>makeappx</code> (Windows SDK)</td></tr>
+<tr><td><code>msi</code></td><td><code>wix</code> (WiX Toolset)</td></tr>
+<tr><td><code>exe</code></td><td><code>iscc</code> (Inno Setup) or <code>makensis</code> (NSIS)</td></tr>
+<tr><td><code>zip</code></td><td>None</td></tr>
+</tbody>
+</table>
+<p>Key options:
+- <code>--format NAME</code>: Package format to make. Repeatable. Defaults to the formats saved in the project.
+- <code>-o, --output PATH</code>: Folder for finished packages (defaults to the saved folder, or <code>&lt;project&gt;/dist</code>).
+- <code>--bundle PATH</code>: Bundle folder to build and package (defaults to the project's bundle folder).
+- <code>--tool-path PATH</code>: Look for packaging tools in this folder before <code>PATH</code>. Repeatable.
+- <code>--no-build</code>: Package the existing bundle without rebuilding it.</p>
+<p>The <code>build</code> options work here too, except <code>--executable-name</code>.</p>
 <h3 id="bluelavacli-cook-project-options"><code>bluelavacli cook [project] [options]</code></h3>
 <p>Incrementally cooks editable project sources into Wardrobe databases using <code>ContentCooker</code>.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>cook<span class="w"> </span>path/to/myproject
@@ -136,6 +162,7 @@ authorize the hook for a trusted project. See
 <li><a href="#redistributable-bundle-layout">Redistributable Bundle Layout</a></li>
 </ul>
 </li>
+<li><a href="#bluelavacli-package-project-options">bluelavacli package [project] [options]</a></li>
 <li><a href="#bluelavacli-cook-project-options">bluelavacli cook [project] [options]</a></li>
 <li><a href="#bluelavacli-validate-project-options">bluelavacli validate [project] [options]</a></li>
 <li><a href="#bluelavacli-clean-project-options">bluelavacli clean [project] [options]</a></li>

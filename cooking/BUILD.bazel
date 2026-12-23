@@ -16,6 +16,7 @@ d_library(
         "source/bluelava/cooking/cooker.d",
         "source/bluelava/cooking/desktop.d",
         "source/bluelava/cooking/live_updater.d",
+        "source/bluelava/cooking/packaging.d",
     ],
     imports = ["source"],
     deps = [
@@ -40,6 +41,7 @@ d_test(
         "source/bluelava/cooking/cooker.d",
         "source/bluelava/cooking/desktop.d",
         "source/bluelava/cooking/live_updater.d",
+        "source/bluelava/cooking/packaging.d",
         "source/bluelava/cooking/cooking_test.d",
     ],
     imports = ["source"],

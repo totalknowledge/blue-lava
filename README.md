@@ -103,7 +103,7 @@ Choose **Run** from the Build menu to play. Hold **Space** to fire and press **L
 ./bin/bluelavacli build examples/causal-horizon
 ```
 
-Share the entire `examples/causal-horizon/bundle/` folder. It contains the game executable, runtime libraries, cooked content, and license notices. Players can launch the game without installing Designer, Bazel, or a compiler.
+Share the entire `examples/causal-horizon/bundle/` folder. It contains the game executable, runtime libraries, cooked content, and license notices. Players can launch the game without installing Designer, Bazel, or a compiler. To make an installer or archive instead, choose **Package...** from the Build menu. See [game packages](project.md#game-packages) for the formats and the tools they need.
 
 Use the Icon picker in Designer to give the game its own desktop icon. See [application icons](project.md#application-icons) for Windows executable branding and Linux desktop integration.
 

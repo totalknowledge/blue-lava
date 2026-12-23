@@ -4,7 +4,7 @@
 module bluelava.designer.main;
 
 import bluelava.designer.build_command : CliSearch, findCliExecutable;
-import bluelava.designer.build_process : BuildProcess;
+import bluelava.designer.build_process : BuildProcess, openFolder;
 import bluelava.designer.designer : DesignerController, designerInterface, designerWindowTitle;
 import bluelava.designer.options : DesignerOptions, designerUsage, parseDesignerOptions;
 import bluelava.designer.projects : ProjectCatalog, adoptBuilderSettings, defaultDesignerSettingsPath, findBlueLavaRoot;
@@ -246,6 +246,7 @@ private int runDesigner(const DesignerOptions options)
         (int status) { controller.buildFinished(status); });
     scope (exit) process.cancel();
     controller = new DesignerController(ui, process, cliExecutable, projects);
+    controller.attachFolderOpener((string path, out string openError) => openFolder(path, openError));
     ProjectSourceProvider source;
     SulfurDomainViewport viewport = startViewport(context, ui, source);
     scope (exit)

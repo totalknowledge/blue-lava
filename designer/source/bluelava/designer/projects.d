@@ -13,6 +13,7 @@ version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
 import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
     languageForPath, validHandlerName;
+import bluelava.cooking.packaging : defaultPackageDirectory;
 import bluelava.cooking.project_model : readScriptApiSettings;
 import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
 import bluelava.core.scripting : scriptingApiSettingPrefix;
@@ -55,6 +56,7 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private string toolDirectories;
     private uint windowWidth;
     private uint windowHeight;
     private bool windowMaximized;
@@ -102,6 +104,22 @@ final class ProjectCatalog
             return;
         }
         naturalScroll = enabled;
+        saveSettings();
+    }
+
+    /// Folders that hold packaging tools, separated like `PATH`. `PATH` itself is always searched.
+    string packagingToolDirectories() const
+    {
+        return toolDirectories;
+    }
+
+    void setPackagingToolDirectories(string directories)
+    {
+        if (toolDirectories == directories)
+        {
+            return;
+        }
+        toolDirectories = directories;
         saveSettings();
     }
 
@@ -852,6 +870,7 @@ final class ProjectCatalog
                 naturalScroll = false;
             }
         }
+        toolDirectories = jsonText(root, "packagingTools", "").strip;
         if (auto window = "window" in root)
         {
             if (window.type == JSONType.object)
@@ -933,6 +952,10 @@ final class ProjectCatalog
                 root["openProject"] = JSONValue(openPath);
             }
             root["naturalScrolling"] = JSONValue(naturalScroll);
+            if (toolDirectories.length != 0)
+            {
+                root["packagingTools"] = JSONValue(toolDirectories);
+            }
             if (windowWidth != 0 && windowHeight != 0)
             {
                 JSONValue window = JSONValue(string[string].init);
@@ -5131,6 +5154,29 @@ bool writeModelerDimension(string projectRoot, double dimension, out string erro
     return true;
 }
 
+/// Saves the Package dialog's choices as `packaging` in the project's `project.json`.
+bool writePackagingSettings(string projectRoot, JSONValue packaging, out string error)
+{
+    string path = projectFile(projectRoot);
+    JSONValue config;
+    JsonLayout layout;
+    if (!readEditableManifest(path, config, error, &layout))
+    {
+        return false;
+    }
+    setMember(config, "packaging", packaging);
+    try
+    {
+        write(path, prettyJson(config, "", &layout) ~ "\n");
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+    return true;
+}
+
 ProjectScriptPolicy readScriptPolicy(string projectRoot)
 {
     ProjectScriptPolicy policy;
@@ -5836,6 +5882,18 @@ private string[] generatedDirectoryNames(string projectRoot)
     string[] names = ["build", "bundle"];
     addGeneratedName(readProjectConfig(projectRoot), "buildRoot", names);
     addGeneratedName(readProjectConfig(projectRoot), "bundleRoot", names);
+    JSONValue config = readProjectConfig(projectRoot);
+    if (config.type == JSONType.object)
+    {
+        if (auto packaging = "packaging" in config)
+        {
+            if (jsonText(*packaging, "output", "").length == 0)
+            {
+                names ~= defaultPackageDirectory;
+            }
+            addGeneratedName(*packaging, "output", names);
+        }
+    }
     return names;
 }
 

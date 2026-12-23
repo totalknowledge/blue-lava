@@ -30,6 +30,25 @@ Launch the executable at the top of the bundle. The Player detects `content/game
 
 Designer’s **Build Options → Include README.md** saves `includeReadme` in `project.json`. By default the build copies a regular, non-symlink `README.md` from the project root if present. Use `bluelavacli build <project> --no-readme` or `--include-readme` to override the choice for one build.
 
+## Game packages
+
+Choose **Build → Package...** in Designer to make installers and archives from the bundle, or run `bluelavacli package <project> --format deb --format tar.gz`. Pick one or more formats. Designer shows only the details those formats need and saves them under `packaging` in `project.json`. Finished packages go to `dist/` in the project unless you choose another folder. The version comes from the game manifest as `major.minor.patch`.
+
+| Format | Made on | Tool |
+| --- | --- | --- |
+| `.deb` | Linux | `dpkg-deb` or [nfpm](https://nfpm.goreleaser.com/) |
+| `.rpm` | Linux | `rpmbuild` or nfpm |
+| `.tar.gz`, `.tar.xz` | Linux | `tar` with `gzip` or `xz` |
+| `.AppImage` | Linux | [appimagetool](https://github.com/AppImage/appimagetool) |
+| `.msix` | Windows | `makeappx` from the Windows SDK |
+| `.msi` | Windows | `wix` from the [WiX Toolset](https://wixtoolset.org/) |
+| `.exe` | Windows | `iscc` from [Inno Setup](https://jrsoftware.org/isinfo.php) or `makensis` from [NSIS](https://nsis.sourceforge.io/) |
+| `.zip` | Windows | None |
+
+Designer looks for these tools on `PATH` and in the folders listed under **Settings → Packaging tool folders**, and turns off the formats it cannot make. The `.deb` and `.rpm` packages install the game in `/opt/<package>`, link it from `/usr/bin` and add its menu entry.
+
+For the Microsoft Store, copy Identity name, Publisher and Publisher name from Partner Center exactly. The logo folder needs `StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png`. The Store signs the package after you submit it. To install an `.msix` yourself, sign it first. Keep the Upgrade code that Designer generates, because Windows uses it to replace an older version of the game.
+
 ## Application icons
 
 Choose a square PNG in Designer’s Icon field. Designer copies external images into the game’s assets and saves the resource URI in the manifest. For example, `content://@asset:icon.png` uses `project/game/asset/icon.png`. The packaged Player uses the game’s artwork when available and falls back to Blue Lava branding. Windows embeds multiple icon sizes directly into the executable.

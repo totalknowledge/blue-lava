@@ -14,6 +14,7 @@ enum CliCommand
     version_,
     run,
     build,
+    package_,
     cook,
     validate,
     clean,
@@ -43,6 +44,10 @@ struct CliOptions
     string[] scriptSdks;
     string[string] scriptRuntimes;
     string[] playerArgs;
+    string[] packageFormats;
+    string packageOutputDir;
+    string[] toolPaths;
+    bool packageWithoutBuild;
 }
 
 enum globalUsage = `Usage: bluelavacli <command> [project] [options]
@@ -50,6 +55,7 @@ enum globalUsage = `Usage: bluelavacli <command> [project] [options]
 Commands:
   run [project]       Incrementally cook and launch the development Player with live updates.
   build [project]     Cook and assemble a self-contained redistributable production bundle.
+  package [project]   Build the project and make Linux or Windows packages from it.
   cook [project]      Cook a development project into Wardrobe databases.
   validate [project]  Validate project configuration, manifests, packages, and authored definitions.
   clean [project]     Remove generated build and bundle artifacts without touching source or saves.
@@ -132,6 +138,30 @@ Options:
 
 The bundle includes only the script languages selected on Designer's Script page.
 Without --script-runtime, Java and Python games use the runtime on the player's system.`;
+
+        case "package":
+            return `Usage: bluelavacli package [project] [options]
+
+Builds the project, then packages the bundle for players. Linux formats are made on
+Linux and Windows formats on Windows. Package details come from the game manifest and
+from "packaging" in project.json, which Designer's Package dialog edits.
+
+Formats and the tools they need:
+  deb        dpkg-deb or nfpm        msix  makeappx (Windows SDK)
+  rpm        rpmbuild or nfpm        msi   wix (WiX Toolset)
+  tar.gz     tar and gzip            exe   iscc (Inno Setup) or makensis (NSIS)
+  tar.xz     tar and xz              zip   none
+  appimage   appimagetool
+
+Options:
+  --format NAME                 Package format to make. Repeatable. Defaults to the saved formats.
+  -o, --output PATH             Folder for finished packages (default: the saved folder, or dist).
+  --bundle PATH                 Bundle folder to build and package (default: the project's bundle folder).
+  --tool-path PATH              Look for packaging tools in this folder first. Repeatable.
+  --no-build                    Package the existing bundle without rebuilding it.
+  --help, -h                    Show this help.
+
+Accepts the 'build' options too, except --executable-name.`;
 
         case "cook":
             return `Usage: bluelavacli cook [project] [options]
@@ -267,6 +297,7 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
     {
         case "run": options.command = CliCommand.run; break;
         case "build": options.command = CliCommand.build; break;
+        case "package": options.command = CliCommand.package_; break;
         case "cook": options.command = CliCommand.cook; break;
         case "validate": options.command = CliCommand.validate; break;
         case "clean": options.command = CliCommand.clean; break;
@@ -275,6 +306,7 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             return false;
     }
 
+    bool buildsBundle = options.command == CliCommand.build || options.command == CliCommand.package_;
     bool passthrough = false;
     for (size_t i = 1; i < arguments.length; ++i)
     {
@@ -309,11 +341,21 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             continue;
         }
 
+        if (arg == "--no-build")
+        {
+            if (options.command != CliCommand.package_)
+            {
+                error = "--no-build is only valid for 'package'.";
+                return false;
+            }
+            options.packageWithoutBuild = true;
+            continue;
+        }
         if (arg == "--include-readme" || arg == "--no-readme")
         {
-            if (options.command != CliCommand.build)
+            if (!buildsBundle)
             {
-                error = arg ~ " is only valid for 'build'.";
+                error = arg ~ " is only valid for 'build' and 'package'.";
                 return false;
             }
             bool include = arg == "--include-readme";
@@ -327,9 +369,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         if (arg == "--headless")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            if (options.command != CliCommand.run && !buildsBundle)
             {
-                error = "--headless is only valid for 'run' and 'build'.";
+                error = "--headless is only valid for 'run', 'build', and 'package'.";
                 return false;
             }
             options.headless = true;
@@ -337,10 +379,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         if (arg == "--force")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build &&
-                options.command != CliCommand.cook)
+            if (options.command != CliCommand.run && !buildsBundle && options.command != CliCommand.cook)
             {
-                error = "--force is only valid for 'run', 'build', and 'cook'.";
+                error = "--force is only valid for 'run', 'build', 'package', and 'cook'.";
                 return false;
             }
             options.force = true;
@@ -348,10 +389,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         if (arg == "--dev-trust")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build &&
-                options.command != CliCommand.cook)
+            if (options.command != CliCommand.run && !buildsBundle && options.command != CliCommand.cook)
             {
-                error = "--dev-trust is only valid for 'run', 'build', and 'cook'.";
+                error = "--dev-trust is only valid for 'run', 'build', 'package', and 'cook'.";
                 return false;
             }
             options.devTrust = true;
@@ -392,7 +432,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             arg == "--executable-name" || arg == "--game-db-name" ||
             arg == "--expansion-db" || arg == "--mod-db" ||
             arg == "--resources" || arg == "--player-binary" ||
-            arg == "--script-sdk" || arg == "--script-runtime");
+            arg == "--script-sdk" || arg == "--script-runtime" ||
+            arg == "--format" || arg == "--bundle" || arg == "--tool-path");
         bool isForwardedPlayerValue = (options.command == CliCommand.run && isPlayerValueFlag(arg));
 
         if (!isCliValueFlag && !isForwardedPlayerValue)
@@ -414,12 +455,36 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             continue;
         }
 
-        if (arg == "-o" || arg == "--output")
+        if (arg == "--format" || arg == "--bundle" || arg == "--tool-path")
         {
-            if (options.command != CliCommand.build && options.command != CliCommand.cook &&
-                options.command != CliCommand.clean)
+            if (options.command != CliCommand.package_)
             {
-                error = arg ~ " is only valid for 'build', 'cook', and 'clean'.";
+                error = arg ~ " is only valid for 'package'.";
+                return false;
+            }
+            if (val.length == 0)
+            {
+                error = arg ~ " requires a value.";
+                return false;
+            }
+            if (arg == "--format")
+            {
+                options.packageFormats ~= val;
+            }
+            else if (arg == "--bundle")
+            {
+                options.outputDir = val;
+            }
+            else
+            {
+                options.toolPaths ~= val;
+            }
+        }
+        else if (arg == "-o" || arg == "--output")
+        {
+            if (!buildsBundle && options.command != CliCommand.cook && options.command != CliCommand.clean)
+            {
+                error = arg ~ " is only valid for 'build', 'package', 'cook', and 'clean'.";
                 return false;
             }
             if (val.length == 0)
@@ -427,7 +492,14 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
                 error = arg ~ " requires a non-empty path.";
                 return false;
             }
-            options.outputDir = val;
+            if (options.command == CliCommand.package_)
+            {
+                options.packageOutputDir = val;
+            }
+            else
+            {
+                options.outputDir = val;
+            }
         }
         else if (arg == "--build-dir")
         {
@@ -501,9 +573,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         else if (arg == "--resources")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            if (options.command != CliCommand.run && !buildsBundle)
             {
-                error = "--resources is only valid for 'run' and 'build'.";
+                error = "--resources is only valid for 'run', 'build', and 'package'.";
                 return false;
             }
             if (val.length == 0)
@@ -515,9 +587,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         else if (arg == "--player-binary")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            if (options.command != CliCommand.run && !buildsBundle)
             {
-                error = "--player-binary is only valid for 'run' and 'build'.";
+                error = "--player-binary is only valid for 'run', 'build', and 'package'.";
                 return false;
             }
             if (val.length == 0)
@@ -529,9 +601,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         else if (arg == "--script-sdk")
         {
-            if (options.command != CliCommand.run && options.command != CliCommand.build)
+            if (options.command != CliCommand.run && !buildsBundle)
             {
-                error = "--script-sdk is only valid for 'run' and 'build'.";
+                error = "--script-sdk is only valid for 'run', 'build', and 'package'.";
                 return false;
             }
             if (val.length == 0)
@@ -543,9 +615,9 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         else if (arg == "--script-runtime")
         {
-            if (options.command != CliCommand.build)
+            if (!buildsBundle)
             {
-                error = "--script-runtime is only valid for 'build'.";
+                error = "--script-runtime is only valid for 'build' and 'package'.";
                 return false;
             }
             string language, home;
