@@ -335,9 +335,69 @@ errors (a trap in WebAssembly).</p>
 <td>Resolve a source or listener and control playback using identifiers.</td>
 <td>See <code>ScriptAudioApi.functions</code>.</td>
 </tr>
+<tr>
+<td>settings</td>
+<td><code>settings_list</code>, <code>settings_presets</code></td>
+<td>→ identifiers / preset maps</td>
+<td><code>()</code> → array</td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_get</code></td>
+<td>setting → map</td>
+<td><code>(S)</code> → map</td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_set</code>, <code>settings_stage</code></td>
+<td>setting, value</td>
+<td>—</td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_set_boolean</code>, <code>settings_stage_boolean</code></td>
+<td>setting, value</td>
+<td><code>(SZ)</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_set_integer</code>, <code>settings_stage_integer</code></td>
+<td>setting, value</td>
+<td><code>(SI)</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_set_number</code>, <code>settings_stage_number</code></td>
+<td>setting, value</td>
+<td><code>(SF)</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_set_text</code>, <code>settings_stage_text</code></td>
+<td>setting, value</td>
+<td><code>(SS)</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_apply</code>, <code>settings_cancel</code></td>
+<td>Apply or discard the staged values</td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_restore</code></td>
+<td>setting</td>
+<td><code>(S)</code></td>
+</tr>
+<tr>
+<td>settings</td>
+<td><code>settings_preset</code></td>
+<td>preset[, 1 to stage]</td>
+<td><code>(SI)</code>, last optional</td>
+</tr>
 </tbody>
 </table>
-<p><code>I</code> is a 64-bit integer, <code>F</code> a 64-bit float, <code>S</code> a string and <code>B</code> bytes. — marks an untyped function.</p>
+<p><code>I</code> is a 64-bit integer, <code>F</code> a 64-bit float, <code>S</code> a string, <code>B</code> bytes and <code>Z</code> a boolean. — marks an untyped function.</p>
 <p>JavaScript can pass an initial speed in <code>scene_play_animation(domain, entity, name, loop, speed)</code>. Use <code>scene_set_animation_speed(domain, entity, speed)</code> to change the rate at the current playhead, and <code>scene_animation_speed(domain, entity)</code> to read it.</p>
 <p><code>audio_set_pitch(sound, pitch)</code> controls pitch and <code>audio_pitch(sound)</code> reads it. An authored <code>bluelava.audio.source</code> can provide the initial <code>pitch</code>. Use <code>audio_set_playback_rate(sound, rate)</code> on buffered sounds for forward, reverse, or held playback.</p>
 <p>Component properties use the <code>TypeRegistry</code> metadata of the component type, so scripts see the
@@ -618,6 +678,47 @@ long localMilliseconds()
 <p>Do not use these functions to drive deterministic simulation. The system clock can jump forward or backward, and it differs
 between machines and between runs, so replays and networked peers would diverge. Use the update delta,
 <code>domain_simulation_time</code> or <code>timer_add</code> for gameplay timing.</p>
+<p>The <code>settings</code> grant lets a script read and change the player's settings. <code>settings_set</code> changes
+one at once. <code>settings_stage</code> holds a value until <code>settings_apply()</code>, and <code>settings_cancel()</code>
+discards the staged values. Both take a value of any type, so WebAssembly uses the typed functions instead:
+<code>settings_set_boolean</code>, <code>settings_set_integer</code>, <code>settings_set_number</code> and
+<code>settings_set_text</code>, and the matching <code>settings_stage_*</code> functions. Every form follows the same setting
+policy and validation. A refused value is a script error (a trap in WebAssembly).</p>
+<p>In WebAssembly, a string is two <code>i32</code> arguments, a pointer to UTF-8 text and its length in bytes. A boolean is an
+<code>i32</code> of 0 or 1. The settings in this example are ones the game's manifest declares.</p>
+<div class="codehilite"><pre><code data-filename="game.d">import ldc.attributes : llvmAttr;
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "settings_stage_boolean")
+extern(C) void settings_stage_boolean(const(char)* setting, uint settingLength, bool value);
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "settings_stage_integer")
+extern(C) void settings_stage_integer(const(char)* setting, uint settingLength, long value);
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "settings_stage_number")
+extern(C) void settings_stage_number(const(char)* setting, uint settingLength, double value);
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "settings_stage_text")
+extern(C) void settings_stage_text(const(char)* setting, uint settingLength, const(char)* value, uint valueLength);
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "settings_apply")
+extern(C) void settings_apply();
+
+void applyOptions(bool hints, long rounds, double speed, string difficulty)
+{
+    static immutable string hintsSetting = "game.hints";
+    static immutable string roundsSetting = "game.rounds";
+    static immutable string speedSetting = "game.speed";
+    static immutable string difficultySetting = "game.difficulty";
+    settings_stage_boolean(hintsSetting.ptr, cast(uint) hintsSetting.length, hints);
+    settings_stage_integer(roundsSetting.ptr, cast(uint) roundsSetting.length, rounds);
+    settings_stage_number(speedSetting.ptr, cast(uint) speedSetting.length, speed);
+    settings_stage_text(difficultySetting.ptr, cast(uint) difficultySetting.length,
+        difficulty.ptr, cast(uint) difficulty.length);
+    settings_apply();
+}
+</code></pre></div>
+<p>Sandboxed scripts and public mods cannot use the <code>settings</code> functions in any language.
+A WebAssembly module that imports one fails to load there.</p>
 <p>On Linux, the standard Players and Server open a language's adapter from <code>lib/</code> and its worker from
 <code>libexec/</code> when a script needs them. <code>bluelavacli build</code> copies them for the project's languages. For a
 standalone Player or Server, copy <code>lib/</code> and <code>libexec/</code> from the

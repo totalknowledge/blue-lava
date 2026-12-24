@@ -965,7 +965,7 @@ final class ScriptApi
     package ScriptFunction[] settingsFunctions()
     {
         void* self = cast(void*) this;
-        return [
+        ScriptFunction[] functions = [
             ScriptFunction(ScriptApiSurface.settings, "settings_list",
                 new ScriptSignature([], SULFUR_EMBED_ARRAY),
                 &scriptCallTrampoline!(ScriptApi, "settingsList", "settings_list"), self),
@@ -990,6 +990,19 @@ final class ScriptApi
                 new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_I64], SULFUR_EMBED_NULL, 1),
                 &scriptCallTrampoline!(ScriptApi, "settingsPreset", "settings_preset"), self),
         ];
+        static foreach (index, name; ["boolean", "integer", "number", "text"])
+        {{
+            enum embedKind = [SULFUR_EMBED_BOOL, SULFUR_EMBED_I64, SULFUR_EMBED_F64, SULFUR_EMBED_STRING][index];
+            enum setName = "settings_set_" ~ name;
+            enum stageName = "settings_stage_" ~ name;
+            functions ~= ScriptFunction(ScriptApiSurface.settings, setName,
+                new ScriptSignature([SULFUR_EMBED_STRING, embedKind]),
+                &scriptCallTrampoline!(ScriptApi, "settingsSet", setName), self);
+            functions ~= ScriptFunction(ScriptApiSurface.settings, stageName,
+                new ScriptSignature([SULFUR_EMBED_STRING, embedKind]),
+                &scriptCallTrampoline!(ScriptApi, "settingsStage", stageName), self);
+        }}
+        return functions;
     }
 
     sulfur_status settingsList(ref ScriptCall call)
