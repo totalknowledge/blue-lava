@@ -1645,6 +1645,9 @@ private UiStatus validateUiControl(const UiControlDescription description, ref U
             if (!isFinite(number) || number <= 0)
                 return refuse(UiStatus.invalidDescription, "slider geometry must be finite and positive");
     }
+    if (description.kind == UiControlKind.textField && description.textField.password &&
+        description.textField.multiline)
+        return refuse(UiStatus.invalidDescription, "a password text field cannot be multiline");
     if (description.kind == UiControlKind.checkbox)
     {
         if (!description.threeState && description.value != 0 && description.value != 1)

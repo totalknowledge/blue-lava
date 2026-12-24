@@ -530,6 +530,17 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
     }`);
     CookReport badUi = cooker.cookProject(projRoot, cookOpts);
     assert(!badUi.ok);
+    write(buildPath(gameDir, "ui", "bad_ui.json"), `{
+        "identifier": "bad_ui",
+        "root": {
+            "kind": "textField",
+            "identifier": "api-key",
+            "textField": { "password": true, "multiline": true }
+        }
+    }`);
+    CookReport multilinePassword = cooker.cookProject(projRoot, cookOpts);
+    assert(!multilinePassword.ok);
+    assert(multilinePassword.diagnostics.canFind!(d => d.message.canFind("a password text field cannot be multiline")));
     remove(buildPath(gameDir, "ui", "bad_ui.json"));
 
     write(buildPath(gameDir, "cutscene", "bad_cutscene.json"), `{
