@@ -32,11 +32,11 @@ use_repo(D, "d_toolchains")
 
 register_toolchains("@d_toolchains//:all")
 
-bazel_dep(name = "sulfur", version = "0.26.1223.1")
+bazel_dep(name = "sulfur", version = "0.26.1224")
 git_override(
     module_name = "sulfur",
     remote = "https://github.com/totalknowledge/sulfur.git",
-    commit = "e476f5090349578eed539e31e7087f979acea5ca",
+    commit = "5b08ba7191b8a3b3f128e46faa93037135a5ce10",
     patches = ["//tools:sulfur-windows.patch"],
     patch_strip = 1,
 )

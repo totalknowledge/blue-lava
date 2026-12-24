@@ -14,8 +14,8 @@ load("//tools:sdks.bzl", "windows_sulfur")
 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _ARCHIVE_NAME = "sulfur-linux-x86_64.tar.gz"
-_SELECTOR_RELEASE = "0.26.1223.1"
-_SELECTOR_SHA256 = "4b8465feef089cf3d67dae8526c25e8acba810d5cea42fca563304802aedb8c6"
+_SELECTOR_RELEASE = "0.26.1224"
+_SELECTOR_SHA256 = "b2a7dd6bb20106a07217542daa04cdbb21361308a4f037932b6b157c67ecb9ec"
 
 def _version_numbers(version):
     numbers = []

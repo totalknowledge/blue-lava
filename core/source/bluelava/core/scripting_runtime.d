@@ -54,6 +54,9 @@ alias ScriptContextLoader = sulfur_status delegate(sulfur_embed_context* context
 /// expand their `UINT64_C` definitions.
 private enum ulong parallelContextCapabilities = (1UL << 32) | (1UL << 39) | (1UL << 41);
 
+/// D's standard library counts wall-clock time in units of 100 nanoseconds.
+private enum long hnsecsPerMillisecond = 10_000;
+
 /// One Sulfur Embed context bound to the Blue Lava engine API of one engine context.
 ///
 /// Sulfur owns the language runtimes, finds the one for the chosen language and executes
@@ -475,6 +478,11 @@ final class ScriptRuntime
             ScriptFunction(ScriptApiSurface.core, "timer_cancel",
                 new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptRuntime, "timerCancel", "timer_cancel"), self),
+            ScriptFunction(ScriptApiSurface.core, "time_utc", new ScriptSignature([], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(ScriptRuntime, "timeUtc", "time_utc"), self),
+            ScriptFunction(ScriptApiSurface.core, "time_local_offset",
+                new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(ScriptRuntime, "timeLocalOffset", "time_local_offset"), self),
             ScriptFunction(ScriptApiSurface.event, "event_off", new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptRuntime, "eventOff", "event_off"), self),
         ];
@@ -576,6 +584,34 @@ final class ScriptRuntime
             return call.failRuntime("timer registration failed: " ~ status.to!string);
         timerRegistrations[registration] = true;
         return call.returnInteger(cast(long) registration);
+    }
+
+    /// Wall-clock time in milliseconds since the Unix epoch. Not for deterministic simulation.
+    package sulfur_status timeUtc(ref ScriptCall call)
+    {
+        import std.datetime.systime : Clock, unixTimeToStdTime;
+
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return call.returnInteger((Clock.currStdTime() - unixTimeToStdTime(0)) / hnsecsPerMillisecond);
+    }
+
+    /// Milliseconds to add to the given UTC time to get this machine's local time, daylight saving included.
+    package sulfur_status timeLocalOffset(ref ScriptCall call)
+    {
+        import core.checkedint : adds, muls;
+        import std.datetime.systime : unixTimeToStdTime;
+        import std.datetime.timezone : LocalTime;
+
+        long milliseconds;
+        if (!call.expectArguments(1) || !call.integer(0, milliseconds))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        bool overflow;
+        immutable long time = adds(muls(milliseconds, hnsecsPerMillisecond, overflow),
+            unixTimeToStdTime(0), overflow);
+        if (overflow)
+            return call.failRuntime("time is out of range");
+        return call.returnInteger(LocalTime().utcOffsetAt(time).total!"msecs");
     }
 
     package sulfur_status timerCancel(ref ScriptCall call)

@@ -595,6 +595,29 @@ and 4 seconds of startup time. Sulfur caps the Java heap at 128 MiB.</p>
 and <code>timer_cancel(registration)</code>. Configuration values are read as text. Timers use the Sulfur
 event loop. The <code>resource</code> grant also requires exact provider-qualified identifiers listed in the
 definition's <code>resources</code>. A public mod can list only its own provider's resources.</p>
+<p>The <code>core</code> grant also exposes the date and time, for save names, timestamps and clocks.
+<code>time_utc()</code> returns the current UTC time in milliseconds since January 1, 1970.
+<code>time_local_offset(utcMilliseconds)</code> returns the milliseconds to add to that UTC time to get local time,
+with daylight saving time applied for that date. Both are typed (<code>()I</code> and <code>(I)I</code>), so WebAssembly can call them
+in-process and in a sandbox worker. Parallel systems cannot. The offset comes from the machine that runs the script,
+so a Server script gets the server's time zone.</p>
+<div class="codehilite"><pre><code data-filename="game.d">import ldc.attributes : llvmAttr;
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "time_utc")
+extern(C) long time_utc();
+
+@llvmAttr("wasm-import-module", "bluelava") @llvmAttr("wasm-import-name", "time_local_offset")
+extern(C) long time_local_offset(long utcMilliseconds);
+
+long localMilliseconds()
+{
+    long now = time_utc();
+    return now + time_local_offset(now);
+}
+</code></pre></div>
+<p>Do not use these functions to drive deterministic simulation. The system clock can jump forward or backward, and it differs
+between machines and between runs, so replays and networked peers would diverge. Use the update delta,
+<code>domain_simulation_time</code> or <code>timer_add</code> for gameplay timing.</p>
 <p>On Linux, the standard Players and Server open a language's adapter from <code>lib/</code> and its worker from
 <code>libexec/</code> when a script needs them. <code>bluelavacli build</code> copies them for the project's languages. For a
 standalone Player or Server, copy <code>lib/</code> and <code>libexec/</code> from the
