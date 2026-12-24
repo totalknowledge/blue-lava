@@ -99,6 +99,20 @@ private static immutable ubyte[] spawnModule = [
     0x02, 0x50, 0x04, 0x40, 0x00, 0x0b, 0x20, 0x00, 0x10, 0x01, 0x0b,
 ];
 
+// Imports bluelava.time_utc and time_local_offset; exports utc() and offset(utcMilliseconds), which forward to them.
+private static immutable ubyte[] clockModule = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+    0x00, 0x01, 0x7e, 0x60, 0x01, 0x7e, 0x01, 0x7e, 0x02, 0x32, 0x02, 0x08,
+    0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76, 0x61, 0x08, 0x74, 0x69, 0x6d,
+    0x65, 0x5f, 0x75, 0x74, 0x63, 0x00, 0x00, 0x08, 0x62, 0x6c, 0x75, 0x65,
+    0x6c, 0x61, 0x76, 0x61, 0x11, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x6c, 0x6f,
+    0x63, 0x61, 0x6c, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x00, 0x01,
+    0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x10, 0x02, 0x03, 0x75, 0x74, 0x63,
+    0x00, 0x02, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x00, 0x03, 0x0a,
+    0x0d, 0x02, 0x04, 0x00, 0x10, 0x00, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10,
+    0x01, 0x0b,
+];
+
 private Domain createScriptDomain(EngineContext context)
 {
     DomainConfig config;
@@ -168,6 +182,99 @@ unittest
     assert(sulfur_embed_execute(runtime.context(), &spawn, &result) != SULFUR_STATUS_SUCCESS);
     assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
     assert(runtime.destroy() == SULFUR_STATUS_SUCCESS);
+}
+
+// WebAssembly reads the wall clock and the local offset, in-process and through a sandbox worker.
+version (Posix) unittest
+{
+    import core.sys.posix.time : tzset;
+    import std.datetime.systime : Clock;
+    import std.process : environment;
+    import std.string : toStringz;
+
+    string previousZone = environment.get("TZ");
+    environment["TZ"] = "EST5EDT,M3.2.0,M11.1.0";
+    tzset();
+    scope (exit)
+    {
+        if (previousZone is null)
+            environment.remove("TZ");
+        else
+            environment["TZ"] = previousZone;
+        tzset();
+    }
+
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    foreach (mode; [ScriptExecutionModeSelection.restricted, ScriptExecutionModeSelection.sandboxed])
+    {
+        ScriptingConfig config;
+        config.languages[ScriptLanguage.webassembly] = true;
+        config.surfaces[ScriptApiSurface.core] = true;
+        config.mode = mode;
+        string worker;
+        if (mode == ScriptExecutionModeSelection.sandboxed)
+        {
+            worker = scriptWorkerPath("webassembly");
+            assert(worker.length != 0);
+        }
+        ScriptRuntime runtime;
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status created = ScriptRuntime.create(context, config, "webassembly",
+            sulfur_embed_configuration.init, null, runtime, diagnostic, null, worker);
+        assert(created == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        scope (exit) runtime.destroy();
+
+        sulfur_embed_request load;
+        load.operation = SULFUR_EMBED_LOAD_ARTIFACT;
+        load.as.artifact.data = clockModule.ptr;
+        load.as.artifact.size = clockModule.length;
+        sulfur_status loaded = runtime.execute(load, null, diagnostic);
+        assert(loaded == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+
+        sulfur_status call(string name, sulfur_embed_value[] arguments, out long value)
+        {
+            sulfur_embed_request request;
+            request.operation = SULFUR_EMBED_CALL;
+            request.as.call.name = name.toStringz;
+            request.as.call.arguments = arguments.ptr;
+            request.as.call.count = arguments.length;
+            sulfur_embed_value result;
+            scope (exit) sulfur_embed_value_release(&result);
+            sulfur_status status = runtime.execute(request, &result, diagnostic);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                assert(result.kind == SULFUR_EMBED_I64);
+                value = result.as.i64;
+            }
+            return status;
+        }
+
+        sulfur_status offsetAt(long utcMilliseconds, out long value)
+        {
+            sulfur_embed_value argument;
+            argument.kind = SULFUR_EMBED_I64;
+            argument.as.i64 = utcMilliseconds;
+            return call("offset", [argument], value);
+        }
+
+        long now;
+        immutable long before = Clock.currTime().toUnixTime();
+        sulfur_status status = call("utc", null, now);
+        immutable long after = Clock.currTime().toUnixTime();
+        assert(status == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        assert(now >= before * 1000 && now < (after + 1) * 1000);
+
+        long offset;
+        status = offsetAt(1_768_478_400_000, offset); // 2026-01-15T12:00:00Z
+        assert(status == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        assert(offset == -5 * 3_600_000);
+        status = offsetAt(1_784_116_800_000, offset); // 2026-07-15T12:00:00Z
+        assert(status == SULFUR_STATUS_SUCCESS, diagnosticMessage(diagnostic));
+        assert(offset == -4 * 3_600_000);
+        status = offsetAt(long.max, offset);
+        assert(status != SULFUR_STATUS_SUCCESS);
+    }
 }
 
 // Surfaces the designer did not enable are never bound, so the module's imports cannot resolve.
