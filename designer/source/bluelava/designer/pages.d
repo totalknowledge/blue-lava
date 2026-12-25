@@ -712,6 +712,24 @@ private UiControlDescription inspectorMessage(string identifier, string accessib
     return message;
 }
 
+/// A status message as read-only text, so that all of it can be selected and copied.
+UiControlDescription statusField(string identifier, string text)
+{
+    UiControlDescription status = {
+        kind: UiControlKind.textField,
+        identifier: identifier,
+        text: text,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Status",
+        hasStyle: true,
+    };
+    status.textField.multiline = true;
+    status.textField.readOnly = true;
+    status.textField.maxLines = 4;
+    status.style.variant = UiStyleVariant.flat;
+    return status;
+}
+
 /// Use the same height for the file selector, buttons and text inputs on the UI Designer page.
 private void designerControl(ref UiControlDescription control)
 {
@@ -1730,13 +1748,13 @@ private UiControlDescription scriptPage()
             editor,
             registerRow,
             registeredRow,
-            wrappedLabel(scriptHandlerStatusIdentifier, ""),
+            statusField(scriptHandlerStatusIdentifier, ""),
             artifactRow,
             attachRow,
             attachedRow,
-            wrappedLabel(scriptAttachStatusIdentifier, ""),
+            statusField(scriptAttachStatusIdentifier, ""),
             apiRow,
-            wrappedLabel(scriptApiStatusIdentifier, ""),
+            statusField(scriptApiStatusIdentifier, ""),
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
     };
@@ -2128,7 +2146,7 @@ private UiControlDescription inputPage()
         gap: 8,
         placement: fill(),
         children: [wrappedLabel("designer.input.list.title", "Contexts, actions and keys"), file, buttons, tree,
-            wrappedLabel(inputStatusIdentifier, "")],
+            statusField(inputStatusIdentifier, "")],
     };
     UiControlDescription selection = wrappedLabel(inputSelectionIdentifier, "");
     inspectorLabel(selection, 22);
