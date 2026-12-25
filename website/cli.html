@@ -130,7 +130,8 @@ bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"
 <p>Every script language is opt-in. Select the ones a project needs on Designer's Script page, or set
 <code>scriptPolicy</code> in <code>project.json</code>. A bundle contains the adapter and worker of each selected language and no
 others. See <a href="scripting.html">Scripting</a> for the selection rules.</p>
-<p>Linux downloads contain no languages. Each one has its own package:
+<p>After 0.26.1224, the complete Linux download includes every language. In 0.26.1224, and in the separate Designer and
+CLI downloads, add the ones you need from their own packages:
 <code>bluelava-javascript-linux-x86_64.tar.gz</code>, <code>bluelava-webassembly-linux-x86_64.tar.gz</code>,
 <code>bluelava-java-linux-x86_64.tar.gz</code> and <code>bluelava-python-linux-x86_64.tar.gz</code>. Extract a package over the Blue
 Lava directory from the same release, or extract it anywhere and pass its directory with <code>--script-sdk</code>. A build

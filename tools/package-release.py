@@ -126,11 +126,15 @@ def copy_artifacts(root, required):
     (root / "redistribution-notices.json").write_text(json.dumps({"format": 1, "artifacts": selected}))
 
 
+def stage_language(root, language):
+    copy_artifacts(root / "languages" / language, language_files(language))
+
+
 def package_language(language):
     name = f"bluelava-{language}-{PLATFORM}"
     print(f"Building {name}", flush=True)
     with tempfile.TemporaryDirectory() as work:
-        copy_artifacts(Path(work) / "languages" / language, language_files(language))
+        stage_language(Path(work), language)
         archive = Path(shutil.make_archive(str(DIST / name), "gztar", work, "languages"))
     checksum(archive)
 
@@ -207,6 +211,8 @@ def stage(root, package, programs):
     if package == "sdk-layout":
         for path in tracked_files("examples"):
             copy(path, root / path)
+        for language in LANGUAGES:
+            stage_language(root, language)
     if PLAYER[0] in programs or ADMIN[0] in programs:
         for path in tracked_files("resources/branding", "resources/fonts"):
             copy(path, root / "share/bluelava" / path)
@@ -307,6 +313,11 @@ def verify(root, package, programs):
     companions = [path for language in LANGUAGES for path in language_files(language) if (root / path).exists()]
     if companions:
         raise RuntimeError(f"Script languages are opt-in but {package} includes {companions}")
+    installed = {str(path.relative_to(root)) for path in root.glob("languages/*/lib*/*")}
+    expected = {f"languages/{language}/{path}" for language in LANGUAGES for path in language_files(language)
+                if package == "sdk-layout"}
+    if installed != expected:
+        raise RuntimeError(f"Unexpected script languages in {package}: {sorted(installed ^ expected)}")
     if not (root / "README.md").is_file() or any((root / f).exists() for f in ("COPYING.txt", "LICENSE")):
         raise RuntimeError("Unexpected documentation or license layout")
     if WINDOWS and programs:
@@ -348,6 +359,7 @@ def verify(root, package, programs):
             run("bluelavacli", "validate", "examples/" + example)
         game = root / "examples/causal-horizon"
         if LANGUAGES:
+            shutil.rmtree(root / "languages/javascript")
             missing = subprocess.run([root / "bin/bluelavacli", "build", game], cwd=root,
                                      stderr=subprocess.PIPE, text=True, timeout=120)
             if missing.returncode != 1 or "bluelava-javascript-linux-x86_64" not in missing.stderr:
