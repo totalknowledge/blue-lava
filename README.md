@@ -11,15 +11,15 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 [Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
 
-## Download the complete suite · 0.26.1223
+## Download the complete suite · 0.26.1224
 
 **Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. On Linux, script languages ship as separate optional downloads (`bluelava-javascript-linux-x86_64.tar.gz`, `bluelava-webassembly-linux-x86_64.tar.gz`, `bluelava-java-linux-x86_64.tar.gz`, `bluelava-python-linux-x86_64.tar.gz`).
 
 | Windows x86-64 | Linux x86-64 |
 | --- | --- |
-| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1223/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1223/blue-lava-linux-x86_64.tar.gz) · tar.gz |
+| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1224/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1224/blue-lava-linux-x86_64.tar.gz) · tar.gz |
 
-[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1223)
+[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1224)
 
 See [all releases](https://github.com/totalknowledge/blue-lava/releases) for available archives and checksums, including previous releases.
 

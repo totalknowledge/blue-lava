@@ -1352,7 +1352,7 @@ unittest
     assert(findBlueLavaRoot([buildPath(root, "missing")]) is null);
     string installed = buildPath(root, "installed");
     mkdirRecurse(buildPath(installed, "share", "bluelava"));
-    write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1223");
+    write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1224");
     assert(findBlueLavaRoot([buildPath(installed, "bin")]) == installed);
 
     string previousConfig = environment.get("XDG_CONFIG_HOME", null);

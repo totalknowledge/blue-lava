@@ -1,15 +1,15 @@
-# Blue Lava 0.26.1223
+# Blue Lava 0.26.1224
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- **Updated to Sulfur 0.26.1223** with native file and directory selection, native image decoding, and native screen-background skin sizing.
-- **UI Designer**: Renders the canvas through Sulfur UI with aligned hit testing and dragging, declarative UI Flow actions (including ordered multi-step button actions, session/option actions, and ambient screen sounds), sound creation/import, typography/layout/button-style/SVG/motion editing, startup screen selection, screen backgrounds, interface rename/delete, and tighter margins matching Domain Modeler.
-- **Domain Modeler**: Create domains, prefabs, 2D scenes, and imported model entities from the Add dialog; attach PNG/SVG artwork to 2D entities; edit keyboard input and audio sources; show 2D scenes behind HUDs.
-- **Script Editor & Execution trust**: New Script dialog, syntax/registration guidance, `src/build.sh` accounting for compiled languages (including Java bytecode), compiled Java artifact attachment and API selection, UI Click handler registration, a compact bordered Project / Game capability matrix (`WASM`, `JS`, `Python`, `Java`), expanded Mods sandbox settings (filesystem, network, host APIs) with per-mod overrides removed from the Designer, and Embedded / X3D origin overrides.
-- **Designer layout**: Draggable pane splitters across all multi-pane pages (including between Options and Output on Projects) with persistent positions in `designer.json`, plus automatic vertical scrollbars on scrollable panes.
-- **CLI, packaging, and projects**: `bluelavacli new` and `bluelavacli info` commands; **Build → Package...** dialog for `.deb`, `.rpm`, `.tar.gz`, `.tar.xz`, `.AppImage`, `.msix`, `.msi`, `.exe`, and `.zip`; project **Clone** command; opt-in script language bundles on Linux (`javascript`, `webassembly`, `java`, `python`); configurable WebAssembly instruction limit; and **Include README.md** build option.
+- **Updated to Sulfur 0.26.1224**, which adds the system clipboard that Designer now uses. Building from source requires this version or newer.
+- **Designer**: Copy and paste text between Designer and other applications with the new **Edit** menu or the keyboard. Build output and status messages can be selected and copied, and long status messages wrap.
+- **Interface stacking order**: Set `stackingOrder` on an interface or a control to choose what draws on top, or change it from a script with `ui_set_stacking_order` and `ui_interface_set_stacking_order`. A control's order applies within its own interface.
+- **WebAssembly settings**: Trusted WebAssembly scripts can set and stage boolean, integer, number and text settings with typed functions such as `settings_set_boolean` and `settings_stage_text`. Sandboxed scripts and public mods still cannot change settings.
+- **Date and time in scripts**: `time_utc` returns the current UTC time and `time_local_offset` returns the local offset for a date, including daylight saving time.
+- **Fixes**: A WebAssembly script that stops or destroys a playing cutscene no longer stops the game. Events raised during an in-process WebAssembly call now arrive after that call returns. Text fields with `"password": true` now mask their text, and a build rejects a password field that is also multiline.
 
 ## Try the release
 
