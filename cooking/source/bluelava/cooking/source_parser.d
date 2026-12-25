@@ -1853,6 +1853,28 @@ private bool parseUiStyleJson(const ref JSONValue style, string field, ref UiSty
     return true;
 }
 
+private bool readUiStackingOrder(const ref JSONValue obj, ref UiControlDescription c, out string error)
+{
+    if (("stackingOrder" in obj) is null)
+    {
+        return true;
+    }
+    long order;
+    if (!readOptInt(obj, "stackingOrder", order, error))
+    {
+        return false;
+    }
+    if (!validUiStackingOrder(order))
+    {
+        error = "Field 'stackingOrder' must be from " ~ to!string(-uiStackingOrderLimit) ~ " to " ~
+            to!string(uiStackingOrderLimit);
+        return false;
+    }
+    c.hasStackingOrder = true;
+    c.stackingOrder = cast(int) order;
+    return true;
+}
+
 private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescription c, out string error)
 {
     c = UiControlDescription.init;
@@ -1882,6 +1904,7 @@ private bool parseUiControlJson(const ref JSONValue obj, out UiControlDescriptio
         !readOptBool(obj, "enabled", c.enabled, error) ||
         !readOptBool(obj, "visible", c.visible, error) ||
         !readOptBool(obj, "selected", c.selected, error) ||
+        !readUiStackingOrder(obj, c, error) ||
         !readOptDouble(obj, "gap", c.gap, error) ||
         !readOptDouble(obj, "padding", c.padding, error) ||
         !readOptEnum!UiAlignment(obj, "paneHorizontal", c.paneHorizontal, error) ||
@@ -2474,6 +2497,15 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
             return false;
         }
         if (!parseUiControlJson(*rootCtrl, def.root, error))
+        {
+            return false;
+        }
+        if (def.root.hasStackingOrder && ("stackingOrder" in root) !is null)
+        {
+            error = "Set 'stackingOrder' on the UI definition or on its root control, not both";
+            return false;
+        }
+        if (!readUiStackingOrder(root, def.root, error))
         {
             return false;
         }

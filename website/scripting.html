@@ -295,6 +295,12 @@ errors (a trap in WebAssembly).</p>
 </tr>
 <tr>
 <td>ui</td>
+<td><code>ui_set_stacking_order</code>, <code>ui_interface_set_stacking_order</code></td>
+<td>control or interface, <a href="#stacking-order">order</a></td>
+<td><code>(II)</code></td>
+</tr>
+<tr>
+<td>ui</td>
 <td><code>ui_bind</code></td>
 <td>control, domain, entity, type, property, <code>display</code>/<code>edit</code>/<code>both</code>[, activation value] → binding</td>
 <td>—</td>
@@ -752,6 +758,31 @@ The Server loads gameplay scripts using the manifest's language and surface sett
 restoration it initializes game-wide scripts after the old session state has been restored.
 Call <code>finish</code> after stopping domains
 for cleanup diagnostics. <code>EngineContext.destroy()</code> also releases the module and its contexts.</p>
+<h3 id="stacking-order">Stacking order of interfaces and controls</h3>
+<p>A higher stacking order draws on top and receives pointer input first. Orders are whole numbers from
+-10000 to 10000 and default to 0. Controls with the same order draw in the order they were created.</p>
+<p>Set <code>stackingOrder</code> beside <code>root</code> in an interface definition to place the whole interface.
+Everything in it, including controls that scripts add later, stays below an interface with a higher order. For
+example, this pause menu covers a game board that keeps the default order:</p>
+<div class="codehilite"><pre><code data-filename="ui/pause.json">{
+  "identifier": "pause",
+  "stackingOrder": 10,
+  "root": { "kind": "column", "identifier": "pause_root" }
+}
+</code></pre></div>
+<p>A control's own <code>stackingOrder</code>, in a definition or in the map passed to <code>ui_create_tree</code>,
+places it among the other controls of its interface and never moves it out of that interface. Controls inside a
+container share the container's order unless they set their own. An interface loaded into a parent control is
+ordered within the parent's interface. Tabs, splitters and scrollbars draw above other controls of the same order.</p>
+<p>Scripts change the order at run time with <code>ui_interface_set_stacking_order</code> and
+<code>ui_set_stacking_order</code>. Reloading an interface and restoring saved state keep the order set with
+<code>ui_interface_set_stacking_order</code>.</p>
+<ul>
+<li>Modals and open dropdown lists always draw above other controls.</li>
+<li>The background of a card always draws behind the controls of every interface.</li>
+<li>An interface's background artwork follows the interface's order but takes no input, so clicks beside its
+controls reach the interface below. Call <code>ui_interface_set_enabled</code> to turn off the interface below.</li>
+</ul>
 <h2 id="building-game-scripts">Building game scripts</h2>
 <p>Place the optional build script at <code>project/game/script/src/build.sh</code>, relative to the
 directory that contains <code>project.json</code> in the default layout. If you set <code>sourceRoot</code>

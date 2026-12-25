@@ -81,6 +81,15 @@ struct UiSelectionGroupHandle
     }
 }
 
+/// Largest distance of a control's stacking order from 0, in either direction.
+enum int uiStackingOrderLimit = 10_000;
+
+/// Whether `order` is a stacking order a control can take.
+bool validUiStackingOrder(long order)
+{
+    return order >= -uiStackingOrderLimit && order <= uiStackingOrderLimit;
+}
+
 /// The controls a game can describe. Containers lay their children out in a column, row, or pane;
 /// the toolkit behind the provider does the layout, drawing, focus and input.
 enum UiControlKind
@@ -1022,6 +1031,11 @@ struct UiControlDescription
     ubyte hitSvgAlphaThreshold = 1;
     bool hasNavigationOrder;
     int navigationOrder;
+    /// Higher orders draw on top and receive pointer input first. The order of a control without a
+    /// parent, such as the root of an interface, places it and everything in it among the other
+    /// controls without a parent. The order of a nested control places it within that tree, and its
+    /// descendants share it unless they set their own. Controls with the same order draw in the order
+    /// they were created. Must satisfy `validUiStackingOrder`.
     bool hasStackingOrder;
     int stackingOrder;
 
@@ -1617,6 +1631,9 @@ private UiStatus validateUiControl(const UiControlDescription description, ref U
         description.padding < 0 || description.lineGap < 0 || description.iconWidth < 0 ||
         description.iconHeight < 0)
         return refuse(UiStatus.invalidDescription, "sizes, gap and padding must not be negative");
+    if (description.hasStackingOrder && !validUiStackingOrder(description.stackingOrder))
+        return refuse(UiStatus.invalidDescription, "a stacking order must be from " ~
+            to!string(-uiStackingOrderLimit) ~ " to " ~ to!string(uiStackingOrderLimit));
     if (!isContainer(description.kind) && description.children.length != 0)
         return refuse(UiStatus.invalidDescription, "only container controls have children");
     if (description.modal.fileSelector.mode != UiFileSelectorMode.none &&
@@ -1948,6 +1965,13 @@ enum UiMotionCommand
 interface UiControlMotion
 {
     UiStatus controlMotion(UiControlHandle control, UiMotionCommand command);
+}
+
+/// Optional provider interface for changing the stacking order of a live control. It has the same
+/// meaning as `UiControlDescription.stackingOrder`.
+interface UiControlStacking
+{
+    UiStatus setStackingOrder(UiControlHandle control, int order);
 }
 
 /// Edits of a text field's selection, as bits.

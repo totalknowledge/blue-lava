@@ -71,6 +71,9 @@ struct UiInstantiateOptions
     UiControlHandle parent;
     bool visible = true;
     bool enabled = true;
+    /// Replaces the stacking order of the definition's root control.
+    bool hasStackingOrder;
+    int stackingOrder;
 }
 
 /// Converts a randomized interval range `[minSeconds, maxSeconds]` and a `[0, 1]` sample into a
@@ -138,6 +141,10 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         bool[string] controlVisibility;
         bool visible = true;
         bool enabled = true;
+        /// An order set at run time, which reloading and saved state keep.
+        bool hasStackingOrder;
+        int stackingOrder;
+        int definitionStackingOrder;
     }
 
     private EngineContext engine;
@@ -374,6 +381,9 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         instance.parent = options.parent;
         instance.visible = options.visible;
         instance.enabled = options.enabled;
+        instance.hasStackingOrder = options.hasStackingOrder;
+        instance.stackingOrder = options.stackingOrder;
+        instance.definitionStackingOrder = definition.root.hasStackingOrder ? definition.root.stackingOrder : 0;
         if (instance.domainIdentifier.length != 0 && engine !is null)
         {
             Domain dom;
@@ -404,6 +414,11 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             scopedRoot.visible = false;
         if (!options.enabled)
             scopedRoot.enabled = false;
+        if (options.hasStackingOrder)
+        {
+            scopedRoot.hasStackingOrder = true;
+            scopedRoot.stackingOrder = options.stackingOrder;
+        }
 
         UiStatus built = ui.createControl(options.parent, scopedRoot, instance.root, failure);
         if (built != UiStatus.success)
@@ -516,6 +531,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         opts.parent = found.parent;
         opts.visible = found.visible;
         opts.enabled = found.enabled;
+        opts.hasStackingOrder = found.hasStackingOrder;
+        opts.stackingOrder = found.stackingOrder;
 
         invalidateDefinitionCache(resource);
         UiDefinition nextDefinition;
@@ -661,6 +678,41 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             return UiStatus.controlNotFound;
         found.enabled = enabled;
         return ui.setEnabled(found.root, enabled);
+    }
+
+    /// Places everything in the interface, including controls added later, above interfaces with a
+    /// lower order. See `UiControlDescription.stackingOrder`.
+    UiStatus setInterfaceStackingOrder(UiInterfaceHandle handle, int order)
+    {
+        auto found = handle.value in instances;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        auto stacking = cast(UiControlStacking) ui;
+        if (stacking is null)
+            return UiStatus.unsupportedOperation;
+        auto status = stacking.setStackingOrder(found.root, order);
+        if (status == UiStatus.success)
+        {
+            found.hasStackingOrder = true;
+            found.stackingOrder = order;
+        }
+        return status;
+    }
+
+    private void restoreStackingOrder(UiInterfaceHandle handle, const PropertyValue payload)
+    {
+        PropertyValue saved;
+        if (propMapGet(payload, "stackingOrder", saved))
+        {
+            const long order = propMapInt(payload, "stackingOrder", 0);
+            if (validUiStackingOrder(order))
+                cast(void) setInterfaceStackingOrder(handle, cast(int) order);
+            return;
+        }
+        auto found = handle.value in instances;
+        if (found.hasStackingOrder &&
+            setInterfaceStackingOrder(handle, found.definitionStackingOrder) == UiStatus.success)
+            found.hasStackingOrder = false;
     }
 
     // -------------------------------------------------------------------------
@@ -2183,17 +2235,20 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
             string keyName = inst.instanceIdentifier.length != 0
                 ? inst.instanceIdentifier : inst.definitionIdentifier;
+            PropertyMapEntry[] state = [
+                PropertyMapEntry("definitionResource", propString(inst.definitionResource)),
+                PropertyMapEntry("definitionIdentifier", propString(inst.definitionIdentifier)),
+                PropertyMapEntry("instanceIdentifier", propString(inst.instanceIdentifier)),
+                PropertyMapEntry("domainIdentifier", propString(inst.domainIdentifier)),
+                PropertyMapEntry("visible", propBool(inst.visible)),
+                PropertyMapEntry("enabled", propBool(inst.enabled)),
+                PropertyMapEntry("controls", propArray(controlStates)),
+            ];
+            if (inst.hasStackingOrder)
+                state ~= PropertyMapEntry("stackingOrder", propInt(inst.stackingOrder));
             entries ~= PersistenceEntry(participantIdentifier(),
                 "ui_interface:" ~ keyName,
-                persistenceSchemaVersion(), false, propMap([
-                    PropertyMapEntry("definitionResource", propString(inst.definitionResource)),
-                    PropertyMapEntry("definitionIdentifier", propString(inst.definitionIdentifier)),
-                    PropertyMapEntry("instanceIdentifier", propString(inst.instanceIdentifier)),
-                    PropertyMapEntry("domainIdentifier", propString(inst.domainIdentifier)),
-                    PropertyMapEntry("visible", propBool(inst.visible)),
-                    PropertyMapEntry("enabled", propBool(inst.enabled)),
-                    PropertyMapEntry("controls", propArray(controlStates)),
-                ]));
+                persistenceSchemaVersion(), false, propMap(state));
         }
         return PersistenceStatus.success;
     }
@@ -2253,6 +2308,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
             cast(void) setInterfaceVisible(handle, vis);
             cast(void) setInterfaceEnabled(handle, en);
+            restoreStackingOrder(handle, entry.payload);
 
             PropertyValue ctrls;
             if (!propMapGet(entry.payload, "controls", ctrls) || ctrls.kind != PropertyValueKind.array)

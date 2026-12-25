@@ -47,7 +47,7 @@ private final class UiTestModule : EngineModule {}
 
 /// An in-memory provider standing in for a UI toolkit, so the library-neutral parts are tested
 /// without a window or Vulkan device.
-private class FakeUi : UiCapability
+private class FakeUi : UiCapability, UiControlStacking
 {
     static struct Control
     {
@@ -58,6 +58,7 @@ private class FakeUi : UiCapability
         bool enabled = true;
         bool visible = true;
         bool selected;
+        int stackingOrder;
         UiControlHandle parent;
         UiControlHandle[] children;
         size_t selAnchor;
@@ -118,6 +119,7 @@ private class FakeUi : UiCapability
         c.enabled = description.enabled;
         c.visible = description.visible;
         c.selected = description.selected;
+        c.stackingOrder = description.stackingOrder;
         c.parent = parent;
         c.dropdownItems = description.dropdownItems.dup;
         c.selectedDropdownId = description.selectedItemId;
@@ -221,6 +223,13 @@ private class FakeUi : UiCapability
     {
         if ((control.value in controls) is null) return UiStatus.controlNotFound;
         controls[control.value].visible = visible;
+        return UiStatus.success;
+    }
+
+    UiStatus setStackingOrder(UiControlHandle control, int order)
+    {
+        if ((control.value in controls) is null) return UiStatus.controlNotFound;
+        controls[control.value].stackingOrder = order;
         return UiStatus.success;
     }
 
@@ -2087,4 +2096,115 @@ unittest
     // Quit requests application exit cleanly.
     click("quit-btn");
     assert(fixture.context.session().exitRequested());
+}
+
+// Scripts and definitions set stacking orders. An order set at run time survives a reload and saved state.
+unittest
+{
+    static final class DefinitionProvider : ResourceProvider, UiDefinitionProvider
+    {
+        UiDefinition definition;
+
+        bool exists(ResourceId id) { return id.value == "menu"; }
+        ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
+        OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+        void release(ResourceId id) {}
+        void destroy() {}
+        bool uiDefinitionExists(string id) { return id == "menu"; }
+        bool loadUiDefinition(string id, out UiDefinition result, out string error)
+        {
+            result = definition;
+            return id == "menu";
+        }
+        bool listUiDefinitions(out string[] identifiers, out string error)
+        {
+            identifiers = ["menu"];
+            return true;
+        }
+    }
+
+    Fixture fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    auto provider = new DefinitionProvider();
+    provider.definition.identifier = "menu";
+    provider.definition.root.kind = UiControlKind.column;
+    provider.definition.root.identifier = "root";
+    provider.definition.root.hasStackingOrder = true;
+    provider.definition.root.stackingOrder = 10;
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+    auto functions = new ScriptUiApi(fixture.context, fixture.ui, fixture.bindings, manager).functions();
+
+    UiInstantiateOptions options;
+    options.instanceIdentifier = "pause";
+    UiInterfaceHandle menu;
+    UiFailure failure;
+    assert(manager.instantiateResource("game://@ui:menu", options, menu, failure) == UiStatus.success,
+        failure.describe());
+    int order() { return fixture.ui.controls[manager.interfaceRoot(menu).value].stackingOrder; }
+    assert(order() == 10);
+
+    PersistenceCaptureContext capture;
+    capture.policy.includeDomains = true;
+    PersistenceRestoreContext restore;
+    restore.engine = fixture.context;
+    PersistenceEntry[] unchanged, raised;
+    string error;
+    assert(manager.captureState(capture, unchanged, error) == PersistenceStatus.success, error);
+
+    auto handle = integerValue(cast(long) menu.value);
+    auto result = invoke(functions, "ui_interface_set_stacking_order", handle, integerValue(25));
+    assert(result.status == SULFUR_STATUS_SUCCESS && order() == 25, result.message);
+    assert(manager.captureState(capture, raised, error) == PersistenceStatus.success, error);
+    assert(manager.reloadInterface(menu, failure) == UiStatus.success, failure.describe());
+    assert(order() == 25);
+
+    assert(manager.restoreState(restore, unchanged, error) == PersistenceStatus.success, error);
+    assert(order() == 10);
+    provider.definition.root.stackingOrder = 12;
+    assert(manager.reloadInterface(menu, failure) == UiStatus.success, failure.describe());
+    assert(order() == 12);
+    assert(manager.restoreState(restore, raised, error) == PersistenceStatus.success, error);
+    assert(order() == 25);
+
+    auto root = integerValue(cast(long) manager.interfaceRoot(menu).value);
+    result = invoke(functions, "ui_set_stacking_order", root, floatingValue(-4));
+    assert(result.status == SULFUR_STATUS_SUCCESS && order() == -4, result.message);
+    foreach (name; ["ui_set_stacking_order", "ui_interface_set_stacking_order"])
+    {
+        result = invoke(functions, name, handle, integerValue(uiStackingOrderLimit + 1));
+        assert(result.status != SULFUR_STATUS_SUCCESS);
+        assert(result.message == name ~ ": a stacking order must be a whole number from -10000 to 10000",
+            result.message);
+        assert(invoke(functions, name, handle, floatingValue(1.5)).status != SULFUR_STATUS_SUCCESS);
+        assert(invoke(functions, name, integerValue(9999), integerValue(1)).status != SULFUR_STATUS_SUCCESS);
+    }
+
+    ScriptCallResult createTree(sulfur_embed_value stackingOrder)
+    {
+        static sulfur_embed_pair pair(string key, sulfur_embed_value value)
+        {
+            sulfur_embed_pair created;
+            created.key = key.ptr;
+            created.key_size = key.length;
+            created.value = value;
+            return created;
+        }
+        auto pairs = [pair("kind", textValue("column")), pair("stackingOrder", stackingOrder)];
+        sulfur_embed_value map;
+        map.kind = SULFUR_EMBED_MAP;
+        map.as.map.items = pairs.ptr;
+        map.as.map.count = pairs.length;
+        return invoke(functions, "ui_create_tree", integerValue(0), map);
+    }
+
+    result = createTree(floatingValue(7));
+    assert(result.status == SULFUR_STATUS_SUCCESS, result.message);
+    assert(fixture.ui.controls[result.value.as.i64].stackingOrder == 7);
+    foreach (invalid; [floatingValue(7.5), floatingValue(double.nan), integerValue(-10_001), textValue("7")])
+        assert(createTree(invalid).status != SULFUR_STATUS_SUCCESS);
+
+    provider.definition.root.stackingOrder = uiStackingOrderLimit + 1;
+    assert(validateUiDefinition(provider.definition, failure) == UiStatus.invalidDescription);
 }

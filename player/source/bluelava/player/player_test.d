@@ -1523,14 +1523,14 @@ private final class DemoHeroTypeModule : EngineModule
 }
 
 import bluelava.core.scripting : ScriptBindingProvider;
-import bluelava.modules.ui.api : UiCapability;
+import bluelava.modules.ui.api : UiCapability, UiControlStacking;
 import bluelava.modules.ui.manager : UiManagerAccess;
 
 /// Library-neutral in-memory `UiCapability` provider used in headless end-to-end Player tests
 /// to exercise `UiInterfaceManager`, `UiBindings`, `ScriptUiApi`, `GameplayScripting`, and
 /// UI-to-Input coordination without requiring a Wayland display server.
 private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, ScriptBindingProvider,
-    UiManagerAccess, UiCapability
+    UiManagerAccess, UiCapability, UiControlStacking
 {
     import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
     import bluelava.modules.input.api : InputCapability, inputCapability;
@@ -1548,6 +1548,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
         bool enabled = true;
         bool visible = true;
         bool selected;
+        int stackingOrder;
         bool open;
         bool modalBlocking;
         UiProgressConfig progress;
@@ -1737,6 +1738,7 @@ private final class DemoUiProviderModule : EngineModule, ModuleLifecycle, Script
     UiStatus setValue(UiControlHandle h, double v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.value = v; return UiStatus.success; }
     UiStatus value(UiControlHandle h, out double v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; v = c.value; return UiStatus.success; }
     UiStatus setEnabled(UiControlHandle h, bool e) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.enabled = e; return UiStatus.success; }
+    UiStatus setStackingOrder(UiControlHandle h, int order) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.stackingOrder = order; return UiStatus.success; }
     UiStatus setVisible(UiControlHandle h, bool v) { auto c = h.value in ctrls; if (!c) return UiStatus.controlNotFound; c.visible = v; return UiStatus.success; }
     void addListener(UiControlListener l) { listeners ~= l; }
     void removeListener(UiControlListener l)
@@ -3226,6 +3228,124 @@ unittest
             assert(context.tick() == SULFUR_STATUS_SUCCESS, mode ~ ": " ~ scripting.error());
             assert(sulfur_event_loop_poll(context.eventLoop()) == SULFUR_STATUS_SUCCESS);
         }
+        assert(scripting.finish(), mode ~ ": " ~ scripting.error());
+    }
+
+    play("restricted");
+    version (Posix)
+        play("sandboxed");
+}
+
+/// WebAssembly game script whose `setup` gives the control `tooltip` order -3 and the interface
+/// `pause` order 20.
+private immutable(ubyte)[] stackingModule = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60,
+    0x02, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x03,
+    0x7e, 0x7e, 0x7e, 0x00, 0x02, 0x7d, 0x04, 0x08, 0x62, 0x6c, 0x75, 0x65,
+    0x6c, 0x61, 0x76, 0x61, 0x07, 0x75, 0x69, 0x5f, 0x66, 0x69, 0x6e, 0x64,
+    0x00, 0x00, 0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76, 0x61, 0x11,
+    0x75, 0x69, 0x5f, 0x66, 0x69, 0x6e, 0x64, 0x5f, 0x69, 0x6e, 0x74, 0x65,
+    0x72, 0x66, 0x61, 0x63, 0x65, 0x00, 0x00, 0x08, 0x62, 0x6c, 0x75, 0x65,
+    0x6c, 0x61, 0x76, 0x61, 0x15, 0x75, 0x69, 0x5f, 0x73, 0x65, 0x74, 0x5f,
+    0x73, 0x74, 0x61, 0x63, 0x6b, 0x69, 0x6e, 0x67, 0x5f, 0x6f, 0x72, 0x64,
+    0x65, 0x72, 0x00, 0x01, 0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76,
+    0x61, 0x1f, 0x75, 0x69, 0x5f, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61,
+    0x63, 0x65, 0x5f, 0x73, 0x65, 0x74, 0x5f, 0x73, 0x74, 0x61, 0x63, 0x6b,
+    0x69, 0x6e, 0x67, 0x5f, 0x6f, 0x72, 0x64, 0x65, 0x72, 0x00, 0x01, 0x03,
+    0x02, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x12, 0x02, 0x06,
+    0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x05, 0x73, 0x65, 0x74,
+    0x75, 0x70, 0x00, 0x04, 0x0a, 0x18, 0x01, 0x16, 0x00, 0x41, 0x00, 0x41,
+    0x07, 0x10, 0x00, 0x42, 0x7d, 0x10, 0x02, 0x41, 0x10, 0x41, 0x05, 0x10,
+    0x01, 0x42, 0x14, 0x10, 0x03, 0x0b, 0x0b, 0x17, 0x02, 0x00, 0x41, 0x00,
+    0x0b, 0x07, 0x74, 0x6f, 0x6f, 0x6c, 0x74, 0x69, 0x70, 0x00, 0x41, 0x10,
+    0x0b, 0x05, 0x70, 0x61, 0x75, 0x73, 0x65,
+];
+
+// A WebAssembly script sets stacking orders, in-process and through a sandbox worker.
+unittest
+{
+    import bluelava.core.scripting : ScriptDefinition, scriptingModeSetting;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.modules.ui.api;
+    import bluelava.modules.ui.manager : UiInstantiateOptions;
+
+    void play(string mode)
+    {
+        string location = testDatabaseLocation("stacking-order-" ~ mode);
+        writeGameDatabase(location, (WardrobeResourceProvider builder) {
+            string error;
+            auto manifest = testGameManifest();
+            manifest.requiredCapabilities = [uiCapability];
+            manifest.scripts = ["@script:stacking"];
+            assert(builder.upsertManifest(manifest, error), error);
+
+            ConfigurationLayer settings;
+            settings.sourceIdentifier = "stacking";
+            foreach (key; ["scripting.language.webassembly", "scripting.api.ui"])
+                settings.entries ~= ConfigurationEntry(key, PropertyValue(PropertyValueKind.boolean, true));
+            settings.entries ~= ConfigurationEntry(scriptingModeSetting,
+                PropertyValue(PropertyValueKind.string, false, 0, 0, 0, mode));
+            assert(builder.upsertConfiguration(settings, error), error);
+
+            ScriptDefinition script;
+            script.identifier = "stacking";
+            script.language = "webassembly";
+            script.compiled = true;
+            script.resource = "@resource:stacking.wasm";
+            script.requiredSurfaces = [ScriptApiSurface.ui];
+            script.entryPoints.initialize = "setup";
+            assert(builder.upsertScriptDefinition(script, error), error);
+            assert(builder.upsertResource(ResourceId(script.resource), stackingModule,
+                ResourceMetadata.init, error), error);
+        });
+        scope (exit) rmdirRecurse(location);
+
+        string error;
+        PlayerOptions options;
+        options.headless = true;
+        options.gamePath = location;
+        GameDatabase game;
+        assert(openGameDatabase(location, null, game, error), error);
+        auto context = createPlayerContext(options, game.manifest.title,
+            (EngineContext engine, const PlayerOptions, WindowRequest) {
+                ModuleDescriptor descriptor;
+                descriptor.identifier = "bluelava.ui.demo";
+                descriptor.displayName = "Demo UI";
+                descriptor.description = "Library-neutral in-memory UI test provider";
+                descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+                descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+                descriptor.providedCapabilities = [uiCapability];
+                descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+                descriptor.instanceFactory = () => cast(EngineModule) new DemoUiProviderModule(engine);
+                return engine.modules().registerDescriptor(descriptor);
+            });
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, error), error);
+        assert(applyGame(context, options, game, error), error);
+
+        auto ui = cast(DemoUiProviderModule) context.modules().capabilityProvider(uiCapability);
+        assert(ui !is null);
+        UiControlDescription tooltip;
+        tooltip.kind = UiControlKind.label;
+        tooltip.identifier = "tooltip";
+        UiControlHandle control;
+        UiFailure failure;
+        assert(ui.createControl(UiControlHandle.init, tooltip, control, failure) == UiStatus.success);
+        UiDefinition definition;
+        definition.identifier = "menu";
+        definition.root.kind = UiControlKind.column;
+        UiInstantiateOptions instance;
+        instance.instanceIdentifier = "pause";
+        UiInterfaceHandle menu;
+        assert(ui.uiManager().instantiateDefinition(definition, "", instance, menu, failure) == UiStatus.success,
+            failure.describe());
+
+        GameplayScripting scripting;
+        assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+        assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+        assert(context.tick() == SULFUR_STATUS_SUCCESS, mode ~ ": " ~ scripting.error());
+        assert(ui.ctrls[control.value].stackingOrder == -3);
+        assert(ui.ctrls[ui.uiManager().interfaceRoot(menu).value].stackingOrder == 20);
         assert(scripting.finish(), mode ~ ": " ~ scripting.error());
     }
 
