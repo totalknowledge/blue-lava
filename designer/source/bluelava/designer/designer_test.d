@@ -465,6 +465,20 @@ unittest
     }
     assert((projectMenu.dropdownItems[3].flags & UiDropdownItemFlag.disabled) != 0);
     assert((projectMenu.dropdownItems[4].flags & UiDropdownItemFlag.disabled) != 0);
+    auto edit = findDescription(root, editMenuIdentifier);
+    assert(edit !is null && edit.dropdownItems.length == 4);
+    foreach (index, label; ["Cut", "Copy", "Paste", "Select all"])
+    {
+        assert(edit.dropdownItems[index].label == label, label);
+        assert(edit.dropdownItems[index].shortcut == ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"][index], label);
+        assert((edit.dropdownItems[index].flags & UiDropdownItemFlag.disabled) != 0, label);
+    }
+    foreach (identifier; [statusIdentifier, inputStatusIdentifier, scriptHandlerStatusIdentifier,
+        scriptAttachStatusIdentifier, scriptApiStatusIdentifier])
+    {
+        auto status = findDescription(root, identifier);
+        assert(status !is null && status.kind == UiControlKind.textField && status.textField.readOnly, identifier);
+    }
     auto settings = findDescription(root, settingsMenuIdentifier);
     assert(settings !is null && settings.maxWidth == 44 && settings.icon == designerIconSettings);
     assert(findDescription(root, exportButtonIdentifier) !is null);
@@ -600,8 +614,59 @@ unittest
     assert(findDescription(root, directoryBrowseIdentifier) !is null);
 }
 
-private class FakeUi : BlackHole!UiCapability
+private class FakeUi : BlackHole!UiCapability, UiTextEditing
 {
+    /// Text fields by identifier: the edits that apply, the selection and the edits performed.
+    uint[string] fieldEdits;
+    size_t[2][string] textSelections;
+    string[] editsPerformed;
+
+    UiStatus textEdits(UiControlHandle control, out uint edits)
+    {
+        auto found = nameOf(control) in fieldEdits;
+        edits = found is null ? 0 : *found;
+        return found is null ? UiStatus.controlNotFound : UiStatus.success;
+    }
+
+    UiStatus editText(UiControlHandle control, UiTextEdit edit)
+    {
+        if ((nameOf(control) in fieldEdits) is null)
+        {
+            return UiStatus.controlNotFound;
+        }
+        editsPerformed ~= nameOf(control) ~ " " ~ edit.to!string;
+        return UiStatus.success;
+    }
+
+    override UiStatus controlKind(UiControlHandle control, out UiControlKind kind)
+    {
+        bool isField = (nameOf(control) in fieldEdits) !is null;
+        kind = isField ? UiControlKind.textField : UiControlKind.button;
+        return control.value in names ? UiStatus.success : UiStatus.controlNotFound;
+    }
+
+    override UiStatus getTextSelection(UiControlHandle control, out size_t anchor, out size_t caret)
+    {
+        size_t[2] selection = textSelections.get(nameOf(control), [0, 0]);
+        anchor = selection[0];
+        caret = selection[1];
+        return UiStatus.success;
+    }
+
+    override UiStatus setTextSelection(UiControlHandle control, size_t anchor, size_t caret)
+    {
+        textSelections[nameOf(control)] = [anchor, caret];
+        return UiStatus.success;
+    }
+
+    /// Replaces the control as a page does when it builds its fields again.
+    void rebuild(string identifier)
+    {
+        names.remove(handles[identifier]);
+        handles.remove(identifier);
+        textSelections.remove(identifier);
+    }
+
     string[string] texts;
     double[string] values;
     bool[string] enabled;
@@ -756,16 +821,23 @@ private class FakeUi : BlackHole!UiCapability
     }
 
     string[][string] dropdownLabels;
+    string[][string] dropdownEnabled;
     ulong[string] dropdownChoice;
 
     override UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] entries)
     {
         string[] labels;
+        string[] enabledLabels;
         foreach (entry; entries)
         {
             labels ~= entry.label;
+            if ((entry.flags & UiDropdownItemFlag.disabled) == 0)
+            {
+                enabledLabels ~= entry.label;
+            }
         }
         dropdownLabels[nameOf(control)] = labels;
+        dropdownEnabled[nameOf(control)] = enabledLabels;
         return UiStatus.success;
     }
 
@@ -1005,6 +1077,68 @@ unittest
     runner.refuse = true;
     controller.onUiEvent(menuEvent(buildBuildItem));
     assert(ui.texts[statusIdentifier].canFind("no such program"));
+}
+
+// The Edit menu offers the edits of the text field that had focus before it, and performs them there
+unittest
+{
+    string root = scratchDirectory("edit-menu");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    ui.fieldEdits[logIdentifier] = UiTextEdit.copy | UiTextEdit.selectAll;
+    ui.fieldEdits[scriptEditorIdentifier] = UiTextEdit.cut | UiTextEdit.copy | UiTextEdit.paste |
+        UiTextEdit.selectAll;
+
+    void send(UiEventKind kind, string identifier, ulong item = 0)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.control = ui.findControl(identifier);
+        event.controlIdentifier = identifier;
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+
+    void openMenuFrom(string identifier)
+    {
+        send(UiEventKind.focusLost, identifier);
+        send(UiEventKind.focusGained, editMenuIdentifier);
+    }
+
+    send(UiEventKind.focusGained, logIdentifier);
+    openMenuFrom(logIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Copy", "Select all"]);
+    send(UiEventKind.dropdownAction, editMenuIdentifier, editCopyItem);
+    assert(ui.editsPerformed == [logIdentifier ~ " copy"]);
+
+    send(UiEventKind.focusGained, scriptEditorIdentifier);
+    openMenuFrom(scriptEditorIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Cut", "Copy", "Paste", "Select all"]);
+    foreach (item; [editCutItem, editPasteItem, editSelectAllItem])
+    {
+        send(UiEventKind.dropdownAction, editMenuIdentifier, item);
+    }
+    assert(ui.editsPerformed[1 .. $] == [scriptEditorIdentifier ~ " cut", scriptEditorIdentifier ~ " paste",
+        scriptEditorIdentifier ~ " selectAll"]);
+
+    // A field that is built again when it loses focus keeps its selection, within its new text.
+    ui.texts[scriptEditorIdentifier] = "short";
+    ui.textSelections[scriptEditorIdentifier] = [2, 40];
+    send(UiEventKind.focusGained, scriptEditorIdentifier);
+    send(UiEventKind.focusLost, scriptEditorIdentifier);
+    ui.rebuild(scriptEditorIdentifier);
+    send(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.textSelections[scriptEditorIdentifier] == [2, 5]);
+    send(UiEventKind.dropdownAction, editMenuIdentifier, editCopyItem);
+    assert(ui.editsPerformed[$ - 1] == scriptEditorIdentifier ~ " copy");
+
+    // Nothing applies once another kind of control has focus.
+    send(UiEventKind.focusGained, projectListIdentifier);
+    send(UiEventKind.pointerEnter, editMenuIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier].length == 0);
 }
 
 // The Package dialog shows what the checked formats need, saves it, packages, and offers the folder

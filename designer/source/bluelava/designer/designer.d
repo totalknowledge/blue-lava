@@ -45,6 +45,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputModifier, InputStatus;
 import bluelava.modules.ui.api;
+import std.algorithm.comparison : min;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
@@ -60,6 +61,7 @@ enum designerApplicationName = "Blue Lava Designer";
 enum designerWindowTitle = designerApplicationName;
 
 enum projectMenuIdentifier = "designer.menu.project";
+enum editMenuIdentifier = "designer.menu.edit";
 enum buildMenuIdentifier = "designer.menu.build";
 enum settingsMenuIdentifier = "designer.menu.settings";
 enum actionBarIdentifier = "designer.action-bar";
@@ -171,6 +173,11 @@ enum ulong projectDeleteItem = 7;
 enum ulong projectDirectoryItem = 8;
 enum ulong projectCloneItem = 9;
 
+enum ulong editCutItem = 1;
+enum ulong editCopyItem = 2;
+enum ulong editPasteItem = 3;
+enum ulong editSelectAllItem = 4;
+
 enum ulong buildRunItem = 1;
 enum ulong buildBuildAndRunItem = 2;
 enum ulong buildBuildItem = 3;
@@ -219,6 +226,15 @@ UiControlDescription designerInterface(string versionText = "", const double[str
         accessibilityName: "Project menu",
     };
     useFlatMenuStyle(projectMenu);
+    UiControlDescription editMenu = {
+        kind: UiControlKind.dropdown,
+        identifier: editMenuIdentifier,
+        text: "Edit",
+        dropdownKind: UiDropdownKind.menu,
+        dropdownItems: editMenuItems(UiTextEdit.none),
+        accessibilityName: "Edit menu",
+    };
+    useFlatMenuStyle(editMenu);
     UiControlDescription buildMenu = {
         kind: UiControlKind.dropdown,
         identifier: buildMenuIdentifier,
@@ -267,7 +283,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
         padding: 2,
         gap: 2,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [projectMenu, buildMenu, menuSpacer, settingsMenu],
+        children: [projectMenu, editMenu, buildMenu, menuSpacer, settingsMenu],
     };
 
     UiControlDescription list = {
@@ -402,7 +418,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
         minHeight: 140,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1)),
         children: [
-            wrappedLabel(statusIdentifier, idleStatus),
+            statusField(statusIdentifier, idleStatus),
             log,
         ],
     };
@@ -738,6 +754,22 @@ UiDropdownItem[] projectMenuItems(bool hasSelection)
         menuItem(projectDeleteItem, "Delete", hasSelection),
         menuItem(projectDirectoryItem, "Projects directory", true),
     ];
+}
+
+/// Edit menu order. `edits` are the `UiTextEdit` bits that apply to the text last focused.
+UiDropdownItem[] editMenuItems(uint edits)
+{
+    UiDropdownItem[] items = [
+        menuItem(editCutItem, "Cut", (edits & UiTextEdit.cut) != 0),
+        menuItem(editCopyItem, "Copy", (edits & UiTextEdit.copy) != 0),
+        menuItem(editPasteItem, "Paste", (edits & UiTextEdit.paste) != 0),
+        menuItem(editSelectAllItem, "Select all", (edits & UiTextEdit.selectAll) != 0),
+    ];
+    foreach (index, shortcut; ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"])
+    {
+        items[index].shortcut = shortcut;
+    }
+    return items;
 }
 
 private UiControlDescription checkbox(string identifier, string text)
@@ -1110,6 +1142,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string packageOutput;
     private bool delegate(string path, out string error) folderOpener;
     private string packageKindValue = "game";
+    /// The text field the Edit menu works on, and its selection when it lost focus.
+    private UiControlHandle editField;
+    private string editFieldIdentifier;
+    private size_t editAnchor;
+    private size_t editCaret;
+    private uint shownEdits;
     private UiSelectionGroupHandle moduleGroup;
     private UiControlHandle selector;
     private UiControlHandle artworkPreview;
@@ -1180,6 +1218,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onUiEvent(const UiEvent event)
     {
+        if (handleEditMenuEvent(event))
+        {
+            return;
+        }
         if (handleModelerEvent(event) || handleDesignerEvent(event) || handleInputEvent(event))
         {
             return;
@@ -1414,6 +1456,89 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             acceptDialog(event.controlIdentifier);
         }
+    }
+
+    /// Follows the focused text field and handles the Edit menu. True when the event was the menu's.
+    private bool handleEditMenuEvent(const UiEvent event)
+    {
+        if (event.controlIdentifier != editMenuIdentifier)
+        {
+            if (event.kind == UiEventKind.focusGained)
+            {
+                UiControlKind kind;
+                bool isText = ui.controlKind(event.control, kind) == UiStatus.success &&
+                    kind == UiControlKind.textField;
+                editField = isText ? event.control : UiControlHandle.init;
+                editFieldIdentifier = isText ? event.controlIdentifier : null;
+            }
+            else if (event.kind == UiEventKind.focusLost && event.control == editField)
+            {
+                cast(void) ui.getTextSelection(editField, editAnchor, editCaret);
+            }
+            return false;
+        }
+        if (event.kind == UiEventKind.pointerEnter || event.kind == UiEventKind.focusGained ||
+            event.kind == UiEventKind.activated)
+        {
+            showEditMenu();
+        }
+        else if (event.kind == UiEventKind.dropdownAction)
+        {
+            editSelectedText(event.itemId);
+        }
+        return true;
+    }
+
+    private void showEditMenu()
+    {
+        uint edits;
+        if (auto editing = cast(UiTextEditing) ui)
+        {
+            restoreEditField();
+            cast(void) editing.textEdits(editField, edits);
+        }
+        if (edits != shownEdits)
+        {
+            shownEdits = edits;
+            cast(void) ui.setDropdownItems(ui.findControl(editMenuIdentifier), editMenuItems(edits));
+        }
+    }
+
+    private void editSelectedText(ulong item)
+    {
+        UiTextEdit edit;
+        switch (item)
+        {
+            case editCutItem: edit = UiTextEdit.cut; break;
+            case editCopyItem: edit = UiTextEdit.copy; break;
+            case editPasteItem: edit = UiTextEdit.paste; break;
+            case editSelectAllItem: edit = UiTextEdit.selectAll; break;
+            default: return;
+        }
+        auto editing = cast(UiTextEditing) ui;
+        if (editing is null)
+        {
+            return;
+        }
+        restoreEditField();
+        if (editing.editText(editField, edit) != UiStatus.success)
+        {
+            showStatus("The text could not be edited. Select it again and use the keyboard shortcut.");
+        }
+    }
+
+    /// Leaving a property field saves it, which can build the field again. Finds the new field and
+    /// selects the same text.
+    private void restoreEditField()
+    {
+        UiControlKind kind;
+        if (editFieldIdentifier.length == 0 || ui.controlKind(editField, kind) == UiStatus.success)
+        {
+            return;
+        }
+        editField = ui.findControl(editFieldIdentifier);
+        size_t length = fieldText(editFieldIdentifier).length;
+        cast(void) ui.setTextSelection(editField, min(editAnchor, length), min(editCaret, length));
     }
 
     void startDesignerCommand(DesignerCommand command, bool thenRun = false)

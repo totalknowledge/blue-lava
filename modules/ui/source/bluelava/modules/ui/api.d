@@ -1949,3 +1949,24 @@ interface UiControlMotion
 {
     UiStatus controlMotion(UiControlHandle control, UiMotionCommand command);
 }
+
+/// Edits of a text field's selection, as bits.
+enum UiTextEdit : uint
+{
+    none = 0,
+    cut = 1U << 0,
+    copy = 1U << 1,
+    paste = 1U << 2,
+    selectAll = 1U << 3,
+}
+
+/// Optional provider interface for editing a text field from a menu or button instead of the keyboard.
+/// Cut, copy and paste use the system clipboard, and each edit can be undone like its key.
+interface UiTextEditing
+{
+    /// The edits that apply to the field now, as `UiTextEdit` bits. Read-only text can be copied but
+    /// not changed, and a password can be neither cut nor copied.
+    UiStatus textEdits(UiControlHandle control, out uint edits);
+    /// Focuses the field and performs `edit`. Pasted text can arrive later, while the field keeps focus.
+    UiStatus editText(UiControlHandle control, UiTextEdit edit);
+}
