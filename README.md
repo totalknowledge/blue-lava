@@ -58,6 +58,8 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+Use the **Edit** menu or **Ctrl+X**, **Ctrl+C** and **Ctrl+V** to move text between Designer and other applications. Build output and status messages are read-only, but you can select and copy them.
+
 At the 2D end of the slider, the Domain Modeler is in 2D mode. The view stays front-on, **Add** starts on **2D Quad** and leaves out cameras, 3D shapes and lights, and the inspector turns off the fields a flat scene does not use. Designer saves the slider position in the project's `project.json`.
 
 To give a 2D entity a picture, select it in the Domain Modeler and click **Choose artwork** in the Property Inspector. Pick a PNG or SVG. Designer copies files from outside the project into the game's `asset/artwork/` folder and reuses files already under `asset/`. The picture keeps its proportions and moves with the entity. **Replace** picks another file and **Clear** returns to the plain quad. Neither changes the entity's transform, audio or scripts. Designer draws an SVG to a PNG when you choose it, so choose it again after editing the file.

@@ -169,6 +169,8 @@ private struct SulfurControl
     sulfur_ui_switch* toggleSwitch;
     sulfur_ui_slider* slider;
     sulfur_ui_text_field* textField;
+    bool textReadOnly;
+    bool textHidden;
     sulfur_ui_dropdown* dropdown;
     sulfur_ui_modal* modal;
     sulfur_ui_collection* collection;
@@ -213,6 +215,10 @@ private struct SulfurControl
 
 private enum uint keyUp = 103;
 private enum uint keyDown = 108;
+private enum uint keyA = 30;
+private enum uint keyX = 45;
+private enum uint keyC = 46;
+private enum uint keyV = 47;
 private enum uint controllerDirectionalUp = 544;
 private enum uint controllerDirectionalDown = 545;
 
@@ -220,7 +226,7 @@ private enum uint controllerDirectionalDown = 545;
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
     SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
-    UiControlGeometry, UiControlMotion, UiControlStacking
+    UiControlGeometry, UiControlMotion, UiControlStacking, UiTextEditing
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -1671,6 +1677,105 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return result(sulfur_ui_text_field_get_selection(found.textField, &anchor, &caret));
     }
 
+    UiStatus textEdits(UiControlHandle control, out uint edits)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        sulfur_ui_accessibility info;
+        UiStatus status = result(sulfur_ui_control_get_accessibility(found.nativeControl(), &info));
+        if (status != UiStatus.success || !info.enabled || !info.visible)
+            return status;
+        size_t anchor;
+        size_t caret;
+        status = getTextSelection(control, anchor, caret);
+        if (status != UiStatus.success)
+            return status;
+        if (anchor != caret && !found.textHidden)
+            edits |= found.textReadOnly ? UiTextEdit.copy : UiTextEdit.cut | UiTextEdit.copy;
+        if (!found.textReadOnly && clipboardHasText())
+            edits |= UiTextEdit.paste;
+        if (sulfur_ui_text_field_text(found.textField).fromStringz.length != 0)
+            edits |= UiTextEdit.selectAll;
+        return UiStatus.success;
+    }
+
+    UiStatus editText(UiControlHandle control, UiTextEdit edit)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        uint code;
+        switch (edit)
+        {
+            case UiTextEdit.cut: code = keyX; break;
+            case UiTextEdit.copy: code = keyC; break;
+            case UiTextEdit.paste: code = keyV; break;
+            case UiTextEdit.selectAll: code = keyA; break;
+            default: return UiStatus.unsupportedOperation;
+        }
+        sulfur_input_event press;
+        press.kind = SULFUR_INPUT_KEY_PRESSED;
+        press.window_id = windowIdentifier;
+        press.modifiers = SULFUR_INPUT_MOD_CONTROL;
+        press.control_index = code;
+        if (nativeInput !is null && !findKey(code, press.device_id, press.control_index))
+            return UiStatus.unavailable;
+        // Sulfur's text field exposes these edits only as keys, which also keep its undo history.
+        UiStatus status = result(sulfur_ui_focus_control(ui, found.nativeControl(), false));
+        if (status != UiStatus.success)
+            return status;
+        bool handled;
+        return result(sulfur_ui_handle_input(ui, &press, &handled));
+    }
+
+    /// The keyboard and control index that report the key `code`.
+    private bool findKey(uint code, out sulfur_input_device_id device, out size_t index)
+    {
+        size_t devices;
+        if (sulfur_input_device_count(nativeInput, &devices) != SULFUR_STATUS_SUCCESS)
+            return false;
+        foreach (position; 0 .. devices)
+        {
+            sulfur_input_device_information info;
+            if (sulfur_input_device_at(nativeInput, position, &info) != SULFUR_STATUS_SUCCESS ||
+                info.classification != SULFUR_INPUT_CLASS_KEYBOARD)
+                continue;
+            foreach (candidate; 0 .. info.control_count)
+            {
+                sulfur_input_control key;
+                if (sulfur_input_control_get(nativeInput, info.id, candidate, &key) == SULFUR_STATUS_SUCCESS &&
+                    (key.meaning != 0 ? key.meaning : key.native_code) == code)
+                {
+                    device = info.id;
+                    index = candidate;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private bool clipboardHasText()
+    {
+        bool available;
+        size_t count;
+        if (nativeInput is null || sulfur_input_clipboard_query(nativeInput, windowIdentifier, &available,
+            null, 0, &count) != SULFUR_STATUS_SUCCESS || !available || count == 0)
+            return false;
+        auto types = new const(char)*[](count);
+        if (sulfur_input_clipboard_query(nativeInput, windowIdentifier, &available, types.ptr, types.length,
+            &count) != SULFUR_STATUS_SUCCESS)
+            return false;
+        foreach (type; types)
+        {
+            const name = type.fromStringz;
+            if (name == "text/plain;charset=utf-8" || name == "text/plain")
+                return true;
+        }
+        return false;
+    }
+
     // -------------------------------------------------------------------------
     // Dropdown operations
     // -------------------------------------------------------------------------
@@ -2473,6 +2578,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 tfCfg.placeholder = description.textField.placeholder.length != 0
                     ? description.textField.placeholder.toStringz : null;
                 status = sulfur_ui_text_field_configure(control.textField, &tfCfg);
+                control.textReadOnly = tfCfg.read_only;
+                control.textHidden = tfCfg.password;
             }
             if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
                 status = sulfur_ui_text_field_set_text(control.textField, description.text.toStringz);
@@ -4792,4 +4899,134 @@ unittest
     assert(provider.setStackingOrder(tabsHandle, 1) == UiStatus.success);
     assert(sulfur_ui_hit_test(provider.ui, bounds.x + 5, bounds.y + 5, &hit) == SULFUR_STATUS_SUCCESS);
     assert(hit is strip);
+}
+
+// Text edits by command use the clipboard, respect read-only and hidden text, and can be undone.
+unittest
+{
+    sulfur_event_context* events;
+    assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_event_context_destroy(events);
+    sulfur_event_loop* loop;
+    assert(sulfur_event_loop_create(events, null, &loop) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_event_loop_destroy(loop);
+    sulfur_input_context* input;
+    assert(sulfur_input_context_create(&input) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_input_context_destroy(input);
+    assert(sulfur_input_attach_event_loop(input, loop) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION) == SULFUR_STATUS_SUCCESS);
+    sulfur_input_control[5] keys;
+    foreach (index, code; [keyV, keyX, 44, keyC, keyA])
+    {
+        keys[index].kind = SULFUR_INPUT_CONTROL_KEY;
+        keys[index].native_code = code;
+        keys[index].maximum = 1;
+    }
+    sulfur_input_device_information keyboard;
+    keyboard.backend = SULFUR_INPUT_BACKEND_APPLICATION;
+    keyboard.classification = SULFUR_INPUT_CLASS_KEYBOARD;
+    keyboard.name = "Keyboard";
+    keyboard.control_count = keys.length;
+    sulfur_input_device_id device;
+    assert(sulfur_input_device_register(input, &keyboard, keys.ptr, keys.length, &device) == SULFUR_STATUS_SUCCESS);
+
+    auto provider = new SulfurUiModule(null);
+    provider.nativeInput = input;
+    provider.windowIdentifier = 1;
+    sulfur_ui_configuration config;
+    config.events = events;
+    config.input = input;
+    config.loop = loop;
+    config.context_id = sulfurUiContextIdentifier;
+    config.window_id = provider.windowIdentifier;
+    config.width = 640;
+    config.height = 360;
+    assert(sulfur_ui_context_create(&config, &provider.ui) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_ui_context_destroy(provider.ui);
+    assert(sulfur_pane_create_detached(&provider.defaultPane) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_pane_destroy(provider.defaultPane);
+
+    UiControlHandle create(string identifier, bool readOnly, bool password)
+    {
+        UiControlDescription field;
+        field.identifier = identifier;
+        field.kind = UiControlKind.textField;
+        field.text = identifier;
+        field.textField.readOnly = readOnly;
+        field.textField.password = password;
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(UiControlHandle.init, field, handle, failure) == UiStatus.success,
+            failure.describe());
+        return handle;
+    }
+
+    void edit(UiControlHandle handle, UiTextEdit command)
+    {
+        assert(provider.editText(handle, command) == UiStatus.success);
+        foreach (pass; 0 .. 3)
+        {
+            assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
+        }
+        assert(sulfur_ui_last_error(provider.ui) == SULFUR_STATUS_SUCCESS);
+    }
+
+    uint edits(UiControlHandle handle)
+    {
+        uint found;
+        assert(provider.textEdits(handle, found) == UiStatus.success);
+        return found;
+    }
+
+    string textOf(UiControlHandle handle)
+    {
+        string text;
+        assert(provider.text(handle, text) == UiStatus.success);
+        return text;
+    }
+
+    auto log = create("build error", true, false);
+    auto field = create("name", false, false);
+    auto secret = create("secret", false, true);
+    assert(edits(log) == UiTextEdit.selectAll && edits(field) == UiTextEdit.selectAll);
+
+    edit(log, UiTextEdit.selectAll);
+    assert(edits(log) == (UiTextEdit.copy | UiTextEdit.selectAll));
+    edit(log, UiTextEdit.copy);
+    assert(edits(log) == (UiTextEdit.copy | UiTextEdit.selectAll));
+    edit(log, UiTextEdit.cut);
+    edit(log, UiTextEdit.paste);
+    assert(textOf(log) == "build error");
+
+    edit(field, UiTextEdit.selectAll);
+    assert(edits(field) == (UiTextEdit.cut | UiTextEdit.copy | UiTextEdit.paste | UiTextEdit.selectAll));
+    edit(field, UiTextEdit.paste);
+    assert(textOf(field) == "build error");
+    sulfur_input_event undo;
+    undo.kind = SULFUR_INPUT_KEY_PRESSED;
+    undo.window_id = provider.windowIdentifier;
+    undo.device_id = device;
+    undo.control_index = 2; // Z
+    undo.modifiers = SULFUR_INPUT_MOD_CONTROL;
+    bool handled;
+    assert(sulfur_ui_handle_input(provider.ui, &undo, &handled) == SULFUR_STATUS_SUCCESS && handled);
+    assert(textOf(field) == "name");
+    edit(field, UiTextEdit.selectAll);
+    edit(field, UiTextEdit.cut);
+    assert(textOf(field) == "" && edits(field) == UiTextEdit.paste);
+
+    edit(secret, UiTextEdit.selectAll);
+    assert(edits(secret) == (UiTextEdit.paste | UiTextEdit.selectAll));
+    edit(secret, UiTextEdit.copy);
+    edit(field, UiTextEdit.paste);
+    assert(textOf(field) == "name");
+    assert(provider.setEnabled(field, false) == UiStatus.success && edits(field) == 0);
+
+    foreach (handle; [log, field, secret])
+    {
+        assert(provider.destroyControl(handle));
+    }
+    uint stale;
+    assert(provider.textEdits(log, stale) == UiStatus.controlNotFound);
+    assert(provider.editText(log, UiTextEdit.copy) == UiStatus.controlNotFound);
 }
