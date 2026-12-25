@@ -2377,6 +2377,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 tfCfg.max_characters = description.textField.maxCharacters;
                 tfCfg.line_height = description.textField.lineHeight;
                 tfCfg.wrap = cast(sulfur_ui_text_wrap) description.textField.wrap;
+                tfCfg.password = description.textField.password;
                 tfCfg.placeholder = description.textField.placeholder.length != 0
                     ? description.textField.placeholder.toStringz : null;
                 status = sulfur_ui_text_field_configure(control.textField, &tfCfg);
@@ -4556,4 +4557,44 @@ unittest
     assert(preview.focusPreviewControl(labelHandle, true) || true);
     preview.clearPreview();
     assert(!preview.findControl("title").isValid());
+}
+
+unittest
+{
+    sulfur_event_context* events;
+    assert(sulfur_event_context_create(null, &events) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_event_context_destroy(events);
+    auto provider = new SulfurUiModule(null);
+    sulfur_ui_configuration config;
+    config.events = events;
+    config.context_id = sulfurUiContextIdentifier;
+    config.width = 640;
+    config.height = 360;
+    assert(sulfur_ui_context_create(&config, &provider.ui) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_ui_context_destroy(provider.ui);
+    assert(sulfur_pane_create_detached(&provider.defaultPane) == SULFUR_STATUS_SUCCESS);
+    scope (exit) sulfur_pane_destroy(provider.defaultPane);
+
+    foreach (masked; [false, true])
+    {
+        UiControlDescription field;
+        field.identifier = "api-key";
+        field.kind = UiControlKind.textField;
+        field.text = "secret";
+        field.textField.password = masked;
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(UiControlHandle.init, field, handle, failure) == UiStatus.success,
+            failure.describe());
+        auto native = provider.controls[handle.value].textField;
+        string text;
+        foreach (expected; ["secret", "changed"])
+        {
+            assert(provider.setText(handle, expected) == UiStatus.success);
+            assert(provider.text(handle, text) == UiStatus.success && text == expected);
+            const shown = sulfur_ui_text_field_display_text(native).fromStringz.idup;
+            assert((shown == expected) == !masked && shown.length != 0, shown);
+        }
+        assert(provider.destroyControl(handle));
+    }
 }

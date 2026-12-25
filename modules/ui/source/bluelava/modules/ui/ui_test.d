@@ -644,6 +644,16 @@ unittest
     halfChecked.kind = UiControlKind.checkbox;
     halfChecked.value = 0.5;
     assert(validateUiDescription(halfChecked, failure) == UiStatus.invalidDescription);
+
+    UiControlDescription password;
+    password.kind = UiControlKind.textField;
+    password.identifier = "api-key";
+    password.textField.password = true;
+    assert(validateUiDescription(password, failure) == UiStatus.success);
+    password.textField.multiline = true;
+    assert(validateUiDescription(password, failure) == UiStatus.invalidDescription);
+    assert(failure.describe() == "ui control 'api-key': invalid description: " ~
+        "a password text field cannot be multiline");
 }
 
 // Displayed properties reach their controls once per change, as text or as values.
