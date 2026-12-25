@@ -128,6 +128,23 @@ private struct ScreenBackground
     }
 }
 
+/// Sulfur sorts all controls by one number. Each control's number combines the order of its tree, its
+/// order within the tree, and a level that keeps tabs, splitters and scrollbars above the content
+/// they decorate.
+private enum int stackingLevels = 4;
+private enum int stackingTreeStride = (2 * uiStackingOrderLimit + 1) * stackingLevels;
+
+private int stackingLevel(UiControlKind kind)
+{
+    switch (kind)
+    {
+        case UiControlKind.tabs: return 1;
+        case UiControlKind.splitter: return 2;
+        case UiControlKind.scrollbar: return 3;
+        default: return 0;
+    }
+}
+
 /// A control built from a description: the Sulfur pane or control handle and its owned assets.
 private struct SulfurControl
 {
@@ -141,6 +158,8 @@ private struct SulfurControl
     UiControlHandle parent;
     UiControlHandle[] children;
     bool visible;
+    bool hasStackingOrder;
+    int stackingOrder;
 
     sulfur_pane* pane;
     sulfur_ui_control* label;
@@ -201,7 +220,7 @@ private enum uint controllerDirectionalDown = 545;
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
     SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
-    UiControlGeometry, UiControlMotion
+    UiControlGeometry, UiControlMotion, UiControlStacking
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -1181,6 +1200,74 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return UiStatus.unsupportedOperation;
     }
 
+    UiStatus setStackingOrder(UiControlHandle control, int order)
+    {
+        SulfurControl* found = control.value in controls;
+        if (found is null)
+            return UiStatus.controlNotFound;
+        if (!validUiStackingOrder(order))
+            return UiStatus.invalidDescription;
+        if (found.hasStackingOrder && found.stackingOrder == order)
+            return UiStatus.success;
+        found.hasStackingOrder = true;
+        found.stackingOrder = order;
+        return result(restack(control));
+    }
+
+    private int nativeStacking(ref const SulfurControl control)
+    {
+        int order;
+        bool ordered;
+        const(SulfurControl)* current = &control;
+        while (current.parent.isValid())
+        {
+            if (!ordered && current.hasStackingOrder)
+            {
+                order = current.stackingOrder;
+                ordered = true;
+            }
+            current = current.parent.value in controls;
+        }
+        return current.stackingOrder * stackingTreeStride + order * stackingLevels + stackingLevel(control.kind);
+    }
+
+    /// A screen background belongs to a control without a parent and lies at that tree's order 0.
+    private static int backgroundStacking(ref const SulfurControl control)
+    {
+        return control.stackingOrder * stackingTreeStride;
+    }
+
+    private sulfur_status restack(UiControlHandle handle)
+    {
+        SulfurControl* control = handle.value in controls;
+        const int stacking = nativeStacking(*control);
+        auto status = SULFUR_STATUS_SUCCESS;
+        if (auto native = control.nativeControl())
+            status = sulfur_ui_control_set_stacking(native, stacking);
+        if (auto background = handle.value in backgrounds)
+        {
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_control_set_stacking(background.label, backgroundStacking(*control));
+        }
+        foreach (child; control.children)
+        {
+            if (status == SULFUR_STATUS_SUCCESS && control.tabs !is null)
+                status = stackTab(*control, child);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = restack(child);
+        }
+        return status;
+    }
+
+    private sulfur_status stackTab(ref SulfurControl tabsControl, UiControlHandle childPane)
+    {
+        auto child = childPane.value in controls;
+        auto tab = child is null || child.pane is null ? null
+            : sulfur_ui_tabs_control(tabsControl.tabs, sulfur_pane_id(child.pane));
+        return tab is null ? SULFUR_STATUS_SUCCESS
+            : sulfur_ui_control_set_stacking(tab, nativeStacking(tabsControl));
+    }
+
     UiStatus controlBounds(UiControlHandle control, out double x, out double y, out double width,
         out double height)
     {
@@ -1911,7 +1998,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         nativeCfg.icon = loadOwnedSvg(*tabs, config.icon);
         nativeCfg.disabled = config.disabled;
         nativeCfg.closable = config.closable;
-        return result(sulfur_ui_tabs_insert(tabs.tabs, pane.pane, position, &nativeCfg));
+        auto status = sulfur_ui_tabs_insert(tabs.tabs, pane.pane, position, &nativeCfg);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = stackTab(*tabs, childPane);
+        return result(status);
     }
 
     UiStatus removeTab(UiControlHandle tabsControl, UiControlHandle childPane)
@@ -2148,6 +2238,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         control.identifier = description.identifier;
         control.cachedText = description.text;
         control.parent = parent;
+        control.hasStackingOrder = description.hasStackingOrder;
+        control.stackingOrder = description.hasStackingOrder ? description.stackingOrder : 0;
         sulfur_layout_item item = layoutItem(description.placement);
         sulfur_status status = SULFUR_STATUS_SUCCESS;
 
@@ -2528,6 +2620,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             backgrounds[handle.value] = ScreenBackground.init;
             status = backgrounds[handle.value].create(ui, context.resources().nativeLocation(description.skin),
                 description.visible);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_control_set_stacking(backgrounds[handle.value].label, backgroundStacking(control));
         }
         if (control.identifier.length != 0)
             controlsByIdentifier[control.identifier] = handle;
@@ -2655,8 +2749,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             status = sulfur_ui_control_set_hit_testable(native, description.hitTestable);
         if (status == SULFUR_STATUS_SUCCESS && description.hasNavigationOrder)
             status = sulfur_ui_control_set_navigation_order(native, description.navigationOrder);
-        if (status == SULFUR_STATUS_SUCCESS && description.hasStackingOrder)
-            status = sulfur_ui_control_set_stacking(native, description.stackingOrder);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_ui_control_set_stacking(native, nativeStacking(control));
         if (status == SULFUR_STATUS_SUCCESS &&
             (description.minWidth > 0 || description.minHeight > 0 ||
                 description.maxWidth > 0 || description.maxHeight > 0))
@@ -4597,4 +4691,105 @@ unittest
         }
         assert(provider.destroyControl(handle));
     }
+}
+
+// Stacking orders decide which of two overlapping trees the pointer reaches, for controls added later too.
+unittest
+{
+    auto provider = new SulfurUiModule(null);
+    assert(provider.initializePreview(null, 1280, 720));
+    scope (exit) provider.shutdownModule();
+
+    UiControlDescription screen(string identifier)
+    {
+        UiControlDescription description;
+        description.identifier = identifier;
+        description.kind = UiControlKind.pane;
+        description.placement = UiPlacement(UiSize(UiSizeMode.percent, 100), UiSize(UiSizeMode.percent, 100), true);
+        return description;
+    }
+
+    UiControlDescription button(string identifier)
+    {
+        UiControlDescription description;
+        description.identifier = identifier;
+        description.kind = UiControlKind.button;
+        description.placement = UiPlacement(UiSize(UiSizeMode.fixed, 200), UiSize(UiSizeMode.fixed, 100), true);
+        return description;
+    }
+
+    UiControlDescription ordered(UiControlDescription description, int order)
+    {
+        description.hasStackingOrder = true;
+        description.stackingOrder = order;
+        return description;
+    }
+
+    UiControlHandle add(UiControlHandle parent, UiControlDescription description)
+    {
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(parent, description, handle, failure) == UiStatus.success, failure.describe());
+        return handle;
+    }
+
+    string top()
+    {
+        assert(provider.arrangePreview(1280, 720));
+        sulfur_ui_control* hit;
+        assert(sulfur_ui_hit_test(provider.ui, 50, 50, &hit) == SULFUR_STATUS_SUCCESS && hit !is null);
+        return provider.controls[provider.controlsByNativeIdentifier[sulfur_ui_control_id(hit)].value].identifier;
+    }
+
+    auto board = add(UiControlHandle.init, screen("board"));
+    auto menu = add(UiControlHandle.init, screen("menu"));
+    add(menu, button("resume"));
+    assert(top() == "resume");
+    auto piece = add(board, button("piece"));
+    assert(top() == "piece");
+
+    assert(provider.setStackingOrder(menu, 1) == UiStatus.success);
+    assert(top() == "resume");
+    add(board, ordered(button("effect"), uiStackingOrderLimit));
+    assert(top() == "resume");
+
+    assert(provider.setStackingOrder(menu, -1) == UiStatus.success);
+    assert(top() == "effect");
+    assert(provider.setStackingOrder(piece, uiStackingOrderLimit) == UiStatus.success);
+    assert(top() == "effect");
+    assert(provider.setStackingOrder(provider.findControl("effect"), 0) == UiStatus.success);
+    assert(top() == "piece");
+    assert(provider.setStackingOrder(piece, uiStackingOrderLimit + 1) == UiStatus.invalidDescription);
+    assert(provider.setStackingOrder(UiControlHandle(9999), 1) == UiStatus.controlNotFound);
+
+    // A nested container passes its order on, and a nested order never leaves its tree.
+    auto layer = add(board, ordered(screen("layer"), 5));
+    add(layer, button("layered"));
+    assert(provider.setStackingOrder(piece, 4) == UiStatus.success);
+    assert(top() == "layered");
+    assert(provider.setStackingOrder(layer, 3) == UiStatus.success);
+    assert(top() == "piece");
+    assert(provider.setStackingOrder(menu, uiStackingOrderLimit) == UiStatus.success);
+    assert(top() == "resume");
+
+    // Tab strips move with their tree.
+    auto tabs = screen("tabs");
+    tabs.kind = UiControlKind.tabs;
+    auto page = screen("page");
+    page.text = "Page";
+    page.placement.absolute = false;
+    tabs.children = [page];
+    auto tabsHandle = add(UiControlHandle.init, tabs);
+    assert(provider.arrangePreview(1280, 720));
+    auto strip = sulfur_ui_tabs_control(provider.controls[tabsHandle.value].tabs,
+        sulfur_pane_id(provider.controls[provider.findControl("page").value].pane));
+    sulfur_ui_rect bounds;
+    assert(strip !is null && sulfur_ui_control_get_bounds(strip, &bounds) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control* hit;
+    assert(sulfur_ui_hit_test(provider.ui, bounds.x + 5, bounds.y + 5, &hit) == SULFUR_STATUS_SUCCESS);
+    assert(hit !is strip);
+    assert(provider.setStackingOrder(menu, 0) == UiStatus.success);
+    assert(provider.setStackingOrder(tabsHandle, 1) == UiStatus.success);
+    assert(sulfur_ui_hit_test(provider.ui, bounds.x + 5, bounds.y + 5, &hit) == SULFUR_STATUS_SUCCESS);
+    assert(hit is strip);
 }

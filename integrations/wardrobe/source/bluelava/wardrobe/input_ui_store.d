@@ -7,6 +7,7 @@ import bluelava.modules.input.api;
 import bluelava.modules.ui.api;
 import bluelava.wardrobe.manifest_store : decodeStringList, encodeStringList;
 import bluelava.wardrobe.native.bson;
+import std.algorithm.comparison : clamp;
 import std.conv : ConvException, to;
 
 private string bsonStr(const BsonValue doc, string key, string fallback = "")
@@ -548,6 +549,7 @@ private BsonValue encodeUiControl(const UiControlDescription c)
     if (!c.enabled) doc.set("enabled", BsonValue.fromBool(false));
     if (!c.visible) doc.set("visible", BsonValue.fromBool(false));
     if (c.selected) doc.set("selected", BsonValue.fromBool(true));
+    if (c.hasStackingOrder) doc.set("stackingOrder", BsonValue.fromInt64(c.stackingOrder));
 
     // Placement (only emit non-default fields)
     if (c.placement.width.mode != UiSizeMode.content || c.placement.height.mode != UiSizeMode.content ||
@@ -836,6 +838,11 @@ private UiControlDescription decodeUiControl(const BsonValue doc)
     c.accessibilityDescription = bsonStr(doc, "a11yDesc");
 
     BsonValue f;
+    if (doc.tryGet("stackingOrder", f) && (f.kind == BsonKind.int64 || f.kind == BsonKind.int32))
+    {
+        c.hasStackingOrder = true;
+        c.stackingOrder = cast(int) clamp(f.intValue, int.min, int.max);
+    }
     if (doc.tryGet("skins", f) && f.kind == BsonKind.array)
     {
         foreach (ref item; f.arrayValues)

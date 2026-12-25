@@ -14,6 +14,10 @@ import bluelava.modules.ui.events;
 import bluelava.modules.ui.manager : UiInstantiateOptions, UiInterfaceManager;
 import bluelava.sulfur.native;
 import std.conv : ConvException, to;
+import std.math : trunc;
+
+private enum stackingOrderError = "a stacking order must be a whole number from " ~
+    to!string(-uiStackingOrderLimit) ~ " to " ~ to!string(uiStackingOrderLimit);
 
 /// UI surface of the script API: scripts load stored UI definitions, build controls and nested
 /// hierarchies dynamically, control selection groups, text fields, dropdowns, modals, collections,
@@ -91,6 +95,9 @@ final class ScriptUiApi
             ScriptFunction(ScriptApiSurface.ui, "ui_set_visible",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptUiApi, "setVisible", "ui_set_visible"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_set_stacking_order",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptUiApi, "setStackingOrder", "ui_set_stacking_order"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_bind", null,
                 &scriptCallTrampoline!(ScriptUiApi, "bind", "ui_bind"), self,
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_I64,
@@ -126,6 +133,10 @@ final class ScriptUiApi
             ScriptFunction(ScriptApiSurface.ui, "ui_interface_set_enabled",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptUiApi, "interfaceSetEnabled", "ui_interface_set_enabled"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_interface_set_stacking_order",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64]),
+                &scriptCallTrampoline!(ScriptUiApi, "interfaceSetStackingOrder",
+                    "ui_interface_set_stacking_order"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_interface_reload",
                 new ScriptSignature([SULFUR_EMBED_I64]),
                 &scriptCallTrampoline!(ScriptUiApi, "interfaceReload", "ui_interface_reload"), self),
@@ -401,6 +412,17 @@ final class ScriptUiApi
         return uiResult(call, ui.setVisible(control, visible != 0));
     }
 
+    sulfur_status setStackingOrder(ref ScriptCall call)
+    {
+        UiControlHandle control;
+        int order;
+        if (!call.expectArguments(2) || !controlArgument(call, 0, control) || !stackingArgument(call, 1, order))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto stacking = cast(UiControlStacking) ui;
+        return uiResult(call, stacking is null ? UiStatus.unsupportedOperation
+            : stacking.setStackingOrder(control, order));
+    }
+
     sulfur_status bind(ref ScriptCall call)
     {
         if (call.arguments.length != 6 && call.arguments.length != 7)
@@ -540,6 +562,17 @@ final class ScriptUiApi
         if (manager is null)
             return call.failRuntime("UI interface manager is unavailable");
         return uiResult(call, manager.setInterfaceVisible(UiInterfaceHandle(iface), vis != 0));
+    }
+
+    sulfur_status interfaceSetStackingOrder(ref ScriptCall call)
+    {
+        ulong iface;
+        int order;
+        if (!call.expectArguments(2) || !call.identifier(0, iface) || !stackingArgument(call, 1, order))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (manager is null)
+            return call.failRuntime("UI interface manager is unavailable");
+        return uiResult(call, manager.setInterfaceStackingOrder(UiInterfaceHandle(iface), order));
     }
 
     sulfur_status interfaceSetEnabled(ref ScriptCall call)
@@ -1166,6 +1199,18 @@ final class ScriptUiApi
             case "enabled": desc.enabled = boolVal(); break;
             case "visible": desc.visible = boolVal(); break;
             case "selected": desc.selected = boolVal(); break;
+            case "stackingOrder":
+                const double order = numVal();
+                const bool numeric = v.kind == SULFUR_EMBED_F64 || v.kind == SULFUR_EMBED_I64 ||
+                    v.kind == SULFUR_EMBED_U64;
+                if (!numeric || order != trunc(order) || !(order >= -uiStackingOrderLimit && order <= uiStackingOrderLimit))
+                {
+                    error = stackingOrderError;
+                    return false;
+                }
+                desc.hasStackingOrder = true;
+                desc.stackingOrder = cast(int) order;
+                break;
             case "toggle": desc.toggle = boolVal(); break;
             case "threeState": desc.threeState = boolVal(); break;
             case "selectionGroup": desc.selectionGroup = strVal(); break;
@@ -1268,6 +1313,20 @@ final class ScriptUiApi
         if (!call.identifier(index, value))
             return false;
         control = UiControlHandle(value);
+        return true;
+    }
+
+    private static bool stackingArgument(ref ScriptCall call, size_t index, out int order)
+    {
+        long value;
+        if (!call.integer(index, value))
+            return false;
+        if (!validUiStackingOrder(value))
+        {
+            call.failRuntime(stackingOrderError);
+            return false;
+        }
+        order = cast(int) value;
         return true;
     }
 

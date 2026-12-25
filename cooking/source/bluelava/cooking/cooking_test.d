@@ -250,6 +250,7 @@ unittest
         "displayName": "Main HUD",
         "theme": "dark",
         "domainIdentifier": "world",
+        "stackingOrder": -5,
         "scaling": { "referenceWidth": 1280, "referenceHeight": 720, "mode": "height" },
         "ambientSounds": [{ "resource": "content://@audio:whale-call.wav", "minIntervalSeconds": 5, "maxIntervalSeconds": 15 }],
         "root": {
@@ -265,7 +266,7 @@ unittest
                   "style": { "states": [ { "state": "normal", "font": "content://@font:title.ttf",
                     "fontSize": 48, "text": "#ffffff80",
                     "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
-                { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true,
+                { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true, "stackingOrder": 3,
                   "motion": { "startX": -30, "startY": 5, "endX": 40, "endY": -20,
                               "duration": 1.5, "repeat": "pingPong" },
                   "style": { "variant": "suggested", "states": [
@@ -541,6 +542,18 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
     CookReport multilinePassword = cooker.cookProject(projRoot, cookOpts);
     assert(!multilinePassword.ok);
     assert(multilinePassword.diagnostics.canFind!(d => d.message.canFind("a password text field cannot be multiline")));
+    foreach (invalid; [
+        [`"stackingOrder": 10001, "root": { "kind": "column" }`, "Field 'stackingOrder' must be from -10000 to 10000"],
+        [`"root": { "kind": "column", "stackingOrder": 1.5 }`, "Field 'stackingOrder' must be an integer"],
+        [`"stackingOrder": 1, "root": { "kind": "column", "stackingOrder": 2 }`,
+            "Set 'stackingOrder' on the UI definition or on its root control, not both"],
+    ])
+    {
+        write(buildPath(gameDir, "ui", "bad_ui.json"), `{ "identifier": "bad_ui", ` ~ invalid[0] ~ ` }`);
+        CookReport badOrder = cooker.cookProject(projRoot, cookOpts);
+        assert(!badOrder.ok);
+        assert(badOrder.diagnostics.canFind!(d => d.message.canFind(invalid[1])));
+    }
     remove(buildPath(gameDir, "ui", "bad_ui.json"));
 
     write(buildPath(gameDir, "cutscene", "bad_cutscene.json"), `{
@@ -584,6 +597,9 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(cookedUi.root.paneHorizontal == UiAlignment.center && cookedUi.root.paneVertical == UiAlignment.end);
         assert(cookedUi.root.padding == 12 && cookedUi.root.gap == 8);
         assert(cookedUi.root.children[0].text == "Frontier Ready");
+        assert(cookedUi.root.hasStackingOrder && cookedUi.root.stackingOrder == -5);
+        assert(cookedUi.root.children[1].hasStackingOrder && cookedUi.root.children[1].stackingOrder == 3);
+        assert(!cookedUi.root.children[0].hasStackingOrder);
         auto labelStyle = cookedUi.root.children[0];
         assert(labelStyle.hasStyle && labelStyle.style.states.length == 1);
         assert(labelStyle.style.states[0].fields ==
