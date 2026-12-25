@@ -81,7 +81,9 @@ final class ScriptRuntime
     private sulfur_embed_context* nativeContext;
     private sulfur_sandbox* sandbox;
     private sulfur_embed_sandbox_broker* broker;
-    private bool requestingWorker;
+    /// A call is running that cannot be nested: a worker request, or an in-process call of an
+    /// adapter that is not re-entrant. Events raised meanwhile are deferred until it returns.
+    private bool exclusiveCall;
     private bool managedCallbacks;
     private bool callbacksEnabled = true;
     private ulong nextCallback = 1;
@@ -372,6 +374,10 @@ final class ScriptRuntime
     {
         if (sandbox is null)
         {
+            enum ulong reentrant = 1UL << 34;
+            immutable bool previous = exclusiveCall;
+            exclusiveCall = (sulfur_embed_context_adapter(nativeContext).capabilities & reentrant) == 0;
+            scope (exit) exclusiveCall = previous;
             sulfur_status status = sulfur_embed_execute(nativeContext, &request, result);
             if (status != SULFUR_STATUS_SUCCESS)
             {
@@ -388,13 +394,13 @@ final class ScriptRuntime
         }
         else
         {
-            if (requestingWorker)
+            if (exclusiveCall)
             {
                 setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "sandbox request is already running");
                 return SULFUR_STATUS_RESOURCE_BUSY;
             }
-            requestingWorker = true;
-            scope (exit) requestingWorker = false;
+            exclusiveCall = true;
+            scope (exit) exclusiveCall = false;
             sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &request);
             if (status != SULFUR_STATUS_SUCCESS)
             {
@@ -2534,7 +2540,7 @@ private final class GameplayCallback
                 &deliverDeferredEvents, cast(void*) this, &deferredTimer);
             if (status != SULFUR_STATUS_SUCCESS)
             {
-                runtime.callbackFailure = "unable to defer an event raised during a worker request";
+                runtime.callbackFailure = "unable to defer an event raised during a script call";
                 return;
             }
         }
@@ -2586,7 +2592,7 @@ private final class GameplayCallback
             {
                 registration.runtime.callbackFailure = describeScriptFailure(status, null);
             }
-            else if (registration.runtime.requestingWorker)
+            else if (registration.runtime.exclusiveCall)
             {
                 registration.deferEvent(value);
             }

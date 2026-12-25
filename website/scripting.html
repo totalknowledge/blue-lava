@@ -452,8 +452,9 @@ them, so contexts running on different threads never share a result slot.</p>
 the engine context's Sulfur Event Context. In managed gameplay, <code>event_on_handle(kind, callbackName)</code>
 passes an integer valid only during that callback. <code>event_integer(handle, field)</code> and
 <code>event_text(handle, field)</code> read its payload. The handle form works with WebAssembly exports.
-Events raised while a sandbox worker is processing a request are delivered after that request
-returns through the Sulfur event loop.</p>
+Events raised while a sandbox worker is processing a request, or while a call into a language that
+cannot be re-entered (WebAssembly) is running, are delivered after that call returns through the
+Sulfur event loop.</p>
 <p>Active providers advertise <code>physics_collision</code>, <code>physics_contact</code>, <code>physics_trigger</code>, <code>audio_playback</code>,
 <code>input_action</code>, <code>input_device</code>, and <code>ui_event</code>. Enable the <code>event</code> surface and the corresponding
 provider surface.</p>
