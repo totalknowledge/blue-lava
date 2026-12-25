@@ -161,7 +161,7 @@ unittest
     assert(found.mode == BuiltinResourceMode.development);
     assert(!found.isFound());
 
-    write(buildPath(base, "share", "bluelava", "VERSION"), "0.26.1223");
+    write(buildPath(base, "share", "bluelava", "VERSION"), "0.26.1224");
     assert(findBuiltinResourceRoot(search, found) == BuiltinResourceRootStatus.found);
     assert(found.mode == BuiltinResourceMode.development);
     assert(found.directory == buildPath(base, "share", "bluelava", "resources"));

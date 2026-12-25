@@ -20,6 +20,16 @@
 </header>
 <main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Project</p><h1 id="changelog">Changelog</h1>
 <p>Download published releases from <a href="downloads.html">Downloads</a> or <a href="https://github.com/totalknowledge/blue-lava/releases">GitHub Releases</a>.</p>
+<h2 id="0261224">0.26.1224</h2>
+<p>Linux and native Windows x86-64 · <time datetime="2026-12-24">December 24, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
+<ul>
+<li><strong>Updated to Sulfur 0.26.1224</strong>, which adds the system clipboard that Designer now uses. Building from source requires this version or newer.</li>
+<li><strong>Designer</strong>: Copy and paste text between Designer and other applications with the new <strong>Edit</strong> menu or the keyboard. Build output and status messages can be selected and copied, and long status messages wrap.</li>
+<li><strong>Interface stacking order</strong>: Set <code>stackingOrder</code> on an interface or a control to choose what draws on top, or change it from a script with <code>ui_set_stacking_order</code> and <code>ui_interface_set_stacking_order</code>. A control’s order applies within its own interface.</li>
+<li><strong>WebAssembly settings</strong>: Trusted WebAssembly scripts can set and stage boolean, integer, number and text settings with typed functions such as <code>settings_set_boolean</code> and <code>settings_stage_text</code>. Sandboxed scripts and public mods still cannot change settings.</li>
+<li><strong>Date and time in scripts</strong>: <code>time_utc</code> returns the current UTC time and <code>time_local_offset</code> returns the local offset for a date, including daylight saving time.</li>
+<li><strong>Fixes</strong>: A WebAssembly script that stops or destroys a playing cutscene no longer stops the game. Events raised during an in-process WebAssembly call now arrive after that call returns. Text fields with <code>"password": true</code> now mask their text, and a build rejects a password field that is also multiline.</li>
+</ul>
 <h2 id="0261223">0.26.1223</h2>
 <p>Linux and native Windows x86-64 · <time datetime="2026-12-23">December 23, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
 <ul>
