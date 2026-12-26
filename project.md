@@ -48,7 +48,7 @@ Choose **Build → Package...** in Designer to make installers and archives from
 
 Designer looks for these tools on `PATH` and in the folders listed under **Settings → Packaging tool folders**, and turns off the formats it cannot make. The `.deb` and `.rpm` packages install the game in `/opt/<package>`, link it from `/usr/bin` and add its menu entry.
 
-For the Microsoft Store, copy Identity name, Publisher and Publisher name from Partner Center exactly. The logo folder needs `StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png`. The Store signs the package after you submit it. To install an `.msix` yourself, sign it first. Keep the Upgrade code that Designer generates, because Windows uses it to replace an older version of the game.
+For the Microsoft Store, copy Identity name, Publisher and Publisher name from Partner Center exactly. For Logo, choose one image and Blue Lava makes every logo size from it. To supply finished logos instead, enter a folder that holds `StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png`. The Store signs the package after you submit it. To install an `.msix` yourself, sign it first. Keep the Upgrade code that Designer generates, because Windows uses it to replace an older version of the game.
 
 ## Application icons
 

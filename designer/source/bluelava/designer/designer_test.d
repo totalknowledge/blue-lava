@@ -1193,6 +1193,12 @@ version (linux) unittest
     controller.onUiEvent(platform);
     assert(!ui.visible[packageFormatControl("deb") ~ ".row"] && ui.visible[packageFormatControl("msix") ~ ".row"]);
     assert(ui.texts[packageFormatControl("msix") ~ ".hint"] == "Needs Windows");
+    string logo = buildPath(root, "resources", "Logo.PNG");
+    controller.onUiEvent(buttonEvent(packageFieldControl("assets") ~ ".browse"));
+    auto logoSelector = ui.created[browseDialogIdentifier].modal.fileSelector;
+    assert(logoSelector.acceptsFile("Logo.PNG") && !logoSelector.acceptsFile("notes.txt"));
+    closeSelector(ui, controller, logo);
+    assert(ui.texts[packageFieldControl("assets")] == logo);
     ui.dropdownChoice[packagePlatformIdentifier] = packageLinuxItem;
     controller.onUiEvent(platform);
 
