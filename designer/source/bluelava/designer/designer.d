@@ -140,6 +140,9 @@ enum directoryDialogIdentifier = "designer.dialog.directory";
 enum directoryPathIdentifier = "designer.dialog.directory.path";
 enum directoryErrorIdentifier = "designer.dialog.directory.error";
 
+/// Images that can become an application icon or Store logo.
+private immutable string[] iconExtensions = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
+
 enum packageDialogIdentifier = "designer.dialog.package";
 enum packagePlatformIdentifier = "designer.dialog.package.platform";
 enum packageVersionIdentifier = "designer.dialog.package.version";
@@ -2776,13 +2779,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (identifier == packageFieldControl("assets") ~ ".browse")
         {
-            openBrowser(packageFieldControl("assets"), UiFileSelectorMode.directory, "Select Folder", null);
+            openBrowser(packageFieldControl("assets"), UiFileSelectorMode.file, "Select Logo", iconExtensions);
             return true;
         }
         if (identifier == projectIconBrowseIdentifier)
         {
-            openBrowser(projectIconIdentifier, UiFileSelectorMode.file, "Select Icon",
-                [".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+            openBrowser(projectIconIdentifier, UiFileSelectorMode.file, "Select Icon", iconExtensions);
             return true;
         }
         return false;

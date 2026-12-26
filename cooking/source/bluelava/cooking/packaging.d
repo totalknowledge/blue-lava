@@ -4,6 +4,7 @@
 module bluelava.cooking.packaging;
 
 import bluelava.cooking.cooker : removeGeneratedDirectory;
+import bluelava.cooking.desktop : squareIcons;
 import bluelava.cooking.project_model;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
@@ -91,7 +92,7 @@ immutable PackageField[] packageFields = [
     {"identityName", "Identity name", "Partner Center: Package/Identity/Name", [PackageFormat.msix]},
     {"publisher", "Publisher", "Partner Center: CN=...", [PackageFormat.msix]},
     {"publisherDisplayName", "Publisher name", "Partner Center: PublisherDisplayName", [PackageFormat.msix]},
-    {"assets", "Logo folder", "StoreLogo, Square150x150Logo and Square44x44Logo PNGs", [PackageFormat.msix]},
+    {"assets", "Logo", "An image, or a folder of Store logo PNGs", [PackageFormat.msix]},
     {"productName", "Product name", "Name shown by Windows", [PackageFormat.msi, PackageFormat.exe]},
     {"manufacturer", "Manufacturer", "Company or author", [PackageFormat.msi, PackageFormat.exe]},
     {"upgradeCode", "Upgrade code", "GUID that stays the same for every version", [PackageFormat.msi, PackageFormat.exe]},
@@ -99,6 +100,9 @@ immutable PackageField[] packageFields = [
 
 /// The logos `AppxManifest.xml` names.
 immutable string[] msixLogos = ["StoreLogo.png", "Square150x150Logo.png", "Square44x44Logo.png"];
+
+/// The width and height of each logo in `msixLogos` when it is made from one image.
+immutable uint[] msixLogoSizes = [50, 150, 44];
 
 enum defaultPackageDirectory = "dist";
 
@@ -400,10 +404,50 @@ private string upgradeCode(const PackageProject project)
     return code.startsWith("{") && code.endsWith("}") ? code[1 .. $ - 1] : code;
 }
 
-string packageAssetsDirectory(const PackageProject project)
+/// The image or the folder of finished PNGs that the Store logos come from.
+string packageLogoSource(const PackageProject project)
 {
     string assets = packageFieldValue(project, "assets");
     return assets.length == 0 ? null : resolveProjectPath(project.projectRoot, assets);
+}
+
+private ubyte[][] storeLogos(string image)
+{
+    try
+    {
+        return squareIcons(cast(ubyte[]) read(image), msixLogoSizes);
+    }
+    catch (Exception)
+    {
+        return null;
+    }
+}
+
+/// Fills the package's `Assets` folder from the project's image or folder of finished PNGs.
+void stageStoreLogos(const PackageProject project, string assets)
+{
+    mkdirRecurse(assets);
+    string source = packageLogoSource(project);
+    if (isFile(source))
+    {
+        ubyte[][] logos = storeLogos(source);
+        if (logos.length != msixLogos.length)
+        {
+            throw new Exception("unable to read the logo '" ~ source ~ "'.");
+        }
+        foreach (index, logo; msixLogos)
+        {
+            write(buildPath(assets, logo), logos[index]);
+        }
+        return;
+    }
+    foreach (entry; dirEntries(source, SpanMode.shallow))
+    {
+        if (entry.isFile && entry.name.extension.toLower == ".png")
+        {
+            copy(entry.name, buildPath(assets, baseName(entry.name)));
+        }
+    }
 }
 
 /// What stops the project from being packaged in the format, or null when nothing does.
@@ -471,7 +515,16 @@ string packageProblem(PackageFormat format, const PackageProject project)
             {
                 return "Each version part must be 65535 or less for MSIX.";
             }
-            string assets = packageAssetsDirectory(project);
+            string assets = packageLogoSource(project);
+            if (!exists(assets))
+            {
+                return "The logo does not exist: " ~ assets;
+            }
+            if (isFile(assets))
+            {
+                return storeLogos(assets).length != 0 ? null
+                    : "The logo must be a PNG, JPEG, WebP or BMP image: " ~ assets;
+            }
             foreach (logo; msixLogos)
             {
                 string path = buildPath(assets, logo);
@@ -760,15 +813,7 @@ private void createPackage(PackageFormat format, const PackageProject project, s
         case PackageFormat.msix:
             string root = buildPath(work, "root");
             stageTree(bundle, root);
-            string assets = buildPath(root, "Assets");
-            mkdirRecurse(assets);
-            foreach (entry; dirEntries(packageAssetsDirectory(project), SpanMode.shallow))
-            {
-                if (entry.isFile && entry.name.extension.toLower == ".png")
-                {
-                    copy(entry.name, buildPath(assets, baseName(entry.name)));
-                }
-            }
+            stageStoreLogos(project, buildPath(root, "Assets"));
             write(buildPath(root, "AppxManifest.xml"), appxManifest(project, program));
             runTool([tools[0], "pack", "/o", "/d", root, "/p", artifact]);
             return;
