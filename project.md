@@ -8,6 +8,7 @@ Blue Lava runs D applications, simulations and games on Linux and native Windows
 - **One Linux download**: The complete Linux archive now includes JavaScript, WebAssembly, Java and Python, so the examples run without a second download. The separate Designer and CLI downloads still need a language package, and a game still bundles only the languages it selects.
 - **Windows script builds**: On Windows, `bluelavacli` now runs `project/game/script/src/build.bat` and no longer runs `build.sh`. Add a `build.bat` to projects that compile scripts on Windows. Linux still runs `build.sh`.
 - **Native modules on Windows**: A game can load a native module DLL from its cooked content. Windows builds cook only the `.dll` files in `module/` and Linux builds skip them, so one project can hold modules for both.
+- **Microsoft Store logos**: In Designer's **Build → Package...** dialog, choose one PNG, JPEG, WebP or BMP image as the logo. Packaging makes the three required logo sizes from it. A folder of finished logos still works if you type its path.
 - **Fixes on Windows**: Live reload can replace game content while the game is running. Cooking and building can replace output folders that contain read-only files.
 
 ## Try the release
