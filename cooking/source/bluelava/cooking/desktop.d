@@ -110,6 +110,13 @@ enum uint[] iconSizes = [16, 24, 32, 48, 64, 128, 256];
 
 ubyte[][] desktopIcons(const(ubyte)[] source, bool multiple)
 {
+    return squareIcons(source, multiple ? iconSizes : [256u]);
+}
+
+/// One square PNG for each size, with the image centered on transparency. Null when Sulfur cannot
+/// decode `source`.
+ubyte[][] squareIcons(const(ubyte)[] source, const uint[] sizes)
+{
     sulfur_image* image;
     if (source.length == 0 ||
         sulfur_image_decode_memory(source.ptr, source.length, 4096, 16_777_216, &image) != SULFUR_STATUS_SUCCESS)
@@ -125,12 +132,9 @@ ubyte[][] desktopIcons(const(ubyte)[] source, bool multiple)
         return null;
     }
     ubyte[][] icons;
-    foreach (size; iconSizes)
+    foreach (size; sizes)
     {
-        if (multiple || size == 256)
-        {
-            icons ~= iconPng(pixels[0 .. info.byte_count], info, size);
-        }
+        icons ~= iconPng(pixels[0 .. info.byte_count], info, size);
     }
     return icons;
 }

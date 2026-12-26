@@ -25,7 +25,8 @@ import bluelava.modules.ui.api;
 import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS;
 import bluelava.wardrobe;
 import std.algorithm.searching : canFind;
-import std.file : exists, mkdirRecurse, read, remove, rmdirRecurse, tempDir, write;
+import std.bitmanip : bigEndianToNative;
+import std.file : copy, exists, mkdirRecurse, read, readText, remove, rmdirRecurse, tempDir, write;
 import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 import std.process : execute;
@@ -1350,12 +1351,33 @@ unittest
     refused(PackageFormat.msi, "upgradeCode", "123", "GUID");
     refused(PackageFormat.exe, "productName", "???", "Product name");
 
+    // One image becomes every logo, each at its own size.
+    write(buildPath(root, "not-an-image.png"), "png");
+    refused(PackageFormat.msix, "assets", "not-an-image.png", "must be a PNG");
+    refused(PackageFormat.msix, "assets", "missing.png", "does not exist");
+    copy("resources/branding/logo.png", buildPath(root, "logo.png"));
+    PackageProject fromImage = project;
+    fromImage.settings.fields = project.settings.fields.dup;
+    fromImage.settings.fields["assets"] = "logo.png";
+    assert(packageProblem(PackageFormat.msix, fromImage) is null);
+    stageStoreLogos(fromImage, buildPath(root, "Assets"));
+    foreach (index, logo; msixLogos)
+    {
+        auto png = cast(ubyte[]) read(buildPath(root, "Assets", logo));
+        ubyte[4] width = png[16 .. 20];
+        ubyte[4] height = png[20 .. 24];
+        assert(bigEndianToNative!uint(width) == msixLogoSizes[index] &&
+            bigEndianToNative!uint(height) == msixLogoSizes[index], logo);
+    }
+
     assert(packageProblem(PackageFormat.msix, project).canFind("StoreLogo.png"));
     foreach (logo; msixLogos)
     {
         write(buildPath(root, "logos", logo), "png");
     }
     assert(packageProblem(PackageFormat.msix, project) is null);
+    stageStoreLogos(project, buildPath(root, "Finished"));
+    assert(readText(buildPath(root, "Finished", "StoreLogo.png")) == "png");
     refused(PackageFormat.msix, "publisher", "Reef", "CN=");
     refused(PackageFormat.msix, "identityName", "a_b", "Identity name");
     project.versionText = "0.9.0";
