@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.network.authority_link | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="network.html">Network</a></p><h1 class="module-name">bluelava.modules.network.authority_link</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (8)</summary><ul><li><a href="#line-25-NetworkAuthorityLink"><code>NetworkAuthorityLink</code></a></li><li><a href="#line-43-this"><code>NetworkAuthorityLink.this</code></a></li><li><a href="#line-53-linkDiagnostic"><code>NetworkAuthorityLink.linkDiagnostic</code></a></li><li><a href="#line-58-linkOpening"><code>NetworkAuthorityLink.linkOpening</code></a></li><li><a href="#line-63-openLink"><code>NetworkAuthorityLink.openLink</code></a></li><li><a href="#line-101-closeLink"><code>NetworkAuthorityLink.closeLink</code></a></li><li><a href="#line-120-send"><code>NetworkAuthorityLink.send</code></a></li><li><a href="#line-143-close"><code>NetworkAuthorityLink.close</code></a></li></ul></details><section class="declaration" id="line-25-NetworkAuthorityLink"><div class="declaration-title"><h2><code>NetworkAuthorityLink</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L25">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">NetworkAuthorityLink</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="n">ProtocolClientTransport</span><span class="p">,</span><span class="w"> </span><span class="n">ProtocolClientLink</span>
+</pre></div>
+<div class="ddoc"><p>Connects a `ProtocolClient` to a remote authority through `NetworkCapability`: the participant
+side of `NetworkParticipantBridge`. The link opens its own client endpoint, connects to the
+peer, opens the stream that carries reliable frames once the session is open, and then lets the
+protocol client send `hello` with its stored credential. Unreliable frames travel as datagrams
+when they fit. A closed session is reported as `transportClosed`, and a rejected session, a
+transport error or a reset stream as `transportFailed`. Opening again after a closure
+reconnects. Owner-thread only; call `closeLink()` before the network capability shuts down.</p></div></section><section class="declaration" id="line-43-this"><div class="declaration-title"><h2><code>NetworkAuthorityLink.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L43">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">EngineContext</span><span class="w"> </span><span class="n">context</span><span class="p">,</span><span class="w"> </span><span class="n">NetworkCapability</span><span class="w"> </span><span class="n">capability</span><span class="p">,</span><span class="w"> </span><span class="n">ProtocolClient</span><span class="w"> </span><span class="n">protocolClient</span><span class="p">,</span>
+<span class="w">        </span><span class="n">NetworkPeer</span><span class="w"> </span><span class="n">authority</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">trustedCaFile</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">null</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-53-linkDiagnostic"><div class="declaration-title"><h2><code>NetworkAuthorityLink.linkDiagnostic</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L53">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">string</span><span class="w"> </span><span class="n">linkDiagnostic</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-58-linkOpening"><div class="declaration-title"><h2><code>NetworkAuthorityLink.linkOpening</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L58">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">bool</span><span class="w"> </span><span class="n">linkOpening</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-63-openLink"><div class="declaration-title"><h2><code>NetworkAuthorityLink.openLink</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L63">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">ProtocolStatus</span><span class="w"> </span><span class="n">openLink</span><span class="p">(</span><span class="k">out</span><span class="w"> </span><span class="nb">string</span><span class="w"> </span><span class="n">diagnosticText</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-101-closeLink"><div class="declaration-title"><h2><code>NetworkAuthorityLink.closeLink</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L101">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">void</span><span class="w"> </span><span class="n">closeLink</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-120-send"><div class="declaration-title"><h2><code>NetworkAuthorityLink.send</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L120">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">override</span><span class="w"> </span><span class="n">ProtocolStatus</span><span class="w"> </span><span class="n">send</span><span class="p">(</span><span class="k">const</span><span class="p">(</span><span class="kt">ubyte</span><span class="p">)[]</span><span class="w"> </span><span class="n">frame</span><span class="p">,</span><span class="w"> </span><span class="n">ProtocolDelivery</span><span class="w"> </span><span class="n">delivery</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-143-close"><div class="declaration-title"><h2><code>NetworkAuthorityLink.close</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/network/source/bluelava/modules/network/authority_link.d#L143">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">override</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="n">close</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

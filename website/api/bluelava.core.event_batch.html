@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.core.event_batch | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="core.html">Core</a></p><h1 class="module-name">bluelava.core.event_batch</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (6)</summary><ul><li><a href="#line-9-EventBatchSubscription"><code>EventBatchSubscription</code></a></li><li><a href="#line-11-value"><code>EventBatchSubscription.value</code></a></li><li><a href="#line-53-EventBatchDispatcher"><code>EventBatchDispatcher</code></a></li><li><a href="#line-61-register"><code>EventBatchDispatcher.register</code></a></li><li><a href="#line-90-unregister"><code>EventBatchDispatcher.unregister</code></a></li><li><a href="#line-111-dispatch"><code>EventBatchDispatcher.dispatch</code></a></li></ul></details><section class="declaration" id="line-9-EventBatchSubscription"><div class="declaration-title"><h2><code>EventBatchSubscription</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L9">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">struct</span><span class="w"> </span><span class="n">EventBatchSubscription</span>
+</pre></div>
+<div class="ddoc"><p>A handler registered with `EngineContext.registerBatchedEvent`.</p></div></section><section class="declaration" id="line-11-value"><div class="declaration-title"><h2><code>EventBatchSubscription.value</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L11">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">ulong</span><span class="w"> </span><span class="n">value</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-53-EventBatchDispatcher"><div class="declaration-title"><h2><code>EventBatchDispatcher</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L53">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">EventBatchDispatcher</span>
+</pre></div>
+<div class="ddoc"><p>Pulls the pending events of a Sulfur event context as one contiguous batch and delivers them.
+Event types with batched handlers are delivered without leaving D; other types are emitted
+through Sulfur. Events that reach Sulfur&#x27;s own dispatch or emit run the same handlers through
+one Sulfur subscription per type.</p></div></section><section class="declaration" id="line-61-register"><div class="declaration-title"><h2><code>EventBatchDispatcher.register</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L61">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">register</span><span class="p">(</span><span class="n">sulfur_event_context</span><span class="p">*</span><span class="w"> </span><span class="n">events</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="p">(</span><span class="n">sulfur_event_type</span><span class="p">)*</span><span class="w"> </span><span class="n">type</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">priority</span><span class="p">,</span>
+<span class="w">        </span><span class="n">sulfur_event_handler_function</span><span class="w"> </span><span class="n">handler</span><span class="p">,</span><span class="w"> </span><span class="kt">void</span><span class="p">*</span><span class="w"> </span><span class="n">user</span><span class="p">,</span><span class="w"> </span><span class="n">EventBatchSubscription</span><span class="p">*</span><span class="w"> </span><span class="n">subscription</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-90-unregister"><div class="declaration-title"><h2><code>EventBatchDispatcher.unregister</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L90">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">unregister</span><span class="p">(</span><span class="n">sulfur_event_context</span><span class="p">*</span><span class="w"> </span><span class="n">events</span><span class="p">,</span><span class="w"> </span><span class="n">EventBatchSubscription</span><span class="w"> </span><span class="n">subscription</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-111-dispatch"><div class="declaration-title"><h2><code>EventBatchDispatcher.dispatch</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/core/source/bluelava/core/event_batch.d#L111">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">dispatch</span><span class="p">(</span><span class="n">sulfur_event_context</span><span class="p">*</span><span class="w"> </span><span class="n">events</span><span class="p">,</span><span class="w"> </span><span class="nb">size_t</span><span class="w"> </span><span class="n">limit</span><span class="p">,</span><span class="w"> </span><span class="nb">size_t</span><span class="p">*</span><span class="w"> </span><span class="n">dispatched</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>
