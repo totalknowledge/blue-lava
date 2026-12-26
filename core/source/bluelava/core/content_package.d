@@ -1770,6 +1770,152 @@ final class ContentPackageManager
         return found is null ? null : *found;
     }
 
+    /// Closes active package databases while leaving those packages marked active.
+    /// Windows cannot rename a cooked database directory while a provider still holds its files.
+    bool releaseActiveProvidersForReplacement(out string error)
+    {
+        if (destroyed)
+        {
+            error = "Content package manager is destroyed";
+            return false;
+        }
+        foreach (packageId; activeOrder)
+        {
+            auto recPtr = packageId in discoveredMap;
+            if (recPtr is null)
+            {
+                continue;
+            }
+            string regId = recPtr.providerIdentifier.length != 0
+                ? recPtr.providerIdentifier
+                : (recPtr.manifest.packageKind == ContentPackageKind.game ? "game" : packageId);
+            if (engine !is null)
+            {
+                engine.resources().remove(regId, false);
+            }
+            if (auto provPtr = packageId in activeProviders)
+            {
+                if (activeBackend !is null)
+                {
+                    activeBackend.closePackageProvider(*provPtr);
+                }
+                else
+                {
+                    (*provPtr).destroy();
+                }
+                activeProviders.remove(packageId);
+            }
+        }
+        refreshLayeredProviders();
+        error = null;
+        return true;
+    }
+
+    /// Reopens active packages whose providers were released for a cooked database replacement.
+    bool restoreReleasedProviders(ContentPackageBackend backend, out string error)
+    {
+        if (backend is null)
+        {
+            backend = activeBackend;
+        }
+        if (backend is null)
+        {
+            error = "No ContentPackageBackend available to reopen active packages";
+            return false;
+        }
+        activeBackend = backend;
+        foreach (packageId; activeOrder)
+        {
+            if ((packageId in activeProviders) !is null)
+            {
+                continue;
+            }
+            auto recPtr = packageId in discoveredMap;
+            if (recPtr is null)
+            {
+                error = "Cannot reopen unknown active package '" ~ packageId ~ "'";
+                return false;
+            }
+            ResourceProvider opened;
+            string openErr;
+            if (!backend.openPackageProvider(recPtr.locationPath, opened, openErr) || opened is null)
+            {
+                error = "Failed to reopen package '" ~ packageId ~ "': " ~ openErr;
+                refreshLayeredProviders();
+                return false;
+            }
+            string regId = recPtr.providerIdentifier.length != 0
+                ? recPtr.providerIdentifier
+                : (recPtr.manifest.packageKind == ContentPackageKind.game ? "game" : packageId);
+            if (engine.resources().get(regId) is null)
+            {
+                if (!engine.resources().add(regId, opened))
+                {
+                    backend.closePackageProvider(opened);
+                    error = "Failed to register reopened package '" ~ packageId ~ "'";
+                    refreshLayeredProviders();
+                    return false;
+                }
+            }
+            else
+            {
+                engine.resources().replace(regId, opened, true);
+            }
+            activeProviders[packageId] = opened;
+        }
+        refreshLayeredProviders();
+        error = null;
+        return true;
+    }
+
+    private void refreshLayeredProviders()
+    {
+        string[] regPrec;
+        ContentOverridePolicy basePolicy;
+        string baseGameId;
+        PrefabProvider[string] prefabProvs;
+        ScriptDefinitionProvider[string] scriptProvs;
+        ShaderDefinitionProvider[string] shaderProvs;
+        foreach (id; activeOrder)
+        {
+            auto found = id in discoveredMap;
+            if (found is null)
+            {
+                continue;
+            }
+            auto r = *found;
+            string rReg = r.manifest.packageKind == ContentPackageKind.game ? "game" : id;
+            regPrec ~= rReg;
+            if (r.manifest.packageKind == ContentPackageKind.game)
+            {
+                baseGameId = id;
+                basePolicy = r.manifest.overridePolicy;
+            }
+            if (auto p = id in activeProviders)
+            {
+                if (auto pf = cast(PrefabProvider) *p)
+                {
+                    prefabProvs[rReg] = pf;
+                }
+                if (auto sp = cast(ScriptDefinitionProvider) *p)
+                {
+                    scriptProvs[rReg] = sp;
+                }
+                if (auto shp = cast(ShaderDefinitionProvider) *p)
+                {
+                    shaderProvs[rReg] = shp;
+                }
+            }
+        }
+        if (engine !is null)
+        {
+            engine.resources().setPackagePrecedence(regPrec, basePolicy);
+        }
+        layeredPrefabs.configure(regPrec, prefabProvs, baseGameId, basePolicy);
+        layeredScripts.configure(regPrec, scriptProvs, baseGameId, basePolicy);
+        layeredShaders.configure(regPrec, shaderProvs, baseGameId, basePolicy);
+    }
+
     void destroy()
     {
         if (destroyed) return;

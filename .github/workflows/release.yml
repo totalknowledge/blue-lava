@@ -26,7 +26,7 @@ jobs:
             container: ubuntu:26.04
             bazel: bazel
             python: python3
-          - os: windows-2022
+          - os: windows-2025
             bazel: bazelisk
             python: python
     runs-on: ${{ matrix.os }}
@@ -55,8 +55,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1224/sulfur-windows-x86_64.zip -o sulfur.zip
-          echo 'a33f4dbcf2f8858620572b83f01432f71f3ab546c5af367bfcf9a452c6b03830  sulfur.zip' | sha256sum -c
+          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1225/sulfur-windows-x86_64.zip -o sulfur.zip
+          echo '3bb110f05b30d1313348dcb79fea592ee3a7bfb5da1ba6ed30b53fd845797029  sulfur.zip' | sha256sum -c
           python -m zipfile -e sulfur.zip external/notices
       - name: Build release targets
         run: ${{ matrix.bazel }} build --config=release //...

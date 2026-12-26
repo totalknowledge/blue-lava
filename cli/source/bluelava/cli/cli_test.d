@@ -315,17 +315,36 @@ unittest
     assert(runPath.status == 0, "bluelavacli run <path> failed:\n" ~ runPath.output);
 
     string program = buildPath(scriptDir, "bootstrap.js");
-    string buildScript = buildPath(scriptSource, "build.sh");
+    version (Windows)
+    {
+        string buildScript = buildPath(scriptSource, "build.bat");
+    }
+    else
+    {
+        string buildScript = buildPath(scriptSource, "build.sh");
+    }
     string buildLog = buildPath(scriptSource, "invocations.log");
     copy(program, buildPath(scriptSource, "bootstrap.input"));
     remove(program);
-    write(buildScript, `set -eu
+    version (Windows)
+    {
+        write(buildScript, "@echo off\r\n" ~
+            "if not exist dependencies\\compiler.json exit /b 1\r\n" ~
+            "echo script built\r\n" ~
+            "echo compiler diagnostic 1>&2\r\n" ~
+            "<nul set /p dummy=\".\">>invocations.log\r\n" ~
+            "copy /y bootstrap.input ..\\bootstrap.js >nul\r\n");
+    }
+    else
+    {
+        write(buildScript, `set -eu
 test -f dependencies/compiler.json
 printf '%s\n' 'script built'
 printf '%s\n' 'compiler diagnostic' >&2
 printf '.' >> invocations.log
 cp bootstrap.input ../bootstrap.js
 `);
+    }
     auto untrustedRun = execute([cliExe, "run", projDir, "--headless", "--frames", "2"]);
     assert(untrustedRun.status == 1 && untrustedRun.output.canFind("requires --dev-trust"), untrustedRun.output);
     assert(!exists(program) && !exists(buildLog));
