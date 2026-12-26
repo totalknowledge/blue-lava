@@ -56,5 +56,5 @@ string coreVersion()
 
 unittest
 {
-    assert(coreVersion() == "0.26.1224");
+    assert(coreVersion() == "0.26.1225");
 }

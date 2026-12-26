@@ -11,15 +11,15 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 [Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
 
-## Download the complete suite · 0.26.1224
+## Download the complete suite · 0.26.1225
 
-**Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. Linux releases after 0.26.1224 also include every script language. For 0.26.1224, extract the language packages you need into the same directory (`bluelava-javascript-linux-x86_64.tar.gz`, `bluelava-webassembly-linux-x86_64.tar.gz`, `bluelava-java-linux-x86_64.tar.gz`, `bluelava-python-linux-x86_64.tar.gz`).
+**Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. The Linux archive also includes every script language.
 
 | Windows x86-64 | Linux x86-64 |
 | --- | --- |
-| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1224/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1224/blue-lava-linux-x86_64.tar.gz) · tar.gz |
+| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1225/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1225/blue-lava-linux-x86_64.tar.gz) · tar.gz |
 
-[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1224)
+[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1225)
 
 See [all releases](https://github.com/totalknowledge/blue-lava/releases) for available archives and checksums, including previous releases.
 
@@ -108,6 +108,10 @@ Choose **Run** from the Build menu to play. Hold **Space** to fire and press **L
 Share the entire `examples/causal-horizon/bundle/` folder. It contains the game executable, runtime libraries, cooked content, and license notices. Players can launch the game without installing Designer, Bazel, or a compiler. To make an installer or archive instead, choose **Package...** from the Build menu. See [game packages](project.md#game-packages) for the formats and the tools they need.
 
 Use the Icon picker in Designer to give the game its own desktop icon. See [application icons](project.md#application-icons) for Windows executable branding and Linux desktop integration.
+
+## Use a coding agent
+
+The [Blue Lava skill](skill/blue-lava/SKILL.md) teaches a coding agent the project formats, script functions and commands. Copy the `skill/blue-lava/` folder into your agent's skills folder.
 
 ## Architecture
 

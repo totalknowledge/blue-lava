@@ -28,6 +28,16 @@ bazel<span class="w"> </span>run<span class="w"> </span>//cli:bluelavacli<span c
 </code></pre></div>
 
 <h2 id="commands">Commands</h2>
+<h3 id="bluelavacli-new-path-options"><code>bluelavacli new &lt;path&gt; [options]</code></h3>
+<p>Creates a project with <code>project.json</code>, the standard <code>project/game/</code> folders, a manifest, configuration defaults and starter scene, prefab, UI and JavaScript files. The display name comes from the folder name unless you pass <code>--title TITLE</code>.</p>
+<div class="codehilite"><pre><code>bluelavacli new path/to/myproject --title "My Project"
+</code></pre></div>
+
+<h3 id="bluelavacli-info-project-options"><code>bluelavacli info [project] [options]</code></h3>
+<p>Reports on the project and the tools on this computer, including the D compiler, Sulfur and Wardrobe SDKs, Vulkan driver and cross-compilation toolchains. It fails only if a required SDK is missing or the project path is invalid.</p>
+<div class="codehilite"><pre><code>bluelavacli info path/to/myproject
+</code></pre></div>
+
 <h3 id="bluelavacli-run-project-options-player-args"><code>bluelavacli run [project] [options] [-- &lt;player-args&gt;...]</code></h3>
 <p>Incrementally cooks a development project and launches the development Player (<code>bluelava-player-dev</code> or <code>bluelava-player-dev-headless</code>) with live development updates enabled.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>run<span class="w"> </span>.
@@ -130,8 +140,8 @@ bluelavacli<span class="w"> </span>clean<span class="w"> </span>.<span class="w"
 <p>Every script language is opt-in. Select the ones a project needs on Designer's Script page, or set
 <code>scriptPolicy</code> in <code>project.json</code>. A bundle contains the adapter and worker of each selected language and no
 others. See <a href="scripting.html">Scripting</a> for the selection rules.</p>
-<p>After 0.26.1224, the complete Linux download includes every language. In 0.26.1224, and in the separate Designer and
-CLI downloads, add the ones you need from their own packages:
+<p>The complete Linux download includes every language. For the separate Designer and CLI downloads, add the ones you
+need from their own packages:
 <code>bluelava-javascript-linux-x86_64.tar.gz</code>, <code>bluelava-webassembly-linux-x86_64.tar.gz</code>,
 <code>bluelava-java-linux-x86_64.tar.gz</code> and <code>bluelava-python-linux-x86_64.tar.gz</code>. Extract a package over the Blue
 Lava directory from the same release, or extract it anywhere and pass its directory with <code>--script-sdk</code>. A build
@@ -142,8 +152,8 @@ that needs a missing language stops and names the package to install.</p>
 <p>On Windows, the Player links JavaScript and WebAssembly, so every bundle contains them. Java and Python are
 unavailable there.</p>
 <h2 id="script-builds">Script builds</h2>
-<p>The default location is <code>project/game/script/src/build.sh</code>, relative to the project
-directory. If <code>project.json</code> sets <code>sourceRoot</code>, use that directory in place of
+<p>The hook is <code>project/game/script/src/build.sh</code> on Linux and
+<code>project/game/script/src/build.bat</code> on Windows, relative to the project directory. If <code>project.json</code> sets <code>sourceRoot</code>, use that directory in place of
 <code>project/</code>.</p>
 <p>Use <code>--dev-trust</code> on <code>run</code>, <code>cook</code>, or <code>build</code> to
 authorize the hook for a trusted project. See
@@ -158,6 +168,8 @@ authorize the hook for a trusted project. See
 <li><a href="#blue-lava-cli-bluelavacli">Blue Lava CLI (bluelavacli)</a><ul>
 <li><a href="#building-and-running-bluelavacli">Building and Running bluelavacli</a></li>
 <li><a href="#commands">Commands</a><ul>
+<li><a href="#bluelavacli-new-path-options">bluelavacli new &lt;path&gt; [options]</a></li>
+<li><a href="#bluelavacli-info-project-options">bluelavacli info [project] [options]</a></li>
 <li><a href="#bluelavacli-run-project-options-player-args">bluelavacli run [project] [options] [-- &lt;player-args&gt;...]</a></li>
 <li><a href="#bluelavacli-build-project-options">bluelavacli build [project] [options]</a><ul>
 <li><a href="#redistributable-bundle-layout">Redistributable Bundle Layout</a></li>
