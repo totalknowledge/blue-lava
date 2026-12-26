@@ -13,7 +13,7 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 ## Download the complete suite · 0.26.1224
 
-**Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. On Linux, script languages ship as separate optional downloads (`bluelava-javascript-linux-x86_64.tar.gz`, `bluelava-webassembly-linux-x86_64.tar.gz`, `bluelava-java-linux-x86_64.tar.gz`, `bluelava-python-linux-x86_64.tar.gz`).
+**Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. Linux releases after 0.26.1224 also include every script language. For 0.26.1224, extract the language packages you need into the same directory (`bluelava-javascript-linux-x86_64.tar.gz`, `bluelava-webassembly-linux-x86_64.tar.gz`, `bluelava-java-linux-x86_64.tar.gz`, `bluelava-python-linux-x86_64.tar.gz`).
 
 | Windows x86-64 | Linux x86-64 |
 | --- | --- |
