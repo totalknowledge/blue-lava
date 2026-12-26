@@ -109,10 +109,6 @@ Share the entire `examples/causal-horizon/bundle/` folder. It contains the game 
 
 Use the Icon picker in Designer to give the game its own desktop icon. See [application icons](project.md#application-icons) for Windows executable branding and Linux desktop integration.
 
-## Use a coding agent
-
-The [Blue Lava skill](skill/blue-lava/SKILL.md) teaches a coding agent the project formats, script functions and commands. Copy the `skill/blue-lava/` folder into your agent's skills folder.
-
 ## Architecture
 
 **Core** owns the engine context, domain lifecycles, gameplay state, capability selection, and resource coordination. **Player** loads game content and activates the requested providers. Choose providers for the capabilities your application needs. Extend the runtime with embedded scripts or authorized native modules through the [versioned C interface](include/bluelava/module.h).
