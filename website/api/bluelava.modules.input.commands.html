@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Blue Lava is a modular engine for games, simulation, and interactive applications.">
+<meta name="color-scheme" content="dark">
+<title>bluelava.modules.input.commands | Blue Lava</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../index.html"><img src="../assets/icon.png" width="34" height="34" alt="">Blue Lava</a>
+    <nav class="primary" aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../architecture.html">Docs</a><a href="../api/index.html" aria-current=page>API</a><a href="../showcase.html">Showcase</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a></nav>
+    <a class="source" href="https://github.com/totalknowledge/blue-lava">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="content"><div class="wrap document"><article class="prose"><p class="breadcrumbs"><a href="index.html">API</a> / <a href="input.html">Input</a></p><h1 class="module-name">bluelava.modules.input.commands</h1><p><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d">Module source ↗</a></p><details class="symbol-list"><summary>Declarations (11)</summary><ul><li><a href="#line-18-InputCommandStatistics"><code>InputCommandStatistics</code></a></li><li><a href="#line-21-submitted"><code>InputCommandStatistics.submitted</code></a></li><li><a href="#line-23-refused"><code>InputCommandStatistics.refused</code></a></li><li><a href="#line-25-withoutTarget"><code>InputCommandStatistics.withoutTarget</code></a></li><li><a href="#line-33-InputCommandBridge"><code>InputCommandBridge</code></a></li><li><a href="#line-42-this"><code>InputCommandBridge.this</code></a></li><li><a href="#line-53-open"><code>InputCommandBridge.open</code></a></li><li><a href="#line-58-close"><code>InputCommandBridge.close</code></a></li><li><a href="#line-68-setRoute"><code>InputCommandBridge.setRoute</code></a></li><li><a href="#line-73-statistics"><code>InputCommandBridge.statistics</code></a></li><li><a href="#line-79-lastDiagnostic"><code>InputCommandBridge.lastDiagnostic</code></a></li></ul></details><section class="declaration" id="line-18-InputCommandStatistics"><div class="declaration-title"><h2><code>InputCommandStatistics</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L18">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">struct</span><span class="w"> </span><span class="n">InputCommandStatistics</span>
+</pre></div>
+<div class="ddoc"><p>Counters kept by an `InputCommandBridge`.</p></div></section><section class="declaration" id="line-21-submitted"><div class="declaration-title"><h2><code>InputCommandStatistics.submitted</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L21">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">size_t</span><span class="w"> </span><span class="n">submitted</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"><p>Commands the route accepted (`queued`, `applied` or `success`).</p></div></section><section class="declaration" id="line-23-refused"><div class="declaration-title"><h2><code>InputCommandStatistics.refused</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L23">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">size_t</span><span class="w"> </span><span class="n">refused</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"><p>Commands the route refused at once.</p></div></section><section class="declaration" id="line-25-withoutTarget"><div class="declaration-title"><h2><code>InputCommandStatistics.withoutTarget</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L25">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">size_t</span><span class="w"> </span><span class="n">withoutTarget</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"><p>Bound actions that needed a controlled entity when the participant controlled none.</p></div></section><section class="declaration" id="line-33-InputCommandBridge"><div class="declaration-title"><h2><code>InputCommandBridge</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L33">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">final</span><span class="w"> </span><span class="k">class</span><span class="w"> </span><span class="n">InputCommandBridge</span>
+</pre></div>
+<div class="ddoc"><p>Submits the manifest&#x27;s command bindings (`GameManifest.commandBindings`) when their input
+actions change. It listens for `inputActionEventType` through Sulfur Events and submits through a
+`CommandRoute`, so the same game definitions drive the local authority (`LocalCommandRoute`) or
+a remote one (`ReplicationClient`, which predicts). It holds no gameplay logic of its own.
+Owner-thread only; call `close()` before destroying the context.</p></div></section><section class="declaration" id="line-42-this"><div class="declaration-title"><h2><code>InputCommandBridge.this</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L42">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="k">this</span><span class="p">(</span><span class="n">EngineContext</span><span class="w"> </span><span class="n">context</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">CommandInputBinding</span><span class="p">[]</span><span class="w"> </span><span class="n">bindings</span><span class="p">,</span><span class="w"> </span><span class="n">CommandRoute</span><span class="w"> </span><span class="n">route</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-53-open"><div class="declaration-title"><h2><code>InputCommandBridge.open</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L53">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">sulfur_status</span><span class="w"> </span><span class="n">open</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-58-close"><div class="declaration-title"><h2><code>InputCommandBridge.close</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L58">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">void</span><span class="w"> </span><span class="n">close</span><span class="p">();</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-68-setRoute"><div class="declaration-title"><h2><code>InputCommandBridge.setRoute</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L68">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="kt">void</span><span class="w"> </span><span class="n">setRoute</span><span class="p">(</span><span class="n">CommandRoute</span><span class="w"> </span><span class="n">route</span><span class="p">);</span>
+</pre></div>
+<div class="ddoc"><p>Changes where commands go, for example when a session switches authority.</p></div></section><section class="declaration" id="line-73-statistics"><div class="declaration-title"><h2><code>InputCommandBridge.statistics</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L73">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="n">InputCommandStatistics</span><span class="w"> </span><span class="n">statistics</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"></div></section><section class="declaration" id="line-79-lastDiagnostic"><div class="declaration-title"><h2><code>InputCommandBridge.lastDiagnostic</code></h2><a href="https://github.com/totalknowledge/blue-lava/blob/main/modules/input/source/bluelava/modules/input/commands.d#L79">Source ↗</a></div><div class="codehilite"><pre><span></span><span class="nb">string</span><span class="w"> </span><span class="n">lastDiagnostic</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="p">;</span>
+</pre></div>
+<div class="ddoc"><p>Diagnostic of the most recent refusal.</p></div></section></article></div></main>
+<footer>
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="../index.html">Blue Lava</a>
+    <p>Open-source engine for games and simulation.</p>
+    <p class="copyright">© 2026 Bryan Patrick Coleman</p></div>
+    <nav aria-label="Site directory"><a href="../about.html">About and goals</a><a href="../capabilities.html">Capabilities</a><a href="../architecture.html">Architecture</a><a href="../getting-started.html">Getting started</a><a href="../scripting.html">Scripting</a><a href="../showcase.html">Projects and showcase</a><a href="../foundations.html">Foundations</a><a href="../roadmap.html">Roadmap</a><a href="../contributing.html">Contributing and support</a><a href="../engine-internals.html">Engine internals</a><a href="../sulfur-integration.html">Native SDK integration</a><a href="../content-packages-and-cooking.html">Content packages and cooking</a><a href="../cli.html">Command-line tool</a><a href="../persistence.html">Persistence</a><a href="../session-management.html">Session management</a><a href="../video-and-cutscenes.html">Video and cutscenes</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a><a href="../api/index.html" aria-current=page>D API reference</a></nav>
+  </div>
+</footer>
+</body>
+</html>

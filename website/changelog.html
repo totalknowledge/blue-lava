@@ -20,6 +20,16 @@
 </header>
 <main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Project</p><h1 id="changelog">Changelog</h1>
 <p>Download published releases from <a href="downloads.html">Downloads</a> or <a href="https://github.com/totalknowledge/blue-lava/releases">GitHub Releases</a>.</p>
+<h2 id="0261225">0.26.1225</h2>
+<p>Linux and native Windows x86-64 · <time datetime="2026-12-26">December 26, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
+<ul>
+<li><strong>Updated to Sulfur 0.26.1225</strong>. Windows builds now use the official Sulfur SDK, as Linux builds do. Building from source requires Sulfur 0.26.1225 or newer and, on Windows, the Visual Studio 2026 C++ Build Tools. Visual Studio 2022 no longer works.</li>
+<li><strong>One Linux download</strong>: The complete Linux archive now includes JavaScript, WebAssembly, Java and Python, so the examples run without a second download. The separate Designer and CLI downloads still need a language package, and a game still bundles only the languages it selects.</li>
+<li><strong>Windows script builds</strong>: On Windows, <code>bluelavacli</code> now runs <code>build.bat</code> or <code>build.ps1</code> from <code>project/game/script/src/</code> and no longer runs <code>build.sh</code>. In Designer, <strong>Create build script</strong> now writes <code>build.bat</code> on Windows. Add one of them to projects that compile scripts on Windows. Linux still runs <code>build.sh</code>.</li>
+<li><strong>Native modules on Windows</strong>: A game can load a native module DLL from its cooked content. Windows builds cook only the <code>.dll</code> files in <code>module/</code> and Linux builds skip them, so one project can hold modules for both.</li>
+<li><strong>Microsoft Store logos</strong>: In Designer’s <strong>Build → Package...</strong> dialog, choose one PNG, JPEG, WebP or BMP image as the logo. Packaging makes the three required logo sizes from it. A folder of finished logos still works if you type its path.</li>
+<li><strong>Fixes on Windows</strong>: Live reload can replace game content while the game is running. Cooking and building can replace output folders that contain read-only files.</li>
+</ul>
 <h2 id="0261224">0.26.1224</h2>
 <p>Linux and native Windows x86-64 · <time datetime="2026-12-24">December 24, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
 <ul>

@@ -12,6 +12,7 @@ import std.algorithm.sorting : sort;
 import std.file : dirEntries, exists, isDir, isFile, readText, SpanMode;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, isAbsolute;
+import std.uni : toLower;
 
 /// Canonical singular content category directories under each source content package.
 public static immutable string[] standardContentCategories = [
@@ -33,6 +34,24 @@ public static immutable string[] standardContentCategories = [
     "persistence",
     "module",
 ];
+
+/// Build script file names this platform runs from `game/script/src`, in order of preference. Only the
+/// first one present runs.
+version (Windows)
+{
+    public static immutable string[] hostScriptBuildNames = ["build.bat", "build.ps1"];
+}
+else
+{
+    public static immutable string[] hostScriptBuildNames = ["build.sh"];
+}
+
+/// True when `fileName` names a script build script on any supported platform.
+bool isScriptBuildName(string fileName)
+{
+    string lower = fileName.toLower();
+    return lower == "build.sh" || lower == "build.bat" || lower == "build.ps1";
+}
 
 /// Authoring project configuration (`project.json`), reusable across Development Player,
 /// Builder, Designer, and automated build pipelines.

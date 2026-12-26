@@ -86,7 +86,7 @@ interpreters, language adapters, execution contexts, and value conversion.</p>
 <tr>
 <td><code>bluelava.modules.physics.script</code>, <code>bluelava.modules.audio.script</code></td>
 <td><code>//modules/physics:physics_script</code>, <code>//modules/audio:audio_script</code></td>
-<td>Entity-based physics and sound operations, including optional event subscriptions, in current development sources.</td>
+<td>Entity-based physics and sound operations, including optional event subscriptions.</td>
 </tr>
 </tbody>
 </table>
@@ -519,7 +519,7 @@ API surfaces to themselves.</p>
 <td><code>scripting.api.&lt;surface&gt;</code></td>
 <td>bool</td>
 <td><code>false</code></td>
-<td>Grant a surface independently. Available surfaces are <code>domain</code>, <code>entity</code>, <code>component</code>, <code>system</code>, <code>event</code>, <code>resource</code>, <code>input</code>, <code>ui</code>, <code>scene</code>, <code>shader</code>, <code>compute</code>, <code>physics</code>, <code>audio</code>, and <code>core</code>.</td>
+<td>Grant a surface independently. Available surfaces are <code>domain</code>, <code>entity</code>, <code>component</code>, <code>system</code>, <code>event</code>, <code>resource</code>, <code>input</code>, <code>ui</code>, <code>scene</code>, <code>shader</code>, <code>compute</code>, <code>physics</code>, <code>audio</code>, <code>video</code>, <code>cutscene</code>, <code>session</code>, <code>persistence</code>, <code>settings</code>, <code>packages</code>, <code>network</code>, and <code>core</code>.</td>
 </tr>
 <tr>
 <td><code>scripting.permissions.profile</code></td>
@@ -784,16 +784,22 @@ ordered within the parent's interface. Tabs, splitters and scrollbars draw above
 controls reach the interface below. Call <code>ui_interface_set_enabled</code> to turn off the interface below.</li>
 </ul>
 <h2 id="building-game-scripts">Building game scripts</h2>
-<p>Place the optional build script at <code>project/game/script/src/build.sh</code>, relative to the
-directory that contains <code>project.json</code> in the default layout. If you set <code>sourceRoot</code>
-in <code>project.json</code>, the CLI looks for <code>game/script/src/build.sh</code> inside that source root.</p>
+<p>Place the optional build script in <code>project/game/script/src/</code>, relative to the
+directory that contains <code>project.json</code> in the default layout. Name it <code>build.sh</code> for Linux,
+and <code>build.bat</code> or <code>build.ps1</code> for Windows. If a project has both Windows scripts, only
+<code>build.bat</code> runs. Each platform runs only its own script, so include one for each platform you build on. If you set <code>sourceRoot</code> in <code>project.json</code>, the CLI looks in
+<code>game/script/src/</code> inside that source root.</p>
+<p>In Designer, <strong>Create build script</strong> writes <code>build.bat</code> on Windows and
+<code>build.sh</code> on Linux. To use PowerShell, add <code>build.ps1</code> yourself. Designer lists it and
+leaves <strong>Create build script</strong> off.</p>
 <p>Keep runtime-ready programs and definitions in <code>game/script/</code>. Keep editable sources,
-compiler dependencies, and intermediate files beside <code>build.sh</code> in <code>game/script/src/</code>.
+compiler dependencies, and intermediate files beside the build script in <code>game/script/src/</code>.
 The cooker skips that entire subtree during discovery and live reload. Bundles contain the cooked
 runtime programs and definitions.</p>
 <p>For a project you trust, pass <code>--dev-trust</code> to <code>bluelavacli run</code>,
 <code>bluelavacli cook</code>, or <code>bluelavacli build</code>. If the base game has a
-<code>game/script/src/build.sh</code>, the CLI starts Bash in that directory and waits before resource discovery.
+build script, the CLI runs it in that directory, with Bash on Linux and <code>cmd.exe</code> or Windows PowerShell on Windows, and waits
+before resource discovery.
 The script can use any toolchain and writes its outputs into the parent <code>script/</code> directory.
 The CLI forwards standard output and errors. A nonzero exit stops the command before cooking or launch.
 With no hook, the CLI proceeds directly to the authored runtime files.</p>
@@ -803,7 +809,7 @@ bluelavacli build my-game --dev-trust
 </code></pre></div>
 <p>The flag gives the build script the CLI user's privileges. Projects with a hook require explicit CLI
 authorization even if their <code>project.json</code> enables development trust for cooked content.
-<code>validate</code>, the Player, Server, and Core never invoke <code>build.sh</code>.
+<code>validate</code>, the Player, Server, and Core never invoke the build script.
 During a development session, rebuild your outputs separately and let live reload pick up the
 changed runtime files. Players run the packaged artifacts using the corresponding script runtime.</p>
 
@@ -838,6 +844,21 @@ game manifest's <code>scripts</code>, and enable <code>scripting.language.webass
 <p>For TypeScript, use <code>game://@script:game.js</code>, <code>"language": "javascript"</code>,
 and <code>"compiled": false</code>. Enable <code>scripting.language.javascript</code> and
 <code>scripting.api.domain</code>.</p>
+
+<p>The examples are Bash scripts for Linux. On Windows, put the same compiler commands in
+<code>build.bat</code>. This one builds the D example.</p>
+<div class="codehilite"><pre><code data-filename="build.bat">@echo off
+ldc2 -betterC -mtriple=wasm32-unknown-unknown -O2 -c -of=game.o game.d || exit /b 1
+wasm-ld --no-entry --export=on_init game.o -o ../game.wasm || exit /b 1
+</code></pre></div>
+<p>Or use <code>build.ps1</code>. PowerShell continues after a compiler fails, so check
+<code>$LASTEXITCODE</code> after each command. The CLI runs the file with
+<code>-ExecutionPolicy Bypass</code>, so your PowerShell settings do not need to change.</p>
+<div class="codehilite"><pre><code data-filename="build.ps1">ldc2 -betterC -mtriple=wasm32-unknown-unknown -O2 -c '-of=game.o' game.d
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+wasm-ld --no-entry --export=on_init game.o -o ../game.wasm
+exit $LASTEXITCODE
+</code></pre></div>
 
 <h4 id="build-d-wasm">D to WebAssembly</h4>
 <p>Use an LDC build with the WebAssembly target, plus <code>wasm-ld</code> on <code>PATH</code>.

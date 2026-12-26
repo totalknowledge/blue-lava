@@ -886,7 +886,7 @@ final class ContentCooker
         if (!exists(path) || !isFile(path))
         {
             error = "the compiled Java artifact script/" ~ program ~ " does not exist. Compile it with " ~
-                "script/src/build.sh and --dev-trust, or choose another artifact on the Script page in Designer.";
+                "the script/src build script and --dev-trust, or choose another artifact on the Script page in Designer.";
             return !requireArtifact;
         }
         JavaClass[] classes;

@@ -1,15 +1,15 @@
-# Blue Lava 0.26.1224
+# Blue Lava 0.26.1225
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- **Updated to Sulfur 0.26.1224**, which adds the system clipboard that Designer now uses. Building from source requires this version or newer.
-- **Designer**: Copy and paste text between Designer and other applications with the new **Edit** menu or the keyboard. Build output and status messages can be selected and copied, and long status messages wrap.
-- **Interface stacking order**: Set `stackingOrder` on an interface or a control to choose what draws on top, or change it from a script with `ui_set_stacking_order` and `ui_interface_set_stacking_order`. A control's order applies within its own interface.
-- **WebAssembly settings**: Trusted WebAssembly scripts can set and stage boolean, integer, number and text settings with typed functions such as `settings_set_boolean` and `settings_stage_text`. Sandboxed scripts and public mods still cannot change settings.
-- **Date and time in scripts**: `time_utc` returns the current UTC time and `time_local_offset` returns the local offset for a date, including daylight saving time.
-- **Fixes**: A WebAssembly script that stops or destroys a playing cutscene no longer stops the game. Events raised during an in-process WebAssembly call now arrive after that call returns. Text fields with `"password": true` now mask their text, and a build rejects a password field that is also multiline.
+- **Updated to Sulfur 0.26.1225**. Windows builds now use the official Sulfur SDK, as Linux builds do. Building from source requires Sulfur 0.26.1225 or newer and, on Windows, the Visual Studio 2026 C++ Build Tools. Visual Studio 2022 no longer works.
+- **One Linux download**: The complete Linux archive now includes JavaScript, WebAssembly, Java and Python, so the examples run without a second download. The separate Designer and CLI downloads still need a language package, and a game still bundles only the languages it selects.
+- **Windows script builds**: On Windows, `bluelavacli` now runs `build.bat` or `build.ps1` from `project/game/script/src/` and no longer runs `build.sh`. In Designer, **Create build script** now writes `build.bat` on Windows. Add one of them to projects that compile scripts on Windows. Linux still runs `build.sh`.
+- **Native modules on Windows**: A game can load a native module DLL from its cooked content. Windows builds cook only the `.dll` files in `module/` and Linux builds skip them, so one project can hold modules for both.
+- **Microsoft Store logos**: In Designer's **Build → Package...** dialog, choose one PNG, JPEG, WebP or BMP image as the logo. Packaging makes the three required logo sizes from it. A folder of finished logos still works if you type its path.
+- **Fixes on Windows**: Live reload can replace game content while the game is running. Cooking and building can replace output folders that contain read-only files.
 
 ## Try the release
 

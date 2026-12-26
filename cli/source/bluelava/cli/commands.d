@@ -916,18 +916,18 @@ private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
     bool trusted, out string error)
 {
     string sourceDir = buildPath(resolveProjectPath(projectRoot, config.sourceRoot), "game", "script", "src");
-    version (Windows)
-    {
-        enum scriptName = "build.bat";
-    }
-    else
-    {
-        enum scriptName = "build.sh";
-    }
-    string scriptPath = buildPath(sourceDir, scriptName);
+    string scriptPath;
     try
     {
-        if (!exists(scriptPath))
+        foreach (name; hostScriptBuildNames)
+        {
+            if (exists(buildPath(sourceDir, name)))
+            {
+                scriptPath = buildPath(sourceDir, name);
+                break;
+            }
+        }
+        if (scriptPath.length == 0)
         {
             return true;
         }
@@ -943,8 +943,20 @@ private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
         }
         version (Windows)
         {
-            string comspec = environment.get("ComSpec", "cmd.exe");
-            int status = wait(spawnProcess([comspec, "/d", "/c", "build.bat"], null, Config.none, sourceDir));
+            // The leading .\ finds the script even when NoDefaultCurrentDirectoryInExePath is set.
+            string[] command;
+            if (scriptPath.endsWith(".ps1"))
+            {
+                string powershell = buildPath(environment.get("SystemRoot", `C:\Windows`), "System32",
+                    "WindowsPowerShell", "v1.0", "powershell.exe");
+                command = [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", `.\build.ps1`];
+            }
+            else
+            {
+                command = [environment.get("ComSpec", "cmd.exe"), "/d", "/c", `.\build.bat`];
+            }
+            int status = wait(spawnProcess(command, null, Config.none, sourceDir));
         }
         else
         {

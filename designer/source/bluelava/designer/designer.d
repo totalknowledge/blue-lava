@@ -2897,11 +2897,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 scriptListIds ~= id;
             }
         }
-        string buildScriptPath = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
-        bool hasBuildScript = buildScriptPath.length != 0 && exists(buildScriptPath) && isFile(buildScriptPath);
         cast(void) ui.setEnabled(ui.findControl(scriptNewIdentifier), projectPath.length != 0);
         cast(void) ui.setEnabled(ui.findControl(scriptBuildCreateIdentifier),
-            projectPath.length != 0 && !hasBuildScript);
+            projectPath.length != 0 && projectBuildScript(projectPath).length == 0);
         if (hasOpenScript && !exists(openScript.path))
         {
             hasOpenScript = false;
@@ -8234,10 +8232,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string status;
         if (hasOpenScript && !openScript.buildScript && !openScript.embeddedDocument && known)
         {
+            string buildScript = projectBuildScript(projectPath);
             if (language.compilesToBytecode && scriptArtifacts.length == 0)
             {
                 status = "No compiled class or JAR in project/game/script/ yet. Build the project with " ~
-                    scriptBuildScript ~ " to compile this script, then attach it. ";
+                    (buildScript.length != 0 ? buildScript : scriptBuildScript) ~ " to compile this script, then attach it. ";
             }
             if (language.embedAdapter.length == 0)
             {
@@ -8263,12 +8262,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 }
                 else if (usesScriptBuildScript(language) && !scriptsNeedDevTrust(scriptPolicy))
                 {
-                    string buildScriptPath = projectPath.length != 0
-                        ? buildPath(projectPath, scriptBuildScript) : null;
-                    if (buildScriptPath.length != 0 && exists(buildScriptPath))
+                    if (buildScript.length != 0)
                     {
                         status ~= "Note: Enable \"Compile during cook and build\" under Execution trust to run " ~
-                            scriptBuildScript ~ ".";
+                            buildScript ~ ".";
                     }
                 }
             }
@@ -8408,10 +8405,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (languageForPath(script.path, language))
         {
             string projectPath = projects.openProjectPath();
-            string buildScriptPath = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
-            bool hasBuildScript = buildScriptPath.length != 0 && exists(buildScriptPath) && isFile(buildScriptPath);
             setField(scriptRegistrationIdentifier,
-                scriptRegistrationGuidance(script, language, hasBuildScript, scriptsNeedDevTrust(scriptPolicy)));
+                scriptRegistrationGuidance(script, language, projectBuildScript(projectPath),
+                    scriptsNeedDevTrust(scriptPolicy)));
         }
         else
         {
@@ -8448,28 +8444,30 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void showScriptContext(const FoundScript script)
     {
         string details;
+        string buildScript = projectBuildScript(projects.openProjectPath());
         ScriptSyntax language;
         if (languageForPath(script.path, language))
         {
-            string projectPath = projects.openProjectPath();
-            string buildScript = projectPath.length != 0 ? buildPath(projectPath, scriptBuildScript) : null;
-            bool hasBuildScript = buildScript.length != 0 && exists(buildScript) && isFile(buildScript);
-            details = scriptLanguageSummary(language, hasBuildScript);
-            if (usesScriptBuildScript(language) && !hasBuildScript)
+            details = scriptLanguageSummary(language, buildScript);
+            if (usesScriptBuildScript(language) && buildScript.length == 0)
             {
                 details ~= " Missing " ~ scriptBuildScript ~ " (use Create build script to add it).";
             }
             else if (usesScriptBuildScript(language) && !scriptsNeedDevTrust(scriptPolicy))
             {
                 details ~= " Enable \"Compile during cook and build\" under Execution trust to run " ~
-                    scriptBuildScript ~ ".";
+                    buildScript ~ ".";
             }
         }
         else
         {
             details = "Language: not detected from the file extension.";
         }
-        if (script.buildScript)
+        if (script.buildScript && script.relative != buildScript)
+        {
+            details ~= " Cook, build, and bundle do not run this script on this computer.";
+        }
+        else if (script.buildScript)
         {
             details ~= scriptsNeedDevTrust(scriptPolicy)
                 ? " Cook, build, and bundle run this script (compiling WebAssembly, Java bytecode, or other artifacts)."

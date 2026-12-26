@@ -23,18 +23,20 @@
 <p>Blue Lava uses D ImportC to consume the acquired SDK's public C headers. The shared <a href="https://github.com/totalknowledge/blue-lava/blob/main/integrations/sulfur/source/bluelava/sulfur/native/sulfur_bindings.c"><code>sulfur_bindings.c</code></a> translation unit declares the Runtime, Event, Scheduler, Cache, Scene Document, Embed, and provider APIs used by D targets. Including a header exposes declarations. Each Bazel target links the libraries it calls. Sulfur selects the format loaders and language adapters available to the application. Their public APIs are documented in the <a href="https://totalknowledge.github.io/sulfur/api/">Sulfur C reference</a>.</p>
 <p>The public package namespace remains <code>bluelava.sulfur</code>. Sulfur declarations are namespaced by the imported C headers and retain their native C names.</p>
 <h2 id="rules_d-importc-support">rules_d ImportC support</h2>
-<p>rules_d 0.13.1 accepts only <code>.d</code> and <code>.di</code> sources and does not propagate CcInfo compilation contexts into D actions. Blue Lava applies two tracked unified-diff patches through a Bzlmod <code>single_version_override</code>:</p>
+<p>rules_d 0.13.1 accepts only <code>.d</code> and <code>.di</code> sources and does not propagate CcInfo compilation contexts into D actions. Blue Lava applies three tracked unified-diff patches through a Bzlmod <code>single_version_override</code>:</p>
 <ul>
 <li><code>tools/rules_d-providers.patch</code> extends DInfo with native header and include-directory propagation.</li>
 <li><code>tools/rules_d-importc-compile.patch</code> permits <code>.c</code> sources, extracts CcInfo headers and include directories, passes <code>-P-I</code> to LDC for C preprocessing, declares native headers as action inputs, and sets <code>CC</code>/<code>CPP</code> for the sandboxed preprocessor.</li>
+<li><code>tools/rules_d-windows-ucrt.patch</code> adds <code>ucrt.lib</code> to the DMD toolchain's default libraries on Windows.</li>
 </ul>
-<p>The patch is intentionally limited to ImportC support. It does not replace rules_d linking or compilation behavior.</p>
+<p>The first two patches are limited to ImportC support. The third changes only the libraries that Windows programs link.</p>
 <h2 id="sdk-acquisition-and-linking">SDK acquisition and linking</h2>
 <p><code>tools/acquire-sulfur.sh</code> copies a Sulfur distribution (<code>../sulfur/dist/</code> by default, or <code>--source</code>) to <code>external/sulfur/</code> and generates <code>external/sulfur/BUILD.bazel</code> from the distribution's module manifest. Each Sulfur module becomes <code>@sulfur_sdk//:sulfur_&lt;module&gt;</code>, which links that library and every library it requires transitively, and <code>@sulfur_sdk//:sulfur_&lt;module&gt;_runfiles</code>, which ships them. <code>sulfur_headers</code> carries the public headers and <code>sulfur_embed_workers</code> the sandbox workers. Sulfur loads optional adapters, such as the X3D scene adapter and the Embed language adapters, from libraries the executable links: a target that needs one depends on it (for example <code>@sulfur_sdk//:sulfur_format_x3d</code> or <code>@sulfur_sdk//:sulfur_embed_javascript</code>), not only on its runfiles. Blue Lava never builds Sulfur implementation sources.</p>
 <p>Headers and libraries come from the same acquired SDK distribution. Header changes participate in Bazel action dependencies and invalidate affected D targets.</p>
-<p>The integration uses Sulfur SDK 0.26.1206 with the public interfaces from Sulfur commit
-<code>9dc5469</code> and the subsequent Graphics and Scene changes. An older distribution with the same
-version string may lack these interfaces.</p>
+<p>On Linux, the first build installs the latest Sulfur release in <code>external/sulfur/</code> unless that
+folder already holds the same or a newer version. On Windows, Bazel downloads the latest official SDK archive into its own
+repository and generates <code>@sulfur_sdk</code> targets from the SDK manifest, including the DLLs each library needs. Both
+check the archive's SHA-256 and require Sulfur 0.26.1225 or newer.</p>
 <h2 id="resource-resolution">Resource resolution</h2>
 <p>Each <code>ResourceProviderRegistry</code> registers a Sulfur asset provider under a per-context URI scheme and unregisters it during destruction. <code>nativeLocation(identifier)</code> names a resource as <code>&lt;scheme&gt;://&lt;provider&gt;/&lt;percent-encoded resource path&gt;</code>. Sulfur resolves relative references using its URL rules and asks the registry's provider callback for the bytes. The callback checks the source document's scheme, provider, and drawer. Sulfur's location-based cache keeps resources from separate registries distinct.</p>
 <p>Native callback-owned resource bytes are allocated outside the D GC and released exactly once through <code>sulfur_asset_resource.release</code>. Empty and oversized resources are refused using Sulfur's byte limit.</p>

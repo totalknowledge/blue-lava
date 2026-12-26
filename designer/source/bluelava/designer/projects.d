@@ -14,7 +14,7 @@ import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson
 import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
     languageForPath, validHandlerName;
 import bluelava.cooking.packaging : defaultPackageDirectory;
-import bluelava.cooking.project_model : readScriptApiSettings;
+import bluelava.cooking.project_model : isScriptBuildName, readScriptApiSettings;
 import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
 import bluelava.core.scripting : scriptingApiSettingPrefix;
 import bluelava.core.types : componentIdentifierOf;
@@ -3769,7 +3769,7 @@ bool registerScriptHandler(string projectRoot, string scriptRelative, string raw
         return false;
     }
     string lower = baseName(scriptPath).toLower();
-    if (lower == "build.sh" || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
+    if (isScriptBuildName(lower) || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
     {
         error = "UI handlers cannot be registered on build scripts or embedded documents.";
         return false;
@@ -4537,7 +4537,7 @@ bool attachGameplayScript(string projectRoot, string scriptRelative, const Scrip
         return false;
     }
     string lower = baseName(scriptPath).toLower();
-    if (lower == "build.sh" || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
+    if (isScriptBuildName(lower) || lower.endsWith(".x3d") || lower.endsWith(".x3dv"))
     {
         error = "Build scripts and embedded documents cannot be attached as gameplay scripts.";
         return false;
