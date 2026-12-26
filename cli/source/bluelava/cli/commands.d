@@ -916,7 +916,15 @@ private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
     bool trusted, out string error)
 {
     string sourceDir = buildPath(resolveProjectPath(projectRoot, config.sourceRoot), "game", "script", "src");
-    string scriptPath = buildPath(sourceDir, "build.sh");
+    version (Windows)
+    {
+        enum scriptName = "build.bat";
+    }
+    else
+    {
+        enum scriptName = "build.sh";
+    }
+    string scriptPath = buildPath(sourceDir, scriptName);
     try
     {
         if (!exists(scriptPath))
@@ -933,7 +941,15 @@ private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
             error = "script build '" ~ scriptPath ~ "' is not a file.";
             return false;
         }
-        int status = wait(spawnProcess(["bash", "--", "build.sh"], null, Config.none, sourceDir));
+        version (Windows)
+        {
+            string comspec = environment.get("ComSpec", "cmd.exe");
+            int status = wait(spawnProcess([comspec, "/d", "/c", "build.bat"], null, Config.none, sourceDir));
+        }
+        else
+        {
+            int status = wait(spawnProcess(["bash", "--", "build.sh"], null, Config.none, sourceDir));
+        }
         if (status != 0)
         {
             error = "script build '" ~ scriptPath ~ "' failed with exit status " ~ status.to!string ~ ".";

@@ -171,16 +171,15 @@ public string sha256HexString(const(ubyte)[] data)
     return toHexString!(LetterCase.lower)(d)[].idup;
 }
 
-/// Delete a generated directory. Windows refuses to delete a read-only file and
-/// reports that refusal as access denied, so clear the attribute first.
-void removeGeneratedDirectory(string path)
+/// Clear the read-only attribute Bazel leaves on Windows build outputs.
+private void clearGeneratedTreeReadOnly(string path)
 {
-    if (path.length == 0 || !exists(path))
-    {
-        return;
-    }
     version (Windows)
     {
+        if (path.length == 0 || !exists(path))
+        {
+            return;
+        }
         clearWindowsReadOnly(path);
         if (isDir(path))
         {
@@ -190,7 +189,112 @@ void removeGeneratedDirectory(string path)
             }
         }
     }
-    rmdirRecurse(path);
+}
+
+/// Rename a generated file or directory. Windows reports Access is denied when the
+/// destination already exists, when a file inside the source is still open, or when
+/// an indexer briefly holds a newly written file, so clear read-only bits and retry.
+private void renameGeneratedPath(string from, string to)
+{
+    version (Windows)
+    {
+        import core.thread : Thread;
+        import core.time : msecs;
+
+        clearGeneratedTreeReadOnly(from);
+        Exception last;
+        foreach (attempt; 0 .. 40)
+        {
+            try
+            {
+                rename(from, to);
+                return;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                Thread.sleep(msecs(50));
+            }
+        }
+        throw last;
+    }
+    else
+    {
+        rename(from, to);
+    }
+}
+
+/// Replace `destinationPath` with a fully written staging directory.
+/// The destination is moved aside first so Windows never renames onto an existing directory.
+private void activateGeneratedDirectory(string stagePath, string destinationPath, string backupPath)
+{
+    bool movedExisting = false;
+    try
+    {
+        if (exists(destinationPath))
+        {
+            renameGeneratedPath(destinationPath, backupPath);
+            movedExisting = true;
+        }
+        if (exists(destinationPath))
+        {
+            throw new Exception("destination '" ~ destinationPath ~ "' is still present");
+        }
+        renameGeneratedPath(stagePath, destinationPath);
+        if (movedExisting && exists(backupPath))
+        {
+            try removeGeneratedDirectory(backupPath); catch (Exception) {}
+        }
+    }
+    catch (Exception ex)
+    {
+        if (movedExisting && exists(backupPath) && !exists(destinationPath))
+        {
+            try renameGeneratedPath(backupPath, destinationPath); catch (Exception) {}
+        }
+        throw ex;
+    }
+}
+
+/// Delete a generated directory. Windows refuses to delete a read-only file and
+/// reports that refusal as access denied, so clear the attribute first.
+void removeGeneratedDirectory(string path)
+{
+    if (path.length == 0 || !exists(path))
+    {
+        return;
+    }
+    clearGeneratedTreeReadOnly(path);
+    version (Windows)
+    {
+        import core.thread : Thread;
+        import core.time : msecs;
+
+        Exception last;
+        foreach (attempt; 0 .. 40)
+        {
+            try
+            {
+                rmdirRecurse(path);
+                return;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                if (!exists(path))
+                {
+                    return;
+                }
+                clearGeneratedTreeReadOnly(path);
+                Thread.sleep(msecs(50));
+            }
+        }
+        throw last;
+    }
+    else
+    {
+        rmdirRecurse(path);
+    }
 }
 
 private void bestEffortRemoveDir(string path)
@@ -1166,31 +1270,19 @@ final class ContentCooker
                 "Wardrobe checked close failed: " ~ closeErr);
             return rep;
         }
+        writer.destroy();
+        writer = null;
         closedCleanly = true;
 
         // Atomically swap staging directory into final cookedDatabasePath.
         string backupPath = buildPath(layout.cookedParentDirectory,
             ".prev-" ~ layout.databaseName ~ "-" ~ randomUUID().toString());
-        bool hadExisting = exists(layout.cookedDatabasePath);
         try
         {
-            if (hadExisting)
-            {
-                rename(layout.cookedDatabasePath, backupPath);
-            }
-            rename(stagePath, layout.cookedDatabasePath);
-            if (hadExisting && exists(backupPath))
-            {
-                removeGeneratedDirectory(backupPath);
-            }
+            activateGeneratedDirectory(stagePath, layout.cookedDatabasePath, backupPath);
         }
         catch (Exception ex)
         {
-            // Restore previous valid cooked database if swap failed!
-            if (hadExisting && exists(backupPath) && !exists(layout.cookedDatabasePath))
-            {
-                try rename(backupPath, layout.cookedDatabasePath); catch (Exception) {}
-            }
             rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.cookedDatabasePath,
                 "Failed to activate cooked database: " ~ ex.msg);
             return rep;
@@ -1407,26 +1499,13 @@ final class ContentCooker
         }
 
         string backupBundle = options.bundleOutputDir ~ ".prev-" ~ randomUUID().toString();
-        bool hadExisting = exists(options.bundleOutputDir);
         try
         {
             mkdirRecurse(dirName(options.bundleOutputDir));
-            if (hadExisting)
-            {
-                rename(options.bundleOutputDir, backupBundle);
-            }
-            rename(stageBundle, options.bundleOutputDir);
-            if (hadExisting && exists(backupBundle))
-            {
-                removeGeneratedDirectory(backupBundle);
-            }
+            activateGeneratedDirectory(stageBundle, options.bundleOutputDir, backupBundle);
         }
         catch (Exception ex)
         {
-            if (hadExisting && exists(backupBundle) && !exists(options.bundleOutputDir))
-            {
-                try rename(backupBundle, options.bundleOutputDir); catch (Exception) {}
-            }
             error = "Failed to finalize bundle directory '" ~ options.bundleOutputDir ~ "': " ~ ex.msg;
             return false;
         }
@@ -1892,6 +1971,20 @@ final class ContentCooker
 
             case "module":
             {
+                version (Windows)
+                {
+                    if (ext != ".dll")
+                    {
+                        return true;
+                    }
+                }
+                else
+                {
+                    if (ext == ".dll")
+                    {
+                        return true;
+                    }
+                }
                 auto rawBytes = cast(immutable(ubyte)[]) read(f.absolutePath);
                 if (!writer.upsertNativeModule(stem, rawBytes, error))
                     return false;

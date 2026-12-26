@@ -18,8 +18,13 @@ import std.string : toStringz;
 version (Windows)
 {
     import core.sys.windows.windows : HMODULE, LoadLibraryExW, FreeLibrary, GetProcAddress, GetLastError;
-    import std.path : absolutePath;
+    import std.file : exists, mkdirRecurse, remove, rmdir, tempDir, write;
+    import std.path : absolutePath, buildPath, dirName;
     import std.utf : toUTF16z;
+    import std.uuid : randomUUID;
+
+    private enum uint searchDllLoadDir = 0x00000100;
+    private enum uint searchDefaultDirs = 0x00001000;
 
     private void* moduleSymbol(void* handle, const(char)* name)
     {
@@ -124,6 +129,7 @@ final class NativeLibrary
     private void* handle;
     package uint referenceCount;
     private string path;
+    private string extractedPath;
     package bluelava_module_entry_info nativeEntry;
     private const(bluelava_module_descriptor)* descriptor;
 
@@ -195,8 +201,6 @@ final class NativeLibrary
         }
         version (Windows)
         {
-            enum uint searchDllLoadDir = 0x00000100;
-            enum uint searchDefaultDirs = 0x00001000;
             void* loadedHandle = LoadLibraryExW(absolutePath(path).toUTF16z, null,
                 searchDllLoadDir | searchDefaultDirs);
             if (loadedHandle is null)
@@ -231,7 +235,40 @@ final class NativeLibrary
             error = "native module binary cannot be empty";
             return false;
         }
-        version (linux)
+        version (Windows)
+        {
+            string directory = buildPath(tempDir(), "bluelava-module-" ~ randomUUID().toString());
+            extractedPath = buildPath(directory, "module.dll");
+            try
+            {
+                mkdirRecurse(directory);
+                write(extractedPath, binary);
+            }
+            catch (Exception failure)
+            {
+                error = "failed writing native module binary: " ~ failure.msg;
+                discardExtracted();
+                return false;
+            }
+
+            void* loadedHandle = LoadLibraryExW(absolutePath(extractedPath).toUTF16z, null,
+                searchDllLoadDir | searchDefaultDirs);
+            if (loadedHandle is null)
+            {
+                error = format("LoadLibraryExW failed for stored module %s (Windows error %s)",
+                    logicalName, GetLastError());
+                discardExtracted();
+                return false;
+            }
+            path = logicalName;
+            if (!validateLoadedHandle(loadedHandle, error))
+            {
+                discardExtracted();
+                return false;
+            }
+            return true;
+        }
+        else version (linux)
         {
             string label = logicalName.length != 0 ? logicalName : "bluelava_module";
             int fd = memfd_create(toStringz(label), MFD_CLOEXEC);
@@ -352,7 +389,35 @@ final class NativeLibrary
         }
         handle = null;
         descriptor = null;
+        discardExtracted();
         return true;
+    }
+
+    private void discardExtracted()
+    {
+        version (Windows)
+        {
+            if (extractedPath.length == 0)
+            {
+                return;
+            }
+            try
+            {
+                if (exists(extractedPath))
+                {
+                    remove(extractedPath);
+                }
+                string directory = dirName(extractedPath);
+                if (exists(directory))
+                {
+                    rmdir(directory);
+                }
+            }
+            catch (Exception)
+            {
+            }
+            extractedPath = null;
+        }
     }
 
     bool isLoaded() const { return handle !is null; }
