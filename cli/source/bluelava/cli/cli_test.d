@@ -65,6 +65,51 @@ private string scriptProject(string work, string language, string program, bool 
     return project;
 }
 
+// The CLI runs this platform's script build script before cooking, only with --dev-trust, and stops when it fails.
+unittest
+{
+    string work = buildPath(tempDir(), "bluelava-script-build-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(work);
+    string project = scriptProject(work, "javascript", "smoke.js", false, "function on_init() {}\n");
+    string source = buildPath(project, "project", "game", "script", "src");
+    mkdirRecurse(source);
+    string cliExe = absolutePath("cli/bluelavacli");
+    string[string] settings = ["NoDefaultCurrentDirectoryInExePath": "1"];
+    auto cook(string[] options...)
+    {
+        return execute([cliExe, "cook", project] ~ options, settings);
+    }
+
+    version (Windows)
+    {
+        write(buildPath(source, "build.sh"), "exit 35\n");
+        write(buildPath(source, "build.ps1"), "Write-Output 'from powershell'\r\nexit 36\r\n");
+        auto untrusted = cook();
+        assert(untrusted.status == 1 && untrusted.output.canFind("requires --dev-trust"), untrusted.output);
+        assert(!untrusted.output.canFind("from powershell"), untrusted.output);
+        auto powershell = cook("--dev-trust");
+        assert(powershell.status == 1 && powershell.output.canFind("from powershell") &&
+            powershell.output.canFind("exit status 36"), powershell.output);
+
+        // build.bat runs instead of build.ps1 when a project has both.
+        write(buildPath(source, "build.bat"), "@echo off\r\necho from batch\r\nexit /b 37\r\n");
+        auto batch = cook("--dev-trust");
+        assert(batch.status == 1 && batch.output.canFind("from batch") &&
+            batch.output.canFind("exit status 37") && !batch.output.canFind("from powershell"), batch.output);
+    }
+    else
+    {
+        write(buildPath(source, "build.bat"), "exit /b 37\r\n");
+        write(buildPath(source, "build.ps1"), "exit 36\r\n");
+        write(buildPath(source, "build.sh"), "echo from bash\nexit 35\n");
+        auto untrusted = cook();
+        assert(untrusted.status == 1 && untrusted.output.canFind("requires --dev-trust"), untrusted.output);
+        auto bash = cook("--dev-trust");
+        assert(bash.status == 1 && bash.output.canFind("from bash") &&
+            bash.output.canFind("exit status 35"), bash.output);
+    }
+}
+
 // 1. Unit tests for CLI option parsing, help/version dispatch, and error handling.
 unittest
 {
@@ -379,7 +424,14 @@ cp bootstrap.input ../bootstrap.js
         assert(!key.canFind("@script:src/"), key);
     }
 
-    write(buildScript, "printf 'compiler failed\\n' >&2\nexit 37\n");
+    version (Windows)
+    {
+        write(buildScript, "@echo off\r\necho compiler failed 1>&2\r\nexit /b 37\r\n");
+    }
+    else
+    {
+        write(buildScript, "printf 'compiler failed\\n' >&2\nexit 37\n");
+    }
     auto validateWithHook = execute([cliExe, "validate", projDir]);
     assert(validateWithHook.status == 0, validateWithHook.output);
     assert(!validateWithHook.output.canFind("compiler failed"), validateWithHook.output);

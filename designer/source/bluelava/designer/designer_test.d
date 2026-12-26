@@ -593,7 +593,7 @@ unittest
     assert(!descriptionContains(root, "moved"));
     assert(findDescription(root, "designer.script.language") is null);
     assert(findDescription(root, "designer.script.files.title") is null);
-    assert(!descriptionContains(root, "src/build.sh"));
+    assert(!descriptionContains(root, "src/build."));
     auto tiers = findDescription(root, scriptTrustTabsIdentifier);
     assert(tiers.kind == UiControlKind.tabs && tiers.children.length == 3);
     assert(tiers.children[0].text == "Project / Game" && tiers.children[1].text == "Mods" &&
@@ -1790,16 +1790,20 @@ unittest
     assert(languageById("webassembly", webassembly) && webassembly.embedAdapter == "webassembly");
     ScriptSyntax shell;
     assert(languageForPath("project/game/script/src/build.sh", shell) && shell.id == "shell");
+    ScriptSyntax batch;
+    assert(languageForPath("project/game/script/src/build.bat", batch) && batch.id == "batch");
+    ScriptSyntax powershell;
+    assert(languageForPath("project/game/script/src/build.ps1", powershell) && powershell.id == "powershell");
     ScriptSyntax x3d;
     assert(languageForPath("scene/Room.X3D", x3d) && x3d.id == "x3d");
     ScriptSyntax java;
     assert(languageForPath("Rules.java", java) && java.id == "java");
     ScriptSyntax unknown;
     assert(!languageForPath("notes.txt", unknown));
-    assert(scriptLanguageSummary(typescript, false) == "Language: TypeScript. Line comment: //.");
-    assert(scriptLanguageSummary(typescript, true).canFind(scriptBuildScript));
-    assert(!scriptLanguageSummary(python, true).canFind(scriptBuildScript));
-    assert(scriptLanguageSummary(x3d, false).canFind("<!-- -->"));
+    assert(scriptLanguageSummary(typescript, null) == "Language: TypeScript. Line comment: //.");
+    assert(scriptLanguageSummary(typescript, scriptBuildScript).canFind(scriptBuildScript));
+    assert(!scriptLanguageSummary(python, scriptBuildScript).canFind(scriptBuildScript));
+    assert(scriptLanguageSummary(x3d, null).canFind("<!-- -->"));
 
     ScriptSyntax dlanguage;
     assert(languageById("d", dlanguage));
@@ -6187,7 +6191,7 @@ unittest
     assert(projectInterfaceFiles(game) == ["ui/menu.json", "ui/new-dive.json"]);
 }
 
-// Designer accounts for project/game/script/src/build.sh across compiled languages (including Java
+// Designer accounts for the script build script across compiled languages (including Java
 // bytecode and WebAssembly): creation, discovery, guidance, and dev-trust compile toggles.
 unittest
 {
@@ -6199,8 +6203,8 @@ unittest
     ScriptSyntax pyLang;
     assert(languageById("java", javaLang) && javaLang.compilesToBytecode && usesScriptBuildScript(javaLang));
     assert(languageById("python", pyLang) && !usesScriptBuildScript(pyLang));
-    assert(scriptLanguageSummary(javaLang, true).canFind(scriptBuildScript));
-    assert(!scriptLanguageSummary(pyLang, true).canFind(scriptBuildScript));
+    assert(scriptLanguageSummary(javaLang, scriptBuildScript).canFind(scriptBuildScript));
+    assert(!scriptLanguageSummary(pyLang, scriptBuildScript).canFind(scriptBuildScript));
 
     string root = scratchDirectory("script-build-accounting");
     scope (exit) rmdirRecurse(root);
@@ -6218,7 +6222,7 @@ unittest
     controller.startup(null);
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
 
-    // Create build script is enabled when project/game/script/src/build.sh does not exist.
+    // Create build script is enabled when the project has no build script for this platform.
     assert(ui.enabled[scriptBuildCreateIdentifier]);
 
     // Selecting Dive.java flags the missing build script in both details and registration guidance.
@@ -6240,13 +6244,14 @@ unittest
     assert(ui.texts[scriptRegistrationIdentifier].canFind("bytecode"));
     assert(ui.texts[scriptRegistrationIdentifier].canFind(scriptBuildScript ~ " is missing"));
 
-    // Create build script writes project/game/script/src/build.sh, disables the button, refuses overwrite.
+    // Create build script writes scriptBuildScript, opens it, disables the button, refuses overwrite.
     controller.onUiEvent(buttonEvent(scriptBuildCreateIdentifier));
     string buildPathFull = buildPath(project, scriptBuildScript);
     assert(exists(buildPathFull));
     assert(!ui.enabled[scriptBuildCreateIdentifier]);
     assert(ui.texts[scriptEditorIdentifier].canFind("javac"));
     assert(ui.texts[scriptDetailsIdentifier].canFind("Compile during cook and build"));
+    assert(projectBuildScript(project) == scriptBuildScript);
     FoundScript duplicate;
     assert(!createScriptBuildScript(project, duplicate, error) && error.canFind("already exists"));
 
@@ -6259,6 +6264,37 @@ unittest
         }
     }
     assert(sawGenericLabel);
+
+    // Every platform's build script is listed, but only this platform's counts as the project's.
+    string other = buildPath(root, "other");
+    writeBareProject(other, "other", "Other");
+    string otherSource = buildPath(other, "project", "game", "script", "src");
+    mkdirRecurse(otherSource);
+    version (Windows)
+    {
+        enum foreignName = "build.sh";
+        enum foreignLanguage = "shell";
+    }
+    else
+    {
+        enum foreignName = "build.ps1";
+        enum foreignLanguage = "powershell";
+    }
+    write(buildPath(otherSource, foreignName), "exit 0\n");
+    FoundScript[] listed = findProjectScripts(other);
+    assert(listed.length == 1 && listed[0].buildScript && listed[0].languageId == foreignLanguage);
+    assert(projectBuildScript(other) is null);
+    ScriptSyntax foreignSyntax;
+    assert(languageById(foreignLanguage, foreignSyntax));
+    assert(scriptRegistrationGuidance(listed[0], foreignSyntax, null, true).canFind("do not run this build script"));
+    version (Windows)
+    {
+        // A PowerShell build script counts, so Create build script does not add a build.bat that would replace it.
+        write(buildPath(otherSource, "build.ps1"), "exit 0\r\n");
+        assert(projectBuildScript(other) == "project/game/script/src/build.ps1");
+        assert(!createScriptBuildScript(other, duplicate, error) && error.canFind("build.ps1 already exists"));
+        assert(!exists(buildPath(otherSource, "build.bat")));
+    }
 
     // Enabling Java "Compile during cook and build" sets scriptsNeedDevTrust and persists.
     UiEvent enableJavaCompile;
@@ -6273,7 +6309,7 @@ unittest
     assert(saved.java.compile && scriptsNeedDevTrust(saved));
     assert(parseJSON(readText(buildPath(project, "project.json")))["developmentTrustEnabled"].boolean);
     assert(scriptRegistrationGuidance(FoundScript(diveJava, "project/game/script/Dive.java", "", "java",
-        false, false), javaLang, true, true).canFind("is present and enabled"));
+        false, false), javaLang, scriptBuildScript, true).canFind("is present and enabled"));
 }
 
 // Attaching and detaching gameplay scripts on Game, Domains, and Entities/Prefabs creates or

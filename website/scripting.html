@@ -785,19 +785,20 @@ controls reach the interface below. Call <code>ui_interface_set_enabled</code> t
 </ul>
 <h2 id="building-game-scripts">Building game scripts</h2>
 <p>Place the optional build script in <code>project/game/script/src/</code>, relative to the
-directory that contains <code>project.json</code> in the default layout. Name it <code>build.sh</code> for Linux
-and <code>build.bat</code> for Windows. Each platform runs only its own script, so include both to build the
-project on both. If you set <code>sourceRoot</code> in <code>project.json</code>, the CLI looks in
+directory that contains <code>project.json</code> in the default layout. Name it <code>build.sh</code> for Linux,
+and <code>build.bat</code> or <code>build.ps1</code> for Windows. If a project has both Windows scripts, only
+<code>build.bat</code> runs. Each platform runs only its own script, so include one for each platform you build on. If you set <code>sourceRoot</code> in <code>project.json</code>, the CLI looks in
 <code>game/script/src/</code> inside that source root.</p>
-<p>In Designer, <strong>Create build script</strong> writes <code>build.sh</code> on both platforms. On Windows,
-create <code>build.bat</code> yourself.</p>
+<p>In Designer, <strong>Create build script</strong> writes <code>build.bat</code> on Windows and
+<code>build.sh</code> on Linux. To use PowerShell, add <code>build.ps1</code> yourself. Designer lists it and
+leaves <strong>Create build script</strong> off.</p>
 <p>Keep runtime-ready programs and definitions in <code>game/script/</code>. Keep editable sources,
 compiler dependencies, and intermediate files beside the build script in <code>game/script/src/</code>.
 The cooker skips that entire subtree during discovery and live reload. Bundles contain the cooked
 runtime programs and definitions.</p>
 <p>For a project you trust, pass <code>--dev-trust</code> to <code>bluelavacli run</code>,
 <code>bluelavacli cook</code>, or <code>bluelavacli build</code>. If the base game has a
-build script, the CLI runs it in that directory, with Bash on Linux and <code>cmd.exe</code> on Windows, and waits
+build script, the CLI runs it in that directory, with Bash on Linux and <code>cmd.exe</code> or Windows PowerShell on Windows, and waits
 before resource discovery.
 The script can use any toolchain and writes its outputs into the parent <code>script/</code> directory.
 The CLI forwards standard output and errors. A nonzero exit stops the command before cooking or launch.
@@ -849,6 +850,14 @@ and <code>"compiled": false</code>. Enable <code>scripting.language.javascript</
 <div class="codehilite"><pre><code data-filename="build.bat">@echo off
 ldc2 -betterC -mtriple=wasm32-unknown-unknown -O2 -c -of=game.o game.d || exit /b 1
 wasm-ld --no-entry --export=on_init game.o -o ../game.wasm || exit /b 1
+</code></pre></div>
+<p>Or use <code>build.ps1</code>. PowerShell continues after a compiler fails, so check
+<code>$LASTEXITCODE</code> after each command. The CLI runs the file with
+<code>-ExecutionPolicy Bypass</code>, so your PowerShell settings do not need to change.</p>
+<div class="codehilite"><pre><code data-filename="build.ps1">ldc2 -betterC -mtriple=wasm32-unknown-unknown -O2 -c '-of=game.o' game.d
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+wasm-ld --no-entry --export=on_init game.o -o ../game.wasm
+exit $LASTEXITCODE
 </code></pre></div>
 
 <h4 id="build-d-wasm">D to WebAssembly</h4>
