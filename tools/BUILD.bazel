@@ -18,18 +18,26 @@ d_binary(
 
 exports_files([
     "rules_cc_vswhere.patch",
-    "sulfur-windows.patch",
     "rules_d-providers.patch",
     "rules_d-importc-compile.patch",
     "rules_d-windows-ucrt.patch",
 ])
 
 
-[alias(
-    name = tool,
+alias(
+    name = "glslc",
     actual = select({
-        "@platforms//os:windows": "@sulfur//:bluelava_" + tool,
-        "//conditions:default": "@vulkan_sdk_tools//:bin/" + tool,
+        "@platforms//os:windows": "@sulfur//tools/dependencies/vulkan:glslc",
+        "//conditions:default": "@vulkan_sdk_tools//:bin/glslc",
     }),
     visibility = ["//visibility:public"],
-) for tool in ["glslc", "spirv-val"]]
+)
+
+alias(
+    name = "spirv-val",
+    actual = select({
+        "@platforms//os:windows": "@sulfur//tools/dependencies/vulkan:spirv_val",
+        "//conditions:default": "@vulkan_sdk_tools//:bin/spirv-val",
+    }),
+    visibility = ["//visibility:public"],
+)

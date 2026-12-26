@@ -158,7 +158,7 @@ def windows_runtime(root, binaries):
     subprocess.run([BUILD / "cooking/release-icons.exe", "resources/branding/icon.png", *branded],
                    check=True, timeout=60)
 
-    notices = Path("external/notices/sulfur-0.26.1224-windows-x86_64/share/sulfur/licenses")
+    notices = Path("external/notices/sulfur-0.26.1225-windows-x86_64/share/sulfur/licenses")
     wardrobe = next(path for name, path in runfiles(BUILD / "cli/bluelavacli.exe")
                     if name.endswith("wardrobe_sdk/LICENSE"))
     copy(wardrobe, root / "LICENSES/WARDROBE-LICENSE.txt")

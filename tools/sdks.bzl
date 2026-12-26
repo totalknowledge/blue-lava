@@ -1,4 +1,4 @@
-"""Resolve packaged SDKs or build their native Windows dependencies."""
+"""Resolve packaged SDKs or build Wardrobe's native Windows client."""
 
 def _windows_wardrobe(ctx):
     cargo = ctx.which("cargo")
@@ -32,20 +32,6 @@ cc_library(name = "wardrobe_headers", hdrs = glob(["include/**/*.h"]), includes 
  for mode in ["shared", "static"]]
 filegroup(name = "wardrobe_shared_runfiles", srcs = ["lib/wardrobe_c.dll"])
 filegroup(name = "redistribution_notices", srcs = ["LICENSE"])
-""")
-
-def windows_sulfur(ctx):
-    """Builds @sulfur_sdk from the Sulfur source module on Windows, where no release SDK is staged."""
-    ctx.file("BUILD.bazel", """
-package(default_visibility = ["//visibility:public"])
-components = ["core","compute","math","physics","scene","video","video_playback","video_vulkan","image","format_image","format_svg","format_model","format_opus","format_audio","format_video","format_scene","format_x3d","graphics","graphics_svg","graphics_video","pane","window","ui","audio","scene_physics","scene_audio","network","network_webtransport","network_webtransport_audio","embed","embed_javascript","embed_python","embed_webassembly","embed_java"]
-[alias(name = "sulfur_" + key, actual = "@sulfur//:bluelava_" + key)
- for key in components + ["headers"]]
-# Static libraries supply their own transitive runtime data. Windows has no Linux sandbox workers.
-[filegroup(name = "sulfur_" + key + "_runfiles", srcs = ["@sulfur//:bluelava_" + key])
- for key in components]
-filegroup(name = "sulfur_embed_workers", srcs = [])
-alias(name = "redistribution_notices", actual = "@sulfur//:bluelava_licenses")
 """)
 
 def _linux_wardrobe(ctx, root):
@@ -86,7 +72,7 @@ def _resolve(ctx):
     elif ctx.attr.path == "external/wardrobe":
         _windows_wardrobe(ctx)
     else:
-        windows_sulfur(ctx)
+        fail("Missing " + ctx.attr.path + ".")
 
 local_repository = repository_rule(
     implementation = _resolve,
