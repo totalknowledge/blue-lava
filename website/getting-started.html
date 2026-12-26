@@ -34,7 +34,7 @@
 <h2 id="install-prerequisites">Build from source</h2>
 <p>Both builds use Bazel 9.3.3. Linux uses LDC 1.43.0 and Windows uses DMD.</p>
 <h3 id="windows">Windows x86-64</h3>
-<p>Install Git for Windows, Bazelisk, Visual Studio C++ Build Tools with the Windows SDK, LLVM, Python 3 and the Rust MSVC toolchain. From a checkout in Git Bash run <code>bazelisk build --config=release //...</code>. Bazel builds native dependencies when no SDKs are staged. Launch <code>bazel-bin/designer/bluelava-designer.exe</code> with its adjacent DLLs. WebTransport and script sandbox workers are Linux-only.</p>
+<p>Install Git for Windows, Bazelisk, Visual Studio 2026 C++ Build Tools with the Windows SDK, LLVM, Python 3 and the Rust MSVC toolchain. From a checkout in Git Bash run <code>bazelisk build --config=release //...</code>. Bazel downloads the official Sulfur SDK and builds Wardrobe from source. The Sulfur SDK does not link with Visual Studio 2022. Launch <code>bazel-bin/designer/bluelava-designer.exe</code> with its adjacent DLLs. WebTransport and script sandbox workers are Linux-only.</p>
 <h3 id="linux">Linux x86-64</h3>
 <p>Install Git, Bazel 9.3.3 or Bazelisk, Clang, Python 3, pkg-config, binutils, and standard archive utilities. The published Linux libraries need glibc 2.43. A native window also needs a Wayland session and a working Vulkan driver. Offscreen graphics needs Vulkan but can run without Wayland.</p>
 <h2 id="acquire-the-sdks">Acquire the Linux SDKs</h2>
@@ -42,7 +42,7 @@
 <div class="codehilite"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/totalknowledge/blue-lava.git
 <span class="nb">cd</span><span class="w"> </span>blue-lava
 </code></pre></div>
-<p>Bazel checks for newer compatible Sulfur releases on startup. If release discovery is unavailable it can download the pinned 0.26.1224 SDK using its published SHA-256.</p>
+<p>Bazel checks for newer compatible Sulfur releases on startup. If release discovery is unavailable it can download the pinned 0.26.1225 SDK using its published SHA-256.</p>
 <p><a href="https://totalknowledge.github.io/sulfur/getting-started.html">Sulfur preparation</a> · <a href="https://github.com/totalknowledge/wardrobe/tree/master/bindings/c">Wardrobe C client</a> · <a href="sulfur-integration.html">SDK integration details</a></p>
 <h2 id="build-and-test">Build and test</h2>
 <div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>//...
