@@ -136,6 +136,7 @@ def _windows_sdk_build(manifest_text):
         lines += [
             "    ],",
             "    linkopts = %s," % linkopts,
+            "    data = %s," % runtime,
             ")",
             "",
             "filegroup(",
