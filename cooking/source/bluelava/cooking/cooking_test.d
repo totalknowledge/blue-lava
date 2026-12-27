@@ -1493,3 +1493,28 @@ unittest
     assert(zip.directory.length == 2);
     assert(zip.expand(zip.directory["tide-1.0.0/lib/a.dll"]) == cast(ubyte[]) "library".dup);
 }
+
+// A script definition chooses background updates, which need an update entry point and no serial systems.
+unittest
+{
+    import bluelava.cooking.source_parser : parseScriptDefinitionJson;
+    import bluelava.core.scripting : ScriptSystemDefinition, validateScriptDefinition;
+
+    ScriptDefinition script;
+    string error;
+    assert(parseScriptDefinitionJson(`{"resource": "game://@script:ai.js", "entryPoints": {"update": "think"}}`,
+        "ai", script, error), error);
+    assert(!script.backgroundUpdate && validateScriptDefinition(script, error), error);
+    assert(parseScriptDefinitionJson(`{"resource": "game://@script:ai.js", "backgroundUpdate": true,
+        "entryPoints": {"update": "think"}}`, "ai", script, error), error);
+    assert(script.backgroundUpdate && validateScriptDefinition(script, error), error);
+
+    ScriptSystemDefinition system;
+    system.descriptor.identifier = system.descriptor.displayName = "ai.move";
+    system.entryPoint = "move";
+    script.systems = [system];
+    assert(!validateScriptDefinition(script, error) && error.canFind("must be parallel"), error);
+    script.systems = null;
+    script.entryPoints.update = null;
+    assert(!validateScriptDefinition(script, error) && error.canFind("update entry point"), error);
+}

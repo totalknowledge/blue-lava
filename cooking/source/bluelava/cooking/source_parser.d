@@ -798,6 +798,7 @@ public bool parseScriptDefinitionJson(string jsonText, string fallbackId,
         def.resource = jStr(root, "resource");
         def.language = jStr(root, "language", "javascript");
         def.compiled = jBool(root, "compiled", false);
+        def.backgroundUpdate = jBool(root, "backgroundUpdate", false);
         def.resources = jStrList(root, "resources");
         if (!readOptStrArray(root, "handlers", def.handlers, error))
         {

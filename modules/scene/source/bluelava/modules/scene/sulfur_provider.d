@@ -26,7 +26,7 @@ import core.stdc.stdlib : free, malloc;
 import std.conv : to;
 import std.algorithm.comparison : min;
 import std.file : exists, isFile, thisExePath;
-import std.math : isFinite;
+import std.math : ceil, isFinite, sqrt;
 import std.path : absolutePath, buildPath, dirName;
 import std.process : environment;
 import std.stdio : stderr;
@@ -383,6 +383,42 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         /// The native revisions whose transforms were last reported to the entities it represents.
         ulong reportedRevision = ulong.max;
         ulong reportedStructureRevision = ulong.max;
+        /// A definition that is never instantiated. Sulfur composes a batch of mounts beneath it, and
+        /// keeps the batch for as long as a mount group still refers to any of its mounts.
+        uint mountStaging = uint.max;
+        MountGroup[] mountGroups;
+    }
+
+    /// A node of a host instance that holds the scenes mounted beneath one parent, so that a frame's
+    /// mounts are attached, or removed, with one change of the host's hierarchy.
+    private static final class MountGroup
+    {
+        uint definition = uint.max;
+        /// The definitions of the mounts attached to it.
+        uint[] mounts;
+    }
+
+    /// A mount waiting to be attached to its host with the others of its batch.
+    private static struct PendingMount
+    {
+        SceneEntity record;
+        Instance target;
+        uint parent = uint.max;
+        PlacementAttempt attempt;
+        /// Whether its scene is part of the composed batch, and where: in `batch`, whose first definition
+        /// became `batchBase`, beneath `definition`.
+        bool composed;
+        sulfur_scene_asset* batch;
+        uint batchBase;
+        uint definition;
+    }
+
+    /// A mount of an entity that is no longer placed, waiting to be removed from its host.
+    private static struct RemovedMount
+    {
+        SceneInstanceHandle host;
+        MountGroup group;
+        uint definition;
     }
 
     /// The Sulfur emitter made for an entity's `SceneParticlesComponent`. It sits on an anchor node
@@ -407,6 +443,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     {
         SceneInstanceHandle host;
         uint mountDefinition;
+        sulfur_scene_asset* mountBatch;
+        uint mountBatchBase;
         sulfur_scene_asset* child;
         sulfur_animation_clip* clip;
         uint[] occurrences;
@@ -501,6 +539,11 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         bool awaitsHost;
         uint occurrence = uint.max;
         uint mountDefinition = uint.max;
+        MountGroup mountGroup;
+        /// The scene the mount was composed in with others of its batch, and the host definition its first
+        /// definition became.
+        sulfur_scene_asset* mountBatch;
+        uint mountBatchBase;
         ulong structureRevision;
         SceneFailure placementFailure;
         PlacementAttempt attempt;
@@ -579,6 +622,12 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     /// This frame's entities whose associations were refreshed, that play a mounted clip, and that hold
     /// a particle component.
     private SceneEntity[] refreshedEntities, animatedEntities, particleEntities;
+    /// Entities that gained a scene component since their placements were last settled.
+    private SceneEntity[] followedEntities;
+    /// The entities a pass over the placements found without one, and the mounts it attaches together.
+    private SceneEntity[] unplacedEntities;
+    private PendingMount[] pendingMounts;
+    private RemovedMount[] removedMounts;
     /// Changes whenever an instance is created or destroyed or an entity is placed or unplaced.
     private ulong associationRevision;
     private ParticleEmitter[EntityKey] particleEmitters;
@@ -677,6 +726,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         instancesByHandle = null;
         sceneEntities = null;
         sceneEntityList = refreshedEntities = animatedEntities = particleEntities = null;
+        followedEntities = unplacedEntities = null;
+        pendingMounts = null;
+        removedMounts = null;
         placedNodes = null;
         events = null;
     }
@@ -854,6 +906,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         Instance target = find(instance);
         if (target is null)
             return fail(failure, SceneStatus.instanceNotFound, null);
+        settlePlacements();
         return mountScene(target, parent.value, sceneResource, failure);
     }
 
@@ -957,6 +1010,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance)
     {
+        settlePlacements();
         Instance found = find(instance);
         return found is null ? null : found.native;
     }
@@ -1092,6 +1146,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 
     bool nodeEntity(SceneInstanceHandle instance, SceneNode node, out EntityReference entity)
     {
+        settlePlacements();
         Instance target = find(instance);
         if (target is null)
             return false;
@@ -1309,6 +1364,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         auto playing = new MountedAnimation;
         playing.host = host.handle;
         playing.mountDefinition = record.mountDefinition;
+        playing.mountBatch = record.mountBatch;
+        playing.mountBatchBase = record.mountBatchBase;
         if (!mapMountedScene(host.native, playing))
             return fail(failure, SceneStatus.failed, "the mounted scene's occurrences cannot be found in the host");
         foreach (uint index; 0 .. playing.child.clip_count)
@@ -1335,9 +1392,16 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         sulfur_scene_asset* hostAsset = sulfur_scene_instance_get_asset(host);
         sulfur_scene_subscene_mapping mapping;
         sulfur_scene_asset* child;
-        if (sulfur_scene_get_subscene(hostAsset, playing.mountDefinition, &child, &mapping) != SULFUR_STATUS_SUCCESS ||
-            child is null)
+        // A scene swapped into the mount belongs to the host; the one it was mounted with, to its batch.
+        if (sulfur_scene_get_subscene(hostAsset, playing.mountDefinition, &child, &mapping) != SULFUR_STATUS_SUCCESS)
             return false;
+        if (child is null)
+        {
+            if (sulfur_scene_get_subscene(playing.mountBatch, playing.mountDefinition - playing.mountBatchBase, &child,
+                    &mapping) != SULFUR_STATUS_SUCCESS || child is null)
+                return false;
+            mapping.definition += playing.mountBatchBase;
+        }
         bool shared_ = child.native_scene !is null;
         playing.child = child;
         playing.definitions = new uint[](shared_ ? sulfur_scene_definition_slots(child) : child.node_count);
@@ -2041,6 +2105,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 
     private SceneEntity sceneEntity(EntityReference entity)
     {
+        settlePlacements();
+        return followedEntity(entity);
+    }
+
+    /// As `sceneEntity`, without settling placements that are pending.
+    private SceneEntity followedEntity(EntityReference entity)
+    {
         SceneEntity* found = keyOf(entity) in sceneEntities;
         return found is null || (*found).entity != entity ? null : *found;
     }
@@ -2166,9 +2237,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             case SceneComponentKind.transform: record.holdsTransform = true; break;
         }
         refreshInstance(record);
-        refreshPlacement(record);
-        refreshVisibility(record);
-        pushTransform(record);
+        followedEntities ~= record;
     }
 
     private void unfollowComponent(EntityKey key, SceneComponentKind kind)
@@ -2274,45 +2343,65 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         record.instance = created;
     }
 
-    /// Keeps the entity placed in its host's instance as its node or mount component describes: binds or
-    /// mounts when the host and its instance exist, swaps a mounted scene in place, and finds the
-    /// entity's node again when the host's structure changes.
-    private void refreshPlacement(SceneEntity record)
+    /// Places the entities that gained a scene component and removes the mounts that lost their entity.
+    /// Component events only record both, so the changes of a whole frame reach each host's hierarchy
+    /// together: in the prepare phase, or earlier when something asks for a placement.
+    private void settlePlacements()
+    {
+        if (followedEntities.length == 0 && removedMounts.length == 0)
+            return;
+        SceneEntity[] records = followedEntities;
+        followedEntities = null;
+        refreshPlacements(records);
+        foreach (record; records)
+        {
+            if (followedEntity(record.entity) !is record)
+                continue;
+            refreshVisibility(record);
+            pushTransform(record);
+        }
+    }
+
+    /// Refreshes the entities' placements. Every mount they lose is removed before any is attached, and
+    /// both are applied together.
+    private void refreshPlacements(SceneEntity[] records)
+    {
+        unplacedEntities = unplacedEntities[0 .. 0].assumeSafeAppend();
+        foreach (record; records)
+            if (followedEntity(record.entity) is record && refreshPlacement(record))
+                unplacedEntities ~= record;
+        detachMounts();
+        foreach (record; unplacedEntities)
+            place(record);
+        attachMounts();
+    }
+
+    /// Keeps the entity placed in its host's instance as its node or mount component describes: swaps a
+    /// mounted scene in place, and finds the entity's node again when the host's structure changes.
+    /// True when the entity has to be placed.
+    private bool refreshPlacement(SceneEntity record)
     {
         if (!record.holdsNode && !record.holdsMount)
-            return;
+            return false;
         if (record.holdsNode && record.holdsMount)
         {
             unplace(record);
             fail(record.placementFailure, SceneStatus.unsupported,
                 "an entity is placed by either SceneNodeComponent or SceneMountComponent, not both");
-            return;
+            return false;
         }
         string node, scene, parent;
-        if (record.holdsNode)
-        {
-            SceneNodeComponent* component = componentOf!"nodeComponent"(record);
-            if (component is null)
-                return;
-            node = component.node;
-        }
-        else
-        {
-            SceneMountComponent* component = componentOf!"mountComponent"(record);
-            if (component is null)
-                return;
-            scene = component.scene;
-            parent = component.parent;
-        }
+        if (!placementInputs(record, node, scene, parent))
+            return false;
 
         if (record.placed())
         {
             Instance target = find(record.host);
             bool sameInputs = record.node == node && record.mountScene == scene && record.mountParent == parent;
             if (sameInputs && sulfur_scene_instance_structure_revision(target.native) == record.structureRevision)
-                return;
+                return false;
             if (sameInputs && relocate(record, target))
-                return;
+                return false;
             if (record.holdsMount && record.mountParent == parent && record.mountScene != scene && scene.length != 0)
             {
                 SceneFailure failure;
@@ -2322,7 +2411,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                     record.mountScene = scene;
                     ++associationRevision;
                     if (relocate(record, target))
-                        return;
+                        return false;
                 }
                 else
                 {
@@ -2330,16 +2419,40 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                     record.mountScene = scene;
                     record.placementFailure = failure;
                     reportEntityFailure(record.entity, failure);
-                    return;
+                    return false;
                 }
             }
             unplace(record);
         }
-        place(record, node, scene, parent);
+        return true;
     }
 
-    private void place(SceneEntity record, string node, string scene, string parent)
+    /// What the entity's node or mount component asks for. False when it holds neither any more.
+    private static bool placementInputs(SceneEntity record, out string node, out string scene, out string parent)
     {
+        if (record.holdsNode)
+        {
+            SceneNodeComponent* component = componentOf!"nodeComponent"(record);
+            if (component is null)
+                return false;
+            node = component.node;
+            return true;
+        }
+        SceneMountComponent* component = componentOf!"mountComponent"(record);
+        if (component is null)
+            return false;
+        scene = component.scene;
+        parent = component.parent;
+        return true;
+    }
+
+    /// Binds the entity to its node, or adds its scene to the mounts attached together, when the host and
+    /// its instance exist. A node that another of those mounts brings is found once they are attached.
+    private void place(SceneEntity record)
+    {
+        string node, scene, parent;
+        if (!placementInputs(record, node, scene, parent))
+            return;
         record.node = node;
         record.mountScene = scene;
         record.mountParent = parent;
@@ -2359,22 +2472,39 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             record.placementFailure = record.attempt.failure;
             return;
         }
-        uint occurrence;
-        uint definition = uint.max;
-        bool placed = record.holdsNode ? findOccurrence(target, node, occurrence, attempt.failure)
-            : mount(target, scene, parent, definition, occurrence, attempt.failure);
-        record.attempt = attempt;
-        if (!placed)
+        const string name = record.holdsNode ? node : parent;
+        uint occurrence = uint.max;
+        bool found = (record.holdsMount && parent.length == 0) ||
+            findOccurrence(target, name, occurrence, attempt.failure);
+        if (!found && pendingMounts.length != 0)
         {
-            record.placementFailure = attempt.failure;
-            reportEntityFailure(record.entity, attempt.failure);
-            return;
+            attachMounts();
+            attempt.structureRevision = sulfur_scene_instance_structure_revision(target.native);
+            attempt.failure = SceneFailure.init;
+            found = findOccurrence(target, name, occurrence, attempt.failure);
         }
+        if (!found)
+            failPlacement(record, attempt);
+        else if (record.holdsMount)
+            pendingMounts ~= PendingMount(record, target, occurrence, attempt);
+        else
+            completePlacement(record, target, attempt, occurrence);
+    }
+
+    private static void failPlacement(SceneEntity record, PlacementAttempt attempt)
+    {
+        record.attempt = attempt;
+        record.placementFailure = attempt.failure;
+        reportEntityFailure(record.entity, attempt.failure);
+    }
+
+    private void completePlacement(SceneEntity record, Instance target, PlacementAttempt attempt, uint occurrence)
+    {
+        record.attempt = attempt;
         record.host = target.handle;
         record.hostInstance = target;
         ++associationRevision;
         record.occurrence = occurrence;
-        record.mountDefinition = definition;
         record.structureRevision = sulfur_scene_instance_structure_revision(target.native);
         record.transformCurrent = false;
         placedNodes[NodeKey(target.handle.value, occurrence)] = record.entity;
@@ -2408,7 +2538,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     }
 
     /// Removes the entity from its host: a mounted scene and its node are removed from the host's
-    /// instance, a bound node is left as authored.
+    /// instance by the next `detachMounts`, a bound node is left as authored.
     private void unplace(SceneEntity record)
     {
         if (!record.placed())
@@ -2418,23 +2548,14 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         placedNodes.remove(NodeKey(record.host.value, record.occurrence));
         Instance target = find(record.host);
         if (target !is null && record.mountDefinition != uint.max)
-        {
-            sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(target.native);
-            for (uint occurrence = sulfur_scene_next_occurrence(asset, record.mountDefinition, uint.max);
-                occurrence != uint.max;
-                occurrence = sulfur_scene_next_occurrence(asset, record.mountDefinition, uint.max))
-            {
-                if (sulfur_scene_instance_remove_occurrence(target.native, occurrence) != SULFUR_STATUS_SUCCESS)
-                    break;
-                asset = sulfur_scene_instance_get_asset(target.native);
-            }
-            cast(void) sulfur_scene_instance_remove_definition(target.native, record.mountDefinition);
-        }
+            removedMounts ~= RemovedMount(record.host, record.mountGroup, record.mountDefinition);
         record.host = SceneInstanceHandle.init;
         record.hostInstance = null;
         ++associationRevision;
         record.occurrence = uint.max;
         record.mountDefinition = uint.max;
+        record.mountGroup = null;
+        record.mountBatch = null;
     }
 
     /// The instance of the entity the record's entity relates to through `sceneHostRelationship`.
@@ -2472,45 +2593,319 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         return false;
     }
 
-    /// Places `scene` in the host as a node of its own: a new definition instantiated beneath `parent`
-    /// (or at the top of the host), with the scene composed beneath it.
-    private bool mount(Instance target, string scene, string parent, out uint definition, out uint occurrence,
-        ref SceneFailure failure)
+    /// Removes the mounts whose entities are no longer placed, with one hierarchy change for each group
+    /// that held any. Sulfur releases a batch's scenes once none of its mounts is attached.
+    private void detachMounts()
     {
-        definition = occurrence = uint.max;
-        uint parentOccurrence = uint.max;
-        if (parent.length != 0 && !findOccurrence(target, parent, parentOccurrence, failure))
-            return false;
-        failure.resource = scene;
+        while (removedMounts.length != 0)
+        {
+            const SceneInstanceHandle host = removedMounts[0].host;
+            MountGroup group = removedMounts[0].group;
+            bool[uint] removed;
+            size_t others;
+            foreach (mount; removedMounts)
+            {
+                if (mount.group is group)
+                    removed[mount.definition] = true;
+                else
+                    removedMounts[others++] = mount;
+            }
+            removedMounts = removedMounts[0 .. others].assumeSafeAppend();
+            Instance target = find(host);
+            if (target is null)
+                continue;
+            uint[] remaining;
+            foreach (definition; group.mounts)
+                if (definition !in removed)
+                    remaining ~= definition;
+            sulfur_status status = sulfur_scene_instance_set_definition_children(target.native, group.definition,
+                remaining.ptr, cast(uint) remaining.length);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                stderr.writeln(sulfurSceneModuleIdentifier, ": scene '", target.resource,
+                    "': mounted scenes cannot be removed: ", statusText(status), ".");
+                continue;
+            }
+            group.mounts = remaining;
+            // A scene swapped into a mount belongs to the host, not to the batch that may keep the mount.
+            foreach (definition; removed.byKey)
+            {
+                sulfur_scene_subscene_mapping mapping;
+                sulfur_scene_asset* swapped;
+                if (sulfur_scene_get_subscene(sulfur_scene_instance_get_asset(target.native), definition, &swapped,
+                        &mapping) == SULFUR_STATUS_SUCCESS && swapped !is null)
+                    cast(void) sulfur_scene_instance_set_definition_children(target.native, definition, null, 0);
+            }
+            // The group's own node went with the parent it was beneath.
+            if (remaining.length == 0 && groupOccurrence(target, group) == uint.max)
+            {
+                cast(void) sulfur_scene_instance_remove_definition(target.native, group.definition);
+                foreach (index, candidate; target.mountGroups)
+                {
+                    if (candidate is group)
+                    {
+                        target.mountGroups = target.mountGroups[0 .. index] ~ target.mountGroups[index + 1 .. $];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Attaches the pending mounts, those of one host together. When Sulfur refuses a batch, each of its
+    /// mounts is attached on its own, so only the ones at fault fail.
+    private void attachMounts()
+    {
+        while (pendingMounts.length != 0)
+        {
+            Instance target = pendingMounts[0].target;
+            PendingMount[] batch;
+            size_t others;
+            foreach (mount; pendingMounts)
+            {
+                if (mount.target is target)
+                    batch ~= mount;
+                else
+                    pendingMounts[others++] = mount;
+            }
+            pendingMounts = pendingMounts[0 .. others].assumeSafeAppend();
+            sulfur_status status = attachBatch(target, batch);
+            if (status == SULFUR_STATUS_SUCCESS)
+                continue;
+            foreach (index; 0 .. batch.length)
+            {
+                if (batch.length != 1)
+                    status = attachBatch(target, batch[index .. index + 1]);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    continue;
+                batch[index].attempt.failure.resource = batch[index].attempt.scene;
+                fail(batch[index].attempt.failure, status == SULFUR_STATUS_INVALID_ARGUMENT ? SceneStatus.invalidNode
+                    : SceneStatus.failed, statusText(status));
+                failPlacement(batch[index].record, batch[index].attempt);
+            }
+        }
+    }
+
+    /// Places every scene of `batch` in the host as a node of its own beneath its parent, or at the top of
+    /// the host. The scenes are composed away from it, so the host's hierarchy changes a fixed
+    /// number of times however many there are. Fails without having placed any; a scene that cannot be
+    /// loaded fails its own entity alone.
+    private sulfur_status attachBatch(Instance target, PendingMount[] batch)
+    {
+        sulfur_scene_instance* composed;
+        sulfur_status status = composeMounts(target, batch, composed);
+        scope (exit) sulfur_scene_instance_destroy(composed);
+        PendingMount[] loaded;
+        foreach (mount; batch)
+            if (mount.composed)
+                loaded ~= mount;
+        if (status != SULFUR_STATUS_SUCCESS || loaded.length == 0)
+            return status;
+
+        if (target.mountStaging == uint.max)
+        {
+            sulfur_scene_node node = sulfur_scene_node_default();
+            status = sulfur_scene_instance_add_definition(target.native, &node, &target.mountStaging);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                target.mountStaging = uint.max;
+                return status;
+            }
+        }
+        sulfur_scene_subscene_mapping mapping;
+        status = sulfur_scene_instance_replace_subscene(target.native, target.mountStaging,
+            sulfur_scene_instance_get_asset(composed), 1, null, null, &mapping);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+
+        MountGroup[] groups;
+        uint[][] added;
+        foreach (ref mount; loaded)
+        {
+            mount.definition += mapping.definition;
+            MountGroup group = mountGroup(target, mount.parent, status);
+            if (group is null)
+                break;
+            mount.record.mountGroup = group;
+            size_t index;
+            while (index < groups.length && groups[index] !is group)
+                ++index;
+            if (index == groups.length)
+            {
+                groups ~= group;
+                added ~= null;
+            }
+            added[index] ~= mount.definition;
+        }
+        size_t attached;
+        while (status == SULFUR_STATUS_SUCCESS && attached < groups.length)
+        {
+            status = sulfur_scene_instance_add_definition_children(target.native, groups[attached].definition,
+                added[attached].ptr, cast(uint) added[attached].length);
+            if (status == SULFUR_STATUS_SUCCESS)
+                ++attached;
+        }
+        if (status != SULFUR_STATUS_SUCCESS)
+            foreach (group; groups[0 .. attached])
+                cast(void) sulfur_scene_instance_set_definition_children(target.native, group.definition,
+                    group.mounts.ptr, cast(uint) group.mounts.length);
+        // The groups hold the mounts now; a staged batch would never be released.
+        cast(void) sulfur_scene_instance_set_definition_children(target.native, target.mountStaging, null, 0);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            foreach (mount; loaded)
+                mount.record.mountGroup = null;
+            return status;
+        }
+        foreach (index, group; groups)
+            group.mounts ~= added[index];
+        foreach (mount; loaded)
+        {
+            mount.record.mountDefinition = mount.definition;
+            mount.record.mountBatch = mount.batch;
+            mount.record.mountBatchBase = mapping.definition + mount.batchBase;
+            completePlacement(mount.record, target, mount.attempt,
+                sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(target.native), mount.definition, uint.max));
+        }
+        // Attaching the others is no reason to try a scene again that could not be loaded.
+        foreach (mount; batch)
+            if (!mount.composed)
+                mount.record.attempt.structureRevision = sulfur_scene_instance_structure_revision(target.native);
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Composes the batch's scenes away from the host, in its axes and units. Each composition copies the
+    /// ones before it, so the scenes are composed in chunks and the chunks in one instance: neither
+    /// holds more than about the square root of the batch.
+    private sulfur_status composeMounts(Instance target, PendingMount[] batch, out sulfur_scene_instance* composed)
+    {
+        const size_t chunk = cast(size_t) ceil(sqrt(cast(double) batch.length));
+        const size_t chunks = (batch.length + chunk - 1) / chunk;
+        sulfur_status status = createComposition(target, chunks, composed);
+        foreach (index; 0 .. chunks)
+        {
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            PendingMount[] mounts = batch[index * chunk .. min(batch.length, (index + 1) * chunk)];
+            sulfur_scene_instance* part;
+            status = composeChunk(target, mounts, part);
+            scope (exit) sulfur_scene_instance_destroy(part);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(part);
+            sulfur_scene_subscene_mapping mapping;
+            status = sulfur_scene_instance_replace_subscene(composed, cast(uint) index, asset, 1, null, null, &mapping);
+            foreach (offset, ref mount; mounts)
+            {
+                if (!mount.composed)
+                    continue;
+                mount.batch = asset;
+                mount.batchBase = mapping.definition;
+                mount.definition = mapping.definition + cast(uint) offset;
+            }
+        }
+        return status;
+    }
+
+    /// Composes each mount's scene beneath the definition at its position. A scene that cannot be loaded is
+    /// reported and left out.
+    private sulfur_status composeChunk(Instance target, PendingMount[] mounts, out sulfur_scene_instance* composed)
+    {
+        sulfur_status status = createComposition(target, mounts.length, composed);
+        foreach (index, ref mount; mounts)
+        {
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            mount.composed = false;
+            if (mount.attempt.failure.status != SceneStatus.success)
+                continue;
+            mount.attempt.failure.resource = mount.attempt.scene;
+            if (mountScene(composed, sulfur_scene_instance_get_asset(target.native).unit_meters, cast(uint) index,
+                    mount.attempt.scene, mount.attempt.failure, status) == SceneStatus.success)
+                mount.composed = true;
+            else if (status == SULFUR_STATUS_SUCCESS)
+                failPlacement(mount.record, mount.attempt);
+            else
+                mount.attempt.failure = SceneFailure.init;
+        }
+        return status;
+    }
+
+    /// An instance in the host's axes and units that holds only `definitions` empty definitions.
+    private static sulfur_status createComposition(Instance target, size_t definitions,
+        out sulfur_scene_instance* composed)
+    {
+        sulfur_scene_asset* host = sulfur_scene_instance_get_asset(target.native);
+        sulfur_scene* scene;
+        sulfur_status status = sulfur_scene_create(host.coordinates, &scene);
+        scope (exit) sulfur_scene_destroy(scene);
+        if (status == SULFUR_STATUS_SUCCESS && host.axes.right != sulfur_scene_axis.SULFUR_SCENE_AXIS_UNKNOWN)
+            status = sulfur_scene_set_axes(scene, host.axes, host.unit_meters);
+        foreach (index; 0 .. definitions)
+        {
+            sulfur_scene_node node = sulfur_scene_node_default();
+            uint definition;
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_scene_add_definition(scene, &node, &definition);
+        }
+        return status == SULFUR_STATUS_SUCCESS
+            ? sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &composed) : status;
+    }
+
+    /// The group that holds the scenes mounted beneath `parent`, made on first use.
+    private static MountGroup mountGroup(Instance target, uint parent, out sulfur_status status)
+    {
+        foreach (group; target.mountGroups)
+        {
+            const uint occurrence = groupOccurrence(target, group);
+            if (occurrence != uint.max && sulfur_scene_instance_parent(target.native, occurrence) == parent)
+                return group;
+        }
+        auto created = new MountGroup;
         sulfur_scene_node node = sulfur_scene_node_default();
-        sulfur_status status = sulfur_scene_instance_add_definition(target.native, &node, &definition);
+        status = sulfur_scene_instance_add_definition(target.native, &node, &created.definition);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return null;
+        uint occurrence;
+        status = sulfur_scene_instance_instantiate(target.native, created.definition, parent, &occurrence);
         if (status != SULFUR_STATUS_SUCCESS)
         {
-            definition = uint.max;
-            fail(failure, SceneStatus.failed, statusText(status));
-            return false;
+            cast(void) sulfur_scene_instance_remove_definition(target.native, created.definition);
+            return null;
         }
-        uint created;
-        status = sulfur_scene_instance_instantiate(target.native, definition, parentOccurrence, &created);
-        if (status == SULFUR_STATUS_SUCCESS && mountScene(target, definition, scene, failure) == SceneStatus.success)
-        {
-            occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(target.native), definition,
-                uint.max);
-            return true;
-        }
-        if (status != SULFUR_STATUS_SUCCESS)
-            fail(failure, SceneStatus.failed, statusText(status));
-        else
-            cast(void) sulfur_scene_instance_remove_occurrence(target.native, created);
-        cast(void) sulfur_scene_instance_remove_definition(target.native, definition);
-        definition = uint.max;
-        return false;
+        target.mountGroups ~= created;
+        return created;
+    }
+
+    private static uint groupOccurrence(Instance target, MountGroup group)
+    {
+        return sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(target.native), group.definition,
+            uint.max);
+    }
+
+    /// The node the entity's own is placed beneath; `uint.max` at the top of the host. A mounted scene's
+    /// group is not the entity's parent: it only stands for the node the scene is mounted beneath.
+    private static uint placementParent(SceneEntity record, Instance target, uint occurrence)
+    {
+        const uint parent = sulfur_scene_instance_parent(target.native, occurrence);
+        return record.mountGroup is null || parent == uint.max ? parent
+            : sulfur_scene_instance_parent(target.native, parent);
     }
 
     /// Composes the scene stored at `sceneResource` beneath `definition`, replacing what was composed
     /// there. Sulfur converts it from its axes and units to the host's. Sulfur's release callback drops
     /// the cache handle.
     private SceneStatus mountScene(Instance target, uint definition, string sceneResource, ref SceneFailure failure)
+    {
+        sulfur_status status;
+        return mountScene(target.native, sulfur_scene_instance_get_asset(target.native).unit_meters, definition,
+            sceneResource, failure, status);
+    }
+
+    /// `unitMeters` is the unit the scene is converted to. `status` tells a failure of Sulfur's from a
+    /// scene that cannot be loaded.
+    private SceneStatus mountScene(sulfur_scene_instance* target, double unitMeters, uint definition,
+        string sceneResource, ref SceneFailure failure, out sulfur_status status)
     {
         ResourceHandle scene;
         if (!acquireScene(sceneResource, scene, failure))
@@ -2521,11 +2916,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (owner is null)
         {
             scene.release();
-            return fail(failure, SceneStatus.failed, statusText(SULFUR_STATUS_ALLOCATION_FAILED));
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            return fail(failure, SceneStatus.failed, statusText(status));
         }
         emplace(owner, scene);
         sulfur_scene_subscene_mapping mapping;
-        sulfur_status status = sulfur_scene_instance_replace_subscene(target.native, definition, child, 0,
+        status = sulfur_scene_instance_replace_subscene(target, definition, child,
+            child.unit_meters / unitMeters,
             &releaseAttachedScene, owner, &mapping);
         if (status != SULFUR_STATUS_SUCCESS)
         {
@@ -2631,7 +3028,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             }
             else
             {
-                if (!target.usesAuthoredConvention && sulfur_scene_instance_parent(target.native, occurrence) == uint.max)
+                if (!target.usesAuthoredConvention && placementParent(record, target, occurrence) == uint.max)
                 {
                     sulfur_scene_axes presented;
                     double meters;
@@ -2696,7 +3093,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             return;
         // The transform relative to the parent is the evaluated world transform brought into the
         // parent's world: the local transform alone omits an authored placement's position.
-        uint parent = sulfur_scene_instance_parent(target.native, occurrence);
+        uint parent = placementParent(record, target, occurrence);
         sulfur_mat4d world, geometryWorld, base, inverseBase;
         sulfur_status baseStatus = parent == uint.max
             ? sulfur_scene_instance_get_root_f64(target.native, &base)
@@ -2743,6 +3140,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         refreshedEntities = refreshedEntities[0 .. 0].assumeSafeAppend();
         animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
         particleEntities = particleEntities[0 .. 0].assumeSafeAppend();
+        followedEntities = null;
+        detachMounts();
         foreach (record; sceneEntityList)
         {
             if (!upToDate(record))
@@ -2785,8 +3184,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             refreshInstance(record);
             refreshEnvironment(record);
         }
-        foreach (record; records)
-            refreshPlacement(record);
+        refreshPlacements(records);
         foreach (record; records)
         {
             refreshVisibility(record);
@@ -3000,6 +3398,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 record.hostInstance = null;
                 record.occurrence = uint.max;
                 record.mountDefinition = uint.max;
+                record.mountGroup = null;
+                record.mountBatch = null;
                 record.attempt = PlacementAttempt.init;
                 fail(record.placementFailure, SceneStatus.instanceNotFound, "the host's scene instance was destroyed");
             }
@@ -3059,20 +3459,22 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         record.instances = null;
     }
 
+    /// The domain's instances go first, with everything placed in them, so nothing is taken out of an
+    /// instance that is about to be destroyed.
     private void releaseDomain(ulong domainIdentifier)
     {
-        foreach (key; sceneEntities.keys)
-            if (key.domain == domainIdentifier)
-                forgetEntity(key);
         foreach (index, record; domains)
         {
             if (record.domain.id() == domainIdentifier)
             {
                 releaseInstances(record);
                 domains = domains[0 .. index] ~ domains[index + 1 .. $];
-                return;
+                break;
             }
         }
+        foreach (key; sceneEntities.keys)
+            if (key.domain == domainIdentifier)
+                forgetEntity(key);
     }
 
     private static extern(C) void releaseAttachedScene(void* owner)
@@ -3324,6 +3726,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         out PersistenceEntry[] entries, out string error)
     {
         error = null;
+        settlePlacements();
         foreach (domRec; domains)
         {
             if (domRec is null || domRec.domain is null) continue;
