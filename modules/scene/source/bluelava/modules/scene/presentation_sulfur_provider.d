@@ -79,6 +79,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ulong particleRevision;
         bool particlesDrawn;
         uint viewpoint;
+        sulfur_scene_camera_pose cameraPose;
         // Post-processing chain, acquired at the first draw, when a graphics target exists.
         bool postProcessAcquired;
         SulfurGraphicsShaderHandle[] postProcess;
@@ -98,6 +99,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         sulfur_graphics_texture*[ulong] sceneTextures;
         BoundEntityShader[EntityReference] sceneVariants;
         bool sceneVariantsChanged;
+        bool meshBuffersReplaced;
         sulfur_graphics_shader*[] retiredVariants;
     }
 
@@ -472,6 +474,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         if (status != SULFUR_STATUS_SUCCESS)
             return fail(failure, ScenePresentationStatus.failed, statusText(status));
         presentation.prepared = false;
+        presentation.meshBuffersReplaced = true;
         return ScenePresentationStatus.success;
     }
 
@@ -797,10 +800,29 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         presentation.prepared = false;
     }
 
-    /// Prepares the renderer from the evaluated instance. A change to the scene, its bound viewpoint
-    /// or the selected camera invalidates the surface, which drops a pane's retained frame, so an
-    /// on-demand surface is drawn again. A renderer whose resources a previous frame still holds is
-    /// prepared again once a pane's retained frame is dropped or a target's submission completes.
+    /// Whether the presentation draws with textures or buffers bound through graphics handles. Their
+    /// owners can write them at any time, for example with video frames or compute results.
+    private static bool readsLiveResources(Presentation presentation)
+    {
+        if (presentation.meshBuffersReplaced || presentation.sceneTextures.length != 0 ||
+            presentation.sceneVariants.length != 0)
+            return true;
+        foreach (variant; presentation.postProcessVariants)
+            if (variant !is null)
+                return true;
+        foreach (ref textures; presentation.postProcessTextures)
+            foreach (texture; textures)
+                if (texture.value != 0)
+                    return true;
+        return false;
+    }
+
+    /// Prepares the renderer from the evaluated instance. A change to the scene, its bound viewpoint,
+    /// the selected camera or that camera's pose invalidates the surface, which drops a pane's retained
+    /// frame, so an on-demand surface is drawn again. A pane that reads live resources is invalidated
+    /// every frame, because their contents can change without a change to the scene. A renderer whose
+    /// resources a previous frame still holds is prepared again once a pane's retained frame is dropped
+    /// or a target's submission completes.
     private sulfur_status prepare(Presentation presentation)
     {
         sulfur_scene_instance* instance = presentation.nativeInstance;
@@ -809,12 +831,20 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ulong lightingRevision = sulfur_scene_instance_lighting_revision(instance);
         ulong particleRevision = sulfur_scene_instance_particle_resource_revision(instance);
         uint viewpoint = cameraOccurrence(instance, boundViewpoint);
+        // Navigation and viewpoint transitions move the camera without a new scene revision. A resized
+        // surface is drawn again anyway, so any fixed aspect ratio shows whether the pose changed. A
+        // camera without a pose is reported when the surface is drawn.
+        sulfur_scene_camera_pose cameraPose;
+        cast(void) sulfur_scene_instance_camera_pose(instance,
+            cameraOccurrence(instance, presentation.description.camera), 1, &cameraPose);
         // Particles move every simulation step while any emitter has particles or emission, so a
         // surface showing them is drawn again, and once more after the effects complete.
         bool particlesLive = sulfur_scene_instance_particles_pending(instance);
-        if (!presentation.prepared || presentation.cameraChanged || revision != presentation.revision ||
+        bool readsLive = graphicsAccess.nativePane(presentation.surface) !is null && readsLiveResources(presentation);
+        if (!presentation.prepared || presentation.cameraChanged || readsLive || revision != presentation.revision ||
             materialRevision != presentation.materialRevision ||
             lightingRevision != presentation.lightingRevision || viewpoint != presentation.viewpoint ||
+            cameraPose != presentation.cameraPose ||
             particleRevision != presentation.particleRevision || particlesLive || presentation.particlesDrawn)
             cast(void) graphics.invalidate(presentation.surface);
 
@@ -842,6 +872,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         presentation.particleRevision = particleRevision;
         presentation.particlesDrawn = particlesLive;
         presentation.viewpoint = viewpoint;
+        presentation.cameraPose = cameraPose;
         return SULFUR_STATUS_SUCCESS;
     }
 
@@ -1418,9 +1449,11 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         if (view.failure.status != ScenePresentationStatus.success &&
             view.failure.status != ScenePresentationStatus.invalidCamera)
             return;
+        PaneDescription pane = PaneDescription(bounds, component.stackingOrder);
+        pane.redrawEveryFrame = false;
         ScenePresentationFailure failure;
-        if (presentInPane(instance, PaneDescription(bounds, component.stackingOrder), ScenePresentationDescription.init,
-            view.presentation, view.surface, failure) != ScenePresentationStatus.success)
+        if (presentInPane(instance, pane, ScenePresentationDescription.init, view.presentation, view.surface,
+            failure) != ScenePresentationStatus.success)
         {
             if (failure != view.failure)
                 stderr.writeln(sulfurScenePresentationModuleIdentifier, ": cannot show the scene of entity ",

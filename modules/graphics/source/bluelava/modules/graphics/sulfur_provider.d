@@ -894,8 +894,11 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
                 {
                     if (surface !is null && surface.handle.value == id)
                     {
-                        surface.redrawEveryFrame = propMapBool(entry.payload, "redrawEveryFrame",
-                            surface.redrawEveryFrame);
+                        // A pane's creator decides how it redraws. The saved pane with this handle may
+                        // have been another one.
+                        if (surface.pane is null)
+                            surface.redrawEveryFrame = propMapBool(entry.payload, "redrawEveryFrame",
+                                surface.redrawEveryFrame);
                         if (surface.target !is null && w > 0 && h > 0 &&
                             (w != surface.extent.width || h != surface.extent.height))
                         {

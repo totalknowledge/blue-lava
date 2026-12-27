@@ -101,7 +101,9 @@ struct ScenePresentationFailure
 /// the graphics context it draws with. The provider runs no loop of its own.
 interface ScenePresentationCapability
 {
-    /// Presents `instance` in a new pane of the window.
+    /// Presents `instance` in a new pane of the window. A pane whose `redrawEveryFrame` is false is
+    /// drawn again whenever the scene, its bound viewpoint or the selected camera changes, and every
+    /// frame while it draws with textures or buffers bound through graphics handles.
     ScenePresentationStatus presentInPane(SceneInstanceHandle instance, PaneDescription pane,
         ScenePresentationDescription description, out ScenePresentationHandle presentation,
         out GraphicsHandle surface, out ScenePresentationFailure failure);
