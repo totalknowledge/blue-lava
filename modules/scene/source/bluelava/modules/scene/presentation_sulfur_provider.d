@@ -396,7 +396,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         sulfur_scene_viewport viewport;
         if (!graphicsAccess.surfaceViewport(presentation.surface, viewport))
             return fail(failure, ScenePresentationStatus.surfaceUnavailable, null);
-        auto instance = presentation.nativeInstance;
+        auto instance = scene.nativeInstance(presentation.instance);
         uint camera = cameraOccurrence(instance, presentation.description.camera);
         sulfur_scene_camera_pose pose;
         auto status = sulfur_scene_instance_camera_pose(instance, camera, cast(float)(viewport.width / viewport.height), &pose);

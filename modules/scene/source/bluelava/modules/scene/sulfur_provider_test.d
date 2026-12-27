@@ -21,6 +21,7 @@ import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorizati
 import bluelava.sulfur : SulfurSceneAudioAccess;
 import bluelava.sulfur.native;
 import core.stdc.string : strlen;
+import std.conv : to;
 import std.math : abs;
 
 /// Serves synthetic scene documents from memory under `memory://`.
@@ -787,6 +788,14 @@ private bool resolvedVisible(sulfur_scene_instance* native, uint occurrence)
     return visible;
 }
 
+/// The node a mounted scene was mounted beneath. The node between them holds every scene mounted there.
+private uint mountParent(sulfur_scene_instance* native, uint occurrence)
+{
+    const uint group = sulfur_scene_instance_parent(native, occurrence);
+    assert(group != uint.max);
+    return sulfur_scene_instance_parent(native, group);
+}
+
 /// The x translation of a top-level occurrence of an instance whose root is not moved.
 private double worldTranslationX(sulfur_scene_instance* native, uint occurrence)
 {
@@ -821,15 +830,16 @@ unittest
     assert(domain.components().attach(second, SceneMountComponent("memory://scenes/triangle.gltf", "Door")) ==
         ComponentStatus.success);
     assert(scene.instances(domainIdentifier) == [worldInstance]);
-    assert(acquiredScenes(context) == 2);
 
+    // Mounts wait for the frame, or for the first question about a placement, and are then applied together.
     SceneInstanceHandle instance;
     SceneNode firstNode, secondNode;
     assert(association.entityNode(first, instance, firstNode) && instance == worldInstance);
     assert(association.entityNode(second, instance, secondNode) && instance == worldInstance);
+    assert(acquiredScenes(context) == 2);
     assert(firstNode != secondNode);
-    assert(sulfur_scene_instance_parent(native, firstNode.value) == uint.max);
-    assert(sulfur_scene_instance_parent(native, secondNode.value) == occurrenceNamed(native, "Door"));
+    assert(mountParent(native, firstNode.value) == uint.max);
+    assert(mountParent(native, secondNode.value) == occurrenceNamed(native, "Door"));
     EntityReference found;
     assert(association.nodeEntity(worldInstance, firstNode, found) && found == first);
     frame(context);
@@ -849,7 +859,7 @@ unittest
     assert(acquiredScenes(context) == 2);
     frame(context);
     assert(association.entityNode(second, instance, secondNode));
-    assert(sulfur_scene_instance_parent(native, secondNode.value) == occurrenceNamed(native, "Door"));
+    assert(mountParent(native, secondNode.value) == occurrenceNamed(native, "Door"));
 
     EntityReference missing = placedEntity(domain, 4, world);
     assert(domain.components().attach(missing, SceneMountComponent("memory://scenes/triangle.gltf", "Missing")) ==
@@ -862,7 +872,145 @@ unittest
     assert(association.associationFailure(both).status == SceneStatus.unsupported);
 
     assert(domain.entities().destroy(second.entityIdentifier) == EntityStatus.success);
+    frame(context);
     assert(acquiredScenes(context) == 1);
+    assert(domain.destroy() == DomainStatus.success);
+    assert(acquiredScenes(context) == 0);
+}
+
+// However many entities are mounted or removed in one frame, the host's hierarchy is committed a small,
+// fixed number of times. One entity's failure is its own, and a mount can wait for a node that another
+// mount of the same frame brings.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    auto components = domain.components();
+    EntityReference world = createEntity(domain, 1);
+    assert(components.attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) == ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    frame(context);
+
+    ulong nextIdentifier = 2;
+    EntityReference[] mountMany(size_t count)
+    {
+        EntityReference[] mounted;
+        foreach (index; 0 .. count)
+        {
+            EntityReference entity = placedEntity(domain, nextIdentifier++, world);
+            assert(components.attach(entity, SceneMountComponent(index % 3 == 0 ? "memory://scenes/animated.gltf"
+                : "memory://scenes/triangle.gltf", index % 2 == 0 ? "" : "Door")) == ComponentStatus.success);
+            SceneTransformComponent transform;
+            transform.authority = gameplayAuthority;
+            transform.translationX = index + 1;
+            assert(components.attach(entity, transform) == ComponentStatus.success);
+            mounted ~= entity;
+        }
+        return mounted;
+    }
+    ulong commitsOfFrame()
+    {
+        const ulong before = sulfur_scene_instance_structure_revision(native);
+        frame(context);
+        return sulfur_scene_instance_structure_revision(native) - before;
+    }
+    void remove(EntityReference[] entities)
+    {
+        foreach (entity; entities)
+            assert(domain.entities().destroy(entity.entityIdentifier) == EntityStatus.success);
+    }
+
+    // The first batch also makes the nodes that hold the mounts of the two parents.
+    EntityReference[] few = mountMany(4);
+    const ulong first = commitsOfFrame();
+    assert(first <= 10, first.to!string);
+    EntityReference[] many = mountMany(200);
+    const ulong mounting = commitsOfFrame();
+    assert(mounting <= 5, mounting.to!string);
+
+    bool[uint] nodes;
+    SceneInstanceHandle instance;
+    SceneNode node;
+    foreach (index, entity; many)
+    {
+        assert(association.entityNode(entity, instance, node));
+        assert(node.value !in nodes);
+        nodes[node.value] = true;
+        assert(mountParent(native, node.value) == (index % 2 == 0 ? uint.max : occurrenceNamed(native, "Door")));
+        assert(components.get!SceneTransformComponent(entity).translationX == index + 1);
+        assert(sulfur_scene_next_child(sulfur_scene_instance_get_asset(native), node.value, uint.max) != uint.max);
+        if (index % 2 == 0)
+            assert(worldTranslationX(native, node.value) == index + 1);
+    }
+    SceneFailure failure;
+    assert(association.playAnimation(many[3], "Slide", false, failure) == SceneStatus.success, failure.describe());
+
+    // Mounted beneath another node, together.
+    foreach (entity; many[0 .. 100])
+    {
+        SceneMountComponent* mount = components.get!SceneMountComponent(entity);
+        mount.parent = mount.parent.length == 0 ? "Pillar" : "";
+    }
+    const ulong moving = commitsOfFrame();
+    assert(moving <= 9, moving.to!string);
+    foreach (index, entity; many[0 .. 100])
+    {
+        assert(association.entityNode(entity, instance, node));
+        assert(mountParent(native, node.value) == (index % 2 == 0 ? occurrenceNamed(native, "Pillar") : uint.max));
+    }
+
+    // Mounts of both batches leave together, one commit for each parent, and the others stay.
+    remove(few[0 .. 2] ~ many[0 .. 150]);
+    const ulong removal = commitsOfFrame();
+    assert(removal <= 3, removal.to!string);
+    foreach (entity; few[2 .. $] ~ many[150 .. $])
+        assert(association.entityNode(entity, instance, node));
+    remove(few[2 .. $] ~ many[150 .. $]);
+    assert(commitsOfFrame() <= 3);
+    assert(acquiredScenes(context) == 1);
+
+    // Removed and mounted in the same frame.
+    few = mountMany(20);
+    frame(context);
+    remove(few);
+    many = mountMany(20);
+    assert(commitsOfFrame() <= 7);
+    foreach (entity; many)
+        assert(association.entityNode(entity, instance, node));
+
+    // A scene that cannot be loaded, and scenes mounted beneath a node that another mount brings.
+    remove(many);
+    frame(context);
+    assert(acquiredScenes(context) == 1);
+    EntityReference broken = placedEntity(domain, nextIdentifier++, world);
+    assert(components.attach(broken, SceneMountComponent("memory://scenes/broken.x3d")) == ComponentStatus.success);
+    EntityReference early = placedEntity(domain, nextIdentifier++, world);
+    assert(components.attach(early, SceneMountComponent("memory://scenes/triangle.gltf", "Slider")) ==
+        ComponentStatus.success);
+    EntityReference carrier = placedEntity(domain, nextIdentifier++, world);
+    assert(components.attach(carrier, SceneMountComponent("memory://scenes/animated.gltf")) ==
+        ComponentStatus.success);
+    EntityReference late = placedEntity(domain, nextIdentifier++, world);
+    assert(components.attach(late, SceneMountComponent("memory://scenes/triangle.gltf", "Slider")) ==
+        ComponentStatus.success);
+    frame(context);
+    assert(association.associationFailure(broken).status != SceneStatus.success);
+    assert(!association.entityNode(broken, instance, node));
+    assert(association.entityNode(carrier, instance, node));
+    foreach (entity; [early, late])
+    {
+        assert(association.entityNode(entity, instance, node));
+        assert(mountParent(native, node.value) == occurrenceNamed(native, "Slider"));
+    }
+    const ulong settled = sulfur_scene_instance_structure_revision(native);
+    foreach (_; 0 .. 3)
+        frame(context);
+    assert(sulfur_scene_instance_structure_revision(native) == settled);
+
     assert(domain.destroy() == DomainStatus.success);
     assert(acquiredScenes(context) == 0);
 }
