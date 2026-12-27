@@ -70,20 +70,19 @@ final class WardrobePackageBackend : ContentPackageBackend
         return true;
     }
 
-    bool inspectPackage(string databasePath, out GameManifest manifest,
+    bool inspectPackage(ResourceProvider provider, out GameManifest manifest,
         out bool hasIntegrity, out SignedContentManifest integrity, out string error)
     {
         manifest = GameManifest.init;
         hasIntegrity = false;
         integrity = SignedContentManifest.init;
 
-        WardrobeResourceProvider reader = WardrobeResourceProvider.open(databasePath,
-            WARDROBE_READ_ONLY, error);
+        auto reader = cast(WardrobeResourceProvider) provider;
         if (reader is null)
         {
+            error = "Package provider is not an open Wardrobe database";
             return false;
         }
-        scope (exit) reader.destroy();
 
         string[] manifestPointers;
         if (!reader.listPointers("manifest", manifestPointers, error))
@@ -135,17 +134,16 @@ final class WardrobePackageBackend : ContentPackageBackend
         }
     }
 
-    bool readPackageBytes(string databasePath, string pointer, out immutable(ubyte)[] bytes,
+    bool readPackageBytes(ResourceProvider provider, string pointer, out immutable(ubyte)[] bytes,
         out string error)
     {
         bytes = null;
-        WardrobeResourceProvider reader = WardrobeResourceProvider.open(databasePath,
-            WARDROBE_READ_ONLY, error);
+        auto reader = cast(WardrobeResourceProvider) provider;
         if (reader is null)
         {
+            error = "Package provider is not an open Wardrobe database";
             return false;
         }
-        scope (exit) reader.destroy();
 
         OwnedResource res = reader.retrieve(ResourceId(pointer));
         scope (exit) reader.release(ResourceId(pointer));
