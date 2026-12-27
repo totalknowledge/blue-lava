@@ -308,6 +308,7 @@ final class Entity
     private string[] entityTags;
     private string[] scriptDefinitions;
     private EntityReference[][string] relationships;
+    private ulong relationshipChanges;
     private string domainName;
 
     this(string owningDomainName, ulong owningContextId, ulong domainId,
@@ -398,6 +399,9 @@ final class Entity
         }
     }
 
+    /// Changes whenever a relationship from this entity is added or removed.
+    ulong relationshipRevision() const { return relationshipChanges; }
+
     EntityReference[] related(string relationshipName)
     {
         EntityReference[]* found = relationshipName in relationships;
@@ -454,6 +458,7 @@ final class Entity
             return EntityStatus.success;
         }
         relationships[relName] ~= target;
+        ++relationshipChanges;
         return EntityStatus.success;
     }
 
@@ -469,6 +474,7 @@ final class Entity
             if (sameReference(existing, target))
             {
                 *found = (*found)[0 .. index] ~ (*found)[index + 1 .. $];
+                ++relationshipChanges;
                 if ((*found).length == 0)
                 {
                     relationships.remove(relName);

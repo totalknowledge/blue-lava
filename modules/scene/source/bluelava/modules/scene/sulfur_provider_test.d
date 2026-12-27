@@ -867,6 +867,157 @@ unittest
     assert(acquiredScenes(context) == 0);
 }
 
+// Entities that did not change are left alone, and everything that can change one is still noticed on
+// the next frame: an edited component, a node the scene moved, activation, a host or a relationship
+// that arrives later, and components that other entities' components moved in storage.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    auto components = domain.components();
+    void idle()
+    {
+        foreach (_; 0 .. 3)
+            frame(context);
+    }
+
+    EntityReference level = createEntity(domain, 1);
+    EntityReference door = createEntity(domain, 2);
+    EntityReference pillar = placedEntity(domain, 3, level);
+    foreach (entity; [door, pillar])
+        assert(components.attach(entity, SceneTransformComponent.init) == ComponentStatus.success);
+    assert(components.attach(door, SceneNodeComponent("Door")) == ComponentStatus.success);
+    assert(components.attach(pillar, SceneNodeComponent("Pillar")) == ComponentStatus.success);
+    SceneInstanceHandle instance;
+    SceneNode node;
+
+    // A host that gains its scene, and a relationship added, while the entities wait for them.
+    assert(components.attach(level, SceneInstanceComponent.init) == ComponentStatus.success);
+    idle();
+    assert(!association.entityNode(pillar, instance, node));
+    components.get!SceneInstanceComponent(level).scene = "memory://scenes/level.x3d";
+    frame(context);
+    assert(association.entityNode(pillar, instance, node));
+    assert(components.get!SceneTransformComponent(pillar).translationX == -1);
+    idle();
+    assert(!association.entityNode(door, instance, node));
+    assert(domain.entities().addRelationship(door.entityIdentifier, sceneHostRelationship, level) ==
+        EntityStatus.success);
+    frame(context);
+    assert(association.entityNode(door, instance, node));
+    assert(components.get!SceneTransformComponent(door).translationX == 1);
+    sulfur_scene_instance* native = access.nativeInstance(instance);
+
+    // The scene drives: it overwrites an edit, and what moves the node is reported.
+    idle();
+    components.get!SceneTransformComponent(door).translationX = 50;
+    frame(context);
+    assert(components.get!SceneTransformComponent(door).translationX == 1);
+    idle();
+    assert(sulfur_scene_instance_set_local_f64(native, node.value,
+        sulfur_transform_translation_f64(sulfur_vec3d(6, 0, 0))) == SULFUR_STATUS_SUCCESS);
+    frame(context);
+    assert(components.get!SceneTransformComponent(door).translationX == 7);
+    assert(components.get!SceneTransformComponent(pillar).translationX == -1);
+
+    // Gameplay drives, from the last reported transform.
+    idle();
+    components.get!SceneTransformComponent(door).authority = gameplayAuthority;
+    frame(context);
+    assert(worldTranslationX(native, node.value) == 7);
+    idle();
+    components.get!SceneTransformComponent(door).translationX = 3;
+    frame(context);
+    assert(worldTranslationX(native, node.value) == 3);
+    components.get!SceneTransformComponent(door).authority = "nobody";
+    frame(context);
+    assert(association.associationFailure(door).status == SceneStatus.failed);
+    components.get!SceneTransformComponent(door).authority = gameplayAuthority;
+    frame(context);
+    assert(association.associationFailure(door).status == SceneStatus.success);
+
+    // Activation, and an edit made while inactive.
+    idle();
+    assert(domain.entities().deactivate(door.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(!resolvedVisible(native, node.value));
+    idle();
+    components.get!SceneTransformComponent(door).translationX = 4;
+    assert(domain.entities().activate(door.entityIdentifier) == EntityStatus.success);
+    frame(context);
+    assert(resolvedVisible(native, node.value));
+    assert(worldTranslationX(native, node.value) == 4);
+
+    // Components move in storage as others are added and removed.
+    foreach (ulong identifier; 10 .. 60)
+        assert(components.attach(createEntity(domain, identifier), SceneTransformComponent.init) ==
+            ComponentStatus.success);
+    idle();
+    components.get!SceneTransformComponent(door).translationX = 8;
+    frame(context);
+    assert(worldTranslationX(native, node.value) == 8);
+    assert(components.remove!SceneTransformComponent(pillar) == ComponentStatus.success);
+    foreach (ulong identifier; 10 .. 60)
+        assert(domain.entities().destroy(identifier) == EntityStatus.success);
+    idle();
+    components.get!SceneTransformComponent(door).translationX = 9;
+    frame(context);
+    assert(worldTranslationX(native, node.value) == 9);
+
+    // Another node, and another scene for the host.
+    components.get!SceneNodeComponent(door).node = "Lantern";
+    components.get!SceneTransformComponent(door).authority = sceneAuthority;
+    frame(context);
+    assert(components.get!SceneTransformComponent(door).translationY == 2);
+    idle();
+    components.get!SceneInstanceComponent(level).scene = "memory://scenes/triangle.gltf";
+    frame(context);
+    assert(!association.entityNode(door, instance, node));
+    assert(access.nativeInstance(instance) is null);
+    components.get!SceneInstanceComponent(level).scene = "memory://scenes/level.x3d";
+    frame(context);
+    assert(association.entityNode(door, instance, node));
+    assert(scene.instances(domainIdentifier) == [instance]);
+}
+
+// An idle entity's transform follows a clip that starts later, from its first frame to its last.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    Domain domain = manualDomain(context);
+    EntityReference level = createEntity(domain, 1);
+    EntityReference slider = placedEntity(domain, 2, level);
+    assert(domain.components().attach(level, SceneInstanceComponent("memory://scenes/animated.gltf")) ==
+        ComponentStatus.success);
+    assert(domain.components().attach(slider, SceneNodeComponent("Slider")) == ComponentStatus.success);
+    assert(domain.components().attach(slider, SceneTransformComponent.init) == ComponentStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    double advance(ulong nanoseconds)
+    {
+        assert(domain.advanceManual(nanoseconds) == nanoseconds);
+        frame(context);
+        return domain.components().get!SceneTransformComponent(slider).translationX;
+    }
+    foreach (_; 0 .. 20)
+        assert(advance(250_000_000) == 0);
+    SceneFailure failure;
+    assert(association.playAnimation(slider, "Slide", false, failure) == SceneStatus.success, failure.describe());
+    assert(advance(250_000_000) == 1);
+    assert(advance(500_000_000) == 3);
+    assert(advance(250_000_000) == 4);
+    foreach (_; 0 .. 4)
+        assert(advance(250_000_000) == 4);
+    assert(association.playAnimation(slider, "Slide", false, failure) == SceneStatus.success, failure.describe());
+    assert(advance(500_000_000) == 2);
+}
+
 // A particle component makes a Sulfur emitter on an anchor at its offset beneath the entity's node,
 // drawing a mesh of a scene placed hidden beside it. Bursts reach it, and removing the component
 // removes the emitter, the anchor and the mesh scene.
@@ -1240,6 +1391,16 @@ unittest
     assert(environment.source == source && !environment.settings.background_visible);
     assert(environment.settings.specular_intensity == 0.25f);
     assert(domain.components().remove!SceneEnvironmentComponent(model) == ComponentStatus.success);
+    frame(context);
+    assert(sulfur_scene_instance_get_environment(nativeModel) is null);
+
+    // Physics applies a gameplay transform between frames, which must not hide the removal.
+    assert(domain.components().attach(model, SceneTransformComponent(gameplayAuthority)) == ComponentStatus.success);
+    assert(domain.components().attach(model, panorama) == ComponentStatus.success);
+    frame(context);
+    assert(sulfur_scene_instance_get_environment(nativeModel) !is null);
+    assert(domain.components().remove!SceneEnvironmentComponent(model) == ComponentStatus.success);
+    access.applyGameplayTransform(model);
     frame(context);
     assert(sulfur_scene_instance_get_environment(nativeModel) is null);
     EntityReference slider = placedEntity(domain, 2, model);
