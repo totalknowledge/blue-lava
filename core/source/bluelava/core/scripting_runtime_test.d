@@ -1107,6 +1107,15 @@ unittest
             if (bluelava.session_state() !== "mainMenu") return "not-in-menu";
             if (bluelava.session_has_authority() !== 1) return "no-authority";
 
+            bluelava.session_enable_domain("world", 0);
+            var refused = false;
+            try { bluelava.session_start_new_game(); } catch (e) { refused = true; }
+            if (!refused || bluelava.session_state() !== "mainMenu") return "disabled-domain-started";
+            bluelava.session_enable_domain("world", 1);
+            var unknown = false;
+            try { bluelava.session_enable_domain("menu", 0); } catch (e) { unknown = true; }
+            if (!unknown) return "menu-domain-disabled";
+
             bluelava.session_start_new_game();
             if (bluelava.session_state() !== "active") return "not-active";
             if (bluelava.session_generation() !== 1) return "bad-gen-1";

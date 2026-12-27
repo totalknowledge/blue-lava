@@ -33,6 +33,7 @@ final class ScriptSessionApi
         auto strToI64 = new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64);
         auto i64ToI64 = new ScriptSignature([SULFUR_EMBED_I64], SULFUR_EMBED_I64);
         auto str2ToI64 = new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_I64);
+        auto strI64ToI64 = new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_I64], SULFUR_EMBED_I64);
         auto str3ToI64 = new ScriptSignature(
             [SULFUR_EMBED_STRING, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_I64);
         auto str2I64ToStr = new ScriptSignature(
@@ -51,6 +52,8 @@ final class ScriptSessionApi
                 &scriptCallTrampoline!(ScriptSessionApi, "hasAuthority", "session_has_authority"), self),
             ScriptFunction(ScriptApiSurface.session, "session_start_new_game", noArgsI64,
                 &scriptCallTrampoline!(ScriptSessionApi, "startNewGame", "session_start_new_game"), self),
+            ScriptFunction(ScriptApiSurface.session, "session_enable_domain", strI64ToI64,
+                &scriptCallTrampoline!(ScriptSessionApi, "enableDomain", "session_enable_domain"), self),
             ScriptFunction(ScriptApiSurface.session, "session_continue_game", strToI64,
                 &scriptCallTrampoline!(ScriptSessionApi, "continueGame", "session_continue_game"), self),
             ScriptFunction(ScriptApiSurface.session, "session_save_count", str2ToI64,
@@ -194,6 +197,21 @@ final class ScriptSessionApi
         if (!requireControlAllowed(sm, call)) return SULFUR_STATUS_INVALID_ARGUMENT;
         SessionResult res = sm.startNewGameFromScript(owningDomain);
         if (!res.ok()) return failSessionStatus(call, res.status, res.error);
+        return call.returnInteger(1);
+    }
+
+    sulfur_status enableDomain(ref ScriptCall call)
+    {
+        string identifier;
+        long enabled;
+        if (!call.expectArguments(2) || !call.text(0, identifier) || !call.integer(1, enabled))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        auto sm = manager(call);
+        if (sm is null) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (!requireControlAllowed(sm, call)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        SessionStatus st = sm.setGameplayDomainEnabled(identifier, enabled != 0);
+        if (st != SessionStatus.success)
+            return failSessionStatus(call, st, "'" ~ identifier ~ "' is not a gameplay domain");
         return call.returnInteger(1);
     }
 

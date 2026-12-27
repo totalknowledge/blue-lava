@@ -377,6 +377,7 @@ final class GameSessionManager
     private SessionLifecycleHandler[] handlers;
     private Domain scriptRestartDomain;
     private bool destroyed = false;
+    private bool[string] disabledDomains;
 
     package this(EngineContext owningContext)
     {
@@ -438,6 +439,7 @@ final class GameSessionManager
         config.policy.sessionPersistenceScopes = sessionConfig.policy.sessionPersistenceScopes.dup;
         config.policy.continueCategories = sessionConfig.policy.continueCategories.dup;
         config.defaultPersistenceScopes = sessionConfig.defaultPersistenceScopes.dup;
+        disabledDomains = null;
         configured = true;
         return SessionStatus.success;
     }
@@ -597,6 +599,34 @@ final class GameSessionManager
         return inferred;
     }
 
+    /// Selects whether later new-game and load operations create a gameplay domain. Every gameplay
+    /// domain starts enabled. A disabled domain still exists when a loaded save contains it. Live
+    /// domains are not changed, and a session joined under remote authority creates every domain.
+    SessionStatus setGameplayDomainEnabled(string identifier, bool enabled)
+    {
+        if (destroyed)
+            return SessionStatus.contextDestroyed;
+        if (!effectiveGameplayDomains().canFind(identifier))
+            return SessionStatus.invalidArgument;
+        if (enabled)
+            disabledDomains.remove(identifier);
+        else
+            disabledDomains[identifier] = true;
+        return SessionStatus.success;
+    }
+
+    /// Returns the gameplay domains that a new game creates.
+    string[] enabledGameplayDomains() const
+    {
+        string[] enabled;
+        foreach (id; effectiveGameplayDomains())
+        {
+            if ((id in disabledDomains) is null)
+                enabled ~= id;
+        }
+        return enabled;
+    }
+
     /// Returns the applicable persistence scopes for gameplay session saves and Continue discovery.
     string[] effectiveSessionScopes()
     {
@@ -715,6 +745,14 @@ final class GameSessionManager
             res.error = "No gameplay domains are configured for starting a new game";
             return finishResult(res, currentState);
         }
+        string[] newGameIds = opts.remoteAuthority ? gameplayIds : enabledGameplayDomains();
+        if (newGameIds.length == 0)
+        {
+            res.status = SessionStatus.notConfigured;
+            res.state = currentState;
+            res.error = "Every gameplay domain is disabled for starting a new game";
+            return finishResult(res, currentState);
+        }
 
         if (scriptDomain != 0)
         {
@@ -764,7 +802,7 @@ final class GameSessionManager
 
         string[] createdIds;
         string createErr;
-        SessionStatus createSt = createAndPopulateGameplayDomains(gameplayIds, createdIds, createErr,
+        SessionStatus createSt = createAndPopulateGameplayDomains(newGameIds, createdIds, createErr,
             opts.remoteAuthority);
         if (createSt != SessionStatus.success)
         {
@@ -792,7 +830,7 @@ final class GameSessionManager
         }
 
         string startErr;
-        if (!startDomains(gameplayIds, startErr))
+        if (!startDomains(newGameIds, startErr))
         {
             rollbackDomains(createdIds);
             currentState = hasRunningMenuDomains() ? SessionState.mainMenu : SessionState.inactive;
@@ -1178,11 +1216,11 @@ final class GameSessionManager
             return finishResult(res, prev);
         }
 
-        // Create any configured gameplay domains not restored by persistence (without duplicating
+        // Create any enabled gameplay domains not restored by persistence (without duplicating
         // startup prefabs in restored domains).
         string[] gameplayIds = effectiveGameplayDomains();
         string[] newlyCreated;
-        foreach (domId; gameplayIds)
+        foreach (domId; enabledGameplayDomains())
         {
             Domain existing;
             if (!engine.domains().lookup(domId, existing))
@@ -1205,12 +1243,14 @@ final class GameSessionManager
         }
 
         // Ensure gameplay domains are started/running unless preservePausedState keeps a paused domain paused.
-        bool allPaused = gameplayIds.length != 0;
+        bool anyPresent = false;
+        bool allPaused = true;
         foreach (domId; gameplayIds)
         {
             Domain dom;
             if (!engine.domains().lookup(domId, dom))
                 continue;
+            anyPresent = true;
             if (dom.state() == DomainLifecycleState.created || dom.state() == DomainLifecycleState.stopped)
             {
                 DomainStatus st = dom.start();
@@ -1242,7 +1282,7 @@ final class GameSessionManager
         }
 
         ctx.sessionGeneration = generation + 1;
-        ctx.targetState = (opts.preservePausedState && allPaused)
+        ctx.targetState = (opts.preservePausedState && anyPresent && allPaused)
             ? SessionState.paused : SessionState.active;
         if (!runRestoreHandlers(ctx, res))
         {

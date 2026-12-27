@@ -576,8 +576,9 @@ unittest
     ManifestFailure mf;
     assert(ctx.applyManifest(manifest, mf) == ManifestStatus.success);
     assert(ctx.session().enterMainMenu().ok());
+    assert(ctx.session().setGameplayDomainEnabled("world", false) == SessionStatus.success);
 
-    // A local game needs local authority; a remote one does not.
+    // A local game needs local authority; a remote one does not, and creates every domain.
     assert(!ctx.session().startNewGame().ok());
     SessionStartOptions remote;
     remote.remoteAuthority = true;
@@ -606,4 +607,91 @@ unittest
     string listError;
     cast(void) saveStore.listSaves("world", "", "", saves, listError);
     assert(saves.length == 0);
+}
+
+unittest
+{
+    // A game names the gameplay domains it needs: the others are never created by a new game or a
+    // load, a save restores the domain it contains, and a new configuration enables everything.
+    auto ctx = EngineContext.create();
+    scope (exit) ctx.destroy();
+    ctx.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    ctx.persistence().setLocalAuthority(true);
+    registerSessionTestPrefabs(ctx);
+    auto saveStore = new MemoryPersistenceStorageProvider("saves");
+    auto prefStore = new MemoryPersistenceStorageProvider("prefs");
+    assert(ctx.persistence().registerStorageProvider("saves", saveStore,
+        PersistenceAuthority.authoritativeServer, true) == PersistenceStatus.success);
+    assert(ctx.persistence().registerStorageProvider("prefs", prefStore,
+        PersistenceAuthority.userLocal, true) == PersistenceStatus.success);
+
+    GameManifest manifest = buildSessionTestManifest(true);
+    DomainConfig arena;
+    arena.identifier = "arena";
+    arena.name = "Arena";
+    arena.description = "Second gameplay domain";
+    arena.stepMode = DomainStepMode.manual;
+    manifest.startupDomains ~= arena;
+    manifest.startupInstances ~= StartupPrefabInstance("arena", "hero");
+    manifest.session.gameplayDomains ~= "arena";
+    manifest.persistence.policies[0].domainRules ~= PersistenceRule("arena", true);
+    ManifestFailure mf;
+    assert(ctx.applyManifest(manifest, mf) == ManifestStatus.success);
+    auto session = ctx.session();
+    assert(session.enterMainMenu().ok());
+
+    Domain world;
+    Domain other;
+    assert(session.enabledGameplayDomains() == ["world", "arena"]);
+    assert(session.startNewGame().ok());
+    assert(ctx.domains().lookup("world", world) && ctx.domains().lookup("arena", other));
+    assert(session.saveGame("both").ok());
+
+    assert(session.setGameplayDomainEnabled("menu", false) == SessionStatus.invalidArgument);
+    assert(session.setGameplayDomainEnabled("missing", false) == SessionStatus.invalidArgument);
+    assert(session.setGameplayDomainEnabled("arena", false) == SessionStatus.success);
+    assert(ctx.domains().lookup("arena", other));
+    assert(session.effectiveGameplayDomains() == ["world", "arena"]);
+    assert(session.enabledGameplayDomains() == ["world"]);
+
+    SessionResult started = session.startNewGame();
+    assert(started.ok(), started.error);
+    assert(ctx.domains().lookup("world", world) && world.entities().count() == 1);
+    assert(!ctx.domains().lookup("arena", other));
+    assert(session.pauseGameplay().ok());
+    assert(session.resumeGameplay().ok());
+    assert(session.saveGame("world-only").ok());
+
+    // Switching: the next new game replaces one domain with the other.
+    assert(session.setGameplayDomainEnabled("world", false) == SessionStatus.success);
+    assert(session.setGameplayDomainEnabled("arena", true) == SessionStatus.success);
+    assert(session.startNewGame().ok());
+    assert(!ctx.domains().lookup("world", world));
+    assert(ctx.domains().lookup("arena", other) && other.entities().count() == 1);
+
+    // With every domain disabled, a new game leaves the current one running.
+    assert(session.setGameplayDomainEnabled("arena", false) == SessionStatus.success);
+    assert(session.startNewGame().status == SessionStatus.notConfigured);
+    assert(session.state() == SessionState.active);
+    assert(ctx.domains().lookup("arena", other));
+
+    // Loading then creates exactly the domains in the save.
+    SessionResult loaded = session.loadGame("world-only");
+    assert(loaded.ok(), loaded.error);
+    assert(ctx.domains().lookup("world", world) && world.entities().count() == 1);
+    assert(world.state() == DomainLifecycleState.running);
+    assert(!ctx.domains().lookup("arena", other));
+    assert(session.loadGame("both").ok());
+    assert(ctx.domains().lookup("world", world) && ctx.domains().lookup("arena", other));
+
+    // An enabled domain missing from the save is created, as before.
+    assert(session.setGameplayDomainEnabled("arena", true) == SessionStatus.success);
+    assert(session.loadGame("world-only").ok());
+    assert(ctx.domains().lookup("arena", other) && other.entities().count() == 1);
+
+    SessionConfig same = cast(SessionConfig) session.configuration();
+    assert(session.setGameplayDomainEnabled("world", false) == SessionStatus.success);
+    string error;
+    assert(session.configure(same, error) == SessionStatus.success, error);
+    assert(session.enabledGameplayDomains() == ["world", "arena"]);
 }
