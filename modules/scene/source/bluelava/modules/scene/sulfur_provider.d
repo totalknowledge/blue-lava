@@ -520,6 +520,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         ulong refreshedAssociations;
         ulong refreshedRelationships;
         size_t position;
+        /// Whether `followedEntities` holds the entity: once, however many components it gained.
+        bool followed;
 
         bool holdsInstance;
         string scene;
@@ -2237,7 +2239,11 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             case SceneComponentKind.transform: record.holdsTransform = true; break;
         }
         refreshInstance(record);
-        followedEntities ~= record;
+        if (!record.followed)
+        {
+            record.followed = true;
+            followedEntities ~= record;
+        }
     }
 
     private void unfollowComponent(EntityKey key, SceneComponentKind kind)
@@ -2350,8 +2356,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     {
         if (followedEntities.length == 0 && removedMounts.length == 0)
             return;
-        SceneEntity[] records = followedEntities;
-        followedEntities = null;
+        SceneEntity[] records = takeFollowedEntities();
         refreshPlacements(records);
         foreach (record; records)
         {
@@ -2360,6 +2365,15 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             refreshVisibility(record);
             pushTransform(record);
         }
+    }
+
+    private SceneEntity[] takeFollowedEntities()
+    {
+        SceneEntity[] records = followedEntities;
+        followedEntities = null;
+        foreach (record; records)
+            record.followed = false;
+        return records;
     }
 
     /// Refreshes the entities' placements. Every mount they lose is removed before any is attached, and
@@ -3140,7 +3154,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         refreshedEntities = refreshedEntities[0 .. 0].assumeSafeAppend();
         animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
         particleEntities = particleEntities[0 .. 0].assumeSafeAppend();
-        followedEntities = null;
+        cast(void) takeFollowedEntities();
         detachMounts();
         foreach (record; sceneEntityList)
         {
