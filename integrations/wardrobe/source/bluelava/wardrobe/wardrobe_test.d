@@ -1581,3 +1581,148 @@ unittest
     assert(grants.length == 1 && grants[0].principal == "alice");
     assert(grants[0].tokenDigest == alice.tokenDigest && grants[0].permissions == alice.permissions);
 }
+
+// Discovery opens each package once, however many resources its integrity manifest lists, and still
+// refuses a package whose resources or signed manifest were changed.
+unittest
+{
+    import bluelava.core.content_package : ContentPackageBackend,
+        ContentPackageManager, ContentPackageRecord, ContentPackageState;
+    import bluelava.core.content_verification : ContentDigest, ContentVerificationStatus,
+        SignedContentManifest;
+    import bluelava.core.resource : ResourceProvider;
+    import std.conv : hexString;
+    import std.file : tempDir;
+    import std.uuid : randomUUID;
+
+    static final class CountingBackend : ContentPackageBackend
+    {
+        WardrobePackageBackend inner;
+        int opens, closes, reads;
+
+        this() { inner = new WardrobePackageBackend(); }
+
+        bool locateDatabase(string directory, out string path, out string name)
+        {
+            return inner.locateDatabase(directory, path, name);
+        }
+
+        bool inspectPackage(ResourceProvider provider, out GameManifest manifest,
+            out bool hasIntegrity, out SignedContentManifest integrity, out string error)
+        {
+            return inner.inspectPackage(provider, manifest, hasIntegrity, integrity, error);
+        }
+
+        bool openPackageProvider(string path, out ResourceProvider provider, out string error)
+        {
+            ++opens;
+            return inner.openPackageProvider(path, provider, error);
+        }
+
+        void closePackageProvider(ResourceProvider provider)
+        {
+            ++closes;
+            inner.closePackageProvider(provider);
+        }
+
+        bool readPackageBytes(ResourceProvider provider, string pointer,
+            out immutable(ubyte)[] bytes, out string error)
+        {
+            ++reads;
+            return inner.readPackageBytes(provider, pointer, bytes, error);
+        }
+
+        bool readPackageConfigurations(ResourceProvider provider, out ConfigurationLayer[] layers,
+            out string error)
+        {
+            return inner.readPackageConfigurations(provider, layers, error);
+        }
+    }
+
+    string root = buildPath(tempDir(), "bluelava-wardrobe-verify-" ~ randomUUID().toString());
+    mkdirRecurse(root);
+    scope (exit) rmdirRecurse(root);
+
+    // The key, signature and digests are those of Core's content_verification_test.
+    ubyte[32] publicKey = cast(ubyte[32]) hexString!
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    immutable ubyte[] signature = cast(immutable(ubyte)[]) hexString!(
+        "950c106e3ba20ac054fabb2a9e090ecb028576837a7991f82e3b114361d83e5f" ~
+        "89ab2c8e6874d81ea04390ba5134f469d4b2a23c19a199e5304c29e233dff50c");
+    ContentDigest first = ContentDigest("@asset:a");
+    first.sha256 = cast(ubyte[32]) hexString!"1974d92bd968cd5723d7eafd3c5ed66642777c6119fbf81ef42e0cb6af6bc405";
+    ContentDigest second = ContentDigest("@module:b");
+    second.sha256 = cast(ubyte[32]) hexString!"c93670b73c75680dac14ae7e3a6220ac32af4c41c94ed97eb116a3c3a54037ef";
+
+    // Writes a package, discovers it and returns its record. A null resource is left out.
+    ContentPackageRecord discover(string name, const(ubyte)[] sig, string a, string b,
+        string contentIdentifier, int expectedReads)
+    {
+        string location = buildPath(root, name);
+        string err;
+        auto writer = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+        GameManifest manifest;
+        manifest.identifier = "example.expansion";
+        manifest.title = "Example";
+        manifest.description = "Integrity verification test package";
+        manifest.author = "Blue Lava";
+        manifest.license = "MIT";
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.headless];
+        assert(writer.upsertManifest(manifest, err), err);
+        ResourceMetadata meta;
+        meta.typeName = "asset";
+        if (a !is null)
+            assert(writer.upsertResource(ResourceId("@asset:a"), cast(const(ubyte)[]) a, meta, err), err);
+        if (b !is null)
+            assert(writer.upsertResource(ResourceId("@module:b"), cast(const(ubyte)[]) b, meta, err), err);
+        assert(writer.upsertSignedContentManifest(
+            SignedContentManifest(contentIdentifier, [first, second], sig), err), err);
+        writer.destroy();
+        // Checkpoint the log so the database opens read-only.
+        writer = WardrobeResourceProvider.open(location, WARDROBE_READ_WRITE, err);
+        assert(writer !is null, err);
+        writer.destroy();
+
+        auto context = EngineContext.create();
+        scope (exit) context.destroy();
+        ContentPackageManager packages = context.packages();
+        packages.addPublisherPublicKey(publicKey);
+        auto backend = new CountingBackend();
+        ContentPackageRecord record;
+        assert(packages.discoverPackage(location, ContentPackageKind.game, backend, false, record));
+        assert(backend.opens == 1 && backend.closes == 1,
+            format("%s: %s opens, %s closes", name, backend.opens, backend.closes));
+        assert(backend.reads == expectedReads, format("%s: %s reads", name, backend.reads));
+        return record;
+    }
+
+    enum a = "first resource";
+    enum b = "second resource bytes";
+    enum id = "example.expansion";
+
+    auto record = discover("signed", signature, a, b, id, 2);
+    assert(record.integrityVerified && record.verificationStatus == ContentVerificationStatus.verified);
+    assert(record.state == ContentPackageState.available);
+    record = discover("signed-changed", signature, a, "second resource bytez", id, 2);
+    assert(!record.integrityVerified && record.state == ContentPackageState.unauthorized);
+    assert(record.verificationStatus == ContentVerificationStatus.digestMismatch);
+    record = discover("signed-missing", signature, a, null, id, 2);
+    assert(!record.integrityVerified && record.state == ContentPackageState.unauthorized);
+    assert(record.verificationStatus == ContentVerificationStatus.missingContent);
+    record = discover("signed-renamed", signature, a, b, "example.other", 0);
+    assert(!record.integrityVerified && record.state == ContentPackageState.unauthorized);
+    assert(record.verificationStatus == ContentVerificationStatus.invalidSignature);
+
+    record = discover("unsigned", null, a, b, id, 2);
+    assert(!record.integrityVerified && record.state == ContentPackageState.available);
+    assert(record.verificationStatus == ContentVerificationStatus.missingSignature);
+    record = discover("unsigned-changed", null, a, "second resource bytez", id, 2);
+    assert(!record.integrityVerified && record.state == ContentPackageState.invalid);
+    assert(record.verificationStatus == ContentVerificationStatus.digestMismatch);
+    record = discover("unsigned-missing", null, a, null, id, 2);
+    assert(!record.integrityVerified && record.state == ContentPackageState.invalid);
+    assert(record.verificationStatus == ContentVerificationStatus.missingContent);
+}

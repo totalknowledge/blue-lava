@@ -106,9 +106,9 @@ interface ContentPackageBackend
     /// be a database directory or contain one named `<dbName>`). Returns false if absent.
     bool locateDatabase(string packageDirectory, out string databasePath, out string databaseName);
 
-    /// Reads manifest and optional integrity metadata WITHOUT executing scripts, shaders,
-    /// or native modules.
-    bool inspectPackage(string databasePath, out GameManifest manifest,
+    /// Reads manifest and optional integrity metadata through an opened package provider
+    /// WITHOUT executing scripts, shaders, or native modules.
+    bool inspectPackage(ResourceProvider provider, out GameManifest manifest,
         out bool hasIntegrity, out SignedContentManifest integrity, out string error);
 
     /// Opens a read-only ResourceProvider for a validated package database.
@@ -117,8 +117,9 @@ interface ContentPackageBackend
     /// Closes a previously opened package provider.
     void closePackageProvider(ResourceProvider provider);
 
-    /// Reads raw bytes of one resource pointer from `databasePath` (used for integrity verification).
-    bool readPackageBytes(string databasePath, string pointer, out immutable(ubyte)[] bytes,
+    /// Reads raw bytes of one resource pointer through an opened package provider (used for
+    /// integrity verification).
+    bool readPackageBytes(ResourceProvider provider, string pointer, out immutable(ubyte)[] bytes,
         out string error);
 
     /// Reads configuration layers contributed by an opened package provider.
@@ -1031,7 +1032,11 @@ final class ContentPackageManager
         bool hasIntegrity;
         SignedContentManifest integrity;
         string inspectErr;
-        if (!backend.inspectPackage(dbPath, manifest, hasIntegrity, integrity, inspectErr))
+        // Opening a package is expensive, so inspection and verification share one provider.
+        ResourceProvider reader;
+        const opened = backend.openPackageProvider(dbPath, reader, inspectErr) && reader !is null;
+        scope (exit) if (reader !is null) backend.closePackageProvider(reader);
+        if (!opened || !backend.inspectPackage(reader, manifest, hasIntegrity, integrity, inspectErr))
         {
             record.state = ContentPackageState.invalid;
             record.diagnostics ~= "Failed to inspect package at '" ~ dbPath ~ "': " ~ inspectErr;
@@ -1062,7 +1067,7 @@ final class ContentPackageManager
         }
 
         // Verify cryptographic integrity & digests against actual content (never trust a read-only open!).
-        verifyPackageIntegrity(record, hasIntegrity, integrity, backend);
+        verifyPackageIntegrity(record, hasIntegrity, integrity, backend, reader);
 
         // Optional entitlement validation for expansions (separate from authenticity).
         if (manifest.packageKind == ContentPackageKind.expansion && entitlementValidator !is null)
@@ -1928,7 +1933,7 @@ final class ContentPackageManager
 
     private void verifyPackageIntegrity(ref ContentPackageRecord rec,
         bool hasIntegrity, const SignedContentManifest integrity,
-        ContentPackageBackend backend)
+        ContentPackageBackend backend, ResourceProvider reader)
     {
         if (!hasIntegrity)
         {
@@ -1971,7 +1976,7 @@ final class ContentPackageManager
                     (string pointer) {
                         immutable(ubyte)[] data;
                         string readErr;
-                        if (!backend.readPackageBytes(rec.locationPath, pointer, data, readErr))
+                        if (!backend.readPackageBytes(reader, pointer, data, readErr))
                             return cast(const(ubyte)[]) null;
                         return cast(const(ubyte)[]) data;
                     });
@@ -2006,7 +2011,7 @@ final class ContentPackageManager
             {
                 immutable(ubyte)[] data;
                 string readErr;
-                if (!backend.readPackageBytes(rec.locationPath, d.pointer, data, readErr))
+                if (!backend.readPackageBytes(reader, d.pointer, data, readErr))
                 {
                     rec.verificationStatus = ContentVerificationStatus.missingContent;
                     rec.state = ContentPackageState.invalid;
