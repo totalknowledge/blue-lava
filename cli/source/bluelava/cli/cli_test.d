@@ -840,6 +840,24 @@ unittest
     assert(cookRes.status == 0, "cook on scaffolded project failed:\n" ~ cookRes.output);
     assert(exists(buildPath(cliProject, "build", "content", "game", "starter-game", ".catalog.drw")));
 
+    // The new project lists `headless`, so it runs headless unchanged.
+    auto headlessRun = execute([cliExe, "run", cliProject, "--headless", "--frames", "5"]);
+    assert(headlessRun.status == 0, "headless run of scaffolded project failed:\n" ~ headlessRun.output);
+
+    // A scene the Player cannot load stops `validate`, `build` and `run`.
+    string worldScene = buildPath(cliProject, "project", "game", "scene", "world.x3d");
+    string starterScene = readText(worldScene);
+    write(worldScene, starterScene.replace("</Scene>", "<Group DEF=\"Same\"/><Group DEF=\"Same\"/></Scene>"));
+    foreach (arguments; [["validate", cliProject], ["build", cliProject, "--headless"],
+        ["run", cliProject, "--headless", "--frames", "5"]])
+    {
+        auto brokenScene = execute([cliExe] ~ arguments);
+        assert(brokenScene.status == 1 && brokenScene.output.canFind("scene/world.x3d") &&
+            brokenScene.output.canFind("Invalid or duplicate DEF name (line 10)"), brokenScene.output);
+    }
+    assert(!exists(buildPath(cliProject, "bundle")));
+    write(worldScene, starterScene);
+
     auto infoRes = execute([cliExe, "info", cliProject]);
     assert(infoRes.status == 0, "info failed:\n" ~ infoRes.output);
     assert(infoRes.output.canFind("starter-game"), infoRes.output);

@@ -117,7 +117,7 @@ struct SceneFailure
         return text;
     }
 
-    private static string statusText(SceneStatus status)
+    static string statusText(SceneStatus status)
     {
         final switch (status)
         {

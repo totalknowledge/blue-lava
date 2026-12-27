@@ -13,7 +13,7 @@ import bluelava.core.entity_model : Entity, EntityLifecycleState, EntityReferenc
 import bluelava.core.persistence;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeRegistrationStatus, componentIdentifierOf;
 import bluelava.core.module_descriptors;
-import bluelava.core.resource : ResourceProviderRegistry;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceProvider, ResourceProviderRegistry;
 import bluelava.core.resource_cache : ResourceCache, ResourceHandle, ResourceLoadContext, ResourceLoader;
 import bluelava.core.trust : ContentOrigin, NativeModuleSource;
 import bluelava.modules.scene.api;
@@ -157,6 +157,68 @@ private final class CachedSceneDocument
     }
 }
 
+/// Loads a scene's `bytes`, stored at `location`, into a new `entry` that `destroySceneDocument`
+/// releases. Every resource the scene refers to resolves through `providers`.
+private sulfur_status loadSceneDocument(ResourceProviderRegistry providers, const(ubyte)[] bytes,
+    string location, out CachedSceneDocument entry, out sulfur_scene_document_diagnostic diagnostic)
+{
+    sulfur_scene_document_configuration config;
+    sulfur_scene_document_configuration_default(&config);
+    config.retain_scripts = true;
+    entry = new CachedSceneDocument;
+    entry.providers = providers;
+    entry.rootLocation = location;
+    config.resolver.relative = &CachedSceneDocument.resolve;
+    config.resolver.user = cast(void*) entry;
+    GC.addRoot(cast(void*) entry);
+    sulfur_status status = sulfur_scene_document_load_memory(bytes.ptr, bytes.length, location.toStringz,
+        &config, &diagnostic, &entry.document);
+    if (status != SULFUR_STATUS_SUCCESS)
+    {
+        destroySceneDocument(entry);
+        entry = null;
+    }
+    return status;
+}
+
+private void destroySceneDocument(CachedSceneDocument entry)
+{
+    sulfur_scene_document_destroy(entry.document);
+    GC.removeRoot(cast(void*) entry);
+}
+
+/// Loads the scene resource `identifier` as the Sulfur scene provider does and releases it again, so
+/// tools can check a scene without an engine context. `reason` says why a scene does not load.
+bool canLoadScene(ResourceProviderRegistry providers, string identifier, out string reason)
+{
+    string providerIdentifier;
+    ResourceId resource;
+    string location = providers.nativeLocation(identifier);
+    ResourceProvider provider = providers.resolve(identifier, providerIdentifier, resource);
+    if (location is null || provider is null || !provider.exists(resource))
+    {
+        reason = SceneFailure.statusText(SceneStatus.resourceUnavailable);
+        return false;
+    }
+    OwnedResource source = provider.retrieve(resource);
+    scope (exit) provider.release(resource);
+
+    CachedSceneDocument entry;
+    sulfur_scene_document_diagnostic diagnostic;
+    if (loadSceneDocument(providers, source.bytes, location, entry, diagnostic) == SULFUR_STATUS_SUCCESS)
+    {
+        destroySceneDocument(entry);
+        return true;
+    }
+    if (diagnostic.source.ptr.fromStringz == location)
+    {
+        diagnostic.source[0] = '\0';
+    }
+    reason = SceneFailure.statusText(SceneStatus.invalidScene) ~ ": " ~
+        SulfurSceneLoader.diagnosticText(diagnostic);
+    return false;
+}
+
 private final class SulfurSceneLoader : ResourceLoader
 {
     private static struct Failure
@@ -204,29 +266,19 @@ private final class SulfurSceneLoader : ResourceLoader
         }
         const(ubyte)[] bytes = source.bytes();
 
-        sulfur_scene_document_configuration config;
-        sulfur_scene_document_configuration_default(&config);
-        config.retain_scripts = true;
-        auto entry = new CachedSceneDocument;
-        entry.providers = context.resources();
-        entry.rootLocation = location;
-        config.resolver.relative = &CachedSceneDocument.resolve;
-        config.resolver.user = cast(void*) entry;
-        GC.addRoot(cast(void*) entry);
-        bool committed;
-        scope (exit)
-        {
-            if (!committed)
-                destroy(cast(void*) entry);
-        }
-
+        CachedSceneDocument entry;
         sulfur_scene_document_diagnostic diagnostic;
-        status = sulfur_scene_document_load_memory(bytes.ptr, bytes.length, location.toStringz, &config,
-            &diagnostic, &entry.document);
+        status = loadSceneDocument(context.resources(), bytes, location, entry, diagnostic);
         if (status != SULFUR_STATUS_SUCCESS)
         {
             failures[identifier] = Failure(SceneStatus.invalidScene, diagnosticText(diagnostic));
             return status;
+        }
+        bool committed;
+        scope (exit)
+        {
+            if (!committed)
+                destroySceneDocument(entry);
         }
         status = loadContext.dependOn(source);
         foreach (dependency; entry.takeDependencies())
@@ -249,9 +301,7 @@ private final class SulfurSceneLoader : ResourceLoader
 
     sulfur_status destroy(void* object)
     {
-        auto entry = cast(CachedSceneDocument) object;
-        sulfur_scene_document_destroy(entry.document);
-        GC.removeRoot(object);
+        destroySceneDocument(cast(CachedSceneDocument) object);
         return SULFUR_STATUS_SUCCESS;
     }
 

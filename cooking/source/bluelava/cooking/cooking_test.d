@@ -1573,3 +1573,64 @@ unittest
     script.entryPoints.update = null;
     assert(!validateScriptDefinition(script, error) && error.canFind("update entry point"), error);
 }
+
+// Validation and cooking refuse a scene that Sulfur does not load, and check scenes again when a file they
+// refer to changes. Other files in the scene folder are not scenes.
+unittest
+{
+    string root = buildPath(tempDir(), "bluelava-scene-check-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "project", "game");
+    string models = buildPath(game, "scene", "models");
+    mkdirRecurse(models);
+    write(buildPath(root, "project.json"), `{"projectIdentifier":"reef"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"reef","title":"Reef","version":"1.0.0",` ~
+        `"license":"MIT","supportedEnvironments":["headless"]}`);
+    write(buildPath(game, "scene", "collision.json"), `{"shape":"box"}`);
+    write(buildPath(game, "scene", "artwork.svg"), `<svg xmlns="http://www.w3.org/2000/svg"/>`);
+    write(buildPath(models, "triangle.gltf"), `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],` ~
+        `"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],` ~
+        `"buffers":[{"byteLength":36,"uri":"triangle.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],` ~
+        `"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",` ~
+        `"min":[0,0,0],"max":[1,1,0]}]}`);
+    string buffer = buildPath(models, "triangle.bin");
+    float[9] positions = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+    write(buffer, positions[]);
+    string world = buildPath(game, "scene", "world.x3d");
+    enum valid = "<X3D profile=\"Full\" version=\"4.0\"><Scene>\n<Group DEF=\"Same\"/>\n</Scene></X3D>";
+    enum duplicate = "<X3D profile=\"Full\" version=\"4.0\"><Scene>\n<Group DEF=\"Same\"/>\n" ~
+        "<Group DEF=\"Same\"/>\n</Scene></X3D>";
+    write(world, valid);
+
+    auto cooker = new ContentCooker();
+    void accepted()
+    {
+        CookReport validated = cooker.validateProject(root);
+        assert(validated.ok, validated.diagnostics.to!string);
+        CookReport cooked = cooker.cookProject(root);
+        assert(cooked.ok, cooked.diagnostics.to!string);
+    }
+    void refused(string scene, string reason)
+    {
+        foreach (report; [cooker.validateProject(root), cooker.cookProject(root), cooker.cookProject(root)])
+        {
+            assert(!report.ok && report.diagnostics.length == 1, report.diagnostics.to!string);
+            assert(report.diagnostics[0].isError && report.diagnostics[0].sourcePath == scene &&
+                report.diagnostics[0].message.canFind(reason), report.diagnostics.to!string);
+        }
+    }
+    accepted();
+
+    write(world, duplicate);
+    refused("scene/world.x3d", "Invalid or duplicate DEF name (line 3)");
+    write(world, "not a scene");
+    refused("scene/world.x3d", "unrecognized scene format");
+    write(world, valid);
+    accepted();
+
+    // Only the buffer is removed: the glTF file itself would be reused.
+    remove(buffer);
+    refused("scene/models/triangle.gltf", "invalid scene");
+    write(buffer, positions[]);
+    accepted();
+}
