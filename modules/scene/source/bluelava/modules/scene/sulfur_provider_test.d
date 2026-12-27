@@ -1015,6 +1015,45 @@ unittest
     assert(acquiredScenes(context) == 0);
 }
 
+// An entity that gains several scene components before something asks for its placement is mounted once.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+    auto components = domain.components();
+    EntityReference world = createEntity(domain, 1);
+    assert(components.attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) == ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+
+    EntityReference[2] mounted;
+    foreach (index, ref entity; mounted)
+    {
+        entity = placedEntity(domain, index + 2, world);
+        assert(components.attach(entity, SceneMountComponent("memory://scenes/triangle.gltf")) ==
+            ComponentStatus.success);
+        SceneTransformComponent transform;
+        transform.authority = gameplayAuthority;
+        assert(components.attach(entity, transform) == ComponentStatus.success);
+    }
+    SceneInstanceHandle instance;
+    SceneNode node;
+    foreach (_; 0 .. 2)
+    {
+        assert(association.entityNode(mounted[0], instance, node));
+        const uint group = sulfur_scene_instance_parent(native, node.value);
+        size_t mounts;
+        for (uint child = uint.max; (child = sulfur_scene_next_child(sulfur_scene_instance_get_asset(native), group,
+                child)) != uint.max;)
+            ++mounts;
+        assert(mounts == mounted.length, mounts.to!string);
+        frame(context);
+    }
+}
+
 // Entities that did not change are left alone, and everything that can change one is still noticed on
 // the next frame: an edited component, a node the scene moved, activation, a host or a relationship
 // that arrives later, and components that other entities' components moved in storage.
