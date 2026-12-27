@@ -40,6 +40,7 @@ struct CliOptions
     Nullable!bool includeReadme;
     bool force;
     bool devTrust;
+    bool noScriptBuild;
     bool cleanBuildOnly;
     bool cleanBundleOnly;
     string resourcesDir;
@@ -114,6 +115,7 @@ Options:
   --player-binary PATH          Use an explicit development Player executable.
   --script-sdk PATH             Find script languages in this language package or Sulfur SDK. Repeatable.
   --dev-trust                   Authorize the project's script build and trust cooked dev packages.
+  --no-script-build             Use the scripts as already built, without running the script build.
   --live-reload-interval-ms MS  Poll interval in milliseconds (0 = every tick).
   --no-live-reload              Disable runtime live recooking and reload.
   --frames N                    Stop after N runtime ticks.
@@ -431,6 +433,16 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             {
                 options.playerArgs ~= arg;
             }
+            continue;
+        }
+        if (arg == "--no-script-build")
+        {
+            if (options.command != CliCommand.run)
+            {
+                error = "--no-script-build is only valid for 'run'.";
+                return false;
+            }
+            options.noScriptBuild = true;
             continue;
         }
         if (arg == "--build-only")

@@ -1052,6 +1052,7 @@ unittest
     controller.onUiEvent(menuEvent(buildRunItem));
     assert(runner.started.length >= 2 && runner.started[1] == "run");
     assert(runner.started.canFind("--dev-trust"));
+    assert(!runner.started.canFind("--no-script-build"));
     controller.buildFinished(0);
     assert(ui.texts[statusIdentifier] == "Run finished.");
 
@@ -1067,8 +1068,10 @@ unittest
     runner.started = null;
     controller.onUiEvent(menuEvent(buildBuildAndRunItem));
     assert(runner.started[1] == "build");
+    assert(!runner.started.canFind("--no-script-build"));
     controller.buildFinished(0);
     assert(runner.started[1] == "run");
+    assert(runner.started.canFind("--no-script-build"));
     assert(ui.texts[statusIdentifier].canFind("Running"));
     controller.buildFinished(0);
     assert(ui.texts[statusIdentifier] == "Run finished.");

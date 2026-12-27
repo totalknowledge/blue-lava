@@ -26,6 +26,7 @@ import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS;
 import bluelava.wardrobe;
 import std.algorithm.searching : canFind;
 import std.bitmanip : bigEndianToNative;
+import std.conv : to;
 import std.file : copy, exists, mkdirRecurse, read, readText, remove, rmdirRecurse, tempDir, write;
 import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
@@ -87,6 +88,60 @@ private struct TestEd25519Key
         signature[] = raw[0 .. 64];
         error = null;
         return true;
+    }
+}
+
+// One cooker, as live reload uses, sees every edit but does not read files whose size and times are unchanged.
+unittest
+{
+    import core.time : hours;
+    import std.datetime : Clock, SysTime;
+    import std.file : setTimes;
+
+    string root = buildPath(tempDir(), "bluelava-unchanged-" ~ randomUUID().toString());
+    string game = buildPath(root, "project", "game");
+    string asset = buildPath(game, "asset", "tide.txt");
+    mkdirRecurse(buildPath(game, "asset"));
+    scope (exit) rmdirRecurse(root);
+    write(buildPath(root, "project.json"), `{"projectIdentifier":"reef"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"reef","title":"Reef","version":"1.0.0",` ~
+        `"license":"MIT","engineCompatibility":{"minimum":"0.1.0"},"supportedEnvironments":["headless"]}`);
+
+    auto cooker = new ContentCooker();
+    size_t cooked()
+    {
+        CookReport report = cooker.cookProject(root);
+        assert(report.ok && report.packages.length == 1, report.diagnostics.to!string);
+        return report.packages[0].cookedCount;
+    }
+
+    SysTime old = Clock.currTime - 1.hours;
+    write(asset, "high");
+    setTimes(asset, old, old);
+    assert(cooked() == 1 && cooked() == 0);
+
+    // The same size with a new time, then two writes in quick succession that share a time.
+    write(asset, "ebbs");
+    assert(cooked() == 1 && cooked() == 0);
+    SysTime recent = Clock.currTime;
+    write(asset, "rise");
+    setTimes(asset, recent, recent);
+    assert(cooked() == 1);
+    write(asset, "fall");
+    setTimes(asset, recent, recent);
+    assert(cooked() == 1);
+
+    // A new size with an old time.
+    write(asset, "slack water");
+    setTimes(asset, old, old);
+    assert(cooked() == 1 && cooked() == 0);
+    version (Windows)
+    {
+        // Linux also records when a file's times were set, so only Windows can hide this edit.
+        write(asset, "SLACK WATER");
+        setTimes(asset, old, old);
+        assert(cooked() == 0);
+        assert(new ContentCooker().cookProject(root).packages[0].cookedCount == 1);
     }
 }
 

@@ -41,8 +41,9 @@ import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : replace;
 import std.conv : to;
+import std.datetime : Clock, dur, SysTime;
 import std.digest : LetterCase, toHexString;
-import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText,
+import std.file : copy, DirEntry, dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText,
     remove, rename, rmdirRecurse, setAttributes, SpanMode, thisExePath, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, extension, relativePath, stripExtension;
@@ -140,6 +141,15 @@ private struct SourceFileEntry
     string relativePathStr;
     string absolutePath;
     string category;
+    string sha256Hex;
+}
+
+/// A source file's hash and the file details it was computed from.
+private struct SourceFileHash
+{
+    ulong size;
+    SysTime modified;
+    SysTime changed;
     string sha256Hex;
 }
 
@@ -531,6 +541,9 @@ private enum octal(int n) = {
 /// SHA-256 tracking, staged atomic swaps, and `wardrobe_close_checked`.
 final class ContentCooker
 {
+    /// Hashes from earlier cooks by this cooker, by absolute path, so live reload does not read unchanged files.
+    private SourceFileHash[string] sourceHashes;
+
     /// Cooks all discovered packages in `projectRoot` according to `project.json` and `options`.
     CookReport cookProject(string projectRoot, CookOptions options = CookOptions.init)
     {
@@ -973,7 +986,7 @@ final class ContentCooker
 
         // 2. Discover and hash all source files in the package directory.
         SourceFileEntry[] files;
-        if (!scanSourceFiles(layout.sourceDirectory, layout.manifestPath, files, parseErr))
+        if (!scanSourceFiles(layout.sourceDirectory, layout.manifestPath, files, parseErr, &sourceHashes))
         {
             rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.sourceDirectory, parseErr);
             return rep;
@@ -2106,8 +2119,48 @@ final class ContentCooker
         return null;
     }
 
+    /// Hashes a file, or returns the known hash while the file's size and times are unchanged.
+    private static string hashSourceFile(DirEntry entry, SourceFileHash[string]* known)
+    {
+        if (known is null)
+        {
+            return sha256HexString(cast(const(ubyte)[]) read(entry.name));
+        }
+        SourceFileHash current;
+        current.size = entry.size;
+        current.modified = entry.timeLastModified;
+        version (Windows)
+        {
+            current.changed = entry.timeCreated;
+        }
+        else
+        {
+            current.changed = entry.timeStatusChanged;
+        }
+        if (auto previous = entry.name in *known)
+        {
+            if (previous.size == current.size && previous.modified == current.modified &&
+                previous.changed == current.changed)
+            {
+                return previous.sha256Hex;
+            }
+        }
+        // Another write soon after this one can leave the same times, so keep only the hashes of settled files.
+        bool settled = Clock.currTime - current.modified > dur!"seconds"(2);
+        current.sha256Hex = sha256HexString(cast(const(ubyte)[]) read(entry.name));
+        if (settled)
+        {
+            (*known)[entry.name] = current;
+        }
+        else
+        {
+            (*known).remove(entry.name);
+        }
+        return current.sha256Hex;
+    }
+
     private static bool scanSourceFiles(string packageDir, string manifestPath,
-        out SourceFileEntry[] files, out string error)
+        out SourceFileEntry[] files, out string error, SourceFileHash[string]* known = null)
     {
         files = null;
         string manifestRel = relativePath(manifestPath, packageDir).replace("\\", "/");
@@ -2138,7 +2191,7 @@ final class ContentCooker
                 item.relativePathStr = rel;
                 item.absolutePath = entry.name;
                 item.category = rel[0 .. slash];
-                item.sha256Hex = sha256HexString(cast(const(ubyte)[]) read(entry.name));
+                item.sha256Hex = hashSourceFile(entry, known);
                 // Recompile UI definitions cached before labels inherited the flat style.
                 if (item.category == "ui" && extension(rel).toLower() == ".json")
                     item.sha256Hex = sha256HexString(cast(const(ubyte)[]) ("ui-v2:" ~ item.sha256Hex));
