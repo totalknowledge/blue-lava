@@ -177,6 +177,8 @@ struct DesignerCommandRequest
     bool forceRecook;
     bool devTrust;
     bool noScripts;
+    /// `run` only: the scripts were just built, so do not build them again.
+    bool noScriptBuild;
     string[] allowMods;
     string[] denyMods;
     /// `package` only: format names, the folder for finished packages, and where to look for tools.
@@ -263,6 +265,10 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
         if (request.noScripts)
         {
             arguments ~= "--no-scripts";
+        }
+        if (request.noScriptBuild)
+        {
+            arguments ~= "--no-script-build";
         }
         foreach (id; request.allowMods)
         {

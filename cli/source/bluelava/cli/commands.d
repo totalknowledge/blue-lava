@@ -1042,7 +1042,7 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     ProjectConfig config;
     string err;
     if (!loadProjectConfig(projectRoot, config, err) ||
-        !buildProjectScripts(projectRoot, config, options.devTrust, err))
+        (!options.noScriptBuild && !buildProjectScripts(projectRoot, config, options.devTrust, err)))
     {
         stderr.writeln("bluelavacli: ", err);
         return 1;

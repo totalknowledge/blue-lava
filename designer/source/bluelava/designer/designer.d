@@ -1587,7 +1587,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             runAfterBuild = false;
             string error;
-            if (launchCommand(DesignerCommand.run, true, error))
+            if (launchCommand(DesignerCommand.run, true, error, true))
             {
                 return;
             }
@@ -1627,7 +1627,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private bool launchCommand(DesignerCommand command, bool continueLog, out string error)
+    private bool launchCommand(DesignerCommand command, bool continueLog, out string error,
+        bool scriptsBuilt = false)
     {
         string projectPath = projects.openProjectPath();
         DesignerCommandRequest request;
@@ -1638,6 +1639,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         request.forceRecook = isChecked(forceRecookIdentifier);
         request.devTrust = scriptsNeedDevTrust(scriptPolicy);
         request.noScripts = scriptsDisabled(scriptPolicy);
+        request.noScriptBuild = scriptsBuilt;
         request.allowMods = scriptPolicy.allowedMods;
         request.denyMods = scriptPolicy.deniedMods;
         if (command == DesignerCommand.package_)

@@ -147,6 +147,10 @@ unittest
     assert(opts.showHelp && opts.helpTopic == "info");
     assert(!parseCliOptions(["info", "--bogus"], opts, err));
 
+    assert(!parseCliOptions(["build", ".", "--no-script-build"], opts, err));
+    assert(err == "--no-script-build is only valid for 'run'.");
+    assert(parseCliOptions(["run", ".", "--no-script-build"], opts, err), err);
+    assert(opts.noScriptBuild && opts.playerArgs.length == 0);
     assert(parseCliOptions(["run", ".", "--headless", "--frames", "4", "--dev-trust",
         "--live-reload-interval-ms", "0", "--game-db-name", "my_db", "--continue-game", "--", "--size", "800x600"],
         opts, err), err);
@@ -398,6 +402,9 @@ cp bootstrap.input ../bootstrap.js
     assert(sourceBuildRun.status == 0, sourceBuildRun.output);
     assert(sourceBuildRun.output.canFind("script built") &&
         sourceBuildRun.output.canFind("compiler diagnostic"), sourceBuildRun.output);
+    assert(readText(buildLog) == ".");
+    auto builtRun = execute([cliExe, "run", projDir, "--headless", "--dev-trust", "--no-script-build", "--frames", "2"]);
+    assert(builtRun.status == 0 && !builtRun.output.canFind("script built"), builtRun.output);
     assert(readText(buildLog) == ".");
     remove(program);
     auto sourceBuildCook = execute([cliExe, "cook", projDir, "--dev-trust"]);
