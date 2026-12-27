@@ -867,7 +867,27 @@ private final class ScriptFixtureProvider : EngineModule, ScriptBindingProvider
             new ScriptSignature([], SULFUR_EMBED_I64),
             &scriptCallTrampoline!(ScriptFixtureProvider, "count", "fixture_count"), cast(void*) this);
         count.namedSurface = scriptFixtureSurface;
-        return ScriptBindings([count]);
+        ScriptFunction report = ScriptFunction(ScriptApiSurface.core, "fixture_report",
+            new ScriptSignature([SULFUR_EMBED_I64]),
+            &scriptCallTrampoline!(ScriptFixtureProvider, "report", "fixture_report"), cast(void*) this);
+        report.namedSurface = scriptFixtureSurface;
+        return ScriptBindings([count, report]);
+    }
+
+    /// What scripts reported, always on the engine's thread.
+    long[] reports;
+
+    sulfur_status report(ref ScriptCall call)
+    {
+        import core.thread : thread_isMainThread;
+
+        long value;
+        if (!call.expectArguments(1) || !call.integer(0, value))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (!thread_isMainThread())
+            return call.failRuntime("called away from the engine's thread");
+        reports ~= value;
+        return call.returnNothing();
     }
 
     sulfur_status count(ref ScriptCall call)
@@ -1172,6 +1192,279 @@ unittest
             assert(domain.entities().count() == 0);
         }
     }
+}
+
+/// A context that runs the script `thinker` of the database, from the installed game or from a public mod,
+/// for the whole game or in the startup domain.
+private EngineContext backgroundScriptContext(string location, bool sandboxed, bool inDomain, out ScriptFixtureProvider fixture,
+    out imported!"bluelava.core.scripting_runtime".GameplayScripting scripting)
+{
+    import bluelava.core.scripting_runtime : GameplayScripting;
+
+    auto context = EngineContext.create();
+    string error;
+    auto provider = WardrobeResourceProvider.open(location, WARDROBE_READ_ONLY, error);
+    assert(provider !is null, error);
+    assert(context.resources().add("scripts", provider));
+    context.contentTrust().recordProviderOrigin("scripts", sandboxed
+        ? ContentOrigin(NativeModuleSource.communityModification, "local.mod", false)
+        : ContentOrigin(NativeModuleSource.installedGame, "local.game", true));
+    auto policy = ExecutionTrustPolicy.standard();
+    policy.apply(ExecutionAuthorization(TrustTier.publicMod, ExecutableKind.script, "local.mod", true));
+    context.contentTrust().setPolicy(policy);
+
+    fixture = new ScriptFixtureProvider;
+    ModuleDescriptor descriptor;
+    descriptor.identifier = "bluelava.test.script-provider";
+    descriptor.displayName = "Test gameplay binding";
+    descriptor.description = "Records what scripts report";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.sharedEnvironment];
+    ScriptFixtureProvider provided = fixture;
+    descriptor.instanceFactory = () => provided;
+    assert(context.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+    assert(context.modules().activateModule(descriptor.identifier) == ModuleActivationStatus.success);
+
+    auto manifest = startupGameManifest();
+    manifest.startupInstances = null;
+    if (inDomain)
+        manifest.startupDomains[0].scripts = ["scripts://@script:thinker"];
+    else
+        manifest.scripts = ["scripts://@script:thinker"];
+    ConfigurationSettingPolicy grant;
+    grant.identifier = scriptingApiSettingPrefix ~ scriptFixtureSurface;
+    grant.valueKind = PropertyValueKind.boolean;
+    grant.defaultValue = PropertyValue(PropertyValueKind.boolean, true);
+    manifest.settings = [grant];
+    assert(context.applyManifest(manifest) == ManifestStatus.success);
+    ConfigurationLayer settings;
+    settings.sourceIdentifier = "installed";
+    foreach (setting; ["language.javascript", "language.webassembly", "api.core"])
+        settings.entries ~= ConfigurationEntry("scripting." ~ setting,
+            PropertyValue(PropertyValueKind.boolean, true));
+    assert(context.configuration().applyLayer(settings) == ManifestStatus.success);
+    assert(GameplayScripting.start(context, manifest, gameResourceProvider, scripting, error), error);
+
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    return context;
+}
+
+/// Exports update(i64, i64, i64), which reports -1 and its third argument, counts to a million and reports -2.
+private static immutable ubyte[] countingUpdate = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+    0x01, 0x7e, 0x00, 0x60, 0x03, 0x7e, 0x7e, 0x7e, 0x00, 0x02, 0x1b, 0x01,
+    0x08, 0x62, 0x6c, 0x75, 0x65, 0x6c, 0x61, 0x76, 0x61, 0x0e, 0x66, 0x69,
+    0x78, 0x74, 0x75, 0x72, 0x65, 0x5f, 0x72, 0x65, 0x70, 0x6f, 0x72, 0x74,
+    0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x0a, 0x01, 0x06, 0x75, 0x70,
+    0x64, 0x61, 0x74, 0x65, 0x00, 0x01, 0x0a, 0x24, 0x01, 0x22, 0x01, 0x01,
+    0x7e, 0x42, 0x7f, 0x10, 0x00, 0x20, 0x02, 0x10, 0x00, 0x03, 0x40, 0x20,
+    0x03, 0x42, 0x01, 0x7c, 0x22, 0x03, 0x42, 0xc0, 0x84, 0xbd, 0x00, 0x54,
+    0x0d, 0x00, 0x0b, 0x42, 0x7e, 0x10, 0x00, 0x0b,
+];
+
+// A script with background updates computes for as long as it needs, in-process and in a sandbox worker,
+// while frames go on. Its engine calls are made on the engine's thread, the time it missed reaches its next
+// update, and its timers and handlers wait for the update to return.
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+    import core.time : Duration, MonoTime, msecs;
+    import std.algorithm.searching : countUntil;
+
+    enum updateStarted = -1, updateReturned = -2, timerElapsed = -3, handlerCalled = -4, destroyed = -5,
+        paused = -6;
+    string location = testDatabaseLocation("background-gameplay");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        ScriptDefinition script;
+        script.identifier = "thinker";
+        script.language = "javascript";
+        script.resource = "@resource:thinker.js";
+        script.backgroundUpdate = true;
+        script.requiredSurfaces = [ScriptApiSurface.core];
+        script.requiredNamedSurfaces = [scriptFixtureSurface];
+        script.entryPoints.initialize = "initialize";
+        script.entryPoints.update = "update";
+        script.entryPoints.destroy = "destroy";
+        script.entryPoints.pause = "pause";
+        script.handlers = ["press", "hang"];
+        assert(builder.upsertScriptDefinition(script, error), error);
+        const string source = `
+            let updating = false, endless = false;
+            function report(value) {
+                if (updating) throw new Error("called during an update");
+                bluelava.fixture_report(value);
+            }
+            function initialize() { bluelava.timer_add(1000000, 1, "tick"); }
+            function tick() { report(-3); }
+            function press() { report(-4); }
+            function hang() { endless = true; }
+            function pause() { report(-6); }
+            function destroy() { bluelava.fixture_report(-5); }
+            function update(domain, entity, delta) {
+                bluelava.fixture_report(-1);
+                updating = true;
+                bluelava.fixture_report(delta);
+                const end = Date.now() + 300;
+                while (endless || Date.now() < end) {}
+                if (bluelava.fixture_count() !== 17) return false;
+                bluelava.fixture_report(-2);
+                updating = false;
+            }
+        `;
+        assert(builder.upsertResource(ResourceId(script.resource), cast(const(ubyte)[]) source,
+            ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    foreach (sandboxed; [false, true])
+    {
+        ScriptFixtureProvider fixture;
+        GameplayScripting scripting;
+        string error;
+        auto context = backgroundScriptContext(location, sandboxed, false, fixture, scripting);
+        scope (exit) context.destroy();
+
+        Duration longest;
+        size_t frames;
+        void frame()
+        {
+            import core.thread : Thread;
+
+            const MonoTime start = MonoTime.currTime;
+            assert(context.tick() == SULFUR_STATUS_SUCCESS, scripting.error());
+            const Duration taken = MonoTime.currTime - start;
+            if (taken > longest)
+                longest = taken;
+            ++frames;
+            Thread.sleep(5.msecs);
+        }
+        size_t reported(long value)
+        {
+            size_t count;
+            foreach (report; fixture.reports)
+                count += report == value;
+            return count;
+        }
+
+        while (reported(updateStarted) == 0)
+            frame();
+        fixture.reports = null;
+        frames = 0;
+        assert(scripting.callGameHandler("thinker", "press", error), error);
+        assert(reported(handlerCalled) == 0);
+        while (reported(updateReturned) == 0)
+            frame();
+        assert(frames >= 10, format("%s frames", frames));
+        while (fixture.reports.countUntil(updateStarted) < 0 || fixture.reports[$ - 1] == updateStarted)
+            frame();
+        const size_t returned = fixture.reports.countUntil(updateReturned);
+        const size_t next = fixture.reports.countUntil(updateStarted);
+        foreach (waited; [timerElapsed, handlerCalled])
+        {
+            const size_t called = fixture.reports.countUntil(waited);
+            assert(returned < called && called < next, format("%s", fixture.reports));
+        }
+        assert(fixture.reports[next + 1] >= 250_000_000, format("%s", fixture.reports));
+        assert(longest < 150.msecs, longest.toString());
+
+        // Removing the script during an update ends the update first.
+        assert(context.modules().deactivateModule(gameplayScriptingModuleIdentifier) ==
+            ModuleActivationStatus.success, scripting.error());
+        assert(fixture.reports[$ - 1] == destroyed);
+    }
+
+    // An update that never returns is interrupted, and its script fails.
+    {
+        import core.thread : Thread;
+
+        ScriptFixtureProvider fixture;
+        GameplayScripting scripting;
+        string error;
+        auto context = backgroundScriptContext(location, false, false, fixture, scripting);
+        scope (exit) context.destroy();
+        assert(scripting.callGameHandler("thinker", "hang", error), error);
+        const MonoTime start = MonoTime.currTime;
+        while (context.tick() == SULFUR_STATUS_SUCCESS)
+        {
+            assert(MonoTime.currTime - start < 20_000.msecs);
+            Thread.sleep(5.msecs);
+        }
+        assert(scripting.error().indexOf("computed for longer than 5 secs") >= 0, scripting.error());
+    }
+
+    // A domain's script: pausing the domain does not wait for the update, and stopping it ends the update.
+    foreach (sandboxed; [false, true])
+    {
+        ScriptFixtureProvider fixture;
+        GameplayScripting scripting;
+        auto context = backgroundScriptContext(location, sandboxed, true, fixture, scripting);
+        scope (exit) context.destroy();
+        Domain domain;
+        assert(context.domains().lookup(startupGameManifest().startupDomains[0].identifier, domain));
+        assert(domain.start() == DomainStatus.success, scripting.error());
+        void startUpdate()
+        {
+            cast(void) domain.advanceRealTime(16_666_667);
+            assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+            while (fixture.reports.countUntil(updateStarted) < 0)
+                assert(context.tick() == SULFUR_STATUS_SUCCESS, scripting.error());
+        }
+
+        startUpdate();
+        const MonoTime start = MonoTime.currTime;
+        assert(domain.pause() == DomainStatus.success, scripting.error());
+        assert(MonoTime.currTime - start < 150.msecs);
+        while (fixture.reports.countUntil(paused) < 0)
+            assert(context.tick() == SULFUR_STATUS_SUCCESS, scripting.error());
+        const size_t returned = fixture.reports.countUntil(updateReturned);
+        assert(returned >= 0 && returned < fixture.reports.countUntil(paused), format("%s", fixture.reports));
+
+        assert(domain.resume() == DomainStatus.success, scripting.error());
+        fixture.reports = null;
+        startUpdate();
+        assert(domain.stop() == DomainStatus.success, scripting.error());
+        assert(fixture.reports[$ - 1] == destroyed, format("%s", fixture.reports));
+    }
+}
+
+// WebAssembly updates run in the background in-process too.
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting, gameplayScriptingModuleIdentifier;
+    import std.algorithm.searching : canFind;
+
+    string location = testDatabaseLocation("background-webassembly");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        ScriptDefinition script;
+        script.identifier = "thinker";
+        script.language = "webassembly";
+        script.compiled = true;
+        script.resource = "@resource:thinker.wasm";
+        script.backgroundUpdate = true;
+        script.requiredNamedSurfaces = [scriptFixtureSurface];
+        script.entryPoints.update = "update";
+        assert(builder.upsertScriptDefinition(script, error), error);
+        assert(builder.upsertResource(ResourceId(script.resource), countingUpdate, ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    ScriptFixtureProvider fixture;
+    GameplayScripting scripting;
+    auto context = backgroundScriptContext(location, false, false, fixture, scripting);
+    scope (exit) context.destroy();
+    size_t frames;
+    while (!fixture.reports.canFind(-2))
+    {
+        assert(context.tick() == SULFUR_STATUS_SUCCESS, scripting.error());
+        ++frames;
+    }
+    assert(frames > 1 && fixture.reports[0] == -1 && fixture.reports[1] > 0, format("%s", fixture.reports));
+    assert(context.modules().deactivateModule(gameplayScriptingModuleIdentifier) ==
+        ModuleActivationStatus.success, scripting.error());
 }
 
 unittest

@@ -11,7 +11,7 @@ import bluelava.core.domain_types : DomainStatus;
 import bluelava.core.entity : Entity, EntityConfig, EntityStatus;
 import bluelava.core.entity_model : EntityOperationOutcome;
 import bluelava.core.manifest : ConfigurationEntry, ConfigurationSettingPolicy, ConfigurationScope, ManifestStatus;
-import bluelava.core.system : SystemDescriptor, SystemStatus, validateSystemDescriptor;
+import bluelava.core.system : SystemDescriptor, SystemExecutionMode, SystemStatus, validateSystemDescriptor;
 import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeDescriptor;
 import bluelava.sulfur.native;
 import std.conv : to;
@@ -207,6 +207,11 @@ struct ScriptDefinition
     ScriptSystemDefinition[] systems;
     /// Public game callbacks that authored content may invoke by name.
     string[] handlers;
+    /// Runs the `update` entry point away from the engine's thread, so a long one never holds up a frame.
+    /// A new update starts once the last has returned and receives the time since that one started. The
+    /// update's engine calls are carried out between frames' systems, so those of a long update can be
+    /// spread over several frames; other entry points, events, timers and handlers wait until it returns.
+    bool backgroundUpdate;
 }
 
 interface ScriptDefinitionProvider
@@ -277,9 +282,20 @@ bool validateScriptDefinition(const ref ScriptDefinition definition, out string 
             }
         }
     }
+    if (definition.backgroundUpdate && definition.entryPoints.update.length == 0)
+    {
+        error = "backgroundUpdate requires an update entry point";
+        return false;
+    }
     bool[string] systemIdentifiers;
     foreach (ref system; definition.systems)
     {
+        if (definition.backgroundUpdate && system.descriptor.executionMode != SystemExecutionMode.parallel)
+        {
+            error = "system '" ~ system.descriptor.identifier ~
+                "' must be parallel, because its script has background updates";
+            return false;
+        }
         if (system.entryPoint.length == 0 || system.entryPoint.canFind('\0') ||
             system.descriptor.owningModule.length != 0 || system.descriptor.identifier in systemIdentifiers ||
             validateSystemDescriptor(system.descriptor) != SystemStatus.success)

@@ -28,6 +28,10 @@ import bluelava.core.scripting;
 import bluelava.core.system : SystemDescriptor, SystemExecutionContext, SystemExecutionMode,
     SystemPhase, SystemStatus, validateSystemDescriptor;
 import bluelava.sulfur.native;
+import core.sync.condition : Condition;
+import core.sync.mutex : Mutex;
+import core.thread : Thread;
+import core.time : Duration, hnsecs, MonoTime, msecs, seconds, usecs;
 import std.conv : to;
 import std.string : fromStringz, toStringz;
 
@@ -56,6 +60,244 @@ private enum ulong parallelContextCapabilities = (1UL << 32) | (1UL << 39) | (1U
 
 /// D's standard library counts wall-clock time in units of 100 nanoseconds.
 private enum long hnsecsPerMillisecond = 10_000;
+
+/// How long a gameplay script may take for one call.
+private enum ulong callTimeLimitNanoseconds = 250_000_000;
+/// How long one background update may compute.
+private enum Duration backgroundUpdateLimit = 5.seconds;
+/// The most one frame adds to that time, so a game that stops for a while does not use it up.
+private enum Duration backgroundFrameLimit = 100.msecs;
+/// How long a sandboxed background update may take. Its processor time is what limits it: its engine
+/// calls wait for frames, which stop while the game is suspended.
+private enum ulong backgroundWallNanoseconds = 24UL * 60 * 60 * 1_000_000_000;
+/// How long the engine carries out the calls of background updates in one frame.
+private enum Duration backgroundFrameTime = 2.msecs;
+/// How long the engine waits for a background update to call it or to return before the frame goes on.
+private enum Duration backgroundIdleTime = 200.usecs;
+
+/// A call to the engine by an update on the update thread, waiting for the engine's thread.
+private struct BackgroundCall
+{
+    BackgroundFunction target;
+    sulfur_embed_context* context;
+    void* object;
+    const(sulfur_embed_value)* arguments;
+    size_t count;
+    sulfur_embed_value* result;
+    sulfur_embed_diagnostic* diagnostic;
+    sulfur_status status;
+    bool answered;
+
+    void run()
+    {
+        status = target.call(context, object, cast(sulfur_embed_value*) arguments, count, result, diagnostic, target.user);
+        if (status != SULFUR_STATUS_SUCCESS || result is null || result.owner !is null)
+            return;
+        // A borrowed result, such as text, lasts until the engine's thread answers another call.
+        sulfur_embed_value borrowed = *result;
+        *result = sulfur_embed_value.init;
+        status = sulfur_embed_value_retain(&borrowed, result);
+    }
+}
+
+/// An engine function bound to a script with background updates. Calls made on the update thread are
+/// carried out on the engine's thread.
+private final class BackgroundFunction
+{
+    ScriptRuntime runtime;
+    sulfur_embed_native_function call;
+    void* user;
+
+    this(ScriptRuntime runtime, ScriptFunction bound)
+    {
+        this.runtime = runtime;
+        call = bound.call;
+        user = bound.user;
+    }
+
+    static extern(C) sulfur_status invoke(sulfur_embed_context* context, void* object,
+        const(sulfur_embed_value)* arguments, size_t count, sulfur_embed_value* result,
+        sulfur_embed_diagnostic* diagnostic, void* user) nothrow
+    {
+        try
+        {
+            auto self = cast(BackgroundFunction) user;
+            ScriptUpdateThread thread = self.runtime.updateThread;
+            if (thread is null || !thread.isCurrent())
+                return self.call(context, object, cast(sulfur_embed_value*) arguments, count, result, diagnostic, self.user);
+            // The engine's thread cannot keep a function that belongs to a running script.
+            foreach (index; 0 .. count)
+            {
+                if (arguments[index].kind != SULFUR_EMBED_CALLABLE)
+                    continue;
+                if (diagnostic !is null)
+                    setDiagnostic(*diagnostic, SULFUR_EMBED_ERROR_CONVERSION,
+                        "a background update must pass a callback by its function name");
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            auto call = BackgroundCall(self, context, object, arguments, count, result, diagnostic);
+            thread.callEngine(call);
+            return call.status;
+        }
+        catch (Exception)
+        {
+            return SULFUR_STATUS_COMPUTE_FAILED;
+        }
+    }
+}
+
+/// The one thread that runs the background updates of an engine's in-process scripts, one after the
+/// other. An update that calls the engine waits until the engine's thread carries the call out in
+/// `service`, so scripts never touch the engine from here.
+private final class ScriptUpdateThread
+{
+    private enum size_t stackBytes = 8 * 1024 * 1024;
+    private Thread thread;
+    private Mutex mutex;
+    /// Signals the update thread: an update was submitted, or a call answered.
+    private Condition work;
+    /// Signals the engine's thread: the update called the engine or returned.
+    private Condition progress;
+    private ScriptRuntime firstQueued;
+    private ScriptRuntime current;
+    private BackgroundCall* call;
+    private bool stopping;
+
+    this()
+    {
+        mutex = new Mutex;
+        work = new Condition(mutex);
+        progress = new Condition(mutex);
+        thread = new Thread(&run, stackBytes);
+        thread.isDaemon = true;
+        thread.start();
+    }
+
+    bool isCurrent()
+    {
+        return Thread.getThis() is thread;
+    }
+
+    void submit(ScriptRuntime runtime)
+    {
+        synchronized (mutex)
+        {
+            runtime.updateReturned = false;
+            runtime.nextQueued = null;
+            ScriptRuntime* last = &firstQueued;
+            while (*last !is null)
+                last = &(*last).nextQueued;
+            *last = runtime;
+            work.notify();
+        }
+    }
+
+    /// Takes back an update that has not started.
+    bool withdraw(ScriptRuntime runtime)
+    {
+        synchronized (mutex)
+        {
+            for (ScriptRuntime* queued = &firstQueued; *queued !is null; queued = &(*queued).nextQueued)
+            {
+                if (*queued is runtime)
+                {
+                    *queued = runtime.nextQueued;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool isRunning(ScriptRuntime runtime)
+    {
+        synchronized (mutex)
+            return current is runtime;
+    }
+
+    /// Carries out the engine calls of the runtime's update until it returns, `deadline` passes or it
+    /// computes for longer than `backgroundIdleTime`. True once it has returned.
+    bool service(ScriptRuntime runtime, MonoTime deadline)
+    {
+        synchronized (mutex)
+        {
+            MonoTime idle = MonoTime.currTime + backgroundIdleTime;
+            while (!runtime.updateReturned)
+            {
+                if (current !is runtime && (current !is null || firstQueued !is runtime))
+                    return false;
+                if (call !is null)
+                {
+                    BackgroundCall* pending = call;
+                    call = null;
+                    mutex.unlock();
+                    scope (exit)
+                    {
+                        mutex.lock();
+                        pending.answered = true;
+                        work.notify();
+                        idle = MonoTime.currTime + backgroundIdleTime;
+                    }
+                    pending.run();
+                    continue;
+                }
+                const MonoTime now = MonoTime.currTime;
+                const MonoTime until = deadline < idle ? deadline : idle;
+                if (now >= until)
+                    return false;
+                progress.wait(until - now);
+            }
+            return true;
+        }
+    }
+
+    void callEngine(ref BackgroundCall request)
+    {
+        synchronized (mutex)
+        {
+            call = &request;
+            progress.notify();
+            while (!request.answered)
+                work.wait();
+        }
+    }
+
+    /// Ends the thread. No update may be running.
+    void stop()
+    {
+        synchronized (mutex)
+        {
+            stopping = true;
+            work.notify();
+        }
+        thread.join();
+    }
+
+    private void run()
+    {
+        while (true)
+        {
+            ScriptRuntime runtime;
+            synchronized (mutex)
+            {
+                while (firstQueued is null && !stopping)
+                    work.wait();
+                if (firstQueued is null)
+                    return;
+                runtime = firstQueued;
+                firstQueued = runtime.nextQueued;
+                current = runtime;
+            }
+            runtime.runUpdate();
+            synchronized (mutex)
+            {
+                runtime.updateReturned = true;
+                current = null;
+                progress.notify();
+            }
+        }
+    }
+}
 
 /// One Sulfur Embed context bound to the Blue Lava engine API of one engine context.
 ///
@@ -99,6 +341,28 @@ final class ScriptRuntime
     private bool destroyed;
     private bool[sulfur_embed_registration] timerRegistrations;
     private string callbackFailure;
+    /// Whether updates run away from the engine's thread: on `updateThread`, or in the sandbox worker.
+    private bool background;
+    private ScriptUpdateThread updateThread;
+    /// An update was started with `beginUpdate` and not yet ended. Only the engine's thread uses it.
+    private bool updating;
+    /// The engine's thread is carrying out calls of this script's update.
+    private bool servicing;
+    /// Guarded by the update thread's lock.
+    private bool updateReturned;
+    private ScriptRuntime nextQueued;
+    private sulfur_embed_request updateRequest;
+    private const(char)* updateEntry;
+    private sulfur_embed_value[3] updateArguments;
+    private sulfur_embed_value updateResult;
+    private sulfur_embed_diagnostic updateDiagnostic;
+    private sulfur_status updateStatus;
+    private MonoTime updateServiced;
+    private Duration updateComputed;
+    private bool updateInterrupted;
+    /// Callbacks that came due during an update, and callables released during it.
+    private GameplayCallback[] waitingCallbacks;
+    private sulfur_embed_value[] releasedCallables;
 
     private this(EngineContext engineContext, string language)
     {
@@ -130,7 +394,7 @@ final class ScriptRuntime
     package static sulfur_status create(EngineContext engine, const ScriptingConfig config, string language,
         sulfur_embed_configuration embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
         out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null, string worker = null,
-        bool managedCallbacks = false)
+        bool managedCallbacks = false, bool background = false)
     {
         if (engine is null || engine.isDestroyed() || language.length == 0)
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -138,6 +402,7 @@ final class ScriptRuntime
         auto created = new ScriptRuntime(engine, language);
         created.managedCallbacks = managedCallbacks;
         created.callbacksEnabled = !managedCallbacks;
+        created.background = background;
         foreach (event; events)
         {
             if (!config.surfaceEnabled(event.surface, event.namedSurface))
@@ -168,6 +433,13 @@ final class ScriptRuntime
         {
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Invalid scripting execution policy");
             return status;
+        }
+        if (background)
+        {
+            // The sustained processor rate of the sandbox stays as it is.
+            if (policy.policy.session.request_cpu_ns < policy.policy.session.cpu_ns.burst)
+                policy.policy.session.request_cpu_ns = policy.policy.session.cpu_ns.burst;
+            policy.policy.session.request_wall_ns = backgroundWallNanoseconds;
         }
         created.executionPolicy = policy;
         created.embedConfiguration = embedConfig;
@@ -211,10 +483,27 @@ final class ScriptRuntime
         }
         else
         {
+            if (background)
+            {
+                foreach (ref function_; permitted)
+                {
+                    function_.user = cast(void*) new BackgroundFunction(created, function_);
+                    function_.call = &BackgroundFunction.invoke;
+                }
+            }
             status = openBoundContext(language, created.embedConfiguration, permitted,
-                created.nativeContext, created.bindings, diagnostic, managedCallbacks, &created.boundFunctions);
+                created.nativeContext, created.bindings, diagnostic, managedCallbacks, &created.boundFunctions,
+                background ? 0 : callTimeLimitNanoseconds);
             if (status != SULFUR_STATUS_SUCCESS)
                 return status;
+            enum ulong threadHandoff = 1UL << 41;
+            if (background && (sulfur_embed_context_adapter(created.nativeContext).capabilities & threadHandoff) == 0)
+            {
+                created.destroy();
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY,
+                    "the " ~ language ~ " runtime cannot run updates in the background");
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
         }
         runtime = created;
         return SULFUR_STATUS_SUCCESS;
@@ -362,6 +651,24 @@ final class ScriptRuntime
             return status;
         }
 
+        private sulfur_status takeWorkerReply(sulfur_sandbox_state state, sulfur_embed_value* result,
+            ref sulfur_embed_diagnostic diagnostic)
+        {
+            if (state != SULFUR_SANDBOX_REPLY)
+            {
+                workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
+                return SULFUR_STATUS_COMPUTE_FAILED;
+            }
+            sulfur_status operation;
+            sulfur_status status = sulfur_embed_sandbox_take_execution(sandbox, &operation, result, &diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                workerFailure(status, "read the worker reply", diagnostic);
+                return status;
+            }
+            return operation;
+        }
+
         private static extern(C) void workerReady(sulfur_sandbox* sandbox,
             sulfur_sandbox_state state, void* user) nothrow
         {
@@ -414,20 +721,180 @@ final class ScriptRuntime
                 workerFailure(status, "wait for the worker reply", diagnostic);
                 return status;
             }
-            if (state != SULFUR_SANDBOX_REPLY)
-            {
-                workerDiagnostic(sulfur_sandbox_last_diagnostic(sandbox), diagnostic);
-                return SULFUR_STATUS_COMPUTE_FAILED;
-            }
-            sulfur_status operation;
-            status = sulfur_embed_sandbox_take_execution(sandbox, &operation, result, &diagnostic);
+            return takeWorkerReply(state, result, diagnostic);
+        }
+    }
+
+    /// Starts `entry` away from the engine's thread. Until `endUpdate`, nothing else can call the script:
+    /// `exclusiveCall` holds back its events, and its timers wait.
+    package sulfur_status beginUpdate(string entry, const long[3] values, ref sulfur_embed_diagnostic diagnostic)
+    {
+        foreach (index, value; values)
+        {
+            updateArguments[index].kind = SULFUR_EMBED_I64;
+            updateArguments[index].as.i64 = value;
+        }
+        updateEntry = entry.toStringz;
+        updateRequest = sulfur_embed_request.init;
+        updateRequest.operation = SULFUR_EMBED_CALL;
+        updateRequest.as.call.name = updateEntry;
+        updateRequest.as.call.arguments = updateArguments.ptr;
+        updateRequest.as.call.count = updateArguments.length;
+        if (sandbox is null)
+        {
+            sulfur_status status = sulfur_embed_context_release_thread(nativeContext);
             if (status != SULFUR_STATUS_SUCCESS)
             {
-                workerFailure(status, "read the worker reply", diagnostic);
+                setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "unable to hand the script to the update thread");
                 return status;
             }
-            return operation;
+            updateThread.submit(this);
         }
+        else
+        {
+            version (Posix)
+            {
+                sulfur_status status = sulfur_embed_sandbox_submit_request(sandbox, &updateRequest);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    workerFailure(status, "submit the worker request", diagnostic);
+                    return status;
+                }
+            }
+        }
+        updating = true;
+        exclusiveCall = true;
+        updateServiced = MonoTime.currTime;
+        updateComputed = Duration.zero;
+        updateInterrupted = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Carries out the update's engine calls for a moment, on the engine's thread. True once it returned.
+    package bool serviceUpdate(MonoTime deadline)
+    {
+        servicing = true;
+        scope (exit) servicing = false;
+        if (sandbox is null)
+        {
+            if (updateThread.service(this, deadline))
+                return true;
+            const MonoTime previous = updateServiced;
+            updateServiced = MonoTime.currTime;
+            const Duration passed = updateServiced - previous;
+            if (updateThread.isRunning(this))
+                updateComputed += passed < backgroundFrameLimit ? passed : backgroundFrameLimit;
+            if (updateComputed >= backgroundUpdateLimit)
+                interruptUpdate();
+            return false;
+        }
+        version (Posix)
+        {
+            enum Duration pollInterval = 20.usecs;
+            MonoTime idle = MonoTime.currTime + backgroundIdleTime;
+            ulong calls = sulfur_sandbox_get_usage(sandbox).broker_calls;
+            // Polling the worker carries out at most one of its calls.
+            while (sulfur_sandbox_poll(sandbox) == SULFUR_SANDBOX_PENDING)
+            {
+                const MonoTime now = MonoTime.currTime;
+                const ulong served = sulfur_sandbox_get_usage(sandbox).broker_calls;
+                if (served != calls)
+                    idle = now + backgroundIdleTime;
+                if (now >= deadline || now >= idle)
+                    return false;
+                if (served == calls)
+                    Thread.sleep(pollInterval);
+                calls = served;
+            }
+        }
+        return true;
+    }
+
+    /// Takes the outcome of an update that returned, and lets the script be called again.
+    package sulfur_status endUpdate(ref sulfur_embed_diagnostic diagnostic)
+    {
+        sulfur_status status;
+        sulfur_embed_value result;
+        if (sandbox is null)
+        {
+            status = sulfur_embed_context_acquire_thread(nativeContext);
+            if (status == SULFUR_STATUS_SUCCESS)
+            {
+                status = updateStatus;
+                diagnostic = updateDiagnostic;
+                if (status != SULFUR_STATUS_SUCCESS && updateInterrupted)
+                    setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "the background update computed for longer than " ~
+                        backgroundUpdateLimit.toString());
+            }
+            result = updateResult;
+            updateResult = sulfur_embed_value.init;
+        }
+        else
+        {
+            version (Posix)
+                status = takeWorkerReply(sulfur_sandbox_poll(sandbox), &result, diagnostic);
+        }
+        updating = false;
+        exclusiveCall = false;
+        foreach (ref callable; releasedCallables)
+            sulfur_embed_value_release(&callable);
+        releasedCallables = null;
+        return entryPointStatus(status, result, diagnostic);
+    }
+
+    /// Ends an update the script no longer needs, because it is being removed: one that has not started is
+    /// taken back, and one that computes for longer than any other call may is interrupted.
+    package void abandonUpdate()
+    {
+        if (sandbox is null && updateThread.withdraw(this))
+        {
+            cast(void) sulfur_embed_context_acquire_thread(nativeContext);
+            updating = false;
+            exclusiveCall = false;
+            return;
+        }
+        const MonoTime limit = MonoTime.currTime + (callTimeLimitNanoseconds / 100).hnsecs;
+        while (!serviceUpdate(MonoTime.currTime + 10.msecs))
+        {
+            if (sandbox is null && MonoTime.currTime >= limit)
+                interruptUpdate();
+        }
+        sulfur_embed_diagnostic ignored;
+        cast(void) endUpdate(ignored);
+    }
+
+    private void interruptUpdate()
+    {
+        if (!updateInterrupted)
+            cast(void) sulfur_embed_interrupt(nativeContext);
+        updateInterrupted = true;
+    }
+
+    /// Delivers the events and timers that came due during the update.
+    package void deliverWaitingCallbacks()
+    {
+        GameplayCallback[] waiting = waitingCallbacks;
+        waitingCallbacks = null;
+        foreach (callback; waiting)
+            callback.deliverWaiting();
+    }
+
+    /// On the update thread.
+    private void runUpdate()
+    {
+        updateDiagnostic = sulfur_embed_diagnostic.init;
+        updateStatus = sulfur_embed_context_acquire_thread(nativeContext);
+        if (updateStatus != SULFUR_STATUS_SUCCESS)
+            return;
+        updateStatus = sulfur_embed_execute(nativeContext, &updateRequest, &updateResult);
+        if (updateStatus != SULFUR_STATUS_SUCCESS)
+        {
+            if (auto last = sulfur_embed_last_diagnostic(nativeContext))
+                updateDiagnostic = *last;
+        }
+        sulfur_status released = sulfur_embed_context_release_thread(nativeContext);
+        if (updateStatus == SULFUR_STATUS_SUCCESS)
+            updateStatus = released;
     }
 
     /// Sets the loader that fills the context of each parallel script system. Without one,
@@ -822,6 +1289,12 @@ final class ScriptRuntime
         const(sulfur_embed_value)* callback, ref sulfur_embed_diagnostic diagnostic)
     {
         bool parallel = descriptor.executionMode == SystemExecutionMode.parallel;
+        if (background && !parallel)
+        {
+            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY,
+                "a script with background updates can only register parallel systems");
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
         if (parallel && callback.kind != SULFUR_EMBED_STRING)
         {
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_CONVERSION,
@@ -1245,7 +1718,8 @@ private final class ScriptSystem
 /// `diagnostic` explains why.
 private sulfur_status openBoundContext(string language, sulfur_embed_configuration config,
     ScriptFunction[] permitted, out sulfur_embed_context* context, out sulfur_embed_binding[] bindings,
-    ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false, ScriptFunction[]* registered = null)
+    ref sulfur_embed_diagnostic diagnostic, bool limitGameplay = false, ScriptFunction[]* registered = null,
+    ulong timeLimit = callTimeLimitNanoseconds)
 {
     if (limitGameplay)
         config.memory_limit_bytes = 64 * 1024 * 1024;
@@ -1256,10 +1730,10 @@ private sulfur_status openBoundContext(string language, sulfur_embed_configurati
         return status;
     }
     enum ulong timeLimitCapability = 1UL << 35;
-    if (limitGameplay && (sulfur_embed_context_adapter(context).capabilities & timeLimitCapability) != 0)
+    if (limitGameplay && timeLimit != 0 && (sulfur_embed_context_adapter(context).capabilities & timeLimitCapability) != 0)
     {
         cast(void) sulfur_embed_context_destroy(context);
-        config.time_limit_ns = 250_000_000;
+        config.time_limit_ns = timeLimit;
         status = sulfur_embed_context_open(language.toStringz, &config, &context, &diagnostic);
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
@@ -1497,6 +1971,19 @@ private string describeScriptFailure(sulfur_status status, const(sulfur_embed_di
         (detail.length == 0 ? "" : " (" ~ detail ~ ")");
 }
 
+/// An entry point that returns false has failed. Releases the result.
+private sulfur_status entryPointStatus(sulfur_status status, ref sulfur_embed_value result,
+    ref sulfur_embed_diagnostic diagnostic)
+{
+    scope (exit) sulfur_embed_value_release(&result);
+    if (status == SULFUR_STATUS_SUCCESS && result.kind == SULFUR_EMBED_BOOL && !result.as.boolean)
+    {
+        setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "entry point returned false");
+        return SULFUR_STATUS_COMPUTE_FAILED;
+    }
+    return status;
+}
+
 private void setDiagnostic(ref sulfur_embed_diagnostic diagnostic, sulfur_embed_error_kind kind, string message)
 {
     diagnostic.kind = kind;
@@ -1642,6 +2129,11 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
     private bool gameScriptsStarted;
     private bool failed;
     private string lastFailure;
+    /// Runs the background updates of in-process scripts. Made for the first of them.
+    private ScriptUpdateThread updateThread;
+    /// The scripts whose background update has not returned yet.
+    private GameplayScript[] updatingScripts;
+    private Duration remainingUpdateTime;
 
     private this(EngineContext engine, string provider, const string[] definitions)
     {
@@ -1777,7 +2269,14 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         return release(gameScripts);
     }
 
-    void destroyModule() {}
+    void destroyModule()
+    {
+        if (updateThread !is null && updatingScripts.length == 0)
+        {
+            updateThread.stop();
+            updateThread = null;
+        }
+    }
 
     bool initializeDomain(void* domain) { return true; }
 
@@ -2008,6 +2507,9 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             auto scripting = cast(GameplayScripting) user;
             if (scripting.failed)
                 return SULFUR_STATUS_COMPUTE_FAILED;
+            scripting.remainingUpdateTime = backgroundFrameTime;
+            if (!scripting.serviceUpdates())
+                return SULFUR_STATUS_COMPUTE_FAILED;
             auto restart = scripting.engine.session().completeScriptRestart();
             if (!restart.ok())
             {
@@ -2024,8 +2526,11 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             return scripting.invoke(scripting.gameScripts, "update", context.delta_ns)
                 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_COMPUTE_FAILED;
         }
-        catch (Exception)
+        catch (Exception cause)
+        {
+            (cast(GameplayScripting) user).lastFailure = cause.msg;
             return SULFUR_STATUS_COMPUTE_FAILED;
+        }
     }
 
     private bool load(const string[] declarations, ulong domain, ulong entity, ref GameplayScript[] scripts)
@@ -2223,7 +2728,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         }
         sulfur_embed_diagnostic diagnostic;
         status = ScriptRuntime.create(engine, config, language, sulfur_embed_configuration.init,
-            bindings, script.runtime, diagnostic, events, worker, true);
+            bindings, script.runtime, diagnostic, events, worker, true, script.definition.backgroundUpdate);
         if (status == SULFUR_STATUS_SUCCESS && worker.length == 0 && script.definition.compiled)
         {
             const ulong capabilities = sulfur_embed_context_adapter(script.runtime.context()).capabilities;
@@ -2245,7 +2750,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             {
                 config.mode = ScriptExecutionModeSelection.sandboxed;
                 status = ScriptRuntime.create(engine, config, language, sulfur_embed_configuration.init,
-                    bindings, script.runtime, diagnostic, events, worker, true);
+                    bindings, script.runtime, diagnostic, events, worker, true, script.definition.backgroundUpdate);
             }
             else if (diagnostic.message.ptr.fromStringz.startsWith("No available adapter"))
                 return fail(script, "open " ~ language, missingScriptCompanions(language) ~ " (" ~
@@ -2254,6 +2759,12 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         if (status != SULFUR_STATUS_SUCCESS)
             return fail(script, "open " ~ language, describeScriptFailure(status, &diagnostic));
 
+        if (script.runtime.background && script.runtime.sandbox is null)
+        {
+            if (updateThread is null)
+                updateThread = new ScriptUpdateThread;
+            script.runtime.updateThread = updateThread;
+        }
         if (resourceApi !is null)
             resourceApi.setPolicy(&script.runtime.executionPolicy.policy);
 
@@ -2336,6 +2847,11 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             {
                 continue;
             }
+            if (script.runtime.updating)
+            {
+                script.waitingEntries ~= WaitingEntry(null, handler);
+                return true;
+            }
             sulfur_embed_diagnostic diagnostic;
             auto status = script.callEntry(handler, 0, diagnostic, false);
             if (status != SULFUR_STATUS_SUCCESS)
@@ -2363,12 +2879,17 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
                 if (phase == member)
                     entryPoint = __traits(getMember, script.definition.entryPoints, member);
             }
-            if (phase == "activate")
+            if (phase == "activate" && !script.runtime.updating)
                 script.active = true;
             if (phase == "deactivate")
                 script.active = false;
             if (phase == "deactivate" || phase == "pause" || phase == "destroy")
                 script.runtime.callbacksEnabled = false;
+            if (phase != "update" && script.runtime.updating)
+            {
+                script.waitingEntries ~= WaitingEntry(phase, null);
+                continue;
+            }
             if (entryPoint.length == 0)
             {
                 if (phase == "activate" || phase == "resume")
@@ -2376,6 +2897,12 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
                 continue;
             }
 
+            if (phase == "update" && script.runtime.background)
+            {
+                if (!startUpdate(script, entryPoint, delta))
+                    return false;
+                continue;
+            }
             sulfur_embed_diagnostic diagnostic;
             sulfur_status status = script.callEntry(entryPoint, delta, diagnostic);
             if (status != SULFUR_STATUS_SUCCESS)
@@ -2386,27 +2913,140 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         return true;
     }
 
+    /// Starts the script's background update with the time since its last one, unless that is still running.
+    private bool startUpdate(GameplayScript script, string entryPoint, ulong delta)
+    {
+        script.elapsed += delta;
+        if (script.runtime.updating)
+            return true;
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status = script.runtime.beginUpdate(entryPoint,
+            [cast(long) script.domain, cast(long) script.entity, cast(long) script.elapsed], diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "update (" ~ entryPoint ~ ")", describeScriptFailure(status, &diagnostic));
+        script.elapsed = 0;
+        updatingScripts ~= script;
+        // A short update returns within the frame that started it, as it would on this thread.
+        return serviceUpdate(script);
+    }
+
+    /// The point in each frame where background updates may call the engine, and where they end.
+    private bool serviceUpdates()
+    {
+        // Carrying out a call can remove scripts, so the list is read anew each time.
+        for (size_t index = 0; index < updatingScripts.length;)
+        {
+            GameplayScript script = updatingScripts[index];
+            if (!serviceUpdate(script))
+                return false;
+            if (index < updatingScripts.length && updatingScripts[index] is script)
+                ++index;
+        }
+        return true;
+    }
+
+    /// Carries out the engine calls of the script's update within what is left of the frame's time for
+    /// them. When the update has returned, what waited for it follows. False when the script failed.
+    private bool serviceUpdate(GameplayScript script)
+    {
+        const MonoTime start = MonoTime.currTime;
+        bool returned = script.runtime.serviceUpdate(start + remainingUpdateTime);
+        const Duration spent = MonoTime.currTime - start;
+        remainingUpdateTime = spent < remainingUpdateTime ? remainingUpdateTime - spent : Duration.zero;
+        if (!returned)
+            return true;
+
+        sulfur_embed_diagnostic diagnostic;
+        sulfur_status status = script.runtime.endUpdate(diagnostic);
+        forgetUpdate(script);
+        if (script.closing)
+            return close(script);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return fail(script, "update (" ~ script.definition.entryPoints.update ~ ")",
+                describeScriptFailure(status, &diagnostic));
+        return finishWaiting(script);
+    }
+
+    private void forgetUpdate(GameplayScript script)
+    {
+        foreach (index, candidate; updatingScripts)
+        {
+            if (candidate is script)
+            {
+                foreach (next; index + 1 .. updatingScripts.length)
+                    updatingScripts[next - 1] = updatingScripts[next];
+                updatingScripts[$ - 1] = null;
+                updatingScripts = updatingScripts[0 .. $ - 1];
+                updatingScripts.assumeSafeAppend();
+                return;
+            }
+        }
+    }
+
+    /// Runs what waited for the script's update to return: events and timers, then entry points and
+    /// handlers in the order they were asked for.
+    private bool finishWaiting(GameplayScript script)
+    {
+        script.runtime.deliverWaitingCallbacks();
+        WaitingEntry[] waiting = script.waitingEntries;
+        script.waitingEntries = null;
+        foreach (entry; waiting)
+        {
+            if (entry.phase.length != 0)
+            {
+                if (!invoke([script], entry.phase))
+                    return false;
+                continue;
+            }
+            if (!script.active)
+                continue;
+            sulfur_embed_diagnostic diagnostic;
+            sulfur_status status = script.callEntry(entry.handler, 0, diagnostic, false);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return fail(script, "handler '" ~ entry.handler ~ "'", describeScriptFailure(status, &diagnostic));
+        }
+        return true;
+    }
+
     private bool release(ref GameplayScript[] scripts)
     {
         bool success = true;
         foreach_reverse (script; scripts)
         {
-            if (script.active)
-                success = invoke([script], "deactivate") && success;
-            success = invoke([script], "destroy") && success;
-            if (script.runtime !is null)
-            {
-                sulfur_status status = script.runtime.destroy();
-                if (status != SULFUR_STATUS_SUCCESS)
-                    success = fail(script, "close", describeScriptFailure(status, null));
-            }
-            foreach_reverse (cleanup; script.cleanup)
-                cleanup();
-            foreach (provider; script.providers)
-                engine.modules().releaseDomainResource(provider);
-            script.program.release();
+            // A script removed by its own background update is closed once that returns.
+            if (script.runtime !is null && script.runtime.updating && script.runtime.servicing)
+                script.closing = true;
+            else
+                success = close(script) && success;
         }
         scripts = null;
+        return success;
+    }
+
+    private bool close(GameplayScript script)
+    {
+        bool success = true;
+        if (script.runtime !is null && script.runtime.updating)
+        {
+            script.runtime.abandonUpdate();
+            forgetUpdate(script);
+        }
+        if (script.waitingEntries.length != 0)
+            success = finishWaiting(script);
+        if (script.active)
+            success = invoke([script], "deactivate") && success;
+        success = invoke([script], "destroy") && success;
+        if (script.runtime !is null)
+        {
+            sulfur_status status = script.runtime.destroy();
+            if (status != SULFUR_STATUS_SUCCESS)
+                success = fail(script, "close", describeScriptFailure(status, null));
+        }
+        foreach_reverse (cleanup; script.cleanup)
+            cleanup();
+        foreach (provider; script.providers)
+            engine.modules().releaseDomainResource(provider);
+        script.program.release();
         return success;
     }
 
@@ -2434,6 +3074,8 @@ private final class GameplayCallback
     sulfur_event_timer timer;
     bool repeating;
     ulong interval;
+    /// The timer elapsed, or an event was raised, during the script's background update.
+    bool waiting, elapsed;
 
     this(ScriptRuntime runtime, ulong identifier, const(sulfur_embed_value)* callback)
     {
@@ -2463,7 +3105,34 @@ private final class GameplayCallback
         deferredEvents = null;
         subscription = 0;
         timer = 0;
+        elapsed = false;
+        if (runtime.updating && callable.kind == SULFUR_EMBED_CALLABLE)
+        {
+            // The update thread holds the script the function belongs to.
+            runtime.releasedCallables ~= callable;
+            callable = sulfur_embed_value.init;
+            return;
+        }
         sulfur_embed_value_release(&callable);
+    }
+
+    private void waitForUpdate()
+    {
+        if (!waiting)
+            runtime.waitingCallbacks ~= this;
+        waiting = true;
+    }
+
+    void deliverWaiting()
+    {
+        waiting = false;
+        if (deferredEvents.length != 0)
+            deliverDeferredEvents(cast(void*) this);
+        if (elapsed)
+        {
+            elapsed = false;
+            timerElapsed(cast(void*) this);
+        }
     }
 
     sulfur_status startTimer()
@@ -2534,7 +3203,11 @@ private final class GameplayCallback
 
     private void deferEvent(ref sulfur_embed_value value)
     {
-        if (deferredTimer == 0)
+        if (runtime.updating)
+        {
+            waitForUpdate();
+        }
+        else if (deferredTimer == 0)
         {
             sulfur_status status = sulfur_event_loop_after(runtime.engine.eventLoop(), 1,
                 &deliverDeferredEvents, cast(void*) this, &deferredTimer);
@@ -2551,6 +3224,12 @@ private final class GameplayCallback
     private static extern(C) void deliverDeferredEvents(void* user)
     {
         auto registration = cast(GameplayCallback) user;
+        if (registration.runtime.updating)
+        {
+            registration.deferredTimer = 0;
+            registration.waitForUpdate();
+            return;
+        }
         auto pending = registration.deferredEvents;
         registration.deferredEvents = null;
         registration.deferredTimer = 0;
@@ -2615,6 +3294,12 @@ private final class GameplayCallback
         {
             if (!registration.repeating)
                 registration.timer = 0;
+            if (registration.runtime.updating)
+            {
+                registration.elapsed = true;
+                registration.waitForUpdate();
+                return;
+            }
             if (registration.runtime.callbacksEnabled)
             {
                 registration.invoke(null, 0);
@@ -2654,6 +3339,13 @@ private final class EntityScripts
     this(EntityReference reference) { this.reference = reference; }
 }
 
+/// A lifecycle phase or a handler asked for during a script's background update.
+private struct WaitingEntry
+{
+    string phase;
+    string handler;
+}
+
 private final class GameplayScript
 {
     ScriptDefinition definition;
@@ -2666,6 +3358,11 @@ private final class GameplayScript
     bool active;
     string[] providers;
     void delegate()[] cleanup;
+    /// Time that passed without a new background update, in nanoseconds.
+    ulong elapsed;
+    WaitingEntry[] waitingEntries;
+    /// Its own background update removed it.
+    bool closing;
 
     this(ulong domain, ulong entity)
     {
@@ -2787,12 +3484,6 @@ private final class GameplayScript
         }
         sulfur_embed_value result;
         sulfur_status status = runtime.execute(request, &result, diagnostic);
-        scope (exit) sulfur_embed_value_release(&result);
-        if (status == SULFUR_STATUS_SUCCESS && (result.kind == SULFUR_EMBED_BOOL && !result.as.boolean))
-        {
-            setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_RUNTIME, "entry point returned false");
-            status = SULFUR_STATUS_COMPUTE_FAILED;
-        }
-        return status;
+        return entryPointStatus(status, result, diagnostic);
     }
 }

@@ -1799,6 +1799,7 @@ package BsonValue encodeScriptRecord(string pointer, const ref ScriptDefinition 
         BsonEntry("resource", BsonValue.fromString(script.resource)),
         BsonEntry("language", BsonValue.fromString(script.language)),
         BsonEntry("compiled", BsonValue.fromBool(script.compiled)),
+        BsonEntry("backgroundUpdate", BsonValue.fromBool(script.backgroundUpdate)),
         BsonEntry("entryPoints", entryPoints),
         BsonEntry("handlers", encodeStringList(script.handlers)),
         BsonEntry("configuration", configuration),
@@ -1823,6 +1824,15 @@ package bool decodeScriptRecord(const ref BsonValue record, out ScriptDefinition
             return false;
         }
         script.compiled = field.boolValue;
+    }
+    if (record.tryGet("backgroundUpdate", field))
+    {
+        if (field.kind != BsonKind.boolean)
+        {
+            error = "backgroundUpdate must be a boolean";
+            return false;
+        }
+        script.backgroundUpdate = field.boolValue;
     }
     if (record.tryGet("handlers", field))
     {
