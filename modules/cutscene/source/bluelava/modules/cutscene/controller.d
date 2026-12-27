@@ -999,9 +999,10 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
                 catch (Exception) { return false; }
                 description.camera = SceneNode(camera);
             }
+            auto pane = PaneDescription(bounds, definition.stackingOrder - 1);
+            pane.redrawEveryFrame = false;
             auto status = graphics.windowed() ?
-                presentation.presentInPane(instance, PaneDescription(bounds, definition.stackingOrder - 1),
-                    description, display, surface, presentationFailure) :
+                presentation.presentInPane(instance, pane, description, display, surface, presentationFailure) :
                 presentation.presentOffscreen(instance, OffscreenTargetDescription(GraphicsExtent(
                     bounds.width, bounds.height)), description, display, surface, presentationFailure);
             if (status != ScenePresentationStatus.success)

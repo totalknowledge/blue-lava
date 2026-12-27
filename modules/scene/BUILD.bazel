@@ -126,3 +126,24 @@ d_test(
     ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
 )
+
+# Scenes shown in window panes. Opens a native window, so it needs a display. On Linux:
+# bazel test --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR //modules/scene:scene_presentation_window_test
+d_test(
+    name = "scene_presentation_window_test",
+    srcs = ["source/bluelava/modules/scene/presentation_window_test.d"],
+    imports = ["source"],
+    deps = [
+        ":scene_presentation_sulfur",
+        "//modules/window:window_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
+        "@sulfur_sdk//:sulfur_window_runfiles",
+    ],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+    tags = ["manual"],
+)

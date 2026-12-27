@@ -183,7 +183,7 @@ private uint[] cameraOccurrences(sulfur_scene_instance* instance)
 
 // Activating presentation activates the Sulfur scene and graphics modules it requires. An offscreen
 // presentation draws the evaluated scene through its bound viewpoint at the target's aspect ratio
-// over the clear color, and is drawn again when another camera is selected.
+// over the clear color, and is drawn again when another camera is selected or the camera moves.
 unittest
 {
     Modules modules = presentationModules();
@@ -254,6 +254,19 @@ unittest
     assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
 
     auto native = (cast(SulfurSceneAccess) modules.scene).nativeInstance(instance);
+    sulfur_scene_camera_pose authored;
+    assert(sulfur_scene_instance_camera_pose(native, cameras[0], 1, &authored) == SULFUR_STATUS_SUCCESS);
+    auto moved = authored;
+    moved.origin.x += 100;
+    assert(sulfur_scene_instance_set_camera_pose(native, cameras[0], 1, &moved) == SULFUR_STATUS_SUCCESS);
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    assert(pixel(modules.graphics, surface, targetSide / 2, targetSide / 2) == [0, 0, 255, 255],
+        "the surface does not follow the camera");
+    assert(sulfur_scene_instance_set_camera_pose(native, cameras[0], 1, null) == SULFUR_STATUS_SUCCESS);
+    assert(modules.context.tick() == SULFUR_STATUS_SUCCESS);
+    center = pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
+    assert(center[0] > 200 && center[1] < 60 && center[2] < 60);
+
     auto source = sulfur_scene_instance_mesh_resource(native, 0, null);
     assert(source !is null);
     auto mesh = &source.geometry;
