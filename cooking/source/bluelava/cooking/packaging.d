@@ -6,6 +6,9 @@ module bluelava.cooking.packaging;
 import bluelava.cooking.cooker : removeGeneratedDirectory;
 import bluelava.cooking.desktop : squareIcons;
 import bluelava.cooking.project_model;
+import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
+import bluelava.wardrobe.native : WARDROBE_READ_WRITE;
+import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
@@ -799,34 +802,34 @@ private void createPackage(PackageFormat format, const PackageProject project, s
         case PackageFormat.tarGz:
         case PackageFormat.tarXz:
             string folder = name ~ "-" ~ packageVersion(format, project.versionText);
-            stageTree(bundle, buildPath(work, folder));
+            stageGame(bundle, buildPath(work, folder));
             runTool([tools[0], "--owner=0", "--group=0", "--numeric-owner", "--use-compress-program",
                 tools[1], "-C", work, "-cf", artifact, folder]);
             return;
         case PackageFormat.appImage:
             string root = buildPath(work, "AppDir");
-            stageTree(bundle, root);
+            stageGame(bundle, root);
             stageAppImage(root, program);
             runTool([tools[0], root, artifact],
                 ["ARCH": linuxArchitecture, "APPIMAGE_EXTRACT_AND_RUN": "1"]);
             return;
         case PackageFormat.msix:
             string root = buildPath(work, "root");
-            stageTree(bundle, root);
+            stageGame(bundle, root);
             stageStoreLogos(project, buildPath(root, "Assets"));
             write(buildPath(root, "AppxManifest.xml"), appxManifest(project, program));
             runTool([tools[0], "pack", "/o", "/d", root, "/p", artifact]);
             return;
         case PackageFormat.msi:
             string root = buildPath(work, "root");
-            stageTree(bundle, root);
+            stageGame(bundle, root);
             string source = buildPath(work, "package.wxs");
             write(source, wixSource(project, root, program));
             runTool([tools[0], "build", source, "-arch", windowsArchitecture, "-o", artifact]);
             return;
         case PackageFormat.exe:
             string root = buildPath(work, "root");
-            stageTree(bundle, root);
+            stageGame(bundle, root);
             enum byteOrderMark = "\uFEFF";
             if (baseName(tools[0]).toLower.startsWith("makensis"))
             {
@@ -843,7 +846,8 @@ private void createPackage(PackageFormat format, const PackageProject project, s
             return;
         case PackageFormat.zip:
             string folder = name ~ "-" ~ packageVersion(format, project.versionText);
-            writeZip(bundle, folder, artifact);
+            stageGame(bundle, buildPath(work, folder));
+            writeZip(buildPath(work, folder), folder, artifact);
             return;
     }
 }
@@ -894,6 +898,44 @@ private void stageTree(string source, string destination)
     }
 }
 
+/// Copies the bundle and stamps the copy's game, expansions and mods with this Blue Lava version.
+private void stageGame(string bundle, string destination)
+{
+    stageTree(bundle, destination);
+    string[] databases;
+    foreach (folder; ["content", "mod"])
+    {
+        string packages = buildPath(destination, folder);
+        if (!exists(packages))
+        {
+            continue;
+        }
+        foreach (entry; dirEntries(packages, ".catalog.drw", SpanMode.depth, false))
+        {
+            databases ~= dirName(entry.name);
+        }
+    }
+    foreach (database; databases)
+    {
+        string error;
+        auto provider = WardrobeResourceProvider.open(database, WARDROBE_READ_WRITE, error);
+        if (provider is null)
+        {
+            throw new Exception("unable to open '" ~ database ~ "': " ~ error);
+        }
+        scope (exit) provider.destroy();
+        if (!provider.stampPackagedWith(ModuleVersion(BlueLavaEngineVersion.major, BlueLavaEngineVersion.minor,
+            BlueLavaEngineVersion.patch), error) || !provider.closeChecked(error))
+        {
+            throw new Exception("unable to stamp '" ~ database ~ "': " ~ error);
+        }
+        foreach (entry; dirEntries(database, SpanMode.depth, false))
+        {
+            setMode(entry.name, entry.isDir);
+        }
+    }
+}
+
 /// Stages the game in `/opt/<package>`, with its program linked from `/usr/bin` and its menu entry
 /// and icon in `/usr/share`.
 private void stageLinuxRoot(const PackageProject project, string bundle, string root)
@@ -901,7 +943,7 @@ private void stageLinuxRoot(const PackageProject project, string bundle, string 
     string name = packageFieldValue(project, "packageName");
     string program = packageExecutable(project);
     string game = buildPath(root, "opt", name);
-    stageTree(bundle, game);
+    stageGame(bundle, game);
     setMode(buildPath(game, program), true);
     foreach (folder; ["applications", "icons"])
     {

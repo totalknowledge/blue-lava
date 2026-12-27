@@ -33,7 +33,7 @@ Designer’s **Build Options → Include README.md** saves `includeReadme` in `p
 
 ## Game packages
 
-Choose **Build → Package...** in Designer to make installers and archives from the bundle, or run `bluelavacli package <project> --format deb --format tar.gz`. Pick one or more formats. Designer shows only the details those formats need and saves them under `packaging` in `project.json`. Finished packages go to `dist/` in the project unless you choose another folder. The version comes from the game manifest as `major.minor.patch`.
+Choose **Build → Package...** in Designer to make installers and archives from the bundle, or run `bluelavacli package <project> --format deb --format tar.gz`. Pick one or more formats. Designer shows only the details those formats need and saves them under `packaging` in `project.json`. Finished packages go to `dist/` in the project unless you choose another folder. The version comes from the game manifest as `major.minor.patch`. Building also records the Blue Lava version in the cooked manifest as `builtWith`, and packaging adds `packagedWith`.
 
 | Format | Made on | Tool |
 | --- | --- | --- |

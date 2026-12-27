@@ -1494,6 +1494,61 @@ unittest
     assert(zip.expand(zip.directory["tide-1.0.0/lib/a.dll"]) == cast(ubyte[]) "library".dup);
 }
 
+// Cooking and packaging each record the Blue Lava version that did the work, whatever the source manifest says.
+version (linux) unittest
+{
+    import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+
+    enum current = ModuleVersion(BlueLavaEngineVersion.major, BlueLavaEngineVersion.minor,
+        BlueLavaEngineVersion.patch);
+    string root = buildPath(tempDir(), "bluelava-package-stamp-" ~ randomUUID().toString());
+    string source = buildPath(root, "project");
+    mkdirRecurse(buildPath(source, "game"));
+    mkdirRecurse(buildPath(source, "mod", "waves"));
+    scope (exit) rmdirRecurse(root);
+    write(buildPath(root, "project.json"), `{"projectIdentifier": "tide", "displayName": "Tide"}`);
+    write(buildPath(source, "game", "manifest.json"), `{"identifier": "tide", "title": "Tide", "version": "1.2.0",
+        "supportedEnvironments": ["client"], "builtWith": "9.9.9", "packagedWith": "9.9.9"}`);
+    write(buildPath(source, "mod", "waves", "manifest.json"), `{"identifier": "waves", "title": "Waves",
+        "version": "1.0.0", "packageKind": "mod", "targetGameIdentifier": "tide",
+        "supportedEnvironments": ["client"]}`);
+
+    CookReport report = new ContentCooker().cookProject(root);
+    assert(report.ok && report.packages.length == 2, report.diagnostics.to!string);
+    PackageProject project = samplePackageProject(root);
+    string error;
+    assert(ContentCooker.assembleBundle(report, project.bundleDirectory, error), error);
+    write(buildPath(project.bundleDirectory, "tide"), "game");
+
+    GameManifest stored(string bundle, ref CookPackageReport cooked)
+    {
+        string database = cooked.kind == ContentPackageKind.game
+            ? buildPath(bundle, "content", "game", cooked.databaseName)
+            : buildPath(bundle, "mod", cooked.packageIdentifier, cooked.databaseName);
+        auto provider = WardrobeResourceProvider.open(database);
+        assert(provider !is null, database);
+        scope (exit) provider.destroy();
+        GameManifest manifest;
+        assert(provider.readManifest(cooked.packageIdentifier, manifest, error), error);
+        return manifest;
+    }
+
+    string output = buildPath(root, "dist");
+    assert(createPackages(project, [PackageFormat.tarGz], output, null, error), error);
+    auto extracted = execute(["tar", "-xzf", buildPath(output, packageFileName(PackageFormat.tarGz, project)),
+        "-C", output]);
+    assert(extracted.status == 0, extracted.output);
+    foreach (ref cooked; report.packages)
+    {
+        GameManifest built = stored(project.bundleDirectory, cooked);
+        assert(built.builtWith == current && built.packagedWith == ModuleVersion.init, cooked.packageIdentifier);
+        GameManifest packaged = stored(buildPath(output, "tide-pool-1.2.0"), cooked);
+        assert(packaged.packagedWith == current, cooked.packageIdentifier);
+        packaged.packagedWith = ModuleVersion.init;
+        assert(packaged == built, cooked.packageIdentifier);
+    }
+}
+
 // A script definition chooses background updates, which need an update entry point and no serial systems.
 unittest
 {

@@ -360,6 +360,13 @@ struct GameManifest
     ExecutableKind[] requestedAuthorizations;
     PackageSignatureMetadata signatureMetadata;
     bool autoActivate = true;
+
+    /// Blue Lava version that cooked this package. Cooking writes it, and a source manifest cannot set it.
+    /// Zero for packages cooked before Blue Lava recorded it.
+    ModuleVersion builtWith;
+    /// Blue Lava version that put this package in an installer or archive. Packaging writes it.
+    /// Zero for packages that were never packaged.
+    ModuleVersion packagedWith;
 }
 
 public bool isDistributableScope(ConfigurationScope scopeLevel)

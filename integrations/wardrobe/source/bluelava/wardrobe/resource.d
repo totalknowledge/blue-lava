@@ -10,6 +10,7 @@ import bluelava.core.content_package : PackageActivationPreferences;
 import bluelava.core.content_verification : SignedContentManifest;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope,
     GameManifest, ManifestStatus, validateGameManifest;
+import bluelava.core.module_descriptors : ModuleVersion;
 import bluelava.core.prefab_model : Prefab, PrefabProvider, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata,
     ResourceProvider;
@@ -34,7 +35,7 @@ import bluelava.wardrobe.manifest_store : authorizationPointer, decodeAuthorizat
     decodeShaderRecord, decodeSignedContentManifestRecord, decodeStringList,
     encodeConfigurationRecord, encodeGameManifestRecord, encodePackagePreferencesRecord,
     encodePrefabRecord, encodeShaderRecord, encodeSignedContentManifestRecord,
-    encodeStringList, decodeScriptRecord, encodeScriptRecord;
+    encodeStringList, decodeScriptRecord, encodeScriptRecord, encodeVersion, packagedWithField;
 import bluelava.wardrobe.native;
 import std.string : indexOf;
 
@@ -323,6 +324,32 @@ final class WardrobeResourceProvider : ResourceProvider, PrefabProvider, ShaderD
             return false;
         }
         return decodeGameManifestRecord(record, manifest, error);
+    }
+
+    /// Records the Blue Lava version that packaged this database. Everything else in its manifest record
+    /// stays as it is, including fields written by a newer Blue Lava.
+    bool stampPackagedWith(ModuleVersion packagedWith, out string error)
+    {
+        string[] pointers;
+        if (!listPointers("manifest", pointers, error))
+        {
+            return false;
+        }
+        if (pointers.length != 1)
+        {
+            error = "Package database must hold exactly one manifest record";
+            return false;
+        }
+        BsonValue record = readPointerRecord(pointers[0], BsonValue.makeDocument([
+            BsonEntry("hydrate", BsonValue.fromBool(false)),
+        ]));
+        if (record.kind != BsonKind.document)
+        {
+            error = "Manifest record not found";
+            return false;
+        }
+        record.set(packagedWithField, encodeVersion(packagedWith));
+        return upsertPointerRecord(pointers[0], record, error);
     }
 
     /// Stores a content package's SHA-256 integrity manifest and optional Ed25519 signature

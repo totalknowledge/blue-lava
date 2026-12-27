@@ -22,7 +22,7 @@ import bluelava.core.content_verification : canonicalManifestBytes, ContentDiges
 import bluelava.core.domain : DomainConfig, validateDomainConfig;
 import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ContentPackageKind,
     GameManifest, ManifestStatus, validateGameManifest;
-import bluelava.core.module_descriptors : BlueLavaEngineVersion;
+import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
 import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : ResourceId, ResourceMetadata;
 import bluelava.core.scripting : ScriptDefinition, scriptingApiSettingPrefix, scriptingLanguageSettingPrefix,
@@ -69,7 +69,7 @@ struct CookOptions
     /// Optional per-package signing callbacks (keyed by package identifier).
     ContentSignerDelegate[string] packageSigners;
     /// Optional compiler/toolchain version tag included in incremental invalidation checks.
-    string compilerVersionTag = "bluelava-cook-v1";
+    string compilerVersionTag = "bluelava-cook-v2";
 }
 
 /// One file or directory copied into an assembled production bundle.
@@ -1162,6 +1162,8 @@ final class ContentCooker
         }
 
         // Upsert validated manifest (always written on full cook or manifest change).
+        manifest.builtWith = ModuleVersion(BlueLavaEngineVersion.major, BlueLavaEngineVersion.minor,
+            BlueLavaEngineVersion.patch);
         string writeErr;
         if (!writer.upsertManifest(manifest, writeErr))
         {
