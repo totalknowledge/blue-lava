@@ -29,7 +29,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//cli:bluelavacli<span c
 
 <h2 id="commands">Commands</h2>
 <h3 id="bluelavacli-new-path-options"><code>bluelavacli new &lt;path&gt; [options]</code></h3>
-<p>Creates a project with <code>project.json</code>, the standard <code>project/game/</code> folders, a manifest, configuration defaults and starter scene, prefab, UI and JavaScript files. The display name comes from the folder name unless you pass <code>--title TITLE</code>.</p>
+<p>Creates a project with <code>project.json</code>, the standard <code>project/game/</code> folders, a manifest, configuration defaults and starter scene, prefab, UI and JavaScript files. The manifest makes the window, interface and scene presentation capabilities optional, so the project also runs with <code>--headless</code>. The display name comes from the folder name unless you pass <code>--title TITLE</code>.</p>
 <div class="codehilite"><pre><code>bluelavacli new path/to/myproject --title "My Project"
 </code></pre></div>
 
@@ -123,7 +123,7 @@ bluelavacli<span class="w"> </span>cook<span class="w"> </span>.<span class="w">
 </code></pre></div>
 
 <h3 id="bluelavacli-validate-project-options"><code>bluelavacli validate [project] [options]</code></h3>
-<p>Validates <code>project.json</code>, manifests, package dependency/conflict resolution, and all authored JSON definitions (<code>configuration</code>, <code>prefab</code>, <code>entity</code>, <code>script</code>, <code>shader</code>, <code>domain</code>, <code>input</code>, <code>ui</code>, <code>cutscene</code>, <code>component</code>, <code>system</code>, <code>persistence</code>) without writing any artifacts.</p>
+<p>Validates <code>project.json</code>, manifests, package dependency/conflict resolution, all authored JSON definitions (<code>configuration</code>, <code>prefab</code>, <code>entity</code>, <code>script</code>, <code>shader</code>, <code>domain</code>, <code>input</code>, <code>ui</code>, <code>cutscene</code>, <code>component</code>, <code>system</code>, <code>persistence</code>) and every X3D, glTF, GLB, OBJ and FBX scene in <code>scene/</code>, without writing any artifacts. Scenes load through the same Sulfur loader as in the Player, so a scene that fails there also fails here, with its file and line. <code>cook</code>, <code>run</code> and <code>build</code> check scenes too.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>validate<span class="w"> </span>path/to/myproject
 </code></pre></div>
 

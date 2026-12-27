@@ -24,7 +24,8 @@ import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, Configur
     GameManifest, ManifestStatus, validateGameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
 import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
-import bluelava.core.resource : ResourceId, ResourceMetadata;
+import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata, ResourceProvider,
+    ResourceProviderRegistry;
 import bluelava.core.scripting : ScriptDefinition, scriptingApiSettingPrefix, scriptingLanguageSettingPrefix,
     ScriptEntryPoints, ScriptLanguage, validateScriptDefinition;
 import bluelava.core.shader_model : ShaderDefinition, ShaderStage, validateShaderDefinition;
@@ -32,6 +33,7 @@ import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
 import bluelava.modules.input.api : InputDefinitionDocument, InputFailure, InputStatus,
     validateInputDefinition;
+import bluelava.modules.scene.sulfur_provider : canLoadScene;
 import bluelava.modules.ui.api : UiDefinition, UiFailure, UiStatus, validateUiDefinition;
 import bluelava.sulfur.native : sulfur_sha256_digest, sulfur_sha256_single,
     SULFUR_STATUS_SUCCESS;
@@ -69,7 +71,7 @@ struct CookOptions
     /// Optional per-package signing callbacks (keyed by package identifier).
     ContentSignerDelegate[string] packageSigners;
     /// Optional compiler/toolchain version tag included in incremental invalidation checks.
-    string compilerVersionTag = "bluelava-cook-v2";
+    string compilerVersionTag = "bluelava-cook-v3";
 }
 
 /// One file or directory copied into an assembled production bundle.
@@ -151,6 +153,55 @@ private struct SourceFileHash
     SysTime modified;
     SysTime changed;
     string sha256Hex;
+}
+
+/// Extensions of the scene formats Sulfur loads. Other files in `scene/`, such as textures, glTF
+/// buffers and collision data, are not scenes themselves.
+private immutable string[] sceneExtensions = [".x3d", ".gltf", ".glb", ".obj", ".fbx"];
+
+private struct SceneCheck
+{
+    string fingerprint;
+    CookDiagnostic[] problems;
+}
+
+/// Serves a package's source files under the resource identifiers they are cooked to.
+private final class SourceSceneProvider : ResourceProvider
+{
+    private string[string] paths;
+
+    void add(string pointer, string path)
+    {
+        paths[pointer] = path;
+    }
+
+    bool exists(ResourceId identifier)
+    {
+        return (identifier.value in paths) !is null;
+    }
+
+    ResourceMetadata metadata(ResourceId identifier)
+    {
+        return ResourceMetadata(identifier);
+    }
+
+    OwnedResource retrieve(ResourceId identifier)
+    {
+        auto result = OwnedResource(identifier, metadata(identifier));
+        if (auto path = identifier.value in paths)
+        {
+            result.bytes = cast(immutable(ubyte)[]) read(*path);
+        }
+        return result;
+    }
+
+    void release(ResourceId identifier)
+    {
+    }
+
+    void destroy()
+    {
+    }
 }
 
 private struct CookStateRecord
@@ -543,6 +594,9 @@ final class ContentCooker
 {
     /// Hashes from earlier cooks by this cooker, by absolute path, so live reload does not read unchanged files.
     private SourceFileHash[string] sourceHashes;
+    /// Results of the last scene check of each package, by source directory, so live reload does not load
+    /// every scene again while an unchanged one stays broken.
+    private SceneCheck[string] sceneChecks;
 
     /// Cooks all discovered packages in `projectRoot` according to `project.json` and `options`.
     CookReport cookProject(string projectRoot, CookOptions options = CookOptions.init)
@@ -600,7 +654,7 @@ final class ContentCooker
     }
 
     /// Validates a development project's configuration, manifests, package dependency graph,
-    /// and all typed authored JSON definitions without writing any cooked outputs.
+    /// all typed authored JSON definitions and all authored scenes without writing any cooked outputs.
     CookReport validateProject(string projectRoot, CookOptions options = CookOptions.init)
     {
         CookReport report;
@@ -727,6 +781,12 @@ final class ContentCooker
                     {
                         ++pkgRep.cookedCount;
                     }
+                }
+                CookDiagnostic[] sceneProblems = checkScenes(files, layout);
+                if (sceneProblems.length != 0)
+                {
+                    pkgRep.ok = false;
+                    pkgRep.diagnostics ~= sceneProblems;
                 }
             }
 
@@ -1090,6 +1150,17 @@ final class ContentCooker
         {
             toCook = files.dup;
             deletedFiles = null;
+        }
+
+        // A scene can break when a file it refers to changes, so check every scene of the package.
+        if (toCook.canFind!(f => f.category == "scene") || deletedFiles.canFind!(f => f.startsWith("scene/")))
+        {
+            CookDiagnostic[] sceneProblems = checkScenes(files, layout);
+            if (sceneProblems.length != 0)
+            {
+                rep.diagnostics ~= sceneProblems;
+                return rep;
+            }
         }
 
         // 5. Stage output into an isolated staging directory so any failure leaves
@@ -1526,6 +1597,63 @@ final class ContentCooker
         }
         error = null;
         return true;
+    }
+
+    /// Loads each scene in the package's `scene/` folder as the Player does and describes the ones that
+    /// fail. A scene reaches only files of that folder.
+    private CookDiagnostic[] checkScenes(const SourceFileEntry[] files, const SourcePackageLayout layout)
+    {
+        string hashes;
+        auto source = new SourceSceneProvider;
+        foreach (ref f; files)
+        {
+            if (f.category != "scene")
+            {
+                continue;
+            }
+            hashes ~= f.relativePathStr ~ "=" ~ f.sha256Hex ~ ";";
+            source.add(scenePointer(f), f.absolutePath);
+        }
+        string fingerprint = sha256HexString(cast(const(ubyte)[]) hashes);
+        if (auto previous = layout.sourceDirectory in sceneChecks)
+        {
+            if (previous.fingerprint == fingerprint)
+            {
+                return previous.problems;
+            }
+        }
+
+        auto providers = new ResourceProviderRegistry;
+        scope (exit) cast(void) providers.destroy();
+        cast(void) providers.add("game", source);
+        CookDiagnostic[] problems;
+        foreach (ref f; files)
+        {
+            if (f.category != "scene" || !sceneExtensions.canFind(extension(f.relativePathStr).toLower()))
+            {
+                continue;
+            }
+            string reason;
+            try
+            {
+                if (canLoadScene(providers, "content://" ~ scenePointer(f), reason))
+                {
+                    continue;
+                }
+            }
+            catch (Exception ex)
+            {
+                reason = "Unable to read scene: " ~ ex.msg;
+            }
+            problems ~= CookDiagnostic(true, layout.packageIdentifier, f.relativePathStr, reason);
+        }
+        sceneChecks[layout.sourceDirectory] = SceneCheck(fingerprint, problems);
+        return problems;
+    }
+
+    private static string scenePointer(ref const SourceFileEntry f)
+    {
+        return "@scene:" ~ f.relativePathStr["scene/".length .. $];
     }
 
     private bool validateSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,

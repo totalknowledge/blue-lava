@@ -242,7 +242,8 @@ bool scaffoldNewProject(string targetPath, string titleOverride, out string crea
             ]),
             "startupDomains": JSONValue([startupDomain]),
             "startupInstances": JSONValue([startupInstance]),
-            "requiredCapabilities": JSONValue([
+            "requiredCapabilities": JSONValue([JSONValue("bluelava.scene")]),
+            "optionalCapabilities": JSONValue([
                 JSONValue("bluelava.window"),
                 JSONValue("bluelava.ui"),
                 JSONValue("bluelava.scene.presentation"),

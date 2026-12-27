@@ -213,8 +213,8 @@ Options:
         case "validate":
             return `Usage: bluelavacli validate [project] [options]
 
-Validates project.json, manifests, content package dependencies/conflicts, and all
-authored JSON definitions without writing any cooked artifacts.
+Validates project.json, manifests, content package dependencies/conflicts, all authored
+JSON definitions, and all scenes in scene/ without writing any cooked artifacts.
 
 Options:
   --game-db-name NAME           Validate with an overridden base game database name.
