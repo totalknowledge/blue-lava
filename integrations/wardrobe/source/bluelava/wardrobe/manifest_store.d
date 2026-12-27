@@ -83,7 +83,9 @@ package string[] decodeStringList(const BsonValue value)
     return result;
 }
 
-private BsonValue encodeVersion(const ModuleVersion ver)
+package enum packagedWithField = "packagedWith";
+
+package BsonValue encodeVersion(const ModuleVersion ver)
 {
     return BsonValue.makeDocument([
         BsonEntry("major", BsonValue.fromInt64(ver.major)),
@@ -477,6 +479,14 @@ package BsonValue encodeGameManifestRecord(string pointer, const GameManifest ma
         }
         doc.set("commandBindings", BsonValue.fromArray(bindings));
     }
+    if (manifest.builtWith.isValid())
+    {
+        doc.set("builtWith", encodeVersion(manifest.builtWith));
+    }
+    if (manifest.packagedWith.isValid())
+    {
+        doc.set(packagedWithField, encodeVersion(manifest.packagedWith));
+    }
     if (manifest.packageKind != ContentPackageKind.game)
     {
         doc.set("packageKind", BsonValue.fromInt32(cast(int) manifest.packageKind));
@@ -776,6 +786,14 @@ package bool decodeGameManifestRecord(const BsonValue record, out GameManifest m
     if (record.tryGet("engineMaximum", field))
     {
         manifest.engineCompatibility.maximum = decodeVersion(field);
+    }
+    if (record.tryGet("builtWith", field))
+    {
+        manifest.builtWith = decodeVersion(field);
+    }
+    if (record.tryGet(packagedWithField, field))
+    {
+        manifest.packagedWith = decodeVersion(field);
     }
     if (record.tryGet("supportedEnvironments", field))
     {
