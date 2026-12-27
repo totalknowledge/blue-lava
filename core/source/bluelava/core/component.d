@@ -42,6 +42,7 @@ final class ComponentManager
     private string[] poolOrder;
     private ComponentOperationQueue queue;
     private bool destroyed;
+    private ulong layout = 1;
     private sulfur_status lastEventDeliveryStatus = SULFUR_STATUS_SUCCESS;
 
     this(TypeRegistry types, EntityManager entities, sulfur_runtime* runtime)
@@ -63,6 +64,11 @@ final class ComponentManager
 
     sulfur_status lastEventStatus() const { return lastEventDeliveryStatus; }
     size_t poolCount() const { return poolOrder.length; }
+
+    /// Changes whenever a component is added or removed, which can move the others. Pointers from
+    /// `get` and `getRaw` stay valid while it is unchanged, so a system that visits the same
+    /// components every frame can keep them instead of looking each one up again. Never 0.
+    ulong layoutRevision() const { return layout; }
 
     size_t componentCount(string typeIdentifier) const
     {
@@ -225,6 +231,7 @@ final class ComponentManager
         ComponentStatus st = getOrCreatePool(descriptor).insert(reference.entityIdentifier, initialBytes, slot);
         if (st == ComponentStatus.success)
         {
+            ++layout;
             emitLifecycle(ComponentLifecycleEventKind.added, reference, descriptor.identifier);
         }
         return st;
@@ -300,6 +307,7 @@ final class ComponentManager
         {
             return ComponentStatus.componentNotFound;
         }
+        ++layout;
         emitLifecycle(ComponentLifecycleEventKind.removed, reference, typeIdentifier);
         return ComponentStatus.success;
     }
@@ -518,13 +526,15 @@ final class ComponentManager
 
     private void handleEntityDestroying(EntityReference target)
     {
-        removeEntityFromAllPools(pools, poolOrder, target, nativeRuntime, entityManager, lastEventDeliveryStatus);
+        removeEntityFromAllPools(pools, poolOrder, target, nativeRuntime, entityManager, layout,
+            lastEventDeliveryStatus);
     }
 
     package void destroyAll()
     {
         if (destroyed) { return; }
         destroyed = true;
+        ++layout;
         queue.failRemaining(true);
         queue.pendingAdditions.clear();
         foreach_reverse (typeId; poolOrder)

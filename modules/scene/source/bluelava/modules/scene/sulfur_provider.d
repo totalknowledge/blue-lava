@@ -380,6 +380,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         double authoredUnit;
         /// The domain simulation time, in seconds, the instance's particles were last advanced to.
         double particleSeconds = double.nan;
+        /// The native revisions whose transforms were last reported to the entities it represents.
+        ulong reportedRevision = ulong.max;
+        ulong reportedStructureRevision = ulong.max;
     }
 
     /// The Sulfur emitter made for an entity's `SceneParticlesComponent`. It sits on an anchor node
@@ -444,11 +447,41 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneFailure failure;
     }
 
+    /// The evaluated node a scene-driven transform was read from. Sulfur changes an instance's revision
+    /// whenever evaluation changes the instance.
+    private static struct ReportedTransform
+    {
+        SceneInstanceHandle instance;
+        uint occurrence;
+        ulong revision;
+        ulong structureRevision;
+    }
+
     /// The scene state of one entity, kept from its scene components while it holds any of them.
     private static final class SceneEntity
     {
         Domain domain;
         EntityReference entity;
+        /// The live entity `entity` refers to, and its components, found again when `componentLayout`
+        /// is no longer the domain's `ComponentManager.layoutRevision`. Read them through `isActive`
+        /// and `componentOf`.
+        Entity live;
+        ulong componentLayout;
+        SceneInstanceComponent* instanceComponent;
+        SceneNodeComponent* nodeComponent;
+        SceneMountComponent* mountComponent;
+        SceneTransformComponent* transformComponent;
+        SceneEnvironmentComponent* environmentComponent;
+        SceneParticlesComponent* particlesComponent;
+
+        /// What the entity's associations were last brought up to date with; see `upToDate`.
+        bool refreshed;
+        EntityLifecycleState refreshedState;
+        TransformAuthority refreshedAuthority;
+        ulong refreshedLayout;
+        ulong refreshedAssociations;
+        ulong refreshedRelationships;
+        size_t position;
 
         bool holdsInstance;
         string scene;
@@ -463,6 +496,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         string mountScene;
         string mountParent;
         SceneInstanceHandle host;
+        Instance hostInstance;
+        /// The entity waits for a host entity that holds an instance.
+        bool awaitsHost;
         uint occurrence = uint.max;
         uint mountDefinition = uint.max;
         ulong structureRevision;
@@ -473,6 +509,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         bool transformCurrent;
         SceneTransformComponent transform;
         SceneFailure transformFailure;
+        /// What `transform` was last reported from, so an unchanged node's transform is not derived again.
+        ReportedTransform reported;
 
         bool hidden;
         SceneInstanceHandle hiddenInstance;
@@ -499,6 +537,14 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         }
     }
 
+    private enum TransformAuthority
+    {
+        unknown,
+        scene,
+        gameplay,
+        physics,
+    }
+
     private enum SceneComponentKind
     {
         none,
@@ -512,6 +558,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private SulfurSceneLoader loader;
     private string scriptWorker;
     private DomainInstances[] domains;
+    private Instance[ulong] instancesByHandle;
     private Instance[] pendingLoads;
     private ulong nextHandle = 1;
     private PendingEntitySceneRestore[] pendingEntityRestores;
@@ -527,6 +574,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private sulfur_event_subscription componentSubscription;
     private bool componentSubscribed;
     private SceneEntity[EntityKey] sceneEntities;
+    /// `sceneEntities` as an array, which every frame visits.
+    private SceneEntity[] sceneEntityList;
+    /// This frame's entities whose associations were refreshed, that play a mounted clip, and that hold
+    /// a particle component.
+    private SceneEntity[] refreshedEntities, animatedEntities, particleEntities;
+    /// Changes whenever an instance is created or destroyed or an entity is placed or unplaced.
+    private ulong associationRevision;
     private ParticleEmitter[EntityKey] particleEmitters;
     private EntityReference[NodeKey] placedNodes;
 
@@ -620,7 +674,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         foreach_reverse (record; domains)
             releaseInstances(record);
         domains = null;
+        instancesByHandle = null;
         sceneEntities = null;
+        sceneEntityList = refreshedEntities = animatedEntities = particleEntities = null;
         placedNodes = null;
         events = null;
     }
@@ -705,6 +761,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         created.handle = SceneInstanceHandle(nextHandle++);
         created.resource = sceneResource;
         recordFor(domain).instances ~= created;
+        instancesByHandle[created.handle.value] = created;
+        ++associationRevision;
         instance = created.handle;
         return SceneStatus.success;
     }
@@ -734,11 +792,14 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         auto result = applyConvention(instance, target, failure);
         if (result != SceneStatus.success)
             return result;
-        foreach (entity; sceneEntities.byValue)
+        foreach (entity; sceneEntityList)
         {
             uint occurrence;
             if (representation(entity, occurrence) is instance)
+            {
                 entity.transformCurrent = false;
+                entity.reported = ReportedTransform.init;
+            }
         }
         auto status = context.requestRender();
         return status == SULFUR_STATUS_SUCCESS ? SceneStatus.success :
@@ -859,6 +920,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 if (candidate.handle == instance)
                 {
                     record.instances = record.instances[0 .. index] ~ record.instances[index + 1 .. $];
+                    instancesByHandle.remove(instance.value);
                     release(candidate);
                     return true;
                 }
@@ -1042,7 +1104,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 return true;
             }
         }
-        foreach (record; sceneEntities.byValue)
+        foreach (record; sceneEntityList)
         {
             if (record.instance == instance)
             {
@@ -1307,7 +1369,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private sulfur_status applyMountedAnimations()
     {
         sulfur_animation_layer[][ulong] layers;
-        foreach (record; sceneEntities.byValue)
+        foreach (record; animatedEntities)
         {
             MountedAnimation playing = record.mountedAnimation;
             if (playing is null)
@@ -1448,16 +1510,21 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     /// once its existing particles expire.
     private sulfur_status advanceParticles()
     {
-        foreach (key, record; sceneEntities)
+        if (particleEmitters.length != 0)
         {
-            SceneParticlesComponent* component = record.domain.components().get!SceneParticlesComponent(record.entity);
-            Entity live;
-            if (component is null || record.domain.entities().resolve(record.entity, live) != EntityStatus.success ||
-                live.state() != EntityLifecycleState.active)
+            foreach (key; particleEmitters.keys)
             {
-                releaseParticles(key, true);
-                continue;
+                SceneEntity* record = key in sceneEntities;
+                if (record is null || !isActive(*record) || componentOf!"particlesComponent"(*record) is null)
+                    releaseParticles(key, true);
             }
+        }
+        foreach (record; particleEntities)
+        {
+            const EntityKey key = keyOf(record.entity);
+            SceneParticlesComponent* component = componentOf!"particlesComponent"(record);
+            if (component is null || !isActive(record) || sceneEntity(record.entity) !is record)
+                continue;
             uint occurrence;
             Instance target = representation(record, occurrence);
             ParticleEmitter* existing = key in particleEmitters;
@@ -1956,11 +2023,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
 
     private Instance find(SceneInstanceHandle handle)
     {
-        foreach (record; domains)
-            foreach (candidate; record.instances)
-                if (candidate.handle == handle)
-                    return candidate;
-        return null;
+        Instance* found = handle.value in instancesByHandle;
+        return found is null ? null : *found;
     }
 
     /// Registered as this module's types, so Core refuses to deactivate the module while entities
@@ -1979,6 +2043,42 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     {
         SceneEntity* found = keyOf(entity) in sceneEntities;
         return found is null || (*found).entity != entity ? null : *found;
+    }
+
+    /// Finds the entity and its scene components again after components were added to or removed from
+    /// its domain. False once the entity is destroyed.
+    private static bool resolveComponents(SceneEntity record)
+    {
+        if (record.live is null &&
+            record.domain.entities().resolve(record.entity, record.live) != EntityStatus.success)
+            return false;
+        if (record.live.state() == EntityLifecycleState.destroyed)
+            return false;
+        auto components = record.domain.components();
+        const ulong layout = components.layoutRevision();
+        if (record.componentLayout != layout)
+        {
+            record.instanceComponent = components.get!SceneInstanceComponent(record.entity);
+            record.nodeComponent = components.get!SceneNodeComponent(record.entity);
+            record.mountComponent = components.get!SceneMountComponent(record.entity);
+            record.transformComponent = components.get!SceneTransformComponent(record.entity);
+            record.environmentComponent = components.get!SceneEnvironmentComponent(record.entity);
+            record.particlesComponent = components.get!SceneParticlesComponent(record.entity);
+            record.componentLayout = layout;
+        }
+        return true;
+    }
+
+    /// The entity's component `name` of `SceneEntity`, or null when it holds none. Use the pointer at
+    /// once: adding or removing a component can move it.
+    private static auto componentOf(string name)(SceneEntity record)
+    {
+        return resolveComponents(record) ? __traits(getMember, record, name) : null;
+    }
+
+    private static bool isActive(SceneEntity record)
+    {
+        return resolveComponents(record) && record.live.state() == EntityLifecycleState.active;
     }
 
     private Domain liveDomain(ulong domainIdentifier)
@@ -2054,6 +2154,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             record.domain = domain;
             record.entity = entity;
             sceneEntities[keyOf(entity)] = record;
+            record.position = sceneEntityList.length;
+            sceneEntityList ~= record;
         }
         final switch (kind)
         {
@@ -2116,6 +2218,12 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         replaceInstance(record, null);
         reveal(record);
         sceneEntities.remove(key);
+        SceneEntity last = sceneEntityList[$ - 1];
+        sceneEntityList[record.position] = last;
+        last.position = record.position;
+        sceneEntityList[$ - 1] = null;
+        sceneEntityList = sceneEntityList[0 .. $ - 1];
+        sceneEntityList.assumeSafeAppend();
     }
 
     /// Applies an edited `SceneInstanceComponent.scene`. A scene that cannot be instantiated is reported
@@ -2124,7 +2232,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     {
         if (!record.holdsInstance)
             return;
-        SceneInstanceComponent* component = record.domain.components().get!SceneInstanceComponent(record.entity);
+        SceneInstanceComponent* component = componentOf!"instanceComponent"(record);
         if (component is null)
             return;
         auto convention = SceneConvention(SceneAxes(component.rightAxis, component.upAxis, component.frontAxis),
@@ -2183,14 +2291,14 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         string node, scene, parent;
         if (record.holdsNode)
         {
-            SceneNodeComponent* component = record.domain.components().get!SceneNodeComponent(record.entity);
+            SceneNodeComponent* component = componentOf!"nodeComponent"(record);
             if (component is null)
                 return;
             node = component.node;
         }
         else
         {
-            SceneMountComponent* component = record.domain.components().get!SceneMountComponent(record.entity);
+            SceneMountComponent* component = componentOf!"mountComponent"(record);
             if (component is null)
                 return;
             scene = component.scene;
@@ -2212,6 +2320,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 if (mountScene(target, record.mountDefinition, scene, failure) == SceneStatus.success)
                 {
                     record.mountScene = scene;
+                    ++associationRevision;
                     if (relocate(record, target))
                         return;
                 }
@@ -2235,9 +2344,11 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         record.mountScene = scene;
         record.mountParent = parent;
         record.placementFailure = SceneFailure.init;
+        record.awaitsHost = false;
         if (record.holdsMount && scene.length == 0)
             return;
         Instance target = hostInstance(record, record.placementFailure);
+        record.awaitsHost = target is null;
         if (target is null)
             return;
         PlacementAttempt attempt = PlacementAttempt(target.handle,
@@ -2260,6 +2371,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             return;
         }
         record.host = target.handle;
+        record.hostInstance = target;
+        ++associationRevision;
         record.occurrence = occurrence;
         record.mountDefinition = definition;
         record.structureRevision = sulfur_scene_instance_structure_revision(target.native);
@@ -2318,6 +2431,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             cast(void) sulfur_scene_instance_remove_definition(target.native, record.mountDefinition);
         }
         record.host = SceneInstanceHandle.init;
+        record.hostInstance = null;
+        ++associationRevision;
         record.occurrence = uint.max;
         record.mountDefinition = uint.max;
     }
@@ -2425,10 +2540,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     /// the visibility its scene evaluates. Nothing is destroyed.
     private void refreshVisibility(SceneEntity record)
     {
-        Entity live;
-        bool active = record.domain.entities().resolve(record.entity, live) == EntityStatus.success &&
-            live.state() == EntityLifecycleState.active;
-        if (active)
+        if (isActive(record))
         {
             reveal(record);
             return;
@@ -2471,7 +2583,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     {
         if (!record.holdsTransform)
             return null;
-        SceneTransformComponent* component = record.domain.components().get!SceneTransformComponent(record.entity);
+        SceneTransformComponent* component = componentOf!"transformComponent"(record);
         if (component is null)
             return null;
         if (component.authority == sceneAuthority || component.authority == gameplayAuthority ||
@@ -2567,7 +2679,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     }
 
     /// Scene authority: reports the representing node's evaluated transform, relative to its parent, in
-    /// the component. An entity's own instance has no authored root transform to report.
+    /// the component, unless the component still holds it and the scene has not changed since. An
+    /// entity's own instance has no authored root transform to report.
     private void pullTransform(SceneEntity record)
     {
         SceneTransformComponent* component = transformComponent(record);
@@ -2576,6 +2689,10 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         uint occurrence;
         Instance target = representation(record, occurrence);
         if (target is null || occurrence == uint.max || !sulfur_scene_instance_is_evaluated(target.native))
+            return;
+        const reporting = ReportedTransform(target.handle, occurrence, sulfur_scene_instance_revision(target.native),
+            sulfur_scene_instance_structure_revision(target.native));
+        if (record.reported == reporting && *component == record.transform)
             return;
         // The transform relative to the parent is the evaluated world transform brought into the
         // parent's world: the local transform alone omits an authored placement's position.
@@ -2615,24 +2732,157 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         component.scaleZ = scale.z;
         record.transform = *component;
         record.transformCurrent = true;
+        record.reported = reporting;
     }
 
-    /// Applies component edits and entity activation made since the last frame, before evaluation:
-    /// entities' own instances first, so the placements that depend on them find them.
+    /// Applies component edits and entity activation made since the last frame, before evaluation.
+    /// Entities whose associations are up to date are left alone, until one of the others changes an
+    /// instance or a placement that they may depend on.
     private void refreshAssociations()
     {
-        foreach (record; sceneEntities.byValue)
+        refreshedEntities = refreshedEntities[0 .. 0].assumeSafeAppend();
+        animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
+        particleEntities = particleEntities[0 .. 0].assumeSafeAppend();
+        foreach (record; sceneEntityList)
+        {
+            if (!upToDate(record))
+                refreshedEntities ~= record;
+            if (record.mountedAnimation !is null)
+                animatedEntities ~= record;
+            if (componentOf!"particlesComponent"(record) !is null)
+                particleEntities ~= record;
+        }
+        if (refreshedEntities.length == 0)
+            return;
+        const ulong previous = associationRevision;
+        refreshAssociations(refreshedEntities);
+        if (associationRevision != previous)
+        {
+            refreshedEntities.length = sceneEntityList.length;
+            refreshedEntities[] = sceneEntityList[];
+            refreshAssociations(refreshedEntities);
+        }
+        foreach (record; refreshedEntities)
+        {
+            record.refreshed = resolveComponents(record);
+            if (!record.refreshed)
+                continue;
+            record.refreshedState = record.live.state();
+            record.refreshedLayout = record.componentLayout;
+            record.refreshedAssociations = associationRevision;
+            record.refreshedRelationships = record.live.relationshipRevision();
+            SceneTransformComponent* transform = componentOf!"transformComponent"(record);
+            record.refreshedAuthority = transform is null ? TransformAuthority.unknown
+                : transformAuthority(transform.authority);
+        }
+    }
+
+    /// Entities' own instances first, so the placements that depend on them find them.
+    private void refreshAssociations(SceneEntity[] records)
+    {
+        foreach (record; records)
         {
             refreshInstance(record);
             refreshEnvironment(record);
         }
-        foreach (record; sceneEntities.byValue)
+        foreach (record; records)
             refreshPlacement(record);
-        foreach (record; sceneEntities.byValue)
+        foreach (record; records)
         {
             refreshVisibility(record);
             pushTransform(record);
         }
+    }
+
+    private static bool sameText(string a, string b)
+    {
+        return a is b || a == b;
+    }
+
+    private static TransformAuthority transformAuthority(string authority)
+    {
+        return authority == sceneAuthority ? TransformAuthority.scene
+            : authority == gameplayAuthority ? TransformAuthority.gameplay
+            : authority == physicsAuthority ? TransformAuthority.physics : TransformAuthority.unknown;
+    }
+
+    /// Whether refreshing the entity's associations would change nothing: its components, activation,
+    /// host and the node that represents it are as they were when it was last refreshed. Entities that
+    /// hold an environment, or that failed to be placed in an existing host, are always refreshed.
+    private bool upToDate(SceneEntity record)
+    {
+        if (!record.refreshed || !resolveComponents(record) || record.componentLayout != record.refreshedLayout ||
+            record.live.state() != record.refreshedState || record.environmentComponent !is null)
+            return false;
+        if (SceneInstanceComponent* component = record.instanceComponent)
+        {
+            if (!sameText(component.scene, record.scene) || component.unitMeters != record.convention.unitMeters ||
+                SceneAxes(component.rightAxis, component.upAxis, component.frontAxis) != record.convention.axes)
+                return false;
+        }
+        if (record.nodeComponent !is null || record.mountComponent !is null)
+        {
+            if (record.nodeComponent !is null && !sameText(record.nodeComponent.node, record.node))
+                return false;
+            if (record.mountComponent !is null && (!sameText(record.mountComponent.scene, record.mountScene) ||
+                !sameText(record.mountComponent.parent, record.mountParent)))
+                return false;
+            if (record.placed())
+            {
+                if (sulfur_scene_instance_structure_revision(record.hostInstance.native) != record.structureRevision)
+                    return false;
+            }
+            else if (record.awaitsHost ? record.refreshedAssociations != associationRevision ||
+                    record.refreshedRelationships != record.live.relationshipRevision()
+                : record.nodeComponent !is null || record.mountScene.length != 0)
+                return false;
+        }
+        if (SceneTransformComponent* component = record.transformComponent)
+        {
+            if (transformAuthority(component.authority) != record.refreshedAuthority)
+                return false;
+            final switch (record.refreshedAuthority)
+            {
+                case TransformAuthority.unknown:
+                    return false;
+                case TransformAuthority.physics:
+                    break;
+                case TransformAuthority.gameplay:
+                    if ((record.placed() || record.instance.isValid()) &&
+                        (!record.transformCurrent || *component != record.transform))
+                        return false;
+                    break;
+                case TransformAuthority.scene:
+                    if (record.placed() && (record.reported.instance != record.host || *component != record.transform))
+                        return false;
+                    break;
+            }
+        }
+        return true;
+    }
+
+    /// Reports evaluated transforms to the entities the scene drives. Unless an instance changed, only
+    /// the entities refreshed in this frame can hold another transform than the one last reported.
+    private void reportTransforms()
+    {
+        bool changed;
+        foreach (record; domains)
+        {
+            foreach (instance; record.instances)
+            {
+                const ulong revision = sulfur_scene_instance_revision(instance.native);
+                const ulong structureRevision = sulfur_scene_instance_structure_revision(instance.native);
+                if (revision == instance.reportedRevision && structureRevision == instance.reportedStructureRevision)
+                    continue;
+                changed = true;
+                if (!sulfur_scene_instance_is_evaluated(instance.native))
+                    continue;
+                instance.reportedRevision = revision;
+                instance.reportedStructureRevision = structureRevision;
+            }
+        }
+        foreach (record; changed ? sceneEntityList : refreshedEntities)
+            pullTransform(record);
     }
 
     private void refreshEnvironment(SceneEntity record)
@@ -2640,7 +2890,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         auto target = find(record.instance);
         if (target is null)
             return;
-        auto component = record.domain.components().get!SceneEnvironmentComponent(record.entity);
+        auto component = componentOf!"environmentComponent"(record);
         auto previous = target.environment;
         if (component is null || !component.enabled)
         {
@@ -2732,7 +2982,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     /// names another scene.
     private void forgetInstance(SceneInstanceHandle instance)
     {
-        foreach (record; sceneEntities.byValue)
+        ++associationRevision;
+        foreach (record; sceneEntityList)
         {
             if (record.hiddenInstance == instance)
             {
@@ -2746,6 +2997,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             {
                 placedNodes.remove(NodeKey(instance.value, record.occurrence));
                 record.host = SceneInstanceHandle.init;
+                record.hostInstance = null;
                 record.occurrence = uint.max;
                 record.mountDefinition = uint.max;
                 record.attempt = PlacementAttempt.init;
@@ -2800,7 +3052,10 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private void releaseInstances(DomainInstances record)
     {
         foreach_reverse (instance; record.instances)
+        {
             release(instance);
+            instancesByHandle.remove(instance.handle.value);
+        }
         record.instances = null;
     }
 
@@ -2963,8 +3218,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             sulfur_status animated = self.applyMountedAnimations();
             if (animated != SULFUR_STATUS_SUCCESS)
                 return animated;
-            foreach (entity; self.sceneEntities.byValue)
-                self.pullTransform(entity);
+            self.reportTransforms();
             sulfur_status particles = self.advanceParticles();
             if (particles != SULFUR_STATUS_SUCCESS)
                 return particles;

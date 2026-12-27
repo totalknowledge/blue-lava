@@ -110,6 +110,51 @@ extern(C) private sulfur_event_flow captureComponentEvent(
 private final class DummyComponentModule : EngineModule {}
 
 // Typed attachment, TypeRegistry validation/properties, swap-and-pop pool integrity, and module retention.
+// The layout revision changes with every component added or removed, and with nothing else, so pointers
+// kept while it is unchanged still point at their components.
+unittest
+{
+    EngineContext context = EngineContext.create(EngineConfig.init);
+    scope (exit) context.destroy();
+    assert(context.types().register!Position("bluelava.test") == TypeRegistrationStatus.success);
+    assert(context.types().register!Velocity("bluelava.test") == TypeRegistrationStatus.success);
+    Domain domain = makeComponentTestDomain(context, "bluelava.test.comp.layout");
+    foreach (id; 1 .. 4)
+    {
+        EntityConfig config;
+        config.identifier = id;
+        Entity entity;
+        assert(domain.entities().create(config, entity) == EntityStatus.success);
+    }
+    auto components = domain.components();
+    ulong layout = components.layoutRevision();
+    assert(layout != 0);
+    void expectChange()
+    {
+        assert(components.layoutRevision() != layout);
+        layout = components.layoutRevision();
+    }
+
+    foreach (id; 1 .. 4)
+    {
+        assert(components.attach(id, Position(id)) == ComponentStatus.success);
+        expectChange();
+    }
+    Position* third = components.get!Position(3);
+    assert(components.set(3, Position(30)) == ComponentStatus.success);
+    assert(domain.entities().deactivate(2) == EntityStatus.success);
+    assert(components.attach(3, Position.init) == ComponentStatus.duplicateComponent);
+    assert(components.remove!Velocity(3) == ComponentStatus.componentNotFound);
+    assert(components.layoutRevision() == layout);
+    assert(components.get!Position(3) is third && third.x == 30);
+
+    assert(components.remove!Position(1) == ComponentStatus.success);
+    expectChange();
+    assert(components.get!Position(3) !is third && components.get!Position(3).x == 30);
+    assert(domain.entities().destroy(2) == EntityStatus.success);
+    expectChange();
+}
+
 unittest
 {
     EngineContext context = EngineContext.create(EngineConfig.init);

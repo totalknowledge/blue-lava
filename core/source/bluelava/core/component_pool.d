@@ -481,7 +481,8 @@ package void flushComponentQueue(ref ComponentOperationQueue queue, bool destroy
 }
 
 package void removeEntityFromAllPools(ref ComponentPool[string] pools, const string[] poolOrder,
-    EntityReference target, sulfur_runtime* runtime, EntityManager entMgr, ref sulfur_status outSt)
+    EntityReference target, sulfur_runtime* runtime, EntityManager entMgr, ref ulong layout,
+    ref sulfur_status outSt)
 {
     foreach_reverse (typeId; poolOrder)
     {
@@ -489,6 +490,7 @@ package void removeEntityFromAllPools(ref ComponentPool[string] pools, const str
         {
             if ((*pool).remove(target.entityIdentifier))
             {
+                ++layout;
                 emitComponentLifecycleEvent(runtime, entMgr,
                     ComponentLifecycleEventKind.removed, target, typeId, outSt);
             }
