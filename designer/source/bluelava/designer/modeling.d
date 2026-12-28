@@ -41,6 +41,71 @@ interface DomainViewportListener
     void viewportStatus(string text);
 }
 
+/// Temporary overrides belong to the editor instance only.
+struct PreviewMaterial
+{
+    float[3] color;
+    float metallic = 0;
+    float roughness = 0.5f;
+}
+
+struct PreviewAudio
+{
+    string resource;
+    float gain = 1;
+    float pitch = 1;
+    bool looping;
+}
+
+/// A small, preview-only metallic/roughness swatch. Reject malformed files before changing a surface.
+bool readPreviewMaterial(string path, out PreviewMaterial material, out string error)
+{
+    import std.file : getSize, readText;
+    import std.json : JSONType, JSONValue, parseJSON;
+    import std.exception : enforce;
+
+    float channel(JSONValue value)
+    {
+        double number = value.type == JSONType.float_ ? value.floating :
+            value.type == JSONType.integer ? value.integer :
+            value.type == JSONType.uinteger ? value.uinteger : double.nan;
+        enforce(number >= 0 && number <= 1, "Material values must be numbers between 0 and 1.");
+        return cast(float) number;
+    }
+
+    try
+    {
+        enforce(getSize(path) <= 65536, "Material file exceeds 64 KiB.");
+        auto json = parseJSON(readText(path));
+        enforce(json.type == JSONType.object && "baseColor" in json &&
+            json["baseColor"].type == JSONType.array && json["baseColor"].array.length == 3,
+            "Expected baseColor with three RGB values.");
+        foreach (index, value; json["baseColor"].array)
+            material.color[index] = channel(value);
+        if (auto value = "metallic" in json)
+            material.metallic = channel(*value);
+        if (auto value = "roughness" in json)
+            material.roughness = channel(*value);
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
+interface EntityPreview
+{
+    bool beginPreview(out string[] clips, out string[] parts);
+    void showPreviewPart(size_t part, bool visible);
+    void previewOptions(bool isolate, bool grid, bool sound);
+    string playPreview(string clip, bool loop, PreviewAudio audio);
+    void stopPreview();
+    string previewMaterial(const(PreviewMaterial)* material);
+    void endPreview(const ProjectComposition composition);
+}
+
 /// The Domain Modeler's live view of one domain. The Designer runs without one in tests and when
 /// no scene presentation provider is available.
 interface DomainViewport

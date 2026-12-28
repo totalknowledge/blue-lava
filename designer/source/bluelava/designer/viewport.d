@@ -5,7 +5,8 @@ module bluelava.designer.viewport;
 
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
-import bluelava.designer.pages : modelerSurfaceIdentifier;
+import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface;
+import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
 import bluelava.cooking.desktop : pngFile;
@@ -23,7 +24,7 @@ import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
-import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode, sceneCapability;
+import bluelava.modules.scene.api : SceneFailure, SceneStatus, SceneInstanceHandle, SceneNode, sceneCapability;
 import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneTransformComponent;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess, sulfurSceneModuleIdentifier;
@@ -238,7 +239,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport
+final class SulfurDomainViewport : DomainViewport, EntityPreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -516,7 +517,7 @@ final class SulfurDomainViewport : DomainViewport
             report("Loading " ~ composition.nodes[row].name ~ "…" ~ (problem.length != 0 ? "\n" ~ problem : ""));
     }
 
-    void unload()
+    private void releasePresentation()
     {
         drag = Drag.none;
         if (presented.isValid())
@@ -528,6 +529,15 @@ final class SulfurDomainViewport : DomainViewport
         overlay = GraphicsHandle.init;
         grid.release();
         panesVisible = false;
+        instance = null;
+        viewpoint = uint.max;
+    }
+
+    void unload()
+    {
+        stopPreview();
+        previewing = previewVisual = false;
+        releasePresentation();
         if (domain !is null)
             cast(void) context.domains().destroy(viewDomainIdentifier);
         domain = null;
@@ -536,8 +546,6 @@ final class SulfurDomainViewport : DomainViewport
         nodesByEntity = null;
         transforms = null;
         hasHost = false;
-        instance = null;
-        viewpoint = uint.max;
         selected = size_t.max;
         problem = null;
     }
@@ -566,6 +574,216 @@ final class SulfurDomainViewport : DomainViewport
             return;
         target = center;
         distance = frameDistance(radius);
+        applyCamera();
+    }
+
+    // --- Selected entity preview ---
+
+    private bool previewing, previewVisual, showPreviewGrid, rebuildAfterPreview, playingClip;
+    private double[3] savedTarget;
+    private double savedDistance, savedYaw, savedPitch;
+    private uint[] surroundingMeshes, previewMeshes;
+    private AudioCapability audio;
+    private SoundHandle voice;
+    private float sourceGain;
+    private bool changedMaterial;
+
+    bool beginPreview(out string[] clips, out string[] parts)
+    {
+        if (previewing)
+            return false;
+        savedTarget = target;
+        savedDistance = distance;
+        savedYaw = yaw;
+        savedPitch = pitch;
+        drag = Drag.none;
+        previewing = true;
+        previewVisual = false;
+        showPreviewGrid = rebuildAfterPreview = changedMaterial = false;
+        previewMeshes = surroundingMeshes = null;
+        if ((selected in entities) is null)
+            return false;
+        auto reference = entities[selected];
+        SceneInstanceHandle owner;
+        SceneNode node;
+        bool placed = association.entityNode(reference, owner, node);
+        if (!placed)
+            owner = association.entityInstance(reference);
+        if (!owner.isValid())
+            return false;
+        if (sceneAccess.nativeInstance(owner) !is instance)
+        {
+            // A domain can contain more than the one instance shown by the Modeler.
+            rebuildAfterPreview = true;
+            releasePresentation();
+            present(owner);
+        }
+        if (instance is null || !presented.isValid())
+            return false;
+        clips = sceneAccess.animationNames(reference);
+        previewVisual = true;
+        auto asset = sulfur_scene_instance_get_asset(instance);
+        foreach (uint i; 0 .. asset.node_count)
+        {
+            if (!sulfur_scene_occurrence_exists(asset, i))
+                continue;
+            auto mesh = sulfur_scene_node_mesh(instance, i);
+            sulfur_scene_occurrence_state state;
+            if (mesh is null ||
+                sulfur_scene_instance_get_occurrence_state(instance, i, &state) != SULFUR_STATUS_SUCCESS ||
+                state.hidden)
+                continue;
+            if (!placed || below(i, node.value))
+            {
+                previewMeshes ~= i;
+                string name = mesh.name is null ? null : mesh.name.fromStringz.idup;
+                parts ~= name.length ? name : "Mesh " ~ previewMeshes.length.to!string;
+            }
+            else if (!below(node.value, i))
+                surroundingMeshes ~= i;
+        }
+        frameSelection();
+        previewOptions(true, false, true);
+        return true;
+    }
+
+    private bool below(uint occurrence, uint root)
+    {
+        for (uint i = occurrence; i != uint.max; i = sulfur_scene_instance_parent(instance, i))
+            if (i == root)
+                return true;
+        return false;
+    }
+
+    void showPreviewPart(size_t part, bool visible)
+    {
+        if (previewVisual && part < previewMeshes.length)
+        {
+            cast(void) sulfur_scene_instance_set_hidden(instance, previewMeshes[part], !visible);
+            applyCamera();
+        }
+    }
+
+    void previewOptions(bool isolate, bool grid, bool sound)
+    {
+        if (voice.value)
+            cast(void) audio.setGain(voice, sound ? sourceGain : 0);
+        if (!previewVisual)
+            return;
+        showPreviewGrid = grid;
+        foreach (mesh; surroundingMeshes)
+            cast(void) sulfur_scene_instance_set_hidden(instance, mesh, isolate);
+        applyCamera();
+    }
+
+    string previewMaterial(const(PreviewMaterial)* material)
+    {
+        if (!previewVisual || !previewMeshes.length)
+            return "This entity has no mesh surfaces.";
+        auto surface = sulfur_mesh_material_default(sulfur_shading_model.SULFUR_SHADING_PBR);
+        if (material !is null)
+        {
+            surface.diffuse = sulfur_vec3f(material.color[0], material.color[1], material.color[2]);
+            surface.pbr.metallic = material.metallic;
+            surface.pbr.roughness = material.roughness;
+        }
+        bool failed;
+        foreach (index; previewMeshes)
+        {
+            auto mesh = sulfur_scene_node_mesh(instance, index);
+            if (mesh is null)
+                continue;
+            foreach (uint section; 0 .. mesh.geometry.section_count)
+                if (sulfur_scene_instance_set_occurrence_material(instance, index, section,
+                        material is null ? null : &surface) != SULFUR_STATUS_SUCCESS)
+                    failed = true;
+        }
+        changedMaterial = material !is null || failed;
+        applyCamera();
+        if (failed)
+            return "Some surfaces could not be changed.";
+        return material is null ? "Original surfaces restored." : "Previewing material.";
+    }
+
+    string playPreview(string clip, bool loop, PreviewAudio source)
+    {
+        stopPreview();
+        if (!previewing)
+            return "No entity to preview.";
+        if (clip.length)
+        {
+            SceneFailure failure;
+            if (association.playAnimation(entities[selected], clip, loop, failure) != SceneStatus.success)
+                return failure.describe();
+            playingClip = rebuildAfterPreview = true;
+        }
+        if (source.resource.length)
+        {
+            sourceGain = source.gain;
+            // Source identifiers can be reused across projects and files can change between auditions.
+            refreshResources([source.resource]);
+            audio = cast(AudioCapability) context.modules().capabilityProvider(audioCapability);
+            if (audio is null || audio.createUiSound(source.resource, voice) != AudioStatus.success ||
+                audio.setGain(voice, source.gain) != AudioStatus.success ||
+                audio.setPitch(voice, source.pitch) != AudioStatus.success ||
+                audio.setLooping(voice, loop) != AudioStatus.success || audio.play(voice) != AudioStatus.success)
+            {
+                stopSound();
+                return "Unable to play " ~ source.resource ~ ". Check the source and audio output.";
+            }
+        }
+        if (!clip.length && !source.resource.length)
+            return "Enable Sound to hear this entity.";
+        return "Playing " ~ (clip.length ? clip : source.resource) ~ (loop ? " on repeat." : ".");
+    }
+
+    private void stopSound()
+    {
+        if (voice.value)
+        {
+            cast(void) audio.stop(voice);
+            cast(void) audio.destroySound(voice);
+            voice = SoundHandle.init;
+        }
+    }
+
+    void stopPreview()
+    {
+        stopSound();
+        if (playingClip)
+        {
+            SceneFailure ignored;
+            cast(void) association.stopAnimation(entities[selected], ignored);
+            playingClip = false;
+        }
+    }
+
+    void endPreview(const ProjectComposition composition)
+    {
+        if (!previewing)
+            return;
+        stopPreview();
+        target = savedTarget;
+        distance = savedDistance;
+        yaw = savedYaw;
+        pitch = savedPitch;
+        if (previewVisual && !rebuildAfterPreview)
+        {
+            foreach (mesh; previewMeshes)
+                cast(void) sulfur_scene_instance_set_hidden(instance, mesh, false);
+            previewOptions(false, true, false);
+            if (changedMaterial)
+                previewMaterial(null);
+        }
+        previewing = previewVisual = false;
+        previewMeshes = surroundingMeshes = null;
+        if (rebuildAfterPreview)
+        {
+            // A stopped mounted animation can leave the last sampled pose in the instance.
+            auto row = selected;
+            load(composition, domainRow);
+            select(row);
+        }
         applyCamera();
     }
 
@@ -729,13 +947,12 @@ final class SulfurDomainViewport : DomainViewport
     private void update()
     {
         if (domain !is null && hasHost && !presented.isValid())
-            present();
+            present(association.entityInstance(host));
         updatePanes();
     }
 
-    private void present()
+    private void present(SceneInstanceHandle handle)
     {
-        SceneInstanceHandle handle = association.entityInstance(host);
         if (!handle.isValid())
             return;
         sulfur_scene_instance* native = sceneAccess.nativeInstance(handle);
@@ -807,7 +1024,7 @@ final class SulfurDomainViewport : DomainViewport
 
     private bool refreshBounds()
     {
-        UiControlHandle surface = ui.findControl(modelerSurfaceIdentifier);
+        UiControlHandle surface = ui.findControl(previewing ? previewSurface : modelerSurfaceIdentifier);
         double x, y, width, height;
         if (!surface.isValid() || geometry.controlBounds(surface, x, y, width, height) != UiStatus.success ||
             width < 2 || height < 2)
@@ -822,7 +1039,7 @@ final class SulfurDomainViewport : DomainViewport
             return;
         PaneBounds previous = bounds;
         bool laidOut = refreshBounds();
-        bool visible = wantVisible && laidOut;
+        bool visible = wantVisible && laidOut && (!previewing || previewVisual);
         if (laidOut && bounds != previous)
         {
             cast(void) graphics.setPaneBounds(sceneSurface, bounds);
@@ -1136,7 +1353,7 @@ final class SulfurDomainViewport : DomainViewport
                 result.capture = true;
                 lastX = pressX = event.x;
                 lastY = pressY = event.y;
-                if (event.control_index == middleButton || (event.control_index == leftButton && alt))
+                if (event.control_index == middleButton || (event.control_index == leftButton && (alt || previewing)))
                     drag = shift || flat() ? Drag.pan : Drag.orbit;
                 else if (event.control_index == leftButton)
                 {
@@ -1201,7 +1418,8 @@ final class SulfurDomainViewport : DomainViewport
                 applyCamera();
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_KEY_PRESSED:
-                handleKey(event, control, result);
+                if (!previewing)
+                    handleKey(event, control, result);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_LEFT:
                 return;
@@ -1466,6 +1684,8 @@ final class SulfurDomainViewport : DomainViewport
             return;
         GraphicsExtent extent = frame.extent();
         cast(void) sulfur_graphics_set_orthographic(target, 0, cast(float) extent.width, 0, cast(float) extent.height);
+        if (previewing && !showPreviewGrid)
+            return;
         const status = grid.draw(graphicsAccess.nativeGraphics(), target, extent, frame.scale(),
             GridKey(this.target, distance, yaw, pitch, dimension, bounds, extent, frame.scale()),
             (sulfur_graphics_target* layer) {
@@ -1475,7 +1695,8 @@ final class SulfurDomainViewport : DomainViewport
             });
         if (status != SULFUR_STATUS_SUCCESS)
             report("Could not replay the viewport's grid: " ~ status.to!string);
-        drawSelection(target);
+        if (!previewing)
+            drawSelection(target);
     }
 
     /// The ground grid (XZ) toward 3D, and the XY plane toward 2D, with the world axes.

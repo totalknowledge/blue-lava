@@ -1567,6 +1567,7 @@ unittest
     panorama.specularIntensity = 0.25f;
     assert(domain.components().attach(model, panorama) == ComponentStatus.success);
     frame(context);
+    assert(access.animationNames(model) == ["Slide"]);
     auto nativeModel = access.nativeInstance(association.entityInstance(model));
     auto environment = sulfur_scene_instance_get_environment(nativeModel);
     assert(environment !is null && environment.source.type == SULFUR_ENVIRONMENT_PANORAMA);
@@ -1677,6 +1678,8 @@ unittest
     assert(levelDomain.start() == DomainStatus.success);
     frame(context);
     SceneFailure failure;
+    assert(access.animationNames(placed) == ["Slide"]);
+    assert(access.animationNames(door).length == 0);
     assert(association.playAnimation(placed, "Jump", true, failure) == SceneStatus.animationNotFound);
     assert(association.playAnimation(placed, "Slide", false, failure) == SceneStatus.success, failure.describe());
     assert(levelDomain.advanceManual(500_000_000) == 500_000_000);
