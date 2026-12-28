@@ -1147,6 +1147,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string projectViewPath;
     private DesignerCommand activeCommand;
     private bool runAfterBuild;
+    private string runDomain, runInterface, runProject;
     private PackageProject packaging;
     private string[] requestedPackages;
     private string packageOutput;
@@ -1568,9 +1569,32 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus("The open project is missing: " ~ projectPath);
             return;
         }
+        // Capture both the project and the target before an asynchronous build. The user can
+        // continue navigating while it runs. Only the development run receives the selection.
+        string error;
+        runDomain = runInterface = null;
+        runProject = projectPath;
+        if (command == DesignerCommand.run || thenRun)
+        {
+            if (shownPage == modelerPageIdentifier)
+            {
+                size_t domain = compositionDomain(composition, selectedNode);
+                if (domain != size_t.max)
+                    runDomain = composition.nodes[domain].domainIdentifier;
+            }
+            else if (shownPage == designerPageIdentifier && uiDocument !is null)
+            {
+                string resource = interfaceResource(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), error);
+                if (!resource.length || isChecked(headlessIdentifier))
+                {
+                    showStatus(resource.length ? "Turn off Headless to playtest an interface." : error);
+                    return;
+                }
+                runInterface = resource["content://@ui:".length .. $];
+            }
+        }
         runAfterBuild = thenRun && command == DesignerCommand.build;
         activeCommand = command;
-        string error;
         if (!launchCommand(command, false, error))
         {
             runAfterBuild = false;
@@ -1641,6 +1665,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         DesignerCommandRequest request;
         request.command = command;
         request.projectPath = projectPath;
+        if (command == DesignerCommand.run)
+        {
+            if (projectPath != runProject)
+            {
+                error = "The open project changed during the build.";
+                return false;
+            }
+            request.runDomain = runDomain;
+            request.runInterface = runInterface;
+        }
         request.outputPath = fieldText(outputFieldIdentifier);
         request.headless = isChecked(headlessIdentifier);
         request.forceRecook = isChecked(forceRecookIdentifier);
@@ -1663,7 +1697,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return false;
         }
         activeCommand = command;
-        string line = "$ bluelavacli " ~ commandVerb(command) ~ " " ~ projectPath ~ "\n";
+        string target = request.runDomain.length ? " --domain " ~ request.runDomain :
+            request.runInterface.length ? " --interface " ~ request.runInterface : "";
+        string line = "$ bluelavacli " ~ commandVerb(command) ~ " " ~ projectPath ~ target ~ "\n";
         if (continueLog && log.length != 0)
         {
             log ~= "\n" ~ line;
@@ -1681,7 +1717,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) ui.setText(ui.findControl(logIdentifier), log);
         cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), false);
-        showStatus(commandProgress(command) ~ " " ~ projectName(projectPath) ~ "...");
+        showStatus(commandProgress(command) ~ " " ~ projectName(projectPath) ~ target ~ "...");
         return true;
     }
 

@@ -82,7 +82,7 @@ To start over with a game's artwork and audio, select it in **Projects** and cho
 
 In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs are scaled to fit inside the screen and centered. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file.
 
-In **UI Designer**, open the screen you want players to see first and check **Show at startup**. Select **Build → Build and Run** to see it in the player. Opening other screens leaves the choice alone. Check **Show at startup** on another screen to switch, or uncheck it on the startup screen to clear the choice. Designer saves this choice as the `bluelava.designer.startup` instance and leaves other startup entries in place. If the game has no UI capability, Designer adds `bluelava.ui` as optional so the game can still run headless.
+In **UI Designer**, open the screen you want players to see first and check **Show at startup**. To verify the saved startup sequence, switch to **Projects** and choose **Build → Run**. Opening other screens leaves the choice alone. Check **Show at startup** on another screen to switch, or uncheck it on the startup screen to clear the choice. Designer saves this choice as the `bluelava.designer.startup` instance and leaves other startup entries in place. If the game has no UI capability, Designer adds `bluelava.ui` as optional so the game can still run headless.
 
 To animate artwork separately from the background, select **Image** in the palette and choose a PNG or SVG. Set fixed width and height in **Layout** to resize it. Select the image, a label, a button, a checkbox or a text field and open **Motion**. Enter start and end offsets in pixels from its layout position. Positive X moves right and positive Y moves down. Choose **Once**, **Loop** or **Back and forth** and set the seconds for one trip. For falling food, try a start Y of `-100` and an end Y of `720` with **Loop**.
 
@@ -111,6 +111,22 @@ In **UI Designer**, open **Sounds** to generate a **Bubbly click** (0.25 seconds
 In **Domain Modeler**, select an entity and choose **Add audio source**, or select a domain or prefab to put the source on a new entity. Pick the **Sound** from the game’s `audio/` folder and set its **Volume**, **Loop**, **Autoplay** and **Spatial (3D)** options. A spatial sound follows its entity when the entity shows a scene and otherwise plays from the position you enter. Scripts can start a source that does not play by itself. Designer enables audio in the manifest and declares the `bluelava.audio.output` setting, which the player needs to send a game’s sounds to the speakers. **Remove audio source** takes the selected one off again.
 
 In **Input**, choose **Add context**, **Add action** and **Add key** to set up a game’s keyboard controls. An action can use one key, two keys for an amount or four keys for a direction, each with optional Ctrl, Shift, Alt or Super. Designer refuses duplicate identifiers and marks keys that trigger two actions in the same context. The controls are stored in the game’s `input/` folder, and Designer lists them in the manifest. Gamepad and mouse bindings show in the list and stay as they are in the file. Scripts read an action by its identifier, for example with `input_action_active`, once `scripting.api.input` is on in the game’s configuration.
+
+### Playtest a level or screen
+
+**Run** and **Build and Run** use the active editor selection. In **Domain Modeler**, select a domain or anything under it to play that level or menu. In **UI Designer**, open the screen to try. Switch to **Projects** or select the manifest to run the normal startup sequence. Build and Run remembers your choice while the build runs. The bundle always uses the saved startup settings.
+
+The development CLI accepts one domain ID or UI definition ID per run. For example, try the platformer level, its menu screen, then its normal startup.
+
+```bash
+./bin/bluelavacli run examples/platformer --domain level
+./bin/bluelavacli run examples/platformer --interface platformer
+./bin/bluelavacli run examples/platformer
+```
+
+The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
+
+### Run and build a project
 
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.
 

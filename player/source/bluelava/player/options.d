@@ -79,6 +79,8 @@ struct PlayerOptions
     ulong liveReloadIntervalMs = 250;
     bool hasLiveReloadInterval;
     bool noLiveReload;
+    string runDomain;
+    string runInterface;
 }
 
 const(string)[] requestedCapabilities(const PlayerOptions options)
@@ -91,7 +93,12 @@ const(string)[] requestedCapabilities(const PlayerOptions options)
 private enum playerValueOptions = ["--resources", "--size", "--project",
     "--live-reload-interval-ms", "--build-dir", "--game-db-name"];
 
-bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out string error)
+enum playtestUsage = `
+  --domain ID                Playtest one domain in the project.
+  --interface ID             Playtest a UI definition and its declared domains.
+                             Use one selection, without save restoration or --new-game.`;
+
+bool parsePlayerOptions(bool development = false)(const string[] arguments, out PlayerOptions options, out string error)
 {
     for (size_t index = 0; index < arguments.length; ++index)
     {
@@ -137,6 +144,23 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
             continue;
         }
 
+        static if (development)
+        {
+            if (argument == "--domain" || argument == "--interface")
+            {
+                if (options.runDomain.length || options.runInterface.length ||
+                    ++index >= arguments.length || !arguments[index].length || arguments[index][0] == '-')
+                {
+                    error = "Choose exactly one non-empty --domain ID or --interface ID for a playtest.";
+                    return false;
+                }
+                if (argument == "--domain")
+                    options.runDomain = arguments[index];
+                else
+                    options.runInterface = arguments[index];
+                continue;
+            }
+        }
         if (!applicationValueOptions.canFind(argument) && !remoteAuthorityValueOptions.canFind(argument) &&
             !playerValueOptions.canFind(argument))
         {
@@ -234,6 +258,24 @@ bool parsePlayerOptions(const string[] arguments, out PlayerOptions options, out
         {
             error = "Option '" ~ argument ~ "' has an invalid value '" ~ value ~ "'.";
             return false;
+        }
+    }
+    static if (development)
+    {
+        if (!options.showHelp && (options.runDomain.length || options.runInterface.length))
+        {
+            if (!options.projectPath.length || options.gamePath.length || options.contentRoot.length)
+                error = "A playtest requires --project and cannot use --game or --content-root.";
+            else if (options.newGame || options.continueGame || options.loadSaves.length)
+                error = "Choose either a playtest or --new-game, --continue-game or --load-save.";
+            else if (options.headless && options.runInterface.length)
+                error = "An interface playtest needs a window. Remove --headless.";
+            else if (options.remote.requested() || !options.localAuthority)
+                error = "A playtest requires local authority.";
+            if (error.length)
+                return false;
+            if (options.runInterface.length && !options.capabilities.canFind(uiCapability))
+                options.capabilities ~= uiCapability;
         }
     }
     return options.showHelp || finalizeNetworkOptions(options.application, error);

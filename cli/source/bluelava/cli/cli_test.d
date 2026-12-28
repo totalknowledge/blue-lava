@@ -160,6 +160,16 @@ unittest
     assert(opts.gameDatabaseName == "my_db");
     assert(opts.playerArgs == ["--frames", "4", "--dev-trust", "--live-reload-interval-ms", "0",
         "--continue-game", "--size", "800x600"]);
+    assert(parseCliOptions(["run", ".", "--domain", "second"], opts, err), err);
+    assert(opts.playerArgs == ["--domain", "second"]);
+    assert(parseCliOptions(["run", ".", "--interface", "options"], opts, err), err);
+    assert(opts.playerArgs == ["--interface", "options"]);
+    assert(!parseCliOptions(["run", "--domain", "first", "--interface", "options"], opts, err));
+    assert(!parseCliOptions(["run", "--domain", "first", "--domain", "second"], opts, err));
+    assert(!parseCliOptions(["run", "--domain", "second", "--continue-game"], opts, err));
+    assert(!parseCliOptions(["run", "--headless", "--interface", "options"], opts, err));
+    assert(!parseCliOptions(["build", "--domain", "second"], opts, err));
+    assert(!parseCliOptions(["package", "--interface", "options"], opts, err));
     assert(!parseCliOptions(["run", ".", "--icon", "game://@asset:icon.png"], opts, err));
     assert(!parseCliOptions(["run", ".", "--title", "Game"], opts, err));
 
@@ -864,6 +874,11 @@ unittest
     // The new project lists `headless`, so it runs headless unchanged.
     auto headlessRun = execute([cliExe, "run", cliProject, "--headless", "--frames", "5"]);
     assert(headlessRun.status == 0, "headless run of scaffolded project failed:\n" ~ headlessRun.output);
+
+    auto selected = execute([cliExe, "run", cliProject, "--headless", "--domain", "world", "--frames", "3"]);
+    assert(selected.status == 0 && selected.output.canFind("playtesting domain world (active)"), selected.output);
+    auto missing = execute([cliExe, "run", cliProject, "--headless", "--domain", "missing", "--frames", "3"]);
+    assert(missing.status != 0 && missing.output.canFind("Domain 'missing' is not runnable"), missing.output);
 
     // A scene the Player cannot load stops `validate`, `build` and `run`.
     string worldScene = buildPath(cliProject, "project", "game", "scene", "world.x3d");

@@ -186,6 +186,8 @@ struct DesignerCommandRequest
     string packageOutputPath;
     string[] toolDirectories;
     bool packageWithoutBuild;
+    string runDomain;
+    string runInterface;
 }
 
 /// The command line for Run, Build, Package, or Clean.
@@ -262,6 +264,22 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
     }
     if (request.command == DesignerCommand.run)
     {
+        if (request.runDomain.length && request.runInterface.length)
+        {
+            error = "Choose one domain or one interface to run.";
+            return false;
+        }
+        if (request.runDomain.length)
+            arguments ~= ["--domain", request.runDomain];
+        if (request.runInterface.length)
+        {
+            if (request.headless)
+            {
+                error = "Turn off Headless to playtest an interface.";
+                return false;
+            }
+            arguments ~= ["--interface", request.runInterface];
+        }
         if (request.noScripts)
         {
             arguments ~= "--no-scripts";

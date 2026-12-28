@@ -124,6 +124,9 @@ Options:
   --capability ID               Request an additional capability. Repeatable.
   --provider CAPABILITY=ID      Select module ID for CAPABILITY. Repeatable.
   --manifest ID                 Select a specific manifest identifier.
+  --domain ID                   Playtest one startup domain for this run only.
+  --interface ID                Open a UI screen for this run only. Use its UI definition ID.
+                                Choose one target. Save restoration and --new-game cannot be combined with it.
   --user-config PATH            Load user preferences from Wardrobe database PATH.
   --save-store ID=PATH          Mount writable Wardrobe persistence store. Repeatable.
   --load-save SCOPE=SAVE        Restore SAVE for persistence scope SCOPE. Repeatable.
@@ -257,6 +260,7 @@ private bool isPlayerBoolFlag(string arg)
 private bool isPlayerValueFlag(string arg)
 {
     return arg == "--frames" || arg == "--size" || arg == "--capability" || arg == "--provider" ||
+        arg == "--domain" || arg == "--interface" ||
         arg == "--manifest" || arg == "--user-config" || arg == "--save-store" ||
         arg == "--load-save" || arg == "--module" || arg == "--mod-dir" ||
         arg == "--expansion" || arg == "--disable-expansion" || arg == "--mod" ||
@@ -342,6 +346,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
 
     bool buildsBundle = options.command == CliCommand.build || options.command == CliCommand.package_;
     bool passthrough = false;
+    string playtest;
+    bool otherStartup;
     for (size_t i = 1; i < arguments.length; ++i)
     {
         string arg = arguments[i];
@@ -467,6 +473,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
         if (options.command == CliCommand.run && isPlayerBoolFlag(arg))
         {
+            if (arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority")
+                otherStartup = true;
             options.playerArgs ~= arg;
             continue;
         }
@@ -494,6 +502,17 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
 
         if (isForwardedPlayerValue)
         {
+            if (arg == "--load-save")
+                otherStartup = true;
+            if (arg == "--domain" || arg == "--interface")
+            {
+                if (playtest.length || !val.length || val[0] == '-')
+                {
+                    error = "Choose exactly one non-empty --domain ID or --interface ID for a playtest.";
+                    return false;
+                }
+                playtest = arg;
+            }
             options.playerArgs ~= arg;
             options.playerArgs ~= val;
             continue;
@@ -695,6 +714,17 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
     if (options.command == CliCommand.new_ && !options.hasProjectPath)
     {
         error = "Command 'new' requires a target project name or path.";
+        return false;
+    }
+
+    if (playtest.length && otherStartup)
+    {
+        error = "A playtest needs local authority and cannot use --new-game, --continue-game or --load-save.";
+        return false;
+    }
+    if (playtest == "--interface" && options.headless)
+    {
+        error = "An interface playtest needs a window. Remove --headless.";
         return false;
     }
 

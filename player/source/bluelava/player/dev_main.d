@@ -15,15 +15,15 @@ int main(string[] arguments)
     connectStandardStreams();
     PlayerOptions options;
     string error;
-    if (!parsePlayerOptions(arguments[1 .. $], options, error))
+    if (!parsePlayerOptions!true(arguments[1 .. $], options, error))
     {
         stderr.writeln("bluelava-player-dev: ", error);
-        stderr.writeln(playerUsage);
+        stderr.writeln(playerUsage ~ playtestUsage);
         return 2;
     }
     if (options.showHelp)
     {
-        writeln(playerUsage);
+        writeln(playerUsage ~ playtestUsage);
         return 0;
     }
     return runPlayer(options, &registerLinkedProviders, &cookDevelopmentProject);

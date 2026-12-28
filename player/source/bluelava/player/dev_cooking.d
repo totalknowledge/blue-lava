@@ -6,6 +6,7 @@ module bluelava.player.dev_cooking;
 import bluelava.cooking;
 import bluelava.core.context : EngineContext;
 import bluelava.player.options : PlayerOptions;
+import bluelava.player.dev_selection : SelectionPlaytest;
 import bluelava.player.player : DevelopmentCookOutput, DevelopmentLiveSession,
     DevelopmentLiveUpdateResult;
 import bluelava.wardrobe.package_backend : WardrobePackageBackend;
@@ -65,6 +66,8 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
         error = msgs.length != 0 ? msgs.join("; ") : "Cooking failed with unknown error";
         return false;
     }
+    if (options.runDomain.length || options.runInterface.length)
+        cooked.playtest = new SelectionPlaytest(options.runDomain, options.runInterface);
     cooked.contentRoot = report.contentRoot;
     cooked.modRoot = report.modRoot;
     cooked.developmentTrustEnabled = config.developmentTrustEnabled;
