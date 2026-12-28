@@ -60,6 +60,16 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+To inspect one entity, double-click it in the Domain Modeler hierarchy or select it and choose **Preview entity** in the Property Inspector. A single click still selects for editing. The preview shows the entity's fields beside the model. Click a field to see its full value. Drag to orbit, Shift-drag to pan, scroll to zoom and use **Frame** to recenter. Toggle individual meshes, the grid or **Isolate** to compare the entity with its surroundings.
+
+Pick a named clip, set **Loop** and **Sound**, then press **Play**. Sound uses the entity's attached audio source with its volume and pitch. Choose **Sound only** to audition it separately. **Stop** ends playback. Closing the preview restores the editor camera and scene without writing to the prefab.
+
+**Load material** tries a JSON surface on the preview's meshes. Save the following example as `copper.json` and select it. The three RGB channels, metallic and roughness each range from 0 to 1. **Original material** restores the authored surfaces.
+
+```json
+{"baseColor": [0.95, 0.47, 0.22], "metallic": 0.85, "roughness": 0.32}
+```
+
 Use the **Edit** menu or **Ctrl+X**, **Ctrl+C** and **Ctrl+V** to move text between Designer and other applications. Build output and status messages are read-only, but you can select and copy them.
 
 At the 2D end of the slider, the Domain Modeler is in 2D mode. The view stays front-on, **Add** starts on **2D Quad** and leaves out cameras, 3D shapes and lights, and the inspector turns off the fields a flat scene does not use. Designer saves the slider position in the project's `project.json`.

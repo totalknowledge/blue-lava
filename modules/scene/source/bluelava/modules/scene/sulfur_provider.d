@@ -53,6 +53,8 @@ interface SulfurSceneAccess
         out sulfur_scene_document_diagnostic diagnostic);
     bool usesAuthoredConvention(SceneInstanceHandle instance);
     void applyGameplayTransform(EntityReference entity);
+    /// Names accepted by SceneEntityAssociation.playAnimation for this representation.
+    string[] animationNames(EntityReference entity);
     sulfur_status evaluateDocument(sulfur_scene_instance* instance, double seconds);
 }
 
@@ -1234,6 +1236,33 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         return particles is null ? SceneFailure.init : (*particles).failure;
     }
 
+    string[] animationNames(EntityReference entity)
+    {
+        SceneEntity record = sceneEntity(entity);
+        sulfur_scene_asset* asset;
+        if (record !is null && record.placed() && record.mountDefinition != uint.max)
+        {
+            auto host = find(record.host);
+            sulfur_scene_subscene_mapping mapping;
+            if (host is null || !mountedAsset(host.native, record.mountDefinition, record.mountBatch,
+                    record.mountBatchBase, asset, mapping))
+                return null;
+        }
+        else
+        {
+            Instance target;
+            SceneFailure failure;
+            if (!animatedScene(entity, target, failure))
+                return null;
+            asset = sulfur_scene_instance_get_asset(target.native);
+        }
+        string[] names;
+        foreach (uint index; 0 .. asset.clip_count)
+            if (asset.clips[index].name !is null && asset.clips[index].name[0] != 0)
+                names ~= asset.clips[index].name.fromStringz.idup;
+        return names;
+    }
+
     SceneStatus playAnimation(EntityReference entity, string animation, bool loop, out SceneFailure failure,
         double speed = 1)
     {
@@ -1436,6 +1465,23 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             ? "the scene has no animations" : "no animation named '" ~ animation ~ "'");
     }
 
+    private static bool mountedAsset(sulfur_scene_instance* host, uint definition, sulfur_scene_asset* batch,
+        uint base, out sulfur_scene_asset* child, out sulfur_scene_subscene_mapping mapping)
+    {
+        // Swapped scenes belong to the host, original scenes to the batch.
+        auto asset = sulfur_scene_instance_get_asset(host);
+        if (sulfur_scene_get_subscene(asset, definition, &child, &mapping) != SULFUR_STATUS_SUCCESS)
+            return false;
+        if (child is null)
+        {
+            if (sulfur_scene_get_subscene(batch, definition - base, &child, &mapping) != SULFUR_STATUS_SUCCESS ||
+                child is null)
+                return false;
+            mapping.definition += base;
+        }
+        return true;
+    }
+
     /// Maps the occurrences and definitions of the scene mounted beneath `playing.mountDefinition` to
     /// the host instance's. Sulfur composes a mounted scene's definitions in order from the mapping's
     /// base definition, and each of their occurrences in the order the mounted scene lists them.
@@ -1444,16 +1490,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         sulfur_scene_asset* hostAsset = sulfur_scene_instance_get_asset(host);
         sulfur_scene_subscene_mapping mapping;
         sulfur_scene_asset* child;
-        // A scene swapped into the mount belongs to the host; the one it was mounted with, to its batch.
-        if (sulfur_scene_get_subscene(hostAsset, playing.mountDefinition, &child, &mapping) != SULFUR_STATUS_SUCCESS)
+        if (!mountedAsset(host, playing.mountDefinition, playing.mountBatch, playing.mountBatchBase, child, mapping))
             return false;
-        if (child is null)
-        {
-            if (sulfur_scene_get_subscene(playing.mountBatch, playing.mountDefinition - playing.mountBatchBase, &child,
-                    &mapping) != SULFUR_STATUS_SUCCESS || child is null)
-                return false;
-            mapping.definition += playing.mountBatchBase;
-        }
         bool shared_ = child.native_scene !is null;
         playing.child = child;
         playing.definitions = new uint[](shared_ ? sulfur_scene_definition_slots(child) : child.node_count);
