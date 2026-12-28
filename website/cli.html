@@ -50,7 +50,7 @@ bluelavacli<span class="w"> </span>run<span class="w"> </span>path/to/myproject<
 - <code>--force</code>: Force a full recook before launching.
 - <code>--build-dir PATH</code>: Override the cooked output directory.
 - <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override Wardrobe database base names.
-- <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>: Development trust and live reload controls.
+- <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>, <code>--no-script-build</code>: Development trust, live reload and script-build controls. <code>--no-script-build</code> skips running the project’s script build hook when scripts are already built.
 - <code>--script-sdk PATH</code>: Find <a href="#script-languages">script languages</a> in a language package or Sulfur SDK.
 - Applicable Player options (<code>--frames</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--continue-game</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
 <h3 id="bluelavacli-build-project-options"><code>bluelavacli build [project] [options]</code></h3>

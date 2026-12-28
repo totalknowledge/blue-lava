@@ -1,15 +1,18 @@
-# Blue Lava 0.26.1225
+# Blue Lava 0.26.1227
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- **Updated to Sulfur 0.26.1225**. Windows builds now use the official Sulfur SDK, as Linux builds do. Building from source requires Sulfur 0.26.1225 or newer and, on Windows, the Visual Studio 2026 C++ Build Tools. Visual Studio 2022 no longer works.
-- **One Linux download**: The complete Linux archive now includes JavaScript, WebAssembly, Java and Python, so the examples run without a second download. The separate Designer and CLI downloads still need a language package, and a game still bundles only the languages it selects.
-- **Windows script builds**: On Windows, `bluelavacli` now runs `build.bat` or `build.ps1` from `project/game/script/src/` and no longer runs `build.sh`. In Designer, **Create build script** now writes `build.bat` on Windows. Add one of them to projects that compile scripts on Windows. Linux still runs `build.sh`.
-- **Native modules on Windows**: A game can load a native module DLL from its cooked content. Windows builds cook only the `.dll` files in `module/` and Linux builds skip them, so one project can hold modules for both.
-- **Microsoft Store logos**: In Designer's **Build → Package...** dialog, choose one PNG, JPEG, WebP or BMP image as the logo. Packaging makes the three required logo sizes from it. A folder of finished logos still works if you type its path.
-- **Fixes on Windows**: Live reload can replace game content while the game is running. Cooking and building can replace output folders that contain read-only files.
+- **Updated to Sulfur 0.26.1227** (including 0.26.1226). Building from source requires Sulfur 0.26.1227 or newer. Sulfur 0.26.1227 runs WebAssembly scripts in WAMR’s fast interpreter, speeds up image decoding, forwards host-call failure diagnostics to sandbox workers, makes common Python standard library modules available in sandbox workers, and reduces scene renderer teardown to one queue wait while pooling small mesh buffers. Sulfur 0.26.1226 shades flat shapes only where they are and draws plain lit materials with a cheaper shader. Windowed Windows builds now use an 8 MB stack so Intel’s Vulkan driver does not overflow while compiling shaders.
+- **Background script updates**: A script definition can set `"backgroundUpdate": true` so its `update` entry point runs on a shared script thread or in its sandbox worker while frames continue rendering. Engine calls take effect on the engine thread at a fixed point each frame, and timers, events, handlers and other entry points wait for the update to return.
+- **Selective gameplay domains**: `GameSessionManager.setGameplayDomainEnabled` and the `session_enable_domain` script function let a game choose which gameplay domains New Game and Load Game create, avoiding loading unused domains’ prefabs and resources. Saves still restore every domain they contain, and remote-authority sessions create every domain.
+- **Faster scene updates, mounting and rendering**: The scene module skips unchanged entities and caches resolved components and evaluated transforms by revision counters, while still stepping scene documents when hidden or minimized. Unchanged 3D scene and cutscene panes reuse their last frame, and frame scene mounts and removals commit together per parent. Restoring a save no longer overrides a window pane’s redraw mode. Fixed duplicate scene attachment when an entity gains multiple scene components before the next frame.
+- **Faster Designer startup and package checks**: Content package discovery opens one read-only provider to inspect and verify all digests and signatures instead of reopening per resource. The cooker caches source file hashes by size and timestamps (re-hashing files modified within the last two seconds). Added `bluelavacli run --no-script-build`; Designer passes it after a successful build so Build and Run skips the second script build.
+- **Desktop shortcuts**: Portable Linux and Windows archives and windowed game bundles include `install.sh` and `install.cmd` to register menu, Start menu, and desktop shortcuts for the extracted folder.
+- **Scene validation and headless starter projects**: `validate`, `cook`, `run`, and `build` load every X3D, glTF, GLB, OBJ, and FBX scene in `scene/` through Sulfur’s loader and fail with the file and line on errors. `bluelavacli new` now requires only `bluelava.scene` so new projects can also run with `--headless`.
+- **Engine version stamps**: Cooking writes `builtWith` to every cooked game, expansion, and mod manifest, and packaging writes `packagedWith` to the packaged copy. Source manifests cannot set either field.
+- **Blue Lava agent skill**: Added `skill/blue-lava/` with modular component references for coding agents.
 
 ## Try the release
 

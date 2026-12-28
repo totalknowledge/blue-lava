@@ -7,7 +7,7 @@ struct BlueLavaEngineVersion
 {
     enum major = 0;
     enum minor = 26;
-    enum patch = 1225;
+    enum patch = 1227;
 }
 
 enum ModuleExecutionEnvironment

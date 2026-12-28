@@ -11,15 +11,15 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 [Website](https://totalknowledge.github.io/blue-lava/) · [Getting started](https://totalknowledge.github.io/blue-lava/getting-started.html) · [Documentation](https://totalknowledge.github.io/blue-lava/architecture.html) · [API reference](https://totalknowledge.github.io/blue-lava/api/) · [Changelog](https://totalknowledge.github.io/blue-lava/changelog.html)
 
-## Download the complete suite · 0.26.1225
+## Download the complete suite · 0.26.1227
 
 **Choose one archive for your platform.** Each includes the SDK, Designer, CLI, windowed and headless Players, Server, Server Admin, and three editable games. The Linux archive also includes every script language.
 
 | Windows x86-64 | Linux x86-64 |
 | --- | --- |
-| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1225/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1225/blue-lava-linux-x86_64.tar.gz) · tar.gz |
+| [**Download for Windows**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1227/blue-lava-windows-x86_64.zip) · ZIP | [**Download for Linux**](https://github.com/totalknowledge/blue-lava/releases/download/v0.26.1227/blue-lava-linux-x86_64.tar.gz) · tar.gz |
 
-[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1225)
+[Checksums and optional individual downloads](https://totalknowledge.github.io/blue-lava/downloads.html) · [Package contents](project.md) · [Release notes](https://github.com/totalknowledge/blue-lava/releases/tag/v0.26.1227)
 
 See [all releases](https://github.com/totalknowledge/blue-lava/releases) for available archives and checksums, including previous releases.
 
@@ -113,6 +113,10 @@ Share the entire `examples/causal-horizon/bundle/` folder. It contains the game 
 
 Use the Icon picker in Designer to give the game its own desktop icon. See [application icons](project.md#application-icons) for Windows executable branding and Linux desktop integration.
 
+## Use a coding agent
+
+The [Blue Lava skill](skill/blue-lava/SKILL.md) teaches a coding agent the engine architecture, capabilities, project conventions, and component boundaries. Copy the `skill/blue-lava/` folder into your agent’s skills folder.
+
 ## Architecture
 
 **Core** owns the engine context, domain lifecycles, gameplay state, capability selection, and resource coordination. **Player** loads game content and activates the requested providers. Choose providers for the capabilities your application needs. Extend the runtime with embedded scripts or authorized native modules through the [versioned C interface](include/bluelava/module.h).
@@ -127,9 +131,9 @@ Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux an
 
 Use Bazel 9.3.3 or Bazelisk. Bazel selects LDC 1.43.0 on Linux and DMD on Windows.
 
-**Windows x86-64** requires Git for Windows, Visual Studio 2026 C++ Build Tools, the Windows SDK, LLVM, Python 3 and Rust with the MSVC target. Run `bazelisk build --config=release //...` in the checkout. Bazel downloads and verifies the official Sulfur SDK (0.26.1226 or newer) and builds Wardrobe 0.26.1221 from source. The Sulfur SDK does not link with Visual Studio 2022.
+**Windows x86-64** requires Git for Windows, Visual Studio 2026 C++ Build Tools, the Windows SDK, LLVM, Python 3 and Rust with the MSVC target. Run `bazelisk build --config=release //...` in the checkout. Bazel downloads and verifies the official Sulfur SDK (0.26.1227 or newer) and builds Wardrobe 0.26.1221 from source. The Sulfur SDK does not link with Visual Studio 2022.
 
-**Linux x86-64** requires Clang, Python 3, pkg-config and binutils. Bazel fetches and verifies the official Wardrobe 0.26.1221 client and the latest compatible Sulfur SDK (pinned fallback 0.26.1226) in `external/`. Blue Lava requires Sulfur 0.26.1226 or newer.
+**Linux x86-64** requires Clang, Python 3, pkg-config and binutils. Bazel fetches and verifies the official Wardrobe 0.26.1221 client and the latest compatible Sulfur SDK (pinned fallback 0.26.1227) in `external/`. Blue Lava requires Sulfur 0.26.1227 or newer.
 
 ```bash
 git clone https://github.com/totalknowledge/blue-lava.git
