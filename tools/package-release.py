@@ -322,18 +322,30 @@ def check_linux_install(root, programs):
 
 
 def check_windows_install(root, targets):
+    # The shell can expand the runner's 8.3 TEMP path when saving the shortcut.
+    def points_to_target(path, target):
+        path = Path(os.path.expandvars(path.strip('"')))
+        return path.is_file() and path.samefile(target)
+
     # Direct shortcuts to an isolated folder, leaving the builder's desktop untouched.
     with tempfile.TemporaryDirectory() as work:
         subprocess.run(["cmd.exe", "/d", "/c", "install.cmd", work], cwd=root, check=True)
         if {p.stem for p in Path(work).glob("*.lnk")} != set(targets):
             raise RuntimeError(f"Unexpected shortcuts for {root}")
         for name, target in targets.items():
-            env = dict(os.environ, LINK=str(Path(work) / (name + ".lnk")), TARGET=str(target))
-            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                            "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
-                            "if ($link.TargetPath -ne $env:TARGET -or "
-                            "($link.IconLocation -replace ', *0$', '') -ne $env:TARGET) { exit 1 }"],
-                           env=env, check=True)
+            shortcut = Path(work) / (name + ".lnk")
+            output = subprocess.check_output([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; "
+                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BL_LINK); "
+                "ConvertTo-Json -Compress -InputObject @($link.TargetPath, $link.IconLocation)"
+            ], env=dict(os.environ, BL_LINK=str(shortcut)), encoding="utf-8")
+            executable, location = json.loads(output)
+            icon, _, index = location.rpartition(",")
+            if index.strip() != "0" or not all(points_to_target(p, target) for p in (executable, icon)):
+                raise RuntimeError(f"{shortcut}: expected {target} and its first icon, "
+                                   f"got target {executable!r} and icon {location!r}")
 
 
 def verify(root, package, programs):
