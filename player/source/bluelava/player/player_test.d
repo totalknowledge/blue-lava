@@ -3600,18 +3600,7 @@ unittest
         GameDatabase game;
         assert(openGameDatabase(location, null, game, error), error);
         auto context = createPlayerContext(options, game.manifest.title,
-            (EngineContext engine, const PlayerOptions, WindowRequest) {
-                ModuleDescriptor descriptor;
-                descriptor.identifier = "bluelava.ui.demo";
-                descriptor.displayName = "Demo UI";
-                descriptor.description = "Library-neutral in-memory UI test provider";
-                descriptor.semanticVersion = ModuleVersion(1, 0, 0);
-                descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
-                descriptor.providedCapabilities = [uiCapability];
-                descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
-                descriptor.instanceFactory = () => cast(EngineModule) new DemoUiProviderModule(engine);
-                return engine.modules().registerDescriptor(descriptor);
-            });
+            &registerDemoUi);
         scope (exit) context.destroy();
         assert(adoptGameDatabase(context, game, error), error);
         assert(applyGame(context, options, game, error), error);
@@ -3645,4 +3634,115 @@ unittest
     play("restricted");
     version (Posix)
         play("sandboxed");
+}
+
+private ModuleRegistrationStatus registerDemoUi(EngineContext engine, const PlayerOptions, WindowRequest)
+{
+    ModuleDescriptor descriptor;
+    descriptor.identifier = "bluelava.ui.demo";
+    descriptor.displayName = "Demo UI";
+    descriptor.description = "Library-neutral in-memory UI test provider";
+    descriptor.semanticVersion = ModuleVersion(1, 0, 0);
+    descriptor.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    descriptor.providedCapabilities = [uiCapability];
+    descriptor.executionEnvironments = [ModuleExecutionEnvironment.headless];
+    descriptor.instanceFactory = () => cast(EngineModule) new DemoUiProviderModule(engine);
+    return engine.modules().registerDescriptor(descriptor);
+}
+
+unittest
+{
+    import bluelava.player.dev_selection : SelectionPlaytest;
+    import bluelava.modules.ui.api : UiDefinition, UiControlKind;
+
+    PlayerOptions options;
+    string error;
+    assert(!parsePlayerOptions(["--project", "game", "--domain", "two"], options, error));
+    assert(!parsePlayerOptions(["--interface", "hud"], options, error));
+    assert(!parsePlayerOptions!true(["--domain", "two"], options, error));
+    foreach (conflict; [["--interface", "hud"], ["--domain", "one"], ["--continue-game"],
+        ["--new-game"], ["--load-save", "slot=1"]])
+        assert(!parsePlayerOptions!true(["--project", "game", "--domain", "two"] ~ conflict, options, error));
+    assert(!parsePlayerOptions!true(["--project", "game", "--interface", "hud", "--headless"], options, error));
+    assert(parsePlayerOptions!true(["--project", "game", "--interface", "hud"], options, error), error);
+
+    string location = testDatabaseLocation("playtest");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string err;
+        auto manifest = testGameManifest();
+        manifest.requiredCapabilities = [uiCapability];
+        foreach (name; ["menu", "one", "two"])
+            manifest.startupDomains ~= DomainConfig(name, name, name);
+        manifest.session.menuDomains = ["menu"];
+        manifest.session.gameplayDomains = ["one", "two"];
+        manifest.session.startInMainMenu = true;
+        manifest.startupInstances = [StartupPrefabInstance("two", beaconPrefab().identifier)];
+        manifest.startupInterfaces = [StartupUiInterface("content://@ui:title", "menu", "title"),
+            StartupUiInterface("game://@ui:hud", "two", "score"),
+            StartupUiInterface("content://@ui:duplicate", "one", "first"),
+            StartupUiInterface("content://@ui:duplicate", "two", "second", false)];
+        assert(builder.upsertManifest(manifest, err), err);
+        assert(builder.upsertPrefab(beaconPrefab(), err), err);
+        foreach (name; ["title", "hud", "options", "duplicate", "broken"])
+        {
+            UiDefinition definition;
+            definition.identifier = name;
+            definition.root.identifier = "root";
+            definition.root.kind = UiControlKind.column;
+            if (name == "options") definition.domainIdentifier = "menu";
+            if (name == "broken") definition.domainIdentifier = "absent";
+            assert(builder.upsertUiDefinition(definition, err), err);
+        }
+    });
+    scope (exit) rmdirRecurse(location);
+
+    options = PlayerOptions.init;
+    options.headless = true;
+    foreach (choice; ["two", "hud", "options", "duplicate", "broken", "missing", "normal"])
+    {
+        GameDatabase game;
+        assert(openGameDatabase(location, null, game, error), error);
+        auto context = createPlayerContext(options, game.manifest.title, &registerDemoUi);
+        scope (exit) context.destroy();
+        assert(adoptGameDatabase(context, game, error), error);
+        import bluelava.application.host : configureApplication;
+        assert(configureApplication(context, options, &game, error), error);
+        assert(applyGame(context, options, game, error, choice == "normal"), error);
+        auto ui = cast(DemoUiProviderModule) context.modules().capabilityProvider(uiCapability);
+        auto manager = ui.uiManager();
+        Domain domain;
+        if (choice == "normal")
+        {
+            assert(context.session().enterMainMenu().ok());
+            assert(context.session().state() == SessionState.mainMenu);
+            assert(manager.findInterface("title").isValid());
+            assert(!context.domains().lookup("two", domain));
+            continue;
+        }
+        auto selection = choice == "two" ? new SelectionPlaytest("two", null) :
+            new SelectionPlaytest(null, choice);
+        if (choice == "duplicate" || choice == "broken" || choice == "missing")
+        {
+            assert(!selection.start(context, error) && error.length);
+            assert(context.domains().enumerate().length == 0);
+            continue;
+        }
+        assert(selection.start(context, error), error);
+        assert(context.domains().lookup("menu", domain));
+        assert(!manager.findInterface("title").isValid());
+        assert(!context.domains().lookup("one", domain));
+        if (choice == "options")
+        {
+            assert(context.session().state() == SessionState.mainMenu);
+            assert(manager.findInterface("options").isValid());
+            assert(!context.domains().lookup("two", domain));
+        }
+        else
+        {
+            assert(context.session().state() == SessionState.active);
+            assert(context.domains().lookup("two", domain) && domain.entities().count() == 1);
+            assert(manager.findInterface("score").isValid());
+            assert(context.session().enabledGameplayDomains() == ["one", "two"]);
+        }
+    }
 }

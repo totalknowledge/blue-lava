@@ -1807,7 +1807,8 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     // Resource loading & trust enforcement
     // -------------------------------------------------------------------------
 
-    private UiStatus loadDefinitionResource(string resourceIdentifier, out UiDefinition definition,
+    /// Resolve and check the definition before creating controls, e.g. to start its bound domains.
+    UiStatus loadDefinitionResource(string resourceIdentifier, out UiDefinition definition,
         out UiFailure failure)
     {
         if (auto cached = resourceIdentifier in definitionCache)

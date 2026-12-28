@@ -1082,6 +1082,54 @@ unittest
     assert(ui.texts[statusIdentifier].canFind("no such program"));
 }
 
+// The development run follows the active editor. An asynchronous build keeps its original
+// selection even if another editor is opened before the development Player launches.
+unittest
+{
+    string root = scratchDirectory("run-selection");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    string manifest = `{"identifier":"harbor","startupDomains":[{"identifier":"menu"},
+        {"identifier":"second","name":"Second level"}],"session":{"startInMainMenu":true,"menuDomains":["menu"]}}`;
+    write(buildPath(game, "manifest.json"), manifest);
+    write(buildPath(game, "ui", "settings.json"),
+        `{"identifier":"options","root":{"kind":"column","identifier":"root"}}`);
+    auto ui = new FakeUi();
+    auto runner = new FakeRunner();
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    UiEvent select;
+    select.kind = UiEventKind.collectionSelectionChanged;
+    select.controlIdentifier = modelerHierarchyIdentifier;
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Domain: Second level")
+            select.itemId = id;
+    assert(select.itemId != 0);
+    controller.onUiEvent(select);
+    controller.onUiEvent(menuEvent(buildBuildAndRunItem));
+    assert(runner.started[1] == "build" && !runner.started.canFind("--domain"));
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    runner.running = false;
+    controller.buildFinished(0);
+    assert(runner.started[1] == "run" && runner.started.canFind(["--domain", "second"]));
+    assert(!runner.started.canFind("--interface") && runner.started.canFind("--no-script-build"));
+    runner.running = false;
+    controller.buildFinished(0);
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runner.started.canFind(["--interface", "options"]) && !runner.started.canFind("--domain"));
+    runner.running = false;
+    controller.buildFinished(0);
+    controller.onUiEvent(buttonEvent(moduleProjectsIdentifier));
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(!runner.started.canFind("--interface") && !runner.started.canFind("--domain"));
+    assert(readText(buildPath(game, "manifest.json")) == manifest);
+}
+
 // The Edit menu offers the edits of the text field that had focus before it, and performs them there
 unittest
 {

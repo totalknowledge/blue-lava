@@ -13,17 +13,16 @@ int main(string[] arguments)
 {
     PlayerOptions options;
     string error;
-    if (!parsePlayerOptions(arguments[1 .. $], options, error))
+    if (!parsePlayerOptions!true(["--headless"] ~ arguments[1 .. $], options, error))
     {
         stderr.writeln("bluelava-player-dev-headless: ", error);
-        stderr.writeln(playerUsage);
+        stderr.writeln(playerUsage ~ playtestUsage);
         return 2;
     }
     if (options.showHelp)
     {
-        writeln(playerUsage);
+        writeln(playerUsage ~ playtestUsage);
         return 0;
     }
-    options.headless = true;
     return runPlayer(options, &registerHeadlessProviders, &cookDevelopmentProject);
 }
