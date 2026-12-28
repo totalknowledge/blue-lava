@@ -3,7 +3,7 @@
 
 module bluelava.cooking.packaging;
 
-import bluelava.cooking.cooker : removeGeneratedDirectory;
+import bluelava.cooking.cooker : desktopInstaller, removeGeneratedDirectory;
 import bluelava.cooking.desktop : squareIcons;
 import bluelava.cooking.project_model;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
@@ -802,7 +802,7 @@ private void createPackage(PackageFormat format, const PackageProject project, s
         case PackageFormat.tarGz:
         case PackageFormat.tarXz:
             string folder = name ~ "-" ~ packageVersion(format, project.versionText);
-            stageGame(bundle, buildPath(work, folder));
+            stageGame(bundle, buildPath(work, folder), true);
             runTool([tools[0], "--owner=0", "--group=0", "--numeric-owner", "--use-compress-program",
                 tools[1], "-C", work, "-cf", artifact, folder]);
             return;
@@ -846,7 +846,7 @@ private void createPackage(PackageFormat format, const PackageProject project, s
             return;
         case PackageFormat.zip:
             string folder = name ~ "-" ~ packageVersion(format, project.versionText);
-            stageGame(bundle, buildPath(work, folder));
+            stageGame(bundle, buildPath(work, folder), true);
             writeZip(buildPath(work, folder), folder, artifact);
             return;
     }
@@ -872,13 +872,18 @@ private void setMode(string path, bool executable)
 
 /// Copies the bundle. Folders and programs become 755 and other files 644, so a package does not
 /// depend on the author's umask.
-private void stageTree(string source, string destination)
+private void stageTree(string source, string destination, bool portable)
 {
     mkdirRecurse(destination);
     setMode(destination, true);
     foreach (entry; dirEntries(source, SpanMode.breadth, false))
     {
-        string target = buildPath(destination, relativePath(entry.name, source));
+        string relative = relativePath(entry.name, source);
+        if (!portable && relative == desktopInstaller)
+        {
+            continue;
+        }
+        string target = buildPath(destination, relative);
         version (Posix)
         {
             if (entry.isSymlink)
@@ -899,9 +904,9 @@ private void stageTree(string source, string destination)
 }
 
 /// Copies the bundle and stamps the copy's game, expansions and mods with this Blue Lava version.
-private void stageGame(string bundle, string destination)
+private void stageGame(string bundle, string destination, bool portable = false)
 {
-    stageTree(bundle, destination);
+    stageTree(bundle, destination, portable);
     string[] databases;
     foreach (folder; ["content", "mod"])
     {
@@ -963,6 +968,18 @@ private void stageLinuxRoot(const PackageProject project, string bundle, string 
     version (Posix)
     {
         symlink("/opt/" ~ name ~ "/" ~ program, buildPath(root, "usr", "bin", program));
+        // Launch the package's own program even if PATH contains another copy.
+        string apps = buildPath(root, "usr", "share", "applications");
+        if (exists(apps) && !isSymlink(apps))
+        {
+            foreach (entry; dirEntries(apps, "*.desktop", SpanMode.shallow, false))
+            {
+                if (!entry.isSymlink && entry.isFile)
+                {
+                    write(entry.name, readText(entry.name).replace("\nExec=\"", "\nExec=\"/usr/bin/"));
+                }
+            }
+        }
     }
     setMode(root, true);
     foreach (entry; dirEntries(root, SpanMode.breadth, false))
@@ -978,9 +995,10 @@ private void stageLinuxRoot(const PackageProject project, string bundle, string 
 private void stageAppImage(string root, string program)
 {
     string applications = buildPath(root, "share", "applications");
-    if (!exists(applications))
+    if (!exists(applications) || !exists(buildPath(root, "share", "icons")))
     {
-        throw new Exception("an AppImage needs the windowed Player. Turn off Headless Player and rebuild.");
+        throw new Exception("an AppImage needs a windowed Player and a bundled icon. " ~
+            "Check the game icon and turn off Headless Player, then rebuild.");
     }
     string[] launchers;
     foreach (entry; dirEntries(applications, "*.desktop", SpanMode.shallow))

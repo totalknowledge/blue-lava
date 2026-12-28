@@ -522,6 +522,7 @@ cp bootstrap.input ../bootstrap.js
     assert(launcher.canFind("Icon=" ~ appId) && launcher.canFind("Exec=\"frontier\""), launcher);
     assert(exists(buildPath(windowedBundle, "share", "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
     assert(!exists(buildPath(headlessBundle, "share", "applications")));
+    assert(!exists(buildPath(headlessBundle, "install.sh")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
     assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
 
@@ -534,6 +535,26 @@ cp bootstrap.input ../bootstrap.js
     assert(listing.status == 0, listing.output);
     assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/frontier")),
         listing.output);
+    assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/install.sh")),
+        listing.output);
+    string home = buildPath(work, "test home");
+    string data = buildPath(home, "user data");
+    mkdirRecurse(buildPath(home, "Desktop"));
+    string extracted = buildPath(work, "Game 100% complete");
+    mkdirRecurse(extracted);
+    auto unpack = execute(["tar", "-xzf", produced[0], "--strip-components=1", "-C", extracted]);
+    assert(unpack.status == 0, unpack.output);
+    foreach (folder; [windowedBundle, extracted])
+    {
+        auto install = execute([buildPath(folder, "install.sh")],
+            ["HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": data]);
+        assert(install.status == 0, install.output);
+        auto installed = readText(buildPath(data, "applications", appId ~ ".desktop"));
+        string command = folder.canFind("%") ? "Exec=/usr/bin/env -- " : "Exec=";
+        assert(installed.canFind(command ~ "\"" ~ folder.replace("%", "%%") ~ "/frontier\""), installed);
+        assert(readText(buildPath(home, "Desktop", appId ~ ".desktop")) == installed);
+        assert(exists(buildPath(data, "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
+    }
     auto unknownFormat = execute([cliExe, "package", projDir, "--format", "floppy"]);
     assert(unknownFormat.status == 1 && unknownFormat.output.canFind("unknown package format"));
     auto wrongHost = execute([cliExe, "package", projDir, "--format", "msix"]);

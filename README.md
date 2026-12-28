@@ -23,6 +23,8 @@ Blue Lava is an open-source D engine for games, scientific simulations, and inte
 
 See [all releases](https://github.com/totalknowledge/blue-lava/releases) for available archives and checksums, including previous releases.
 
+To [register desktop shortcuts](project.md#application-icons) in new builds, extract the archive to its permanent folder and run `./install.sh` on Linux or double-click `install.cmd` on Windows. Rerun the installer if you move the folder.
+
 ## What you can build today
 
 <p align="center">

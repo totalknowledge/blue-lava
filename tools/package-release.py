@@ -196,7 +196,7 @@ def linux_desktop(root, programs):
         path.parent.mkdir(parents=True, exist_ok=True)
         hidden = "NoDisplay=true\n" if component == "Admin" else ""
         path.write_text(f"[Desktop Entry]\nType=Application\nName=Blue Lava {component}\n"
-                        f"Exec={Path(program).name}\nIcon={name}\nTerminal=false\n"
+                        f'Exec="{Path(program).name}"\nIcon={name}\nTerminal=false\n'
                         f"Categories=Development;\n{hidden}")
 
 
@@ -229,9 +229,14 @@ def stage(root, package, programs):
     if binaries:
         if WINDOWS:
             windows_runtime(root, binaries)
+            if PLAYER[0] in programs:
+                copy("cooking/install.cmd", root / "install.cmd")
         else:
             linux_runtime(root, binaries)
             linux_desktop(root, programs)
+            if (root / "share/applications").is_dir():
+                copy("cooking/install.sh", root / "install.sh")
+                (root / "install.sh").chmod(0o755)
 
 
 def check_windows_subsystem(path, windowed):
@@ -284,18 +289,63 @@ def windows_icon(path):
             raise ctypes.WinError(ctypes.get_last_error())
 
 
-def check_desktop(root, component, executable):
+def check_desktop(share, component, executable):
     name = "com.totalknowledge.BlueLava." + component
-    path = root / "share/applications" / (name + ".desktop")
+    path = share / "applications" / (name + ".desktop")
     entries = path.read_text().splitlines()
     if "[Desktop Entry]" not in entries or f"Icon={name}" not in entries or not any(
             line in entries for line in (f"Exec={executable}", f'Exec="{executable}"')):
         raise RuntimeError(f"Incorrect launcher {path}")
     if shutil.which("desktop-file-validate"):
         subprocess.run(["desktop-file-validate", path], check=True)
-    icon = root / "share/icons/hicolor/256x256/apps" / (name + ".png")
+    icon = share / "icons/hicolor/256x256/apps" / (name + ".png")
     if not icon.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
         raise RuntimeError(f"Missing PNG icon {icon}")
+
+
+def check_linux_install(root, programs):
+    with tempfile.TemporaryDirectory() as work:
+        home = Path(work)
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        data = home / "user data"
+        env = dict(os.environ, HOME=work, XDG_CONFIG_HOME=work, XDG_DATA_HOME=str(data))
+        subprocess.run([root / "install.sh"], cwd=home, env=env, check=True)
+        for component in ("Player", "Designer", "Admin"):
+            executable = "bluelava-" + component.lower()
+            if not any(Path(program).name == executable for program in programs):
+                continue
+            check_desktop(data, component, root / "bin" / executable)
+            shortcut = desktop / f"com.totalknowledge.BlueLava.{component}.desktop"
+            if shortcut.exists() != (component != "Admin"):
+                raise RuntimeError(f"Unexpected desktop shortcuts for {component}")
+
+
+def check_windows_install(root, targets):
+    # The shell can expand the runner's 8.3 TEMP path when saving the shortcut.
+    def points_to_target(path, target):
+        path = Path(os.path.expandvars(path.strip('"')))
+        return path.is_file() and path.samefile(target)
+
+    # Direct shortcuts to an isolated folder, leaving the builder's desktop untouched.
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run(["cmd.exe", "/d", "/c", "install.cmd", work], cwd=root, check=True)
+        if {p.stem for p in Path(work).glob("*.lnk")} != set(targets):
+            raise RuntimeError(f"Unexpected shortcuts for {root}")
+        for name, target in targets.items():
+            shortcut = Path(work) / (name + ".lnk")
+            output = subprocess.check_output([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; "
+                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BL_LINK); "
+                "ConvertTo-Json -Compress -InputObject @($link.TargetPath, $link.IconLocation)"
+            ], env=dict(os.environ, BL_LINK=str(shortcut)), encoding="utf-8")
+            executable, location = json.loads(output)
+            icon, _, index = location.rpartition(",")
+            if index.strip() != "0" or not all(points_to_target(p, target) for p in (executable, icon)):
+                raise RuntimeError(f"{shortcut}: expected {target} and its first icon, "
+                                   f"got target {executable!r} and icon {location!r}")
 
 
 def verify(root, package, programs):
@@ -342,6 +392,13 @@ def verify(root, package, programs):
                 raise RuntimeError(f"Missing SDK file {item}")
     if PLAYER[1] in programs:
         run("bluelava-player-headless", "--frames", "2")
+    if WINDOWS and PLAYER[0] in programs:
+        targets = {"Blue Lava Player": root / "bin/bluelava-player.exe"}
+        if "designer/bluelava-designer" in programs:
+            targets["Blue Lava Designer"] = root / "bin/bluelava-designer.exe"
+        check_windows_install(root, targets)
+    if not WINDOWS and (PLAYER[0] in programs or ADMIN[0] in programs):
+        check_linux_install(root, programs)
     if CLI[0] in programs:
         if VERSION not in run("bluelavacli", "version"):
             raise ValueError("CLI and Bazel module versions differ")
@@ -354,7 +411,7 @@ def verify(root, package, programs):
                     raise RuntimeError(f"Missing {dll}")
         else:
             for component in ("Player", "Designer", "Admin"):
-                check_desktop(root, component, "bluelava-" + component.lower())
+                check_desktop(root / "share", component, "bluelava-" + component.lower())
         for example in ("classic-chess", "platformer", "causal-horizon"):
             run("bluelavacli", "validate", "examples/" + example)
         game = root / "examples/causal-horizon"
@@ -374,8 +431,25 @@ def verify(root, package, programs):
         if WINDOWS:
             if windows_icon(game / "bundle/causal-horizon.exe") == windows_icon(root / "lib/bluelava-player.exe"):
                 raise RuntimeError("The game did not replace the default icon")
+            run("bluelavacli", "package", game, "--no-build", "--format", "zip")
+            with tempfile.TemporaryDirectory() as work:
+                shutil.unpack_archive(next((game / "dist").glob("*.zip")), work)
+                folder = next(Path(work).iterdir())
+                check_windows_install(folder, {"causal-horizon": folder / "causal-horizon.exe"})
         else:
-            check_desktop(game / "bundle", "Game.causal-horizon", "causal-horizon")
+            check_desktop(game / "bundle/share", "Game.causal-horizon", "causal-horizon")
+            if shutil.which("dpkg-deb"):
+                config = game / "project.json"
+                settings = json.loads(config.read_text())
+                settings["packaging"] = {"maintainer": "Release Check <test@example.com>"}
+                config.write_text(json.dumps(settings))
+                run("bluelavacli", "package", game, "--no-build", "--format", "deb")
+                with tempfile.TemporaryDirectory() as work:
+                    deb = next((game / "dist").glob("*.deb"))
+                    subprocess.run(["dpkg-deb", "-x", deb, work], check=True)
+                    check_desktop(Path(work) / "usr/share", "Game.causal-horizon", "/usr/bin/causal-horizon")
+                    if (Path(work) / "opt/causal-horizon/install.sh").exists():
+                        raise RuntimeError("Debian packages should not include the portable installer")
         verify_bundle(game / "bundle", "causal-horizon", game / "README.md")
 
         headless = root / "headless"
