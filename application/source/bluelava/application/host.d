@@ -245,6 +245,10 @@ bool applyApplicationManifest(EngineContext context, const ApplicationOptions op
             {
                 return ManifestStatus.invalidSettingValue;
             }
+            if (!server)
+            {
+                applyWindowStartupConfiguration(context, game.content, options.userConfigPath, environment);
+            }
             return beforeActivation is null ? ManifestStatus.success : beforeActivation();
         });
     if (status != ManifestStatus.success)
@@ -258,6 +262,52 @@ bool applyApplicationManifest(EngineContext context, const ApplicationOptions op
     }
     return server || applyStoredConfiguration(context.configuration(), game.content,
         [ConfigurationScope.gameDeveloper, ConfigurationScope.officialContent], environment, error);
+}
+
+private void applyWindowStartupConfiguration(EngineContext context, WardrobeResourceProvider store,
+    string userConfigPath, ModuleExecutionEnvironment environment)
+{
+    if (context is null || context.configuration() is null || store is null)
+        return;
+
+    void applyFiltered(const ConfigurationLayer source)
+    {
+        ConfigurationLayer filtered;
+        filtered.sourceIdentifier = source.sourceIdentifier;
+        filtered.scopeLevel = source.scopeLevel;
+        foreach (ref entry; source.entries)
+        {
+            if (entry.identifier.startsWith("window."))
+                filtered.entries ~= entry;
+        }
+        if (filtered.entries.length != 0)
+            cast(void) context.configuration().applyLayer(filtered, environment);
+    }
+
+    ConfigurationLayer[] layers;
+    string ignoredErr;
+    if (store.readAllConfigurations(layers, ignoredErr))
+    {
+        foreach (ref layer; layers)
+        {
+            if (layer.scopeLevel == ConfigurationScope.gameDeveloper ||
+                layer.scopeLevel == ConfigurationScope.officialContent)
+            {
+                applyFiltered(layer);
+            }
+        }
+    }
+    if (userConfigPath.length != 0)
+    {
+        auto userReader = WardrobeResourceProvider.open(userConfigPath, WARDROBE_READ_ONLY, ignoredErr);
+        if (userReader !is null)
+        {
+            scope (exit) userReader.destroy();
+            ConfigurationLayer userLayer;
+            if (userReader.loadUserPreferences(userLayer, ignoredErr))
+                applyFiltered(userLayer);
+        }
+    }
 }
 
 void reportUnavailableOptionalModules(EngineContext context, const GameManifest manifest,

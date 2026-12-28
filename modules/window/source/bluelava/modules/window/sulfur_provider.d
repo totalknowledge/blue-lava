@@ -78,6 +78,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         config.width = request.width;
         config.height = request.height;
         config.resizable = request.resizable;
+        applyInitialWindowMode(config);
         if (sulfur_window_create(windowContext, &config, &window) != SULFUR_STATUS_SUCCESS)
             return false;
         if (request.iconResource.length != 0 && !applyTitleIcon(request.iconResource) &&
@@ -319,11 +320,14 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             if (context.configuration().get(settingWindowDisplay, dispVal))
                 cast(void) setFullscreenDisplay(dispVal.unsignedValue);
         }
-        if (changed.canFind(settingWindowFullscreen))
+        if (changed.canFind(settingWindowMode) || changed.canFind(settingWindowFullscreen))
         {
-            PropertyValue fsVal;
-            if (context.configuration().get(settingWindowFullscreen, fsVal))
-                cast(void) setFullscreen(fsVal.booleanValue);
+            bool wantFullscreen = configuredFullscreen();
+            if (wantFullscreen != lastRequestedFullscreen)
+            {
+                lastRequestedFullscreen = wantFullscreen;
+                cast(void) setFullscreen(wantFullscreen);
+            }
         }
         if (changed.canFind(settingWindowMaximized))
         {
@@ -337,17 +341,99 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         }
     }
 
+    private bool lastRequestedFullscreen;
+
+    private string configuredWindowMode()
+    {
+        if (context is null || context.configuration() is null)
+            return "windowed";
+        PropertyValue modeVal;
+        if (context.configuration().get(settingWindowMode, modeVal) &&
+            modeVal.kind == PropertyValueKind.string && modeVal.stringValue.length != 0)
+            return modeVal.stringValue;
+        return "windowed";
+    }
+
+    private string configuredDecorationMode()
+    {
+        if (context is null || context.configuration() is null)
+            return "auto";
+        PropertyValue decVal;
+        if (context.configuration().get(settingWindowDecoration, decVal) &&
+            decVal.kind == PropertyValueKind.string && decVal.stringValue.length != 0)
+            return decVal.stringValue;
+        return "auto";
+    }
+
+    private bool configuredFullscreen()
+    {
+        string mode = configuredWindowMode();
+        if (mode == "borderless" || mode == "fullscreen")
+            return true;
+        if (context is null || context.configuration() is null)
+            return false;
+        PropertyValue fsVal;
+        return context.configuration().get(settingWindowFullscreen, fsVal) &&
+            fsVal.kind == PropertyValueKind.boolean && fsVal.booleanValue;
+    }
+
+    private void applyInitialWindowMode(ref sulfur_window_configuration config)
+    {
+        string mode = configuredWindowMode();
+        bool wantFullscreen = configuredFullscreen();
+        string decoration = configuredDecorationMode();
+        lastRequestedFullscreen = wantFullscreen;
+        config.fullscreen = wantFullscreen;
+        if (wantFullscreen)
+        {
+            // Fullscreen (borderless or real) needs no window decorations; skipping
+            // them at creation time avoids probing libdecor on Linux.
+            config.decorated = false;
+            config.decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
+            return;
+        }
+        switch (decoration)
+        {
+            case "native":
+                config.decorated = true;
+                config.decoration_mode = SULFUR_WINDOW_DECORATION_LIBDECOR;
+                break;
+            case "sulfur":
+                config.decorated = true;
+                config.decoration_mode = SULFUR_WINDOW_DECORATION_SULFUR;
+                break;
+            case "none":
+                config.decorated = false;
+                config.decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
+                break;
+            default:
+                config.decorated = true;
+                config.decoration_mode = SULFUR_WINDOW_DECORATION_AUTO;
+                break;
+        }
+        if (mode == "windowed" && context !is null && context.configuration() !is null)
+        {
+            PropertyValue maxVal;
+            if (context.configuration().get(settingWindowMaximized, maxVal) && maxVal.booleanValue)
+                config.maximized = true;
+        }
+    }
+
     private void applyConfiguredWindowSettings()
     {
         if (window is null || context is null || context.configuration() is null)
             return;
-        PropertyValue fsVal, maxVal, dispVal;
+        PropertyValue dispVal;
         if (context.configuration().get(settingWindowDisplay, dispVal))
             cast(void) sulfur_window_set_fullscreen_display(window, dispVal.unsignedValue);
-        if (context.configuration().get(settingWindowFullscreen, fsVal) && fsVal.booleanValue)
+        if (configuredFullscreen())
             cast(void) sulfur_window_set_fullscreen(window, true);
-        if (context.configuration().get(settingWindowMaximized, maxVal) && maxVal.booleanValue)
-            cast(void) sulfur_window_set_maximized(window, true);
+        else
+        {
+            PropertyValue maxVal;
+            if (context.configuration().get(settingWindowMaximized, maxVal) && maxVal.booleanValue)
+                cast(void) sulfur_window_set_maximized(window, true);
+        }
         applyConfiguredPresentationPreference();
     }
 
@@ -377,7 +463,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         sulfur_window_information info;
         if (sulfur_window_get_information(window, &info) == SULFUR_STATUS_SUCCESS)
         {
-            PropertyValue w, h, fs, mx;
+            PropertyValue w, h, fs, mx, modeVal, decVal;
             w.kind = PropertyValueKind.unsignedInteger;
             w.unsignedValue = info.width;
             h.kind = PropertyValueKind.unsignedInteger;
@@ -386,9 +472,38 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             fs.booleanValue = info.fullscreen;
             mx.kind = PropertyValueKind.boolean;
             mx.booleanValue = info.maximized;
+            modeVal.kind = PropertyValueKind.string;
+            if (info.fullscreen)
+            {
+                string requestedMode = configuredWindowMode();
+                modeVal.stringValue = requestedMode == "fullscreen" ? "fullscreen" : "borderless";
+            }
+            else
+            {
+                modeVal.stringValue = "windowed";
+            }
+            decVal.kind = PropertyValueKind.string;
+            final switch (info.decoration_provider)
+            {
+                case SULFUR_WINDOW_DECORATION_PROVIDER_NONE:
+                    decVal.stringValue = "none";
+                    break;
+                case SULFUR_WINDOW_DECORATION_PROVIDER_COMPOSITOR:
+                case SULFUR_WINDOW_DECORATION_PROVIDER_LIBDECOR:
+                    decVal.stringValue = "native";
+                    break;
+                case SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR:
+                    decVal.stringValue = "sulfur";
+                    break;
+                case SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN:
+                    decVal.stringValue = configuredDecorationMode();
+                    break;
+            }
             context.configuration().setEffectiveValue(settingWindowWidth, w);
             context.configuration().setEffectiveValue(settingWindowHeight, h);
             context.configuration().setEffectiveValue(settingWindowFullscreen, fs);
+            context.configuration().setEffectiveValue(settingWindowMode, modeVal);
+            context.configuration().setEffectiveValue(settingWindowDecoration, decVal);
             context.configuration().setEffectiveValue(settingWindowMaximized, mx);
         }
         syncEffectivePresentationSettings();
