@@ -201,13 +201,17 @@ else
         string apps = buildPath(bundle, "share", "applications");
         string images = buildPath(bundle, "share", "icons", "hicolor", "256x256", "apps");
         mkdirRecurse(apps);
-        mkdirRecurse(images);
-        write(buildPath(images, applicationId ~ ".png"), icon);
+        if (icon.length != 0)
+        {
+            mkdirRecurse(images);
+            write(buildPath(images, applicationId ~ ".png"), icon);
+        }
         string name = title.replace("\\", "\\\\").replace("\n", " ").replace("\r", " ");
         string command = executable.replace("\\", "\\\\\\\\").replace("\"", "\\\\\"")
             .replace("$", "\\\\$").replace("\x60", "\\\\\x60").replace("%", "%%");
         write(buildPath(apps, applicationId ~ ".desktop"),
             "[Desktop Entry]\nType=Application\nName=" ~ name ~ "\nExec=\"" ~ command ~
-            "\"\nIcon=" ~ applicationId ~ "\nTerminal=false\nCategories=Game;\n");
+            "\"\nIcon=" ~ (icon.length != 0 ? applicationId : "applications-games") ~
+            "\nTerminal=false\nCategories=Game;\n");
     }
 }

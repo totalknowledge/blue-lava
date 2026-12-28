@@ -54,7 +54,13 @@ For the Microsoft Store, copy Identity name, Publisher and Publisher name from P
 
 Choose a square PNG in Designer’s Icon field. Designer copies external images into the game’s assets and saves the resource URI in the manifest. For example, `content://@asset:icon.png` uses `project/game/asset/icon.png`. The packaged Player uses the game’s artwork when available and falls back to Blue Lava branding. Windows embeds multiple icon sizes directly into the executable.
 
-Linux windowed bundles provide desktop entries under `share/applications/` and matching icons under `share/icons/hicolor/`. Run the executable directly for portable use. For menu and dock integration, put the suite’s `bin/` or the game’s executable directory on your desktop session’s `PATH` and add its absolute `share/` path to `XDG_DATA_DIRS` alongside the standard directories. The desktop entry name matches the Wayland application ID. Server Admin needs connection arguments and stays out of the menu.
+To add shortcuts for the suite or a windowed game, extract the entire archive where you want to keep it. Both installers register the current folder for your account. Run the installer again after moving or updating the folder. You can also run the executable directly.
+
+- **Linux bundles, `.tar.gz` and `.tar.xz`** — Run `./install.sh` without `sudo`. It installs the application menu entries and icons under `$XDG_DATA_HOME` (normally `~/.local/share`) and adds shortcuts to your desktop if the folder exists. Some desktops ask you to allow launching the shortcut. The launcher ID matches the Wayland application ID.
+- **Debian and RPM** — The package manager installs the launcher and icon under `/usr/share` and removes them with the package. No separate script is needed.
+- **Windows ZIP** — Double-click `install.cmd` to add Start menu and desktop shortcuts using the icons embedded in the executables.
+
+The suite adds Designer and Player shortcuts when those programs are included. Server Admin needs connection arguments and stays out of the menu. Headless games have no desktop shortcuts.
 
 ## Package map
 

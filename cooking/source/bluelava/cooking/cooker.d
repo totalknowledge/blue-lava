@@ -537,18 +537,11 @@ private void stageApplicationIcon(string executable, string stageBundle, const C
         {
             stderr.writeln("Unable to load game icon '", uri, "', using Blue Lava branding.");
         }
-        version (Windows)
+        // A Player taken directly from a Windows build may not have release icons yet.
+        string fallback = buildPath(options.builtinResourcesDir, "branding", "icon.png");
+        if (options.builtinResourcesDir.length != 0 && exists(fallback))
         {
-            return;
-        }
-        else
-        {
-            string fallback = buildPath(options.builtinResourcesDir, "branding", "icon.png");
-            if (options.builtinResourcesDir.length == 0 || !exists(fallback))
-            {
-                return;
-            }
-            icons = desktopIcons(cast(ubyte[]) read(fallback), false);
+            icons = desktopIcons(cast(ubyte[]) read(fallback), multiple);
             if (icons.length == 0)
             {
                 throw new Exception("Invalid Blue Lava icon: " ~ fallback);
@@ -557,13 +550,25 @@ private void stageApplicationIcon(string executable, string stageBundle, const C
     }
     version (Windows)
     {
-        embedIcons(executable, icons);
+        if (icons.length != 0)
+        {
+            embedIcons(executable, icons);
+        }
     }
     else
     {
         stageDesktopEntry(stageBundle, playerApplicationId(options.gameIdentifier),
-            options.gameTitle, baseName(executable), icons[0]);
+            options.gameTitle, baseName(executable), icons.length != 0 ? icons[0] : null);
     }
+}
+
+version (Windows)
+{
+    package(bluelava.cooking) enum desktopInstaller = "install.cmd";
+}
+else
+{
+    package(bluelava.cooking) enum desktopInstaller = "install.sh";
 }
 
 private void makeExecutable(string path)
@@ -1463,7 +1468,8 @@ final class ContentCooker
                     exeName ~= ".exe";
                 }
             }
-            if (exeName.indexOf('/') >= 0 || exeName.indexOf('\\') >= 0 || exeName == "." || exeName == "..")
+            if (exeName.indexOf('/') >= 0 || exeName.indexOf('\\') >= 0 || exeName == "." || exeName == ".." ||
+                exeName == desktopInstaller)
             {
                 error = "Invalid executable name '" ~ exeName ~ "'";
                 return false;
@@ -1475,6 +1481,12 @@ final class ContentCooker
                 clearWindowsReadOnly(dstExe);
                 makeExecutable(dstExe);
                 stageApplicationIcon(dstExe, stageBundle, cookReport, options);
+                if (!options.headless)
+                {
+                    string installer = buildPath(stageBundle, desktopInstaller);
+                    write(installer, import(desktopInstaller));
+                    makeExecutable(installer);
+                }
                 version (Windows)
                 {
                     if (options.runtimeLibraries.length != 0)

@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'tools/package-release.py'
+      - 'cooking/install.*'
+      - 'cooking/source/bluelava/cooking/desktop.d'
+      - 'cooking/source/bluelava/cooking/cooker.d'
+      - 'cooking/source/bluelava/cooking/packaging.d'
       - 'tools/acquire-*.sh'
       - 'tools/sdks.bzl'
       - 'tools/sulfur_release.bzl'
