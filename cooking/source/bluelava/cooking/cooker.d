@@ -41,16 +41,16 @@ import bluelava.wardrobe.native : BsonValue, WARDROBE_READ_WRITE;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
-import std.array : replace;
+import std.array : replace, split;
 import std.conv : to;
 import std.datetime : Clock, dur, SysTime;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, DirEntry, dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText,
     remove, rename, rmdirRecurse, setAttributes, SpanMode, thisExePath, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : baseName, buildPath, dirName, extension, relativePath, stripExtension;
+import std.path : absolutePath, baseName, buildPath, dirName, extension, relativePath, stripExtension;
 import std.process : Config, environment, execute;
-import std.string : indexOf, toLower;
+import std.string : indexOf, lineSplitter, strip, toLower;
 import std.uuid : randomUUID;
 
 /// Optional external Ed25519 signing callback invoked during cooking/packaging to sign
@@ -2227,6 +2227,70 @@ final class ContentCooker
         return true;
     }
 
+    private static string[] shaderToolFileNames(string toolName)
+    {
+        version (Windows)
+        {
+            return [toolName ~ ".exe", toolName];
+        }
+        else
+        {
+            return [toolName];
+        }
+    }
+
+    /// LunarG installs shader tools in `Bin` on Windows and in `bin` or an architecture folder on Linux.
+    private static string[] vulkanSdkToolDirectories(string sdk)
+    {
+        version (Windows)
+        {
+            return [buildPath(sdk, "Bin"), buildPath(sdk, "bin")];
+        }
+        else
+        {
+            return [
+                buildPath(sdk, "bin"),
+                buildPath(sdk, "x86_64", "bin"),
+                buildPath(sdk, "aarch64", "bin"),
+            ];
+        }
+    }
+
+    private static bool findManifestShaderTool(string manifest, const string[] names, out string path)
+    {
+        try
+        {
+            if (!exists(manifest) || !isFile(manifest))
+            {
+                return false;
+            }
+            foreach (line; readText(manifest).lineSplitter)
+            {
+                ptrdiff_t separator = line.indexOf(' ');
+                if (separator <= 0)
+                {
+                    continue;
+                }
+                string keyName = baseName(line[0 .. separator].replace("\\", "/"));
+                string target = line[separator + 1 .. $].strip;
+                string targetName = baseName(target);
+                foreach (name; names)
+                {
+                    if ((keyName.toLower == name.toLower || targetName.toLower == name.toLower)
+                        && exists(target) && isFile(target))
+                    {
+                        path = absolutePath(target);
+                        return true;
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return false;
+    }
+
     private static string resolveToolPath(string optionPath, string configPath,
         string envVar, string toolName)
     {
@@ -2235,28 +2299,113 @@ final class ContentCooker
         string fromEnv = environment.get(envVar, "");
         if (fromEnv.length != 0 && exists(fromEnv)) return fromEnv;
 
-        // Check Bazel runfiles locations for Vulkan SDK tools.
-        string[] candidates = [
-            buildPath("external", "+http_archive+vulkan_sdk_tools", "bin", toolName),
-            buildPath("..", "+http_archive+vulkan_sdk_tools", "bin", toolName),
+        string[] names = shaderToolFileNames(toolName);
+        string sdk = environment.get("VULKAN_SDK", "");
+        if (sdk.length != 0)
+        {
+            foreach (dir; vulkanSdkToolDirectories(sdk))
+            {
+                foreach (name; names)
+                {
+                    string installed = buildPath(dir, name);
+                    if (exists(installed) && isFile(installed))
+                    {
+                        return absolutePath(installed);
+                    }
+                }
+            }
+        }
+
+        string[] repositories = [
+            "sulfur++windows_vulkan_sdk+sulfur_windows_vulkan_tools",
+            "+windows_shader_tools+windows_shader_tools",
+            "+http_archive+vulkan_sdk_tools",
+            "+vulkan_sdk_tools",
+            "vulkan_sdk_tools",
         ];
+        string[] runfilesRoots;
         string runfilesDir = environment.get("RUNFILES_DIR", "");
         if (runfilesDir.length != 0)
         {
-            candidates ~= buildPath(runfilesDir, "+http_archive+vulkan_sdk_tools", "bin", toolName);
+            runfilesRoots ~= runfilesDir;
         }
+        string exePath;
         try
         {
-            string exePath = thisExePath();
-            candidates ~= buildPath(exePath ~ ".runfiles", "+http_archive+vulkan_sdk_tools", "bin", toolName);
-            candidates ~= buildPath(dirName(exePath), toolName);
+            exePath = thisExePath();
+            runfilesRoots ~= exePath ~ ".runfiles";
         }
         catch (Exception) {}
 
+        string[] candidates;
+        foreach (repository; repositories)
+        {
+            foreach (name; names)
+            {
+                candidates ~= buildPath("external", repository, "bin", name);
+                candidates ~= buildPath("..", repository, "bin", name);
+                foreach (root; runfilesRoots)
+                {
+                    candidates ~= buildPath(root, repository, "bin", name);
+                }
+            }
+        }
+        if (exePath.length != 0)
+        {
+            foreach (name; names)
+            {
+                candidates ~= buildPath(dirName(exePath), name);
+            }
+        }
         foreach (candidate; candidates)
         {
             if (exists(candidate) && isFile(candidate))
-                return candidate;
+                return absolutePath(candidate);
+        }
+
+        string[] manifests;
+        string envManifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+        if (envManifest.length != 0)
+        {
+            manifests ~= envManifest;
+        }
+        if (exePath.length != 0)
+        {
+            manifests ~= exePath ~ ".runfiles_manifest";
+            manifests ~= buildPath(exePath ~ ".runfiles", "MANIFEST");
+        }
+        foreach (manifest; manifests)
+        {
+            string found;
+            if (findManifestShaderTool(manifest, names, found))
+            {
+                return found;
+            }
+        }
+
+        string pathEnv = environment.get("PATH", "");
+        version (Windows)
+        {
+            string[] pathDirs = pathEnv.split(";");
+        }
+        else
+        {
+            string[] pathDirs = pathEnv.split(":");
+        }
+        foreach (dir; pathDirs)
+        {
+            if (dir.length == 0)
+            {
+                continue;
+            }
+            foreach (name; names)
+            {
+                string cand = buildPath(dir, name);
+                if (exists(cand) && isFile(cand))
+                {
+                    return absolutePath(cand);
+                }
+            }
         }
         return null;
     }

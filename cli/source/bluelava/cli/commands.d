@@ -17,7 +17,8 @@ import std.conv : to;
 import std.file : dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, readText, rmdirRecurse,
     SpanMode, write;
 import std.json : JSONValue;
-import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, pathSplitter;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
+    pathSplitter;
 import std.process : Config, environment, execute, spawnProcess, wait;
 import std.stdio : stderr, writeln;
 import std.string : indexOf, lineSplitter, strip, toLower;
@@ -77,17 +78,34 @@ private bool isPathSameOrAncestor(string candidate, string target)
     {
         return true;
     }
-    if (normCand == "/")
+    if (isFilesystemRoot(normCand))
     {
         return true;
     }
-    string prefix = normCand.endsWithSlash() ? normCand : normCand ~ "/";
-    return normTarget.startsWith(prefix);
+    string prefix = normCand.endsWithSlash() ? normCand : normCand ~ dirSeparator;
+    return normTarget.startsWith(prefix) ||
+        normTarget.startsWith(normCand ~ (dirSeparator == "\\" ? "/" : "\\"));
 }
 
 private bool endsWithSlash(string p)
 {
     return p.length != 0 && (p[$ - 1] == '/' || p[$ - 1] == '\\');
+}
+
+private bool isFilesystemRoot(string path)
+{
+    if (path == "/" || path == "\\")
+    {
+        return true;
+    }
+    version (Windows)
+    {
+        return path.length == 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    }
+    else
+    {
+        return false;
+    }
 }
 
 /// Verifies a directory targeted by `bluelavacli clean` is a generated artifact directory and
@@ -103,7 +121,7 @@ bool isSafeCleanTarget(string targetDir, string projectRoot, string sourceRoot, 
     string normProject = buildNormalizedPath(absolutePath(projectRoot));
     string normSource = buildNormalizedPath(absolutePath(sourceRoot));
 
-    if (normTarget == "/" || normTarget.length <= 1)
+    if (isFilesystemRoot(normTarget) || normTarget.length <= 1)
     {
         reason = "refusing to remove filesystem root";
         return false;
