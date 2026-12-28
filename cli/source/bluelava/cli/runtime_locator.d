@@ -371,6 +371,23 @@ struct CliRuntimeLocator
         }
     }
 
+    /// LunarG installs shader tools in `Bin` on Windows and in `bin` or an architecture folder on Linux.
+    private string[] vulkanSdkToolDirectories(string sdk) const
+    {
+        version (Windows)
+        {
+            return [buildPath(sdk, "Bin"), buildPath(sdk, "bin")];
+        }
+        else
+        {
+            return [
+                buildPath(sdk, "bin"),
+                buildPath(sdk, "x86_64", "bin"),
+                buildPath(sdk, "aarch64", "bin"),
+            ];
+        }
+    }
+
     private bool findManifestPath(string runfilesPath, out string path) const
     {
         foreach (manifest; runfilesManifests)
@@ -440,17 +457,55 @@ struct CliRuntimeLocator
             addIfDir(buildPath(rf, "+sulfur_release_repository+sulfur_sdk", "lib"));
             addIfDir(buildPath(rf, "+local_repository+wardrobe_sdk", "lib"));
         }
+        addManifestLibraryDirs(&addIfDir);
         if (executablePath.length != 0)
         {
             string exeDir = dirName(executablePath);
+            addIfDir(exeDir);
             addIfDir(buildPath(exeDir, "lib"));
             addIfDir(buildNormalizedPath(exeDir, "..", "lib"));
             addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk", "lib"));
             addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+wardrobe_sdk", "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk", "lib"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "..", "external", "+local_repository+wardrobe_sdk", "lib"));
         }
         addIfDir(buildPath("external", "sulfur", "lib"));
         addIfDir(buildPath("external", "wardrobe", "lib"));
         return dirs;
+    }
+
+    /// Windows Bazel tests keep SDK libraries in the runfiles manifest instead of a materialized tree.
+    private void addManifestLibraryDirs(void delegate(string) addIfDir) const
+    {
+        foreach (manifest; runfilesManifests)
+        {
+            try
+            {
+                if (!exists(manifest) || !isFile(manifest))
+                {
+                    continue;
+                }
+                foreach (line; readText(manifest).lineSplitter)
+                {
+                    ptrdiff_t separator = line.indexOf(' ');
+                    if (separator <= 0)
+                    {
+                        continue;
+                    }
+                    string key = line[0 .. separator].replace("\\", "/");
+                    string target = line[separator + 1 .. $].strip;
+                    if ((key.canFind("+sulfur_release_repository+sulfur_sdk/lib/") ||
+                            key.canFind("+local_repository+wardrobe_sdk/lib/")) &&
+                        exists(target) && isFile(target))
+                    {
+                        addIfDir(dirName(target));
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     package string[] librarySearchDirectories() const
@@ -488,6 +543,8 @@ struct CliRuntimeLocator
             addIfDir(buildNormalizedPath(exeDir, ".."));
             addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk"));
             addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "external", "+local_repository+wardrobe_sdk"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "..", "external", "+sulfur_release_repository+sulfur_sdk"));
+            addIfDir(buildNormalizedPath(exeDir, "..", "..", "..", "..", "external", "+local_repository+wardrobe_sdk"));
         }
         addIfDir(buildPath("external", "sulfur"));
         addIfDir(buildPath("external", "wardrobe"));
@@ -642,43 +699,126 @@ struct CliRuntimeLocator
     {
         string findOne(string toolName, string envName)
         {
+            string[] names = executableFileNames(toolName);
             string envVal = environment.get(envName, "");
             if (envVal.length != 0 && exists(envVal) && isFile(envVal))
             {
                 return absolutePath(envVal);
             }
-            version (Windows)
+            string sdk = environment.get("VULKAN_SDK", "");
+            if (sdk.length != 0)
             {
-                toolName ~= ".exe";
-                string sdk = environment.get("VULKAN_SDK", "");
-                if (sdk.length != 0)
+                foreach (dir; vulkanSdkToolDirectories(sdk))
                 {
-                    string installed = buildPath(sdk, "Bin", toolName);
-                    if (exists(installed) && isFile(installed))
+                    foreach (name; names)
                     {
-                        return absolutePath(installed);
+                        string installed = buildPath(dir, name);
+                        if (exists(installed) && isFile(installed))
+                        {
+                            return absolutePath(installed);
+                        }
                     }
                 }
-                enum toolRepository = "+windows_shader_tools+windows_shader_tools";
             }
-            else
-            {
-                enum toolRepository = "+http_archive+vulkan_sdk_tools";
-            }
+
+            // Bazel runfiles repository names for the shader tools, current first.
+            string[] repositories = [
+                "sulfur++windows_vulkan_sdk+sulfur_windows_vulkan_tools",
+                "+windows_shader_tools+windows_shader_tools",
+                "+http_archive+vulkan_sdk_tools",
+                "+vulkan_sdk_tools",
+                "vulkan_sdk_tools",
+            ];
             foreach (rf; runfilesRoots)
             {
-                string cand = buildPath(rf, toolRepository, "bin", toolName);
-                if (exists(cand) && isFile(cand))
+                foreach (repository; repositories)
                 {
-                    return absolutePath(cand);
+                    foreach (name; names)
+                    {
+                        string cand = buildPath(rf, repository, "bin", name);
+                        if (exists(cand) && isFile(cand))
+                        {
+                            return absolutePath(cand);
+                        }
+                    }
+                }
+            }
+            foreach (repository; repositories)
+            {
+                foreach (name; names)
+                {
+                    string found;
+                    if (findManifestPath(repository ~ "/bin/" ~ name, found))
+                    {
+                        return found;
+                    }
+                }
+            }
+            foreach (manifest; runfilesManifests)
+            {
+                try
+                {
+                    if (!exists(manifest) || !isFile(manifest))
+                    {
+                        continue;
+                    }
+                    foreach (line; readText(manifest).lineSplitter)
+                    {
+                        ptrdiff_t separator = line.indexOf(' ');
+                        if (separator <= 0)
+                        {
+                            continue;
+                        }
+                        string keyName = baseName(line[0 .. separator].replace("\\", "/"));
+                        string target = line[separator + 1 .. $].strip;
+                        string targetName = baseName(target);
+                        foreach (name; names)
+                        {
+                            if ((keyName.toLower == name.toLower || targetName.toLower == name.toLower)
+                                && exists(target) && isFile(target))
+                            {
+                                return absolutePath(target);
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
                 }
             }
             if (executablePath.length != 0)
             {
-                string cand = buildPath(dirName(executablePath), toolName);
-                if (exists(cand) && isFile(cand))
+                foreach (name; names)
                 {
-                    return absolutePath(cand);
+                    string cand = buildPath(dirName(executablePath), name);
+                    if (exists(cand) && isFile(cand))
+                    {
+                        return absolutePath(cand);
+                    }
+                }
+            }
+            string pathEnv = environment.get("PATH", "");
+            version (Windows)
+            {
+                string[] pathDirs = pathEnv.split(";");
+            }
+            else
+            {
+                string[] pathDirs = pathEnv.split(":");
+            }
+            foreach (dir; pathDirs)
+            {
+                if (dir.length == 0)
+                {
+                    continue;
+                }
+                foreach (name; names)
+                {
+                    string cand = buildPath(dir, name);
+                    if (exists(cand) && isFile(cand))
+                    {
+                        return absolutePath(cand);
+                    }
                 }
             }
             return null;

@@ -11,6 +11,7 @@ import bluelava.core.module_descriptors;
 import bluelava.core.resource;
 import bluelava.modules.physics.api;
 import bluelava.modules.physics.sulfur_provider;
+import bluelava.sulfur.native;
 
 private final class CompoundColliderProvider : ResourceProvider
 {
@@ -296,4 +297,44 @@ unittest
     assert(physics.state(e.reference(), afterRestore) == PhysicsStatus.success);
     assert(abs(afterRestore.pose.position.y - captured.pose.position.y) < 1e-6);
     assert(abs(afterRestore.velocity.y - captured.velocity.y) < 1e-6);
+}
+
+unittest
+{
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    assert(engine.modules().registerDescriptor(sulfurPhysicsModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([physicsCapability]) == ModuleActivationStatus.success);
+
+    DomainConfig config;
+    config.identifier = "contacts";
+    config.name = "Contacts";
+    config.description = "Contact events with a full runtime queue";
+    config.stepMode = DomainStepMode.manual;
+    Domain domain;
+    assert(engine.domains().create(config, domain) == DomainStatus.success);
+    foreach (index; 0 .. 2)
+    {
+        Entity body;
+        EntityConfig identity;
+        identity.name = index == 0 ? "Left" : "Right";
+        assert(domain.entities().create(identity, body) == EntityStatus.success);
+        auto rigid = RigidBodyComponent.init;
+        rigid.x = index == 0 ? -0.2 : 0.2;
+        assert(domain.components().attach(body.reference(), rigid) == ComponentStatus.success);
+        assert(domain.components().attach!ColliderComponent(body.reference()) == ComponentStatus.success);
+    }
+    assert(domain.start() == DomainStatus.success);
+
+    sulfur_event_type filler = sulfur_event_type(0, null, null, null, null);
+    size_t pending, capacity;
+    assert(sulfur_event_pending(engine.eventContext(), &pending, &capacity) == SULFUR_STATUS_SUCCESS);
+    while (pending < capacity)
+    {
+        assert(engine.enqueueEvent(&filler, null) == SULFUR_STATUS_SUCCESS);
+        assert(sulfur_event_pending(engine.eventContext(), &pending, &capacity) == SULFUR_STATUS_SUCCESS);
+    }
+    assert(domain.advanceManual(20_000_000) > 0);
+    assert(domain.lastStatus() == DomainStatus.success);
 }

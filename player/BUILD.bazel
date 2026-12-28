@@ -49,6 +49,7 @@ CLIENT_PROVIDER_DEPS = [
     "//modules/shader:shader_sulfur",
     "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",
+    "//modules/diagnostics:diagnostics",
 ]
 
 # Statically linked Sulfur providers used by the headless Player: scenes, graphics for offscreen
@@ -67,6 +68,7 @@ HEADLESS_PROVIDER_DEPS = [
     "//modules/scene:scene_presentation_sulfur_offscreen",
     "//modules/scene:scene_sulfur",
     "//modules/shader:shader_sulfur_offscreen",
+    "//modules/diagnostics:diagnostics",
 ]
 
 # Linux opens the script language adapters a game bundles when a script needs them. Windows links them.

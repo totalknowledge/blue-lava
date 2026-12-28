@@ -55,3 +55,8 @@ secrets.json
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local frame dumps and extracted Windows manifests
+/*.rgba
+/bundle-manifest.xml
+

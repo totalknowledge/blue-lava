@@ -527,14 +527,58 @@ unittest
 private string nativeTestModulePath()
 {
     import core.stdc.stdlib : getenv;
-    import std.string : fromStringz;
+    import std.file : exists, isFile, readText, thisExePath;
+    import std.path : absolutePath;
+    import std.process : environment;
+    import std.string : fromStringz, lineSplitter, replace, strip;
 
+    string candidate;
     const(char)* sourceDirectory = getenv("TEST_SRCDIR");
     const(char)* workspace = getenv("TEST_WORKSPACE");
     if (sourceDirectory !is null && workspace !is null)
-        return buildPath(sourceDirectory.fromStringz.idup, workspace.fromStringz.idup,
+        candidate = buildPath(sourceDirectory.fromStringz.idup, workspace.fromStringz.idup,
             nativeFixtureName);
-    return "bazel-bin/" ~ nativeFixtureName;
+    else
+        candidate = "bazel-bin/" ~ nativeFixtureName;
+    if (exists(candidate) && isFile(candidate))
+        return absolutePath(candidate);
+
+    string[] manifests;
+    string envManifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (envManifest.length != 0)
+        manifests ~= envManifest;
+    try
+    {
+        string exe = thisExePath();
+        manifests ~= exe ~ ".runfiles_manifest";
+        manifests ~= buildPath(exe ~ ".runfiles", "MANIFEST");
+    }
+    catch (Exception)
+    {
+    }
+    foreach (manifest; manifests)
+    {
+        try
+        {
+            if (!exists(manifest) || !isFile(manifest))
+                continue;
+            foreach (line; readText(manifest).lineSplitter)
+            {
+                ptrdiff_t separator = line.indexOf(' ');
+                if (separator <= 0)
+                    continue;
+                string key = line[0 .. separator].replace("\\", "/");
+                string target = line[separator + 1 .. $].strip;
+                if ((key == nativeFixtureName || key == "_main/" ~ nativeFixtureName) &&
+                    exists(target) && isFile(target))
+                    return absolutePath(target);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+    return candidate;
 }
 
 // P09: native modules load from the filesystem or from the game database, and failures stop the Player.

@@ -3,6 +3,7 @@
 
 module bluelava.player.headless_providers;
 
+import bluelava.modules.diagnostics.provider : diagnosticsModuleDescriptor;
 import bluelava.modules.cutscene.controller : cutsceneModuleDescriptor;
 import bluelava.modules.video.recording_sulfur : sulfurVideoRecordingModuleDescriptor;
 import bluelava.modules.video.sulfur_provider : sulfurVideoModuleDescriptor;
@@ -40,6 +41,7 @@ ModuleRegistrationStatus registerHeadlessProviders(EngineContext context, const 
         cutsceneModuleDescriptor(context),
         sulfurVideoPresentationModuleDescriptor(context),
         sulfurVideoRecordingModuleDescriptor(context),
+        diagnosticsModuleDescriptor(context),
     ];
     version (BlueLavaWebTransport)
         linked ~= sulfurWebTransportModuleDescriptor(context, options.network);
