@@ -10,9 +10,9 @@ installed. An SDK of the same or a newer version, such as one built locally and 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _LINUX_ARCHIVE = "sulfur-linux-x86_64.tar.gz"
 _WINDOWS_ARCHIVE = "sulfur-windows-x86_64.zip"
-_SELECTOR_RELEASE = "0.26.1226"
-_LINUX_SELECTOR_SHA256 = "18912fe251fb29f830ae7f3131dd56722fb288e10c2623df3fb0047eadae9a19"
-_WINDOWS_SELECTOR_SHA256 = "523bc474fc39b73f486ce3fce32ba67d6ed6ff0aa3b762617cb7d95bf8bb68d5"
+_SELECTOR_RELEASE = "0.26.1227"
+_LINUX_SELECTOR_SHA256 = "24319916a91a47c072657ba6e090e67af92f05c95f3a12b6cd4823b091a4d7cf"
+_WINDOWS_SELECTOR_SHA256 = "cce3b80f9d260902b222253d9b291294848dd04c92e3c3d68ac0a8b1b836efec"
 
 def _version_numbers(version):
     numbers = []
