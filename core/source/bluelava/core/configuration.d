@@ -14,6 +14,8 @@ import std.algorithm.searching : canFind;
 enum string settingWindowWidth = "window.width";
 enum string settingWindowHeight = "window.height";
 enum string settingWindowFullscreen = "window.fullscreen";
+enum string settingWindowMode = "window.mode";
+enum string settingWindowDecoration = "window.decoration";
 enum string settingWindowMaximized = "window.maximized";
 enum string settingWindowDisplay = "window.display";
 
@@ -198,6 +200,10 @@ public void registerRuntimeSettings(ConfigurationManager configuration)
     add(settingWindowWidth, "Window Width", "window", makeUint(1280), true, 64, true, 16384);
     add(settingWindowHeight, "Window Height", "window", makeUint(720), true, 64, true, 16384);
     add(settingWindowFullscreen, "Fullscreen", "window", makeBool(false));
+    add(settingWindowMode, "Window Mode", "window", makeString("windowed"),
+        false, 0, false, 0, ["windowed", "borderless", "fullscreen"]);
+    add(settingWindowDecoration, "Window Decorations", "window", makeString("auto"),
+        false, 0, false, 0, ["auto", "native", "sulfur", "none"], true);
     add(settingWindowMaximized, "Maximized", "window", makeBool(false));
     add(settingWindowDisplay, "Display", "window", makeUint(0), true, 0);
 
