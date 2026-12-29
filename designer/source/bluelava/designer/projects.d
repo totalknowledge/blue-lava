@@ -2575,6 +2575,61 @@ bool registerInputDefinition(string manifestPath, string identifier, out string 
     return true;
 }
 
+/// Copy complete source records, keeping only relationships internal to the new prefab.
+bool createSelectionPrefab(const ProjectComposition composition, const size_t[] rows,
+    string identifier, string name, out string path, out string error)
+{
+    JSONValue[] copies;
+    string[string][size_t] ids;
+    bool[string] used;
+    foreach (row; rows)
+    {
+        if (row >= composition.nodes.length || composition.nodes[row].kind != CompositionNodeKind.entity)
+        {
+            error = "Select entities to copy.";
+            return false;
+        }
+        const node = composition.nodes[row];
+        JSONValue prefab;
+        if (!readOrderedPrefab(node.prefabPath, prefab, error))
+            return false;
+        auto source = findEntity(prefab, node.localId);
+        if (source is null)
+        {
+            error = "Cannot find " ~ node.localId;
+            return false;
+        }
+        string id = node.localId;
+        for (int suffix = 2; id in used; ++suffix)
+            id = node.localId ~ "-" ~ suffix.to!string;
+        used[id] = true;
+        ids[node.parent][node.localId] = id;
+        setMember(*source, "localId", JSONValue(id));
+        copies ~= *source;
+    }
+    if (!copies.length)
+    {
+        error = "Select one or more entities first.";
+        return false;
+    }
+    foreach (i, ref entity; copies)
+    {
+        if (member(entity, "relationships") is null)
+            continue;
+        JSONValue[] internal;
+        foreach (link; jsonObjects(entity, "relationships"))
+        {
+            auto target = jsonText(link, "targetLocalId", "") in ids[composition.nodes[rows[i]].parent];
+            if (target is null)
+                continue;
+            setMember(link, "targetLocalId", JSONValue(*target));
+            internal ~= link;
+        }
+        setMember(entity, "relationships", JSONValue(internal));
+    }
+    return createPrefabFile(composition, identifier, name, copies, path, error);
+}
+
 /// Creates a new prefab JSON file beneath `sourceRoot/prefab/<identifier>.json`.
 bool createPrefabFile(const ProjectComposition composition, string identifier, string displayName,
     JSONValue[] initialEntities, out string prefabPath, out string error)

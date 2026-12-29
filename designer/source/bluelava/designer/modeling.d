@@ -41,7 +41,9 @@ struct ColliderEdit
 /// viewport last loaded.
 interface DomainViewportListener
 {
-    void viewportSelected(size_t node);
+    void viewportPick(size_t[] rows, bool additive, bool range, bool box = false);
+    /// All changes from a single completed gesture, in parent coordinates.
+    void viewportCommit(TransformEdit[] edits);
     /// `committed` is false while a gizmo drag is in progress and true when it ends.
     void viewportTransformChanged(size_t node, EntityTransform transform, bool committed);
     /// `committed` is false while a collider handle drag is in progress and true when it ends.
@@ -127,8 +129,8 @@ interface DomainViewport
     /// The domain row currently shown, or `size_t.max`.
     size_t loadedDomain();
     void setVisible(bool visible);
-    /// Selects the entity at row `node`, or nothing for `size_t.max`.
-    void select(size_t node);
+    /// Highlights the selection with `node` active, or clears it for `size_t.max`.
+    void select(size_t node, size_t[] rows = null);
     void setTransform(size_t node, EntityTransform transform);
     void setTool(GizmoTool tool);
     void frameSelection();
@@ -309,4 +311,76 @@ string builtinSceneText(NewEntity kind)
     }
     return `<?xml version="1.0" encoding="UTF-8"?>` ~ "\n" ~
         `<X3D profile="Interchange" version="4.0"><Scene>` ~ content ~ `</Scene></X3D>` ~ "\n";
+}
+
+struct TransformEdit
+{
+    size_t row;
+    EntityTransform value;
+}
+
+/// Only roots receive local edits. Descendants inherit the same gesture through the scene.
+bool selectionRoot(uint node, const bool[uint] selected, uint delegate(uint) parent)
+{
+    for (uint p = parent(node); p != uint.max; p = parent(p))
+        if (p in selected)
+            return false;
+    return true;
+}
+
+/// Compute from the press pose on every update, avoiding incremental rounding drift.
+EntityTransform groupTransform(EntityTransform start, double[3] position, double[3] pivot,
+    GizmoTool tool, int axis, double amount, double[4] parentRotation = [0, 0, 0, 1],
+    double[3] parentScale = [1, 1, 1])
+{
+    import std.math : cos, sin;
+    if (amount == 0)
+        return start;
+    double[4] delta = [0, 0, 0, 0];
+    double[4] inverse = [-parentRotation[0], -parentRotation[1], -parentRotation[2], parentRotation[3]];
+    if (tool == GizmoTool.rotate)
+    {
+        double[4] turn = [0, 0, 0, cos(amount / 2)];
+        turn[axis] = sin(amount / 2);
+        double[4] reverse = turn;
+        reverse[axis] *= -1;
+        double[4] offset = [position[0]-pivot[0], position[1]-pivot[1], position[2]-pivot[2], 0];
+        delta = multiply(multiply(turn, offset), reverse);
+        foreach (i; 0 .. 3)
+            delta[i] -= offset[i];
+        start.rotation = normalize(multiply(multiply(multiply(inverse, turn), parentRotation), start.rotation));
+    }
+    else if (tool == GizmoTool.scale)
+    {
+        double factor = amount < -0.99 ? 0.01 : 1 + amount;
+        delta[axis] = (position[axis] - pivot[axis]) * (factor - 1);
+        start.scale[axis] *= factor;
+    }
+    else if (tool == GizmoTool.move)
+        delta[axis] = amount;
+    delta = multiply(multiply(inverse, delta), parentRotation);
+    foreach (i; 0 .. 3)
+        start.translation[i] += delta[i] / parentScale[i];
+    return start;
+}
+
+double[4] multiply(const double[4] a, const double[4] b)
+{
+    return [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ];
+}
+
+double[4] normalize(double[4] q)
+{
+    import std.math : sqrt;
+    double length = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (length < 1e-12)
+        return [0, 0, 0, 1];
+    foreach (ref component; q)
+        component /= length;
+    return q;
 }

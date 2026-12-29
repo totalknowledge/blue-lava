@@ -259,6 +259,7 @@ enum ulong modelerAddStaticBody = 24;
 enum ulong modelerAddDynamicBody = 25;
 enum ulong modelerAddStaticFloor = 26;
 enum ulong modelerAddFallingCrate = 27;
+enum ulong modelerAddSelection = 28;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
 immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
@@ -968,6 +969,7 @@ private UiControlDescription modelerPage()
     hierarchy.collection.allowEmpty = true;
     hierarchy.collection.emptyText = "Open a project to see its manifest, domains, prefabs, entities, and components.";
     hierarchy.collection.tree = true;
+    hierarchy.collection.multiple = true;
     UiControlDescription addButton = {
         kind: UiControlKind.button,
         identifier: modelerAddButtonIdentifier,
@@ -1428,6 +1430,7 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional 
         item(modelerAddGameplayDomain, modelerAddDomainGroup, "Gameplay Domain"),
         item(modelerAddMenuDomain, modelerAddDomainGroup, "Menu Domain"),
         item(modelerAddPrefabGroup, 0, "Prefab"),
+        item(modelerAddSelection, modelerAddPrefabGroup, "Prefab from Selection"),
         item(modelerAddNewPrefab, modelerAddPrefabGroup, "New Prefab"),
     ];
     foreach (index, prefab; prefabs)
@@ -1479,6 +1482,7 @@ string modelerAddDefaultName(ulong kind)
     {
         case modelerAddGameplayDomain: return "World";
         case modelerAddMenuDomain: return "Menu";
+        case modelerAddSelection: return "Assembly";
         case modelerAddNewPrefab: return "Scene";
         case modelerAddEmpty: return "Entity";
         case modelerAddWorld2D: return "World 2D";
