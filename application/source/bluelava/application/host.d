@@ -235,19 +235,14 @@ bool applyApplicationManifest(EngineContext context, const ApplicationOptions op
     bool restoreRequested = !options.newGame && options.loadSaves.length != 0;
     ManifestFailure failure;
     auto environment = context.modules().actualExecutionEnvironment();
-    bool server = environment == ModuleExecutionEnvironment.server;
     // With a remote authority, restoreStartupSaves instantiates prefabs into client-local domains only.
     ManifestStatus status = context.applyManifest(game.manifest, failure, true, createStartupDomains,
         !restoreRequested && !options.remote.requested(), {
-            if (server && !applyStoredConfiguration(context.configuration(), game.content,
+            if (!applyStoredConfiguration(context.configuration(), game.content,
                 [ConfigurationScope.gameDeveloper, ConfigurationScope.officialContent], environment,
                 error))
             {
                 return ManifestStatus.invalidSettingValue;
-            }
-            if (!server)
-            {
-                applyWindowStartupConfiguration(context, game.content, options.userConfigPath, environment);
             }
             return beforeActivation is null ? ManifestStatus.success : beforeActivation();
         });
@@ -260,54 +255,7 @@ bool applyApplicationManifest(EngineContext context, const ApplicationOptions op
         }
         return false;
     }
-    return server || applyStoredConfiguration(context.configuration(), game.content,
-        [ConfigurationScope.gameDeveloper, ConfigurationScope.officialContent], environment, error);
-}
-
-private void applyWindowStartupConfiguration(EngineContext context, WardrobeResourceProvider store,
-    string userConfigPath, ModuleExecutionEnvironment environment)
-{
-    if (context is null || context.configuration() is null || store is null)
-        return;
-
-    void applyFiltered(const ConfigurationLayer source)
-    {
-        ConfigurationLayer filtered;
-        filtered.sourceIdentifier = source.sourceIdentifier;
-        filtered.scopeLevel = source.scopeLevel;
-        foreach (ref entry; source.entries)
-        {
-            if (entry.identifier.startsWith("window."))
-                filtered.entries ~= entry;
-        }
-        if (filtered.entries.length != 0)
-            cast(void) context.configuration().applyLayer(filtered, environment);
-    }
-
-    ConfigurationLayer[] layers;
-    string ignoredErr;
-    if (store.readAllConfigurations(layers, ignoredErr))
-    {
-        foreach (ref layer; layers)
-        {
-            if (layer.scopeLevel == ConfigurationScope.gameDeveloper ||
-                layer.scopeLevel == ConfigurationScope.officialContent)
-            {
-                applyFiltered(layer);
-            }
-        }
-    }
-    if (userConfigPath.length != 0)
-    {
-        auto userReader = WardrobeResourceProvider.open(userConfigPath, WARDROBE_READ_ONLY, ignoredErr);
-        if (userReader !is null)
-        {
-            scope (exit) userReader.destroy();
-            ConfigurationLayer userLayer;
-            if (userReader.loadUserPreferences(userLayer, ignoredErr))
-                applyFiltered(userLayer);
-        }
-    }
+    return true;
 }
 
 void reportUnavailableOptionalModules(EngineContext context, const GameManifest manifest,

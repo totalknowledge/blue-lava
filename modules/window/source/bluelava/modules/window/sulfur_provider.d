@@ -42,6 +42,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
     private sulfur_window_context* windowContext;
     private sulfur_window* window;
     private sulfur_graphics_context* graphics;
+    private bool revealAfterPresent;
     private bool eventLoopAttached;
     private EventBatchSubscription windowSubscription;
     private bool windowSubscribed;
@@ -78,7 +79,22 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         config.width = request.width;
         config.height = request.height;
         config.resizable = request.resizable;
+        if (request.useConfiguredSize && context.configuration() !is null)
+        {
+            PropertyValue width, height;
+            if (context.configuration().get(settingWindowWidth, width))
+                config.width = cast(uint) width.unsignedValue;
+            if (context.configuration().get(settingWindowHeight, height))
+                config.height = cast(uint) height.unsignedValue;
+        }
         applyInitialWindowMode(config);
+        version (Windows)
+        {
+            // Win32 can present to a hidden HWND. Maximization needs ShowWindow first
+            // so the swapchain uses the maximized client area on its very first frame.
+            revealAfterPresent = !config.maximized;
+            config.visible = !revealAfterPresent;
+        }
         if (sulfur_window_create(windowContext, &config, &window) != SULFUR_STATUS_SUCCESS)
             return false;
         if (request.iconResource.length != 0 && !applyTitleIcon(request.iconResource) &&
@@ -411,6 +427,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
                 config.decoration_mode = SULFUR_WINDOW_DECORATION_AUTO;
                 break;
         }
+        config.maximized = request.maximized;
         if (mode == "windowed" && context !is null && context.configuration() !is null)
         {
             PropertyValue maxVal;
@@ -426,14 +443,6 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         PropertyValue dispVal;
         if (context.configuration().get(settingWindowDisplay, dispVal))
             cast(void) sulfur_window_set_fullscreen_display(window, dispVal.unsignedValue);
-        if (configuredFullscreen())
-            cast(void) sulfur_window_set_fullscreen(window, true);
-        else
-        {
-            PropertyValue maxVal;
-            if (context.configuration().get(settingWindowMaximized, maxVal) && maxVal.booleanValue)
-                cast(void) sulfur_window_set_maximized(window, true);
-        }
         applyConfiguredPresentationPreference();
     }
 
@@ -629,7 +638,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         sulfur_graphics_target* target;
         sulfur_status status = sulfur_window_frame_begin(window, &target);
         if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (revealAfterPresent && status != SULFUR_STATUS_DEVICE_LOST)
+                cast(void) context.requestRender();
             return status == SULFUR_STATUS_DEVICE_LOST ? status : SULFUR_STATUS_SUCCESS;
+        }
 
         syncEffectivePresentationSettings();
         sulfur_window_information info;
@@ -638,7 +651,14 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         cast(void) sulfur_graphics_clear(target, clearColor);
         foreach (entry; frameRenderers)
             entry.renderer(target, scale);
-        return sulfur_window_frame_end(window);
+        bool presented;
+        status = sulfur_window_frame_present(window, &presented);
+        if (status != SULFUR_STATUS_SUCCESS || !revealAfterPresent)
+            return status;
+        if (!presented)
+            return context.requestRender();
+        revealAfterPresent = false;
+        return sulfur_window_set_visible(window, true);
     }
 
     private static extern(C) sulfur_status renderFrame(sulfur_runtime* runtime,
