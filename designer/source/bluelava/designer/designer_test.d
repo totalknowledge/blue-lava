@@ -2311,7 +2311,7 @@ unittest
         PreviewAudio sound;
         PreviewMaterial material;
         override void setVisible(bool value) { visible = value; }
-        override void select(size_t row) { selected = row; }
+        override void select(size_t row, size_t[] rows = null) { selected = row; }
         bool hidden;
         void showPreviewPart(size_t part, bool visible) { hidden = part == 0 && !visible; }
         bool beginPreview(out string[] clips, out string[] parts)
@@ -2434,6 +2434,27 @@ unittest
     assert(!viewport.open && readText(path) == prefab);
 }
 
+unittest
+{
+    import bluelava.designer.modeling : EntityTransform, GizmoTool, groupTransform, selectionRoot;
+    import std.math : PI, isClose;
+    EntityTransform pose;
+    pose.translation = [1.125, 2.25, -3.75];
+    double[3] pivot = [0.125, 2.25, -3.75];
+    auto moved = groupTransform(pose, pose.translation, pivot, GizmoTool.move, 0, 0.03125);
+    assert(moved.translation == [1.15625, 2.25, -3.75]);
+    auto flat = groupTransform(pose, pose.translation, pivot, GizmoTool.rotate, 2, PI / 2);
+    assert(isClose(flat.translation[0], 0.125) && isClose(flat.translation[1], 3.25));
+    assert(flat.translation[2] == pose.translation[2]);
+    auto turned = groupTransform(pose, pose.translation, pivot, GizmoTool.rotate, 1, PI / 2);
+    assert(isClose(turned.translation[2], -4.75));
+    auto scaled = groupTransform(turned, turned.translation, pivot, GizmoTool.scale, 2, 0.375);
+    assert(isClose(scaled.translation[2], -5.125) && scaled.scale[2] == 1.375);
+    bool[uint] nodes = [1u: true, 3u: true];
+    uint parent(uint node) { return node == 1 ? uint.max : node - 1; }
+    assert(selectionRoot(1, nodes, &parent) && !selectionRoot(3, nodes, &parent));
+}
+
 // The Domain Modeler writes Property Inspector edits, duplicates, deletions and additions back to
 // the prefab file the entity comes from, keeping the file's other content and order.
 unittest
@@ -2491,6 +2512,40 @@ unittest
     {
         return parseJSON(readText(prefabPath))["entities"].array;
     }
+
+    import bluelava.designer.modeling : EntityTransform, TransformEdit;
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    auto original = readText(prefabPath);
+    size_t worldRow = cast(size_t)(rowNamed("World") - 400_001);
+    size_t rockRow = cast(size_t)(rowNamed("Rock") - 400_001);
+    controller.viewportPick([worldRow, rockRow], false, false, true);
+    controller.viewportPick([rockRow], true, false);
+    assert(ui.texts[modelerEntityIdentifier] == "World");
+    controller.viewportPick([rockRow], false, true);
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent promote;
+    promote.kind = UiEventKind.collectionSelectionChanged;
+    promote.controlIdentifier = modelerAddKindsIdentifier;
+    promote.itemId = 900_000 + modelerAddSelection;
+    controller.onUiEvent(promote);
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    auto assembly = buildPath(game, "prefab", "assembly.json");
+    assert(exists(assembly), ui.texts[statusIdentifier]);
+    auto copies = parseJSON(readText(assembly))["entities"].array;
+    assert(copies.length == 2 && copies[1]["scripts"].array[0].str == "@script:rock");
+    assert(copies[1]["relationships"].array[0]["targetLocalId"].str == "world");
+    assert(controller.undo() && !exists(assembly) && readText(prefabPath) == original);
+
+    EntityTransform a, b;
+    a.translation[0] = 0.125;
+    b.translation[0] = 1.125;
+    controller.viewportTransformChanged(worldRow, a, false);
+    controller.viewportTransformChanged(rockRow, b, false);
+    assert(readText(prefabPath) == original);
+    controller.viewportCommit([TransformEdit(worldRow, a), TransformEdit(rockRow, b)]);
+    assert(readText(prefabPath).canFind("0.125") && readText(prefabPath).canFind("1.125"));
+    assert(controller.undo() && readText(prefabPath) == original);
+    assert(!controller.undo());
 
     ulong rock = rowNamed("Rock");
     selectRow(rock);
@@ -3950,7 +4005,7 @@ unittest
     assert(groups == ["Domain", "Prefab", "Entity", "Shape / Primitive", "Light", "Physics", "Mesh / 3D Asset"],
         groups.to!string);
     assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
-    assert(children[modelerAddPrefabGroup] == ["New Prefab", "crate", "tree"]);
+    assert(children[modelerAddPrefabGroup] == ["Prefab from Selection", "New Prefab", "crate", "tree"]);
     assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Quad",
         "Audio Source"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
@@ -3965,7 +4020,7 @@ unittest
             emptyPrefabChildren ~= item.text;
         }
     }
-    assert(emptyPrefabChildren == ["New Prefab"]);
+    assert(emptyPrefabChildren == ["Prefab from Selection", "New Prefab"]);
     assert(modelerAddDefaultName(modelerAddGameplayDomain) == "World");
     assert(modelerAddDefaultName(modelerAddMenuDomain) == "Menu");
     assert(modelerAddDefaultName(modelerAddNewPrefab) == "Scene");

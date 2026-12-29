@@ -18,7 +18,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
-    compositionLabel, createPrefabFile, duplicateEntity,
+    compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
     designerSceneDirectory, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
     importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
@@ -1070,6 +1070,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private enum ulong compositionIdBase = 400_000;
     private ProjectComposition composition;
     private ulong[] compositionIds;
+    private size_t[] selectedEntities;
     private size_t selectedNode = size_t.max;
     private bool selectingFromViewport;
     private bool previewOpen;
@@ -3130,18 +3131,61 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void showCompositionNode(ulong itemId)
+    private void showCompositionNode(ulong itemId, bool deselected)
     {
         if (itemId > compositionIdBase && itemId - compositionIdBase <= composition.nodes.length)
         {
-            selectNode(cast(size_t)(itemId - compositionIdBase - 1), false);
+            size_t row = cast(size_t)(itemId - compositionIdBase - 1);
+            auto ids = ui.collectionSelectedItems(ui.findControl(modelerHierarchyIdentifier));
+            if (deselected && !ids.length && row == selectedNode)
+            {
+                selectNode(size_t.max, false);
+                return;
+            }
+            if (ids.length && !ids.canFind(itemId))
+                row = cast(size_t)(ids[$-1] - compositionIdBase - 1);
+            size_t[] rows;
+            if (row < composition.nodes.length && composition.nodes[row].kind == CompositionNodeKind.entity)
+                foreach (id; ids)
+                {
+                    size_t other = cast(size_t)(id - compositionIdBase - 1);
+                    if (other < composition.nodes.length && composition.nodes[other].kind == CompositionNodeKind.entity &&
+                        compositionDomain(composition, other) == compositionDomain(composition, row))
+                        rows ~= other;
+                }
+            selectNode(row, false, rows);
         }
     }
 
     /// Selects row `index` in the hierarchy, the Property Inspector and the viewport. A row in
     /// another domain shows that domain in the viewport.
-    private void selectNode(size_t index, bool fromViewport)
+    private void selectNode(size_t index, bool fromViewport, size_t[] rows = null)
     {
+        selectingFromViewport = true;
+        scope (exit) selectingFromViewport = false;
+        auto tree = ui.findControl(modelerHierarchyIdentifier);
+        selectedEntities = rows.dup;
+        if (!rows.length && index < composition.nodes.length)
+        {
+            auto entity = compositionEntity(composition, index);
+            if (entity != size_t.max)
+                selectedEntities ~= entity;
+        }
+        foreach (id; ui.collectionSelectedItems(tree))
+            if (id != compositionIdBase + index + 1 && !rows.canFind(cast(size_t)(id - compositionIdBase - 1)))
+                cast(void) ui.selectCollectionItem(tree, id, false);
+        if (fromViewport)
+        {
+            foreach (row; rows)
+            {
+                for (auto parent = composition.nodes[row].parent; parent < composition.nodes.length;
+                    parent = composition.nodes[parent].parent)
+                    cast(void) ui.expandCollectionItem(tree, compositionIdBase + parent + 1, true);
+                cast(void) ui.selectCollectionItem(tree, compositionIdBase + row + 1, true);
+            }
+        }
+        if (viewport !is null && index >= composition.nodes.length)
+            viewport.select(size_t.max);
         if (index >= composition.nodes.length)
         {
             selectedNode = size_t.max;
@@ -3151,25 +3195,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         selectedNode = index;
         if (fromViewport)
         {
-            selectingFromViewport = true;
-            scope (exit) selectingFromViewport = false;
-            UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
-            for (size_t parent = composition.nodes[index].parent; parent < composition.nodes.length;
-                parent = composition.nodes[parent].parent)
-            {
-                cast(void) ui.expandCollectionItem(hierarchy, compositionIdBase + parent + 1, true);
-            }
-            cast(void) ui.selectCollectionItem(hierarchy, compositionIdBase + index + 1, true);
-            cast(void) ui.scrollCollectionToItem(hierarchy, compositionIdBase + index + 1);
+            cast(void) ui.selectCollectionItem(tree, compositionIdBase + index + 1, true);
+            cast(void) ui.scrollCollectionToItem(tree, compositionIdBase + index + 1);
         }
-        else if (viewport !is null)
+        if (viewport !is null)
         {
             size_t domain = compositionDomain(composition, index);
             if (domain != size_t.max && domain != viewport.loadedDomain())
             {
                 viewport.load(composition, domain);
             }
-            viewport.select(compositionEntity(composition, index));
+            viewport.select(compositionEntity(composition, index), selectedEntities);
         }
         showInspector();
     }
@@ -4976,6 +5012,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showInspector();
             return;
         }
+        // Editing another field must not quantize values to the inspector's display precision.
+        foreach (axis; 0 .. 3)
+        {
+            if (fieldText(positionFields[axis]) == formatNumber(current.translation[axis]))
+                transform.translation[axis] = current.translation[axis];
+            if (fieldText(rotationFields[axis]) == formatNumber(euler[axis]))
+                newEuler[axis] = euler[axis];
+            if (fieldText(scaleFields[axis]) == formatNumber(current.scale[axis]))
+                transform.scale[axis] = current.scale[axis];
+        }
         if (newEuler != euler)
         {
             transform.rotation = eulerDegreesToQuaternion(newEuler);
@@ -5230,9 +5276,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if ((event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated) &&
             event.controlIdentifier == modelerHierarchyIdentifier)
         {
-            if (!selectingFromViewport)
+            if (!selectingFromViewport && event.source != UiActivationSource.programmatic)
             {
-                showCompositionNode(event.itemId);
+                showCompositionNode(event.itemId, event.control.isValid() &&
+                    event.kind == UiEventKind.collectionSelectionChanged && !event.flag);
                 if (event.kind == UiEventKind.collectionActivated && selectedNode < composition.nodes.length &&
                     event.itemId == compositionIdBase + selectedNode + 1 &&
                     composition.nodes[selectedNode].kind == CompositionNodeKind.entity)
@@ -5520,7 +5567,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         bool prefab = kind >= modelerAddPrefabBase;
         bool isDomain = kind == modelerAddGameplayDomain || kind == modelerAddMenuDomain;
-        bool isNewPrefab = kind == modelerAddNewPrefab;
+        bool isNewPrefab = kind == modelerAddNewPrefab || kind == modelerAddSelection;
         bool isEntity = !prefab && !isDomain && !isNewPrefab;
         string defaultName = prefab ? null : modelerAddDefaultName(kind);
         addKind = prefab || defaultName !is null ? kind : 0;
@@ -5551,6 +5598,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 ? "Creates a gameplay domain and registers it in manifest.json."
                 : "Creates a menu domain and registers it in manifest.json.";
         }
+        else if (kind == modelerAddSelection)
+            hint = "Copies selected entities and their internal relationships to a reusable prefab. Originals stay in place.";
         else if (isNewPrefab)
         {
             hint = domain == size_t.max
@@ -5619,6 +5668,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus("Created " ~ (gameplay ? "gameplay" : "menu") ~ " domain " ~ name ~ ".");
             reloadComposition(null, null, CompositionNodeKind.domain);
             selectDomainById(identifier);
+            return;
+        }
+        if (addKind == modelerAddSelection)
+        {
+            string name = fieldText(modelerAddNameIdentifier).strip;
+            string id = slugIdentifier(name, "assembly");
+            string path, error;
+            auto before = captureFiles([buildPath(composition.sourceRoot, "prefab", id ~ ".json")]);
+            if (!name.length || !createSelectionPrefab(composition, selectedEntities, id, name, path, error))
+            {
+                failDialog(modelerAddErrorIdentifier, name.length ? error : "Give the prefab a name.");
+                return;
+            }
+            recordModeler("Create prefab " ~ name, before);
+            closeDialog(modelerAddDialogIdentifier);
+            showStatus("Created @prefab:" ~ id);
             return;
         }
         if (addKind == modelerAddNewPrefab)
@@ -8353,6 +8418,37 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     // --- DomainViewportListener ---
 
+    void viewportPick(size_t[] hits, bool additive, bool range, bool box = false)
+    {
+        import std.algorithm.mutation : remove;
+        import std.algorithm.searching : countUntil;
+        import std.algorithm.comparison : max;
+        size_t[] rows = additive ? selectedEntities.dup : null;
+        if (range && hits.length == 1 && selectedNode < composition.nodes.length)
+        {
+            auto end = hits[0];
+            hits = null;
+            foreach (i; min(selectedNode, end) .. max(selectedNode, end) + 1)
+                if (composition.nodes[i].kind == CompositionNodeKind.entity &&
+                    compositionDomain(composition, i) == compositionDomain(composition, end))
+                    hits ~= i;
+            if (end < selectedNode)
+            {
+                import std.algorithm.mutation : reverse;
+                hits.reverse();
+            }
+        }
+        foreach (row; hits)
+        {
+            auto pos = rows.countUntil(row);
+            if (pos < 0)
+                rows ~= row;
+            else if (!range && !box && hits.length == 1)
+                rows = rows.remove(cast(size_t) pos);
+        }
+        selectNode(rows.length ? rows[$-1] : size_t.max, true, rows);
+    }
+
     void viewportSelected(size_t node)
     {
         selectNode(node, true);
@@ -8375,26 +8471,54 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showTransformFields(true, transform);
             applyingFields = false;
         }
-        if (!committed || node.prefabPath.length == 0)
-        {
+        if (committed)
+            viewportCommit([TransformEdit(index, transform)]);
+    }
+
+    void viewportCommit(TransformEdit[] edits)
+    {
+        if (!edits.length)
             return;
+        string[] paths;
+        foreach (change; edits)
+        {
+            if (change.row >= composition.nodes.length ||
+                composition.nodes[change.row].kind != CompositionNodeKind.entity)
+                return;
+            paths ~= composition.nodes[change.row].prefabPath;
         }
-        EntityEdit edit;
-        edit.transform = true;
-        edit.translation = transform.translation;
-        edit.rotation = transform.rotation;
-        edit.scale = transform.scale;
+        auto before = captureFiles(paths);
+        foreach (state; before)
+        {
+            if (!state.exists)
+            {
+                showStatus("Cannot read " ~ state.path);
+                return;
+            }
+        }
         string error;
-        // A drag writes once, when it ends, so the whole drag is one undo step.
-        FileState[] before = modelerSnapshot();
-        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error) ||
-            !syncBodyPose(node.prefabPath, node.localId, edit.translation, edit.rotation, error))
+        foreach (change; edits)
         {
-            showStatus(error);
-            return;
+            auto node = composition.nodes[change.row];
+            EntityEdit edit;
+            edit.transform = true;
+            edit.translation = change.value.translation;
+            edit.rotation = change.value.rotation;
+            edit.scale = change.value.scale;
+            if (!writeEntityEdit(node.prefabPath, node.localId, edit, error) ||
+                !syncBodyPose(node.prefabPath, node.localId, edit.translation, edit.rotation, error))
+            {
+                string failure;
+                foreach (state; before)
+                    if (!state.restore(failure))
+                        error ~= " " ~ failure;
+                reloadComposition(null, null, CompositionNodeKind.manifest);
+                showStatus(error);
+                return;
+            }
         }
-        recordModeler("Move " ~ node.name, before);
-        showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+        recordModeler("Transform selection", before);
+        showStatus("Saved selection.");
     }
 
     void viewportColliderChanged(size_t index, ColliderEdit edit, bool committed)

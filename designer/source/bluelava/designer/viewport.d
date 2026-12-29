@@ -310,7 +310,19 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     private double lastX, lastY, pressX, pressY;
     private int gizmoAxis = -1;
     private int colliderHandle = -1;
-    private EntityTransform dragStart;
+    private size_t[] selection;
+    private struct DragPose
+    {
+        size_t row;
+        EntityTransform start;
+        double[3] position;
+        double[4] rotation = [0, 0, 0, 1];
+        double[3] scale = [1, 1, 1];
+    }
+    private DragPose[] poses;
+    private double[3] pivot;
+    private double paneX, paneY;
+    private bool additivePick, rangePick;
     private ViewportCollider colliderStart;
     private double dragAmount = 0;
 
@@ -569,11 +581,17 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         colliders = null;
         hasHost = false;
         selected = size_t.max;
+        selection = null;
+        poses = null;
         problem = null;
     }
 
-    void select(size_t node)
+    void select(size_t node, size_t[] rows = null)
     {
+        selection = null;
+        foreach (row; rows.length ? rows : [node])
+            if (row in transforms)
+                selection ~= row;
         selected = (node in entities) is null ? size_t.max : node;
         redrawOverlay();
     }
@@ -803,8 +821,9 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         {
             // A stopped mounted animation can leave the last sampled pose in the instance.
             auto row = selected;
+            auto rows = selection;
             load(composition, domainRow);
-            select(row);
+            select(row, rows);
         }
         applyCamera();
     }
@@ -1212,7 +1231,30 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     private bool selectionBounds(out double[3] center, out double radius)
     {
         uint node;
-        if (!selectedNode(node))
+        if (selection.length > 1 && selectionPivot(center))
+        {
+            radius = 0;
+            foreach (row; selection)
+            {
+                double[3] point;
+                double extent;
+                sulfur_aabbd bounds;
+                if (!(sceneNodeFor(row, node) && subtreeBounds(node, bounds) && boxSphere(bounds, point, extent)))
+                {
+                    if (!entityOrigin(row, point))
+                        continue;
+                    extent = 1;
+                }
+                double squared = 0;
+                foreach (i; 0 .. 3)
+                    squared += (point[i] - center[i]) ^^ 2;
+                double reach = sqrt(squared) + extent;
+                if (reach > radius)
+                    radius = reach;
+            }
+            return radius > 0;
+        }
+        if (!sceneNodeFor(selected, node))
             return false;
         sulfur_aabbd box;
         if (subtreeBounds(node, box) && boxSphere(box, center, radius))
@@ -1273,12 +1315,12 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
 
     // --- Entities ---
 
-    /// The scene node of the selected entity in the presented instance.
-    private bool selectedNode(out uint node)
+    /// The scene node of this row in the presented instance.
+    private bool sceneNodeFor(size_t row, out uint node)
     {
-        if (instance is null || selected == size_t.max)
+        if (instance is null || row == size_t.max)
             return false;
-        auto reference = selected in entities;
+        auto reference = row in entities;
         if (reference is null)
             return false;
         SceneInstanceHandle owner;
@@ -1379,12 +1421,16 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                     drag = shift || flat() ? Drag.pan : Drag.orbit;
                 else if (event.control_index == leftButton)
                 {
+                    paneX = area.x;
+                    paneY = area.y;
+                    additivePick = control;
+                    rangePick = shift;
                     gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
-                    colliderHandle = tool == GizmoTool.select ? colliderHandleAt(event.x - area.x, event.y - area.y) : -1;
+                    colliderHandle = selection.length == 1 && tool == GizmoTool.select ? colliderHandleAt(event.x - area.x, event.y - area.y) : -1;
                     if (gizmoAxis >= 0)
                     {
                         drag = Drag.gizmo;
-                        dragStart = transforms[selected];
+                        beginGesture();
                         dragAmount = 0;
                     }
                     else if (colliderHandle >= 0)
@@ -1424,6 +1470,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                         target[axis] += (-dx * right[axis] + dy * up[axis]) * perPixel;
                     applyCamera();
                 }
+                else if (drag == Drag.pick)
+                    redrawOverlay();
                 else if (drag == Drag.gizmo)
                     dragGizmo(dx, dy);
                 else if (drag == Drag.collider)
@@ -1436,10 +1484,34 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 if (drag == Drag.pick && abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4)
                     pickAt(event.x, event.y);
                 else if (drag == Drag.gizmo && selected != size_t.max && listener !is null)
-                    listener.viewportTransformChanged(selected, transforms[selected], true);
+                {
+                    TransformEdit[] edits;
+                    foreach (pose; poses)
+                        if (pose.start != transforms[pose.row])
+                            edits ~= TransformEdit(pose.row, transforms[pose.row]);
+                    listener.viewportCommit(edits);
+                }
+                else if (drag == Drag.pick && listener !is null)
+                {
+                    import std.algorithm.comparison : min, max;
+                    import std.algorithm.sorting : sort;
+                    size_t[] hits;
+                    foreach (row, _; transforms)
+                    {
+                        double[3] origin;
+                        double[2] point;
+                        if (entityOrigin(row, origin) && project(origin, point) &&
+                            point[0] + paneX >= min(pressX, event.x) && point[0] + paneX <= max(pressX, event.x) &&
+                            point[1] + paneY >= min(pressY, event.y) && point[1] + paneY <= max(pressY, event.y))
+                            hits ~= row;
+                    }
+                    hits.sort();
+                    listener.viewportPick(hits, additivePick || rangePick, false, true);
+                }
                 else if (drag == Drag.collider && selected != size_t.max && listener !is null)
                     listener.viewportColliderChanged(selected, colliderEdit(colliders[selected]), true);
                 drag = Drag.none;
+                redrawOverlay();
                 colliderHandle = -1;
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_SCROLLED:
@@ -1500,10 +1572,12 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 result.consumed = true;
                 if (drag == Drag.gizmo && selected != size_t.max)
                 {
-                    transforms[selected] = dragStart;
-                    applyTransform(selected);
-                    if (listener !is null)
-                        listener.viewportTransformChanged(selected, dragStart, false);
+                    foreach (pose; poses)
+                    {
+                        setTransform(pose.row, pose.start);
+                        if (listener !is null)
+                            listener.viewportTransformChanged(pose.row, pose.start, false);
+                    }
                 }
                 else if (drag == Drag.collider && selected != size_t.max)
                 {
@@ -1512,6 +1586,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                         listener.viewportColliderChanged(selected, colliderEdit(colliderStart), false);
                 }
                 drag = Drag.none;
+                redrawOverlay();
                 colliderHandle = -1;
                 return;
             default:
@@ -1527,7 +1602,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
 
     private void pickAt(double x, double y)
     {
-        size_t row = colliderAt(x, y);
+        size_t row = colliderAt(x - paneX, y - paneY);
         if (row == size_t.max && presented.isValid())
         {
             bool found;
@@ -1541,10 +1616,70 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                     row = *entry;
             }
         }
-        selected = row;
-        redrawOverlay();
-        if (listener !is null && row != size_t.max)
-            listener.viewportSelected(row);
+        if (listener !is null)
+            listener.viewportPick(row == size_t.max ? null : [row], additivePick, rangePick);
+    }
+
+    private bool selectionPivot(out double[3] center)
+    {
+        center = [0, 0, 0];
+        size_t count;
+        foreach (row; selection)
+        {
+            double[3] point;
+            if (!entityOrigin(row, point))
+                continue;
+            ++count;
+            foreach (i; 0 .. 3)
+                center[i] += (point[i] - center[i]) / count;
+        }
+        return count != 0;
+    }
+
+    private void beginGesture()
+    {
+        poses = null;
+        if (!selectionPivot(pivot))
+            return;
+        bool[uint] nodes;
+        foreach (row; selection)
+        {
+            uint node;
+            if (sceneNodeFor(row, node))
+                nodes[node] = true;
+        }
+        foreach (row; selection)
+        {
+            DragPose pose;
+            pose.row = row;
+            pose.start = transforms[row];
+            if (!entityOrigin(row, pose.position))
+                continue;
+            uint node;
+            if (sceneNodeFor(row, node))
+            {
+                if (!selectionRoot(node, nodes, p => sulfur_scene_instance_parent(instance, p)))
+                    continue;
+                uint parent = sulfur_scene_instance_parent(instance, node);
+                if (parent != uint.max)
+                {
+                    sulfur_mat4d world, geometryWorld;
+                    sulfur_vec3d offset, scale;
+                    sulfur_quatd rotation;
+                    if (sulfur_scene_instance_get_world_f64(instance, parent, &world, &geometryWorld) != SULFUR_STATUS_SUCCESS ||
+                        sulfur_transform_decompose_trs_f64(world, &offset, &rotation, &scale) != SULFUR_STATUS_SUCCESS ||
+                        scale.x == 0 || scale.y == 0 || scale.z == 0)
+                    {
+                        poses = null;
+                        report("Cannot edit this parent transform.");
+                        return;
+                    }
+                    pose.rotation = [rotation.x, rotation.y, rotation.z, rotation.w];
+                    pose.scale = [scale.x, scale.y, scale.z];
+                }
+            }
+            poses ~= pose;
+        }
     }
 
     // --- Gizmos ---
@@ -1561,7 +1696,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     private int gizmoHandleAt(double x, double y)
     {
         double[3] origin;
-        if (selected == size_t.max || (selected in transforms) is null || !entityOrigin(selected, origin))
+        if (selected == size_t.max || (selected in transforms) is null || !selectionPivot(origin))
             return -1;
         double best = 8;
         int axisFound = -1;
@@ -1623,23 +1758,14 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
 
     private void dragGizmo(double dx, double dy)
     {
-        if (selected == size_t.max || gizmoAxis < 0)
-            return;
-        double[3] origin;
-        if (!entityOrigin(selected, origin))
+        if (!poses.length || gizmoAxis < 0)
             return;
         double length = gizmoLength();
-        double[3] end = origin;
+        double[3] origin = pivot, end = pivot;
         end[gizmoAxis] += length;
         double[2] from, to;
-        EntityTransform transform = transforms[selected];
         if (tool == GizmoTool.rotate)
-        {
             dragAmount += (dx - dy) * 0.01;
-            double[4] turn = [0, 0, 0, cos(dragAmount / 2)];
-            turn[gizmoAxis] = sin(dragAmount / 2);
-            transform.rotation = normalize(multiply(turn, dragStart.rotation));
-        }
         else if (project(origin, from) && project(end, to))
         {
             double ax = to[0] - from[0], ay = to[1] - from[1];
@@ -1647,19 +1773,16 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
             if (squared < 1)
                 return;
             double along = (dx * ax + dy * ay) / squared * length;
-            if (tool == GizmoTool.move)
-                transform.translation[gizmoAxis] += along;
-            else if (tool == GizmoTool.scale)
-            {
-                dragAmount += along / length;
-                double factor = 1 + dragAmount;
-                transform.scale[gizmoAxis] = dragStart.scale[gizmoAxis] * (factor < 0.01 ? 0.01 : factor);
-            }
+            dragAmount += tool == GizmoTool.move ? along : along / length;
         }
-        transforms[selected] = transform;
-        applyTransform(selected);
-        if (listener !is null)
-            listener.viewportTransformChanged(selected, transform, false);
+        foreach (pose; poses)
+        {
+            auto value = groupTransform(pose.start, pose.position, pivot, tool, gizmoAxis, dragAmount,
+                pose.rotation, pose.scale);
+            setTransform(pose.row, value);
+            if (listener !is null)
+                listener.viewportTransformChanged(pose.row, value, false);
+        }
     }
 
     // --- Overlay ---
@@ -1741,7 +1864,18 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         {
             drawColliders(target);
             drawSelection(target);
-            drawColliderHandles(target);
+            if (selection.length == 1)
+                drawColliderHandles(target);
+            if (drag == Drag.pick)
+            {
+                float x = cast(float)(pressX - paneX), y = cast(float)(pressY - paneY);
+                float u = cast(float)(lastX - paneX), v = cast(float)(lastY - paneY);
+                auto color = sulfur_graphics_color(1, 0.62f, 0.15f, 1);
+                foreach (a; [x, u])
+                    cast(void) sulfur_graphics_stroke_line(target, a, y, a, v, 1, color);
+                foreach (b; [y, v])
+                    cast(void) sulfur_graphics_stroke_line(target, x, b, u, b, 1, color);
+            }
         }
     }
 
@@ -1792,11 +1926,18 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     {
         if (selected == size_t.max)
             return;
+        foreach (row; selection)
+            drawHighlight(target, row);
+        drawGizmo(target);
+    }
+
+    private void drawHighlight(sulfur_graphics_target* target, size_t row)
+    {
         uint node;
         sulfur_aabbd box;
-        if (selectedNode(node) && subtreeBounds(node, box))
+        auto color = sulfur_graphics_color(1, 0.62f, 0.15f, 0.95f);
+        if (sceneNodeFor(row, node) && subtreeBounds(node, box))
         {
-            auto color = sulfur_graphics_color(1, 0.62f, 0.15f, 0.95f);
             double[3][8] corners;
             foreach (index; 0 .. 8)
                 corners[index] = [(index & 1) ? box.max.x : box.min.x, (index & 2) ? box.max.y : box.min.y,
@@ -1810,8 +1951,22 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 }
             }
         }
+        else
+        {
+            double[3] origin;
+            double[2] point;
+            if (!entityOrigin(row, origin) || !project(origin, point))
+                return;
+            float x = cast(float) point[0], y = cast(float) point[1];
+            cast(void) sulfur_graphics_stroke_line(target, x - 5, y, x + 5, y, 2, color);
+            cast(void) sulfur_graphics_stroke_line(target, x, y - 5, x, y + 5, 2, color);
+        }
+    }
+
+    private void drawGizmo(sulfur_graphics_target* target)
+    {
         double[3] origin;
-        if (tool == GizmoTool.select || !entityOrigin(selected, origin))
+        if (tool == GizmoTool.select || !selectionPivot(origin))
             return;
         static immutable float[3][3] colors = [[0.95f, 0.3f, 0.3f], [0.35f, 0.9f, 0.35f], [0.3f, 0.55f, 1]];
         foreach (int axis; 0 .. 3)
@@ -2046,7 +2201,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     {
         foreach (row, collider; colliders)
         {
-            bool active = row == selected;
+            bool active = selection.canFind(row);
             auto color = active ? sulfur_graphics_color(0.2f, 0.85f, 0.95f, 0.95f) :
                 sulfur_graphics_color(0.25f, 0.7f, 0.8f, 0.7f);
             drawColliderShape(target, row, collider, color);
@@ -2215,26 +2370,6 @@ private double[3] cross(const double[3] a, const double[3] b)
 }
 
 /// Hamilton product of quaternions (x, y, z, w): `a` applied after `b`.
-private double[4] multiply(const double[4] a, const double[4] b)
-{
-    return [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ];
-}
-
-private double[4] normalize(double[4] q)
-{
-    double length = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    if (length < 1e-12)
-        return [0, 0, 0, 1];
-    foreach (ref component; q)
-        component /= length;
-    return q;
-}
-
 private double segmentDistance(double x, double y, const double[2] a, const double[2] b)
 {
     double dx = b[0] - a[0], dy = b[1] - a[1];
