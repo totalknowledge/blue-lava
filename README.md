@@ -67,6 +67,19 @@ To animate a scene, select an entity with a gameplay transform and choose **Time
 3. To synchronize a sound, cycle through files from the project's `audio/` folder, enter 500 in the time field and set the sound duration in milliseconds. Click **Add sound**. To remove it, choose the same file and time and click **Remove sound**.
 4. Drag the playhead to inspect poses. **Play** runs the tracks with sound. **Reset** restores the authored pose. Edits save to `cutscene/designer.timeline.json` without rewriting the prefab. Choose **Use at startup** to play this timeline when a new game starts. Designer keeps an existing, different startup cutscene intact.
 
+To import an external model, choose **Add → Mesh / 3D Asset → Model file…** in the Domain Modeler, pick a file, and click **Add**. Expand the hierarchy, meshes, animation clips and dependencies before choosing **Apply import**. Designer uses files already in the project’s `scene/` folder in place.
+
+To update every placement of a model, select one of its entities and choose **Reimport model…** in the Property Inspector. For older copies, use **Choose source…** to link the original file. **Reload preview** reads new edits. Review any missing node, mount parent or default animation references. **Apply import** keeps the resource ID and leaves prefab transforms and other placement settings alone. Cancel to leave the project unchanged.
+
+**Refresh textures and other dependencies from source** also updates files when the model itself has not changed. Clear it to keep the project’s existing dependencies. The game’s `.bluelava/imports/` folder stores this choice and the source path relative to the game folder. Keep it in version control and preserve the relative layout of the original files when moving the project. These settings stay out of cooked game content.
+
+From the project directory, supply a source once to link an existing model. Omit it on subsequent runs, including after linking in Designer.
+
+```sh
+bluelavacli reimport . @scene:models/hero.glb ../art/hero.glb
+bluelavacli reimport . @scene:models/hero.glb
+```
+
 To inspect one entity, double-click it in the Domain Modeler hierarchy or select it and choose **Preview entity** in the Property Inspector. A single click still selects for editing. The preview shows the entity's fields beside the model. Click a field to see its full value. Drag to orbit, Shift-drag to pan, scroll to zoom and use **Frame** to recenter. Toggle individual meshes, the grid or **Isolate** to compare the entity with its surroundings.
 
 Pick a named clip, set **Loop** and **Sound**, then press **Play**. Sound uses the entity's attached audio source with its volume and pitch. Choose **Sound only** to audition it separately. **Stop** ends playback. Closing the preview restores the editor camera and scene without writing to the prefab.

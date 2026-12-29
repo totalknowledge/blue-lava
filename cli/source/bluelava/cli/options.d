@@ -19,6 +19,7 @@ enum CliCommand
     package_,
     cook,
     validate,
+    reimport,
     clean,
 }
 
@@ -30,6 +31,8 @@ struct CliOptions
     string projectPath = ".";
     bool hasProjectPath;
     string projectTitle;
+    string modelResource;
+    string modelSource;
     string outputDir;
     string buildDir;
     string executableName;
@@ -63,6 +66,7 @@ Commands:
   build [project]     Cook and assemble a self-contained redistributable production bundle.
   package [project]   Build the project and make Linux or Windows packages from it.
   cook [project]      Cook a development project into Wardrobe databases.
+  reimport <project> <resource> [source]  Refresh a 3D model and its dependencies in place.
   validate [project]  Validate project configuration, manifests, packages, and authored definitions.
   clean [project]     Remove generated build and bundle artifacts without touching source or saves.
   version             Print bluelavacli and Blue Lava engine version information.
@@ -213,6 +217,16 @@ Options:
   --dev-trust                   Authorize the trusted project's script build.
   --help, -h                    Show this help.`;
 
+        case "reimport":
+            return `Usage: bluelavacli reimport <project> <@scene:path> [source]
+
+Refresh an existing scene and its dependencies using saved import settings.
+Supply the original model file once to link an existing copy or change its source.
+Paths are relative to the current directory. Use . for the current project.
+
+  bluelavacli reimport . @scene:models/hero.glb ../art/hero.glb
+  bluelavacli reimport . @scene:models/hero.glb`;
+
         case "validate":
             return `Usage: bluelavacli validate [project] [options]
 
@@ -337,6 +351,7 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         case "build": options.command = CliCommand.build; break;
         case "package": options.command = CliCommand.package_; break;
         case "cook": options.command = CliCommand.cook; break;
+        case "reimport": options.command = CliCommand.reimport; break;
         case "validate": options.command = CliCommand.validate; break;
         case "clean": options.command = CliCommand.clean; break;
         default:
@@ -366,6 +381,29 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             options.showHelp = true;
             options.helpTopic = first;
             return true;
+        }
+
+        if (options.command == CliCommand.reimport)
+        {
+            if (!arg.length || arg[0] == '-' || options.modelSource.length)
+            {
+                error = "Expected reimport <project> <@scene:path> [source].";
+                return false;
+            }
+            if (!options.hasProjectPath)
+            {
+                options.projectPath = arg;
+                options.hasProjectPath = true;
+            }
+            else if (!options.modelResource.length)
+            {
+                options.modelResource = arg;
+            }
+            else
+            {
+                options.modelSource = arg;
+            }
+            continue;
         }
 
         // Positional project path (first non-flag argument).
@@ -711,6 +749,11 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         }
     }
 
+    if (options.command == CliCommand.reimport && !options.modelResource.length)
+    {
+        error = "Expected reimport <project> <@scene:path> [source].";
+        return false;
+    }
     if (options.command == CliCommand.new_ && !options.hasProjectPath)
     {
         error = "Command 'new' requires a target project name or path.";

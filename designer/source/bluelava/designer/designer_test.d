@@ -2667,9 +2667,17 @@ unittest
     // A model from outside the project is copied into scene/models, with the files a glTF names.
     string outside = buildPath(root, "downloads");
     mkdirRecurse(outside);
-    write(buildPath(outside, "crate.gltf"), `{"buffers": [{"uri": "crate.bin"}], "images": [{"uri": "https://x/y.png"}]}`);
-    write(buildPath(outside, "crate.bin"), "data");
-    write(buildPath(outside, "rock.glb"), "another rock");
+    string crate = buildPath(outside, "crate.gltf");
+    enum triangle = `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],` ~
+        `"nodes":[{"name":"Crate","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],` ~
+        `"buffers":[{"byteLength":36,"uri":"crate.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],` ~
+        `"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",` ~
+        `"min":[0,0,0],"max":[1,1,0]}]}`;
+    write(crate, triangle);
+    float[9] vertices = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+    write(buildPath(outside, "crate.bin"), vertices[]);
+    write(buildPath(game, "scene", "models", "rock.gltf"), "another rock");
+    write(buildPath(outside, "rock.gltf"), triangle);
     ProjectComposition composition = readProjectComposition(project);
     string icon = buildPath(outside, "star.png");
     write(icon, "star");
@@ -2680,11 +2688,30 @@ unittest
     write(icon, "new star");
     assert(importProjectIcon(composition, icon, error) == "content://@asset:icons/star-2.png", error);
     assert(readText(imported) == "star");
-    assert(importSceneAsset(composition, buildPath(outside, "crate.gltf"), error) == "@scene:models/crate.gltf", error);
-    assert(readText(buildPath(game, "scene", "models", "crate.bin")) == "data");
-    assert(importSceneAsset(composition, buildPath(outside, "rock.glb"), error) == "@scene:models/rock-2.glb", error);
-    assert(readText(buildPath(game, "scene", "models", "rock.glb")) == "glTF");
-    assert(importSceneAsset(composition, buildPath(outside, "rock.glb"), error) == "@scene:models/rock-2.glb", error);
+    string placed = buildPath(game, "scene", "models", "crate.gltf");
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    chooseKind(modelerAddAssetFile);
+    ui.texts[modelerAddFileIdentifier] = crate;
+    ui.texts[modelerAddNameIdentifier] = "Crate";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(ui.modals[modelImportDialog] && !exists(placed));
+    assert(ui.texts[modelImportDialog ~ ".status"].canFind("Ready"), ui.texts[modelImportDialog ~ ".status"]);
+    assert(ui.itemsByControl[modelImportDialog ~ ".tree"].canFind!(id => ui.items[id].text == "Crate"));
+    controller.onUiEvent(dialogEvent(modelImportDialog));
+    assert(!ui.modals[modelImportDialog] && readText(placed) == triangle);
+    assert(read(buildPath(game, "scene", "models", "crate.bin")) == cast(void[])vertices[]);
+    auto beforeReimport = readText(prefabPath);
+    selectRow(rowNamed("Crate"));
+    assert(ui.enabled[reimportModel]);
+    write(crate, triangle.replace("Crate", "Updated"));
+    controller.onUiEvent(buttonEvent(reimportModel));
+    assert(ui.modals[modelImportDialog] && readText(placed) == triangle);
+    controller.onUiEvent(dialogEvent(modelImportDialog));
+    assert(readText(placed).canFind("Updated") && readText(prefabPath) == beforeReimport);
+    assert(importSceneAsset(composition, crate, error) == "@scene:models/crate.gltf", error);
+    assert(importSceneAsset(composition, buildPath(outside, "rock.gltf"), error) == "@scene:models/rock-2.gltf", error);
+    assert(readText(buildPath(game, "scene", "models", "rock.gltf")) == "another rock");
+    assert(importSceneAsset(composition, buildPath(outside, "rock.gltf"), error) == "@scene:models/rock-2.gltf", error);
     assert(importSceneAsset(composition, buildPath(outside, "missing.obj"), error) is null && error.length != 0);
 }
 
@@ -6337,8 +6364,8 @@ unittest
     string modelProject = buildPath(root, "baremodel");
     writeBareProject(modelProject, "baremodel", "Bare Model");
     string modelGame = buildPath(modelProject, "project", "game");
-    string modelFile = buildPath(root, "sub.glb");
-    write(modelFile, "glb-bytes");
+    string modelFile = buildPath(root, "sub.obj");
+    write(modelFile, "invalid");
     assert(projects.open(modelProject, error), error);
     auto modelUi = new FakeUi();
     auto modelController = new DesignerController(modelUi, new FakeRunner(), "/bin/bluelavacli", projects);
@@ -6353,8 +6380,13 @@ unittest
     modelUi.texts[modelerAddNameIdentifier] = "Submarine";
     modelUi.texts[modelerAddFileIdentifier] = modelFile;
     modelController.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
-    assert(!modelUi.modals[modelerAddDialogIdentifier], modelUi.texts[modelerAddErrorIdentifier]);
-    assert(exists(buildPath(modelGame, "scene", "models", "sub.glb")));
+    assert(modelUi.modals[modelImportDialog]);
+    assert(!exists(buildPath(modelGame, "scene", "models", "sub.obj")));
+    write(modelFile, "o Hull\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    modelController.onUiEvent(buttonEvent(modelImportDialog ~ ".reload"));
+    modelController.onUiEvent(dialogEvent(modelImportDialog));
+    assert(!modelUi.modals[modelerAddDialogIdentifier], modelUi.texts[modelImportDialog ~ ".status"]);
+    assert(exists(buildPath(modelGame, "scene", "models", "sub.obj")));
     auto modelPrefab = parseJSON(readText(buildPath(modelGame, "prefab", "world.json")));
     assert(modelPrefab["entities"][0]["name"].str == "Submarine");
     assert(modelPrefab["entities"][0]["components"][0]["typeIdentifier"].str == "bluelava.scene.mount");

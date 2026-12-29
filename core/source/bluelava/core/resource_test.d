@@ -109,6 +109,18 @@ unittest
     assert(sulfur_asset_resolve(document.toStringz, "/@other:models/triangle.bin", 64, null, &escaped,
         &location) != SULFUR_STATUS_SUCCESS);
 
+    import std.string : fromStringz;
+    provider.entries["@scene:Textures/map.png"] = vertexBytes;
+    string scene = registry.nativeLocation("asset://@scene:hero.glb");
+    assert(sulfur_asset_resolve(scene.toStringz, "Textures/map.png", 64, null, &relative, &location) ==
+        SULFUR_STATUS_SUCCESS);
+    string authority;
+    assert(registry.identityOfNativeLocation(location.effective.fromStringz, authority) ==
+        "asset://@scene:Textures/map.png");
+    sulfur_asset_resource_release(&relative);
+    assert(sulfur_asset_resolve(scene.toStringz, "/@other:models/triangle.bin", 64, null, &escaped,
+        &location) != SULFUR_STATUS_SUCCESS);
+
     // Each registry is its own scheme: another registry's documents never reach this one.
     auto otherRegistry = new ResourceProviderRegistry();
     auto otherProvider = new InMemoryResourceProvider();

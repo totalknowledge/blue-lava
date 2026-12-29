@@ -33,7 +33,8 @@ import bluelava.core.types : PropertyValue, PropertyValueKind, validIdentifier;
 import bluelava.modules.cutscene.api : CutsceneDefinition, validateCutsceneDefinition;
 import bluelava.modules.input.api : InputDefinitionDocument, InputFailure, InputStatus,
     validateInputDefinition;
-import bluelava.modules.scene.sulfur_provider : canLoadScene;
+import bluelava.modules.scene.sulfur_provider : canLoadScene, SceneInventory;
+import std.exception : enforce;
 import bluelava.modules.ui.api : UiDefinition, UiFailure, UiStatus, validateUiDefinition;
 import bluelava.sulfur.native : sulfur_sha256_digest, sulfur_sha256_single,
     SULFUR_STATUS_SUCCESS;
@@ -169,6 +170,7 @@ private struct SceneCheck
 private final class SourceSceneProvider : ResourceProvider
 {
     private string[string] paths;
+    private immutable(ubyte)[] delegate(string) reader;
 
     void add(string pointer, string path)
     {
@@ -177,7 +179,7 @@ private final class SourceSceneProvider : ResourceProvider
 
     bool exists(ResourceId identifier)
     {
-        return (identifier.value in paths) !is null;
+        return reader !is null || (identifier.value in paths) !is null;
     }
 
     ResourceMetadata metadata(ResourceId identifier)
@@ -188,7 +190,11 @@ private final class SourceSceneProvider : ResourceProvider
     OwnedResource retrieve(ResourceId identifier)
     {
         auto result = OwnedResource(identifier, metadata(identifier));
-        if (auto path = identifier.value in paths)
+        if (reader !is null)
+        {
+            result.bytes = reader(identifier.value);
+        }
+        else if (auto path = identifier.value in paths)
         {
             result.bytes = cast(immutable(ubyte)[]) read(*path);
         }
@@ -201,6 +207,377 @@ private final class SourceSceneProvider : ResourceProvider
 
     void destroy()
     {
+    }
+}
+
+/// A scene import is prepared from a snapshot. Only apply writes to the project.
+final class ModelImport
+{
+    private string game, relative, settings;
+    private string[] previousDependencies;
+    private immutable(ubyte)[][string] files;
+    private string missing;
+    private bool ready;
+    string source;
+    bool refreshDependencies = true;
+    bool inProject;
+    SceneInventory inventory;
+    string[] dependencies, warnings;
+
+    string resource() const
+    {
+        return "@scene:" ~ relative;
+    }
+
+    private this(string root, string target)
+    {
+        import std.path : buildNormalizedPath, isAbsolute;
+        enforce(root.length, "Open a project first.");
+        game = buildNormalizedPath(absolutePath(root));
+        if (target.startsWith("content://") || target.startsWith("game://"))
+        {
+            target = target[target.indexOf("://") + 3 .. $];
+        }
+        enforce(target.startsWith("@scene:"), "Expected @scene: followed by the project model path.");
+        relative = target["@scene:".length .. $];
+        enforce(validPath(relative) && sceneExtensions.canFind(extension(relative).toLower),
+            "Invalid scene resource: " ~ target);
+        settings = child(game, ".bluelava/imports/" ~ relative ~ ".json");
+        if (exists(settings))
+        {
+            auto record = parseJSON(readText(settings));
+            string path = record["source"].str;
+            enforce(path.length && !isAbsolute(path) && !path.canFind(':') && !path.canFind('\0'),
+                "Invalid relative source in " ~ settings);
+            source = buildNormalizedPath(game, path);
+            refreshDependencies = record["refreshDependencies"].boolean;
+            foreach (dependency; record["dependencies"].array)
+            {
+                previousDependencies ~= dependency.str;
+            }
+        }
+    }
+
+    static ModelImport forResource(string root, string target)
+    {
+        auto model = new ModelImport(root, target);
+        enforce(model.source.length || (exists(model.destination()) && isFile(model.destination())),
+            "Unknown scene resource: " ~ target);
+        return model;
+    }
+
+    static ModelImport forSource(string root, string path)
+    {
+        import std.path : buildNormalizedPath;
+        string file = buildNormalizedPath(absolutePath(path));
+        enforce(exists(file) && isFile(file), "There is no file at " ~ file);
+        string local = relativePath(file, buildNormalizedPath(absolutePath(root), "scene")).replace("\\", "/");
+        if (validPath(local))
+        {
+            auto model = new ModelImport(root, "@scene:" ~ local);
+            model.inProject = true;
+            return model;
+        }
+        ModelImport linked;
+        foreach (model; savedImports(root))
+        {
+            if (model.source == file)
+            {
+                enforce(linked is null, "Multiple resources use this file. Select a placement to reimport.");
+                linked = model;
+            }
+        }
+        if (linked !is null)
+        {
+            return linked;
+        }
+        string name = baseName(file);
+        string stem = name.stripExtension;
+        for (size_t index = 1; ; ++index)
+        {
+            string suffix = index == 1 ? "" : "-" ~ index.to!string;
+            auto model = new ModelImport(root, "@scene:models/" ~ stem ~ suffix ~ name[stem.length .. $]);
+            if (!model.source.length && !exists(model.destination()))
+            {
+                model.source = file;
+                return model;
+            }
+        }
+    }
+
+    private static ModelImport[] savedImports(string root)
+    {
+        ModelImport[] result;
+        string folder = child(root, ".bluelava/imports");
+        if (exists(folder))
+        {
+            foreach (entry; dirEntries(folder, "*.json", SpanMode.depth, false))
+            {
+                if (entry.isFile && !entry.isSymlink)
+                {
+                    string target = relativePath(entry.name, folder).stripExtension.replace("\\", "/");
+                    result ~= new ModelImport(root, "@scene:" ~ target);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static bool validPath(string path)
+    {
+        if (!path.length || path.canFind(':') || path.canFind('\\') || path.canFind('\0') || path.canFind(".."))
+        {
+            return false;
+        }
+        foreach (part; path.split("/"))
+        {
+            if (!part.length || part == ".")
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static string child(string root, string path)
+    {
+        import std.file : isSymlink;
+        enforce(validPath(path), "Invalid model path: " ~ path);
+        foreach (part; path.split("/"))
+        {
+            root = buildPath(root, part);
+            enforce(!exists(root) || !isSymlink(root), "Model path contains a symbolic link: " ~ root);
+        }
+        return root;
+    }
+
+    private string destination()
+    {
+        return child(game, "scene/" ~ relative);
+    }
+
+    string dependencyPrefix() const
+    {
+        return resource()[0 .. $ - baseName(relative).length];
+    }
+
+    private immutable(ubyte)[] loadFile(string pointer)
+    {
+        string prefix = dependencyPrefix();
+        enforce(pointer.startsWith(prefix), "Dependency outside the model folder: " ~ pointer);
+        string name = pointer[prefix.length .. $];
+        string target = child(dirName(destination()), name);
+        if (auto bytes = target in files)
+        {
+            return *bytes;
+        }
+        bool main = pointer == resource();
+        string path = main ? source : refreshDependencies ? child(dirName(source), name) : target;
+        if (!exists(path) || !isFile(path))
+        {
+            missing = path;
+            return null;
+        }
+        auto data = cast(immutable(ubyte)[]) read(path);
+        if (!main)
+        {
+            dependencies ~= name;
+        }
+        files[target] = data;
+        return data;
+    }
+
+    void prepare()
+    {
+        import std.path : buildNormalizedPath, isAbsolute;
+        ready = false;
+        files = null;
+        dependencies = warnings = null;
+        missing = null;
+        inventory = SceneInventory.init;
+        enforce(source.length, "Choose the original model file to link this resource.");
+        source = buildNormalizedPath(absolutePath(source));
+        string path = relativePath(source, game).replace("\\", "/");
+        enforce(!isAbsolute(path) && !path.canFind(':'), "Keep the source on the project drive.");
+        enforce(extension(source).toLower == extension(relative).toLower,
+            "Choose a source with the same file format as " ~ resource());
+        auto provider = new SourceSceneProvider;
+        provider.reader = &loadFile;
+        auto registry = new ResourceProviderRegistry;
+        scope (exit) cast(void) registry.destroy();
+        enforce(registry.add("game", provider), "Cannot register model resources.");
+        string reason;
+        bool loaded = canLoadScene(registry, "content://" ~ resource(), reason, &inventory);
+        enforce(!missing.length, "Missing model file or dependency: " ~ missing);
+        enforce(loaded, source ~ ": " ~ reason);
+        dependencies.sort();
+        warnings = inventory.warnings;
+        if (refreshDependencies && dependencies.length)
+        {
+            checkDependencyTargets();
+        }
+        checkBindings();
+        JSONValue record;
+        record["source"] = path;
+        record["refreshDependencies"] = refreshDependencies;
+        record["dependencies"] = dependencies;
+        files[settings] = cast(immutable(ubyte)[]) (record.toPrettyString() ~ "\n");
+        ready = true;
+    }
+
+    private void checkDependencyTargets()
+    {
+        auto saved = savedImports(game);
+        foreach (name; dependencies)
+        {
+            string target = child(dirName(destination()), name);
+            if (!exists(target) || read(target) == files[target])
+            {
+                continue;
+            }
+            bool linked = exists(settings) ? previousDependencies.canFind(name) : exists(destination());
+            enforce(linked, "Another file already exists at " ~ target ~ ". Keep project dependencies or rename it.");
+            foreach (other; saved)
+            {
+                if (other.settings == settings)
+                {
+                    continue;
+                }
+                enforce(other.destination() != target, "A dependency would replace " ~ other.resource());
+                foreach (dependency; other.previousDependencies)
+                {
+                    if (child(dirName(other.destination()), dependency) == target &&
+                        dirName(other.source) != dirName(source))
+                    {
+                        throw new Exception(name ~ " is also used by " ~ other.resource() ~
+                            " from another source. Keep project dependencies or rename the source dependency.");
+                    }
+                }
+            }
+        }
+    }
+
+    private void checkBindings()
+    {
+        import bluelava.core.prefab_model : PrefabComponentTemplate;
+        string property(ref const PrefabComponentTemplate component, string key)
+        {
+            foreach (ref value; component.properties)
+            {
+                if (value.identifier == key)
+                {
+                    return value.value.stringValue;
+                }
+            }
+            return null;
+        }
+        string folder = buildPath(game, "prefab");
+        if (!exists(folder))
+        {
+            return;
+        }
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth, false))
+        {
+            Prefab prefab;
+            string error;
+            if (!parsePrefabJson(readText(entry.name), baseName(entry.name), prefab, error))
+            {
+                warnings ~= entry.name ~ ": " ~ error;
+                continue;
+            }
+            bool[string] hosts;
+            foreach (ref entity; prefab.entities)
+            {
+                foreach (ref component; entity.components)
+                {
+                    string scene = property(component, "scene");
+                    if (scene != resource() && scene != "content://" ~ resource() && scene != "game://" ~ resource())
+                    {
+                        continue;
+                    }
+                    hosts[entity.localId] = true;
+                    string clip = property(component, "defaultAnimation");
+                    if (clip.length && !inventory.clips.canFind(clip))
+                    {
+                        warnings ~= prefab.identifier ~ "/" ~ entity.localId ~ " missing clip " ~ clip;
+                    }
+                }
+            }
+            foreach (ref entity; prefab.entities)
+            {
+                if (!entity.relationships.canFind!(rel => rel.name == "bluelava.scene.host" &&
+                    (rel.targetLocalId in hosts) !is null))
+                {
+                    continue;
+                }
+                foreach (ref component; entity.components)
+                {
+                    string key = component.typeIdentifier == "bluelava.scene.node" ? "node" :
+                        component.typeIdentifier == "bluelava.scene.mount" ? "parent" : null;
+                    string node = key.length ? property(component, key) : null;
+                    if (node.length && !inventory.nodes.canFind(node))
+                    {
+                        warnings ~= prefab.identifier ~ "/" ~ entity.localId ~ " missing node " ~ node;
+                    }
+                }
+            }
+        }
+    }
+
+    void apply()
+    {
+        enforce(ready, "Preview the model before importing.");
+        ready = false;
+        string stage = child(game, ".bluelava/" ~ randomUUID().toString());
+        mkdirRecurse(stage);
+        string[] installed;
+        string[string] backups;
+        try
+        {
+            string[string] staged;
+            foreach (target, bytes; files)
+            {
+                child(game, relativePath(target, game).replace("\\", "/"));
+                if (!refreshDependencies && target != destination() && target != settings)
+                {
+                    enforce(exists(target) && read(target) == bytes, "Dependency changed. Reload the preview: " ~ target);
+                    continue;
+                }
+                if (exists(target) && read(target) == bytes)
+                {
+                    continue;
+                }
+                mkdirRecurse(dirName(target));
+                string temporary = buildPath(stage, staged.length.to!string);
+                write(temporary, bytes);
+                staged[target] = temporary;
+            }
+            foreach (target, temporary; staged)
+            {
+                if (exists(target))
+                {
+                    string backup = temporary ~ ".bak";
+                    rename(target, backup);
+                    backups[target] = backup;
+                }
+                rename(temporary, target);
+                installed ~= target;
+            }
+        }
+        catch (Exception failure)
+        {
+            foreach (target; installed)
+            {
+                remove(target);
+            }
+            foreach (target, backup; backups)
+            {
+                rename(backup, target);
+            }
+            rmdirRecurse(stage);
+            throw failure;
+        }
+        rmdirRecurse(stage);
     }
 }
 

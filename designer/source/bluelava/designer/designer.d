@@ -3,6 +3,7 @@
 
 module bluelava.designer.designer;
 
+import bluelava.cooking.cooker : ModelImport;
 import bluelava.cooking.packaging : packageFormats, defaultPackageDirectory, hostPackagePlatform,
     loadPackageProject, packageExecutable, packageFields, packageFieldValue, packageFileName, packageFormatUnavailable,
     PackageFormat, PackagePlatform, packageProblem, PackageProject, packageVersion, packagingSettingsJson;
@@ -25,7 +26,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
     designerSceneDirectory, assignTimeline, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
-    importSceneAsset, slugIdentifier,
+    sceneMountComponentType, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
     compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, entityAudio, newAudioSource,
@@ -529,6 +530,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             packageDialog(),
             packageDoneDialog(),
             modelerAddDialog(),
+            modelImportWindow(),
             entityPreviewDialog(),
             spriteEditorDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
@@ -1138,6 +1140,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong[] addKindIds;
     /// The kind chosen in the Add dialog (an Add item id), or 0 for a group row.
     private ulong addKind;
+    private ModelImport pendingModel;
+    private bool addingModel;
+    private ulong modelRows;
     private string addDefaultName;
     private ulong nextScriptId = 100_000;
     private ScriptAttachmentTarget[] scriptTargets;
@@ -1892,6 +1897,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case spriteDialog:
                 spriteAction("save");
+                return;
+            case modelImportDialog:
+                applyModelImport();
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
@@ -3252,6 +3260,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) ui.setEnabled(ui.findControl(previewEntity),
             compositionEntity(composition, selectedNode) != size_t.max);
+        cast(void) ui.setEnabled(ui.findControl(reimportModel), selectedModelResource().length != 0);
         setField(modelerSelectionIdentifier, selection);
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
@@ -5788,6 +5797,149 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private string selectedModelResource()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        size_t index;
+        if (entity == size_t.max ||
+            (!entityComponent(composition, entity, sceneMountComponentType, index) &&
+             !entityComponent(composition, entity, sceneInstanceComponentType, index)))
+        {
+            return null;
+        }
+        auto properties = composition.nodes[index].properties;
+        auto scene = properties.type == JSONType.object ? "scene" in properties : null;
+        if (scene is null || scene.type != JSONType.string)
+        {
+            return null;
+        }
+        string path = scene.str;
+        return path.startsWith("content://@scene:") || path.startsWith("game://@scene:") ||
+            path.startsWith("@scene:") ? path : null;
+    }
+
+    private void beginModelImport(ModelImport model, bool adding)
+    {
+        pendingModel = model;
+        addingModel = adding;
+        setChecked(modelImportDialog ~ ".refresh", model.refreshDependencies);
+        cast(void) ui.setEnabled(ui.findControl(modelImportDialog ~ ".choose"), !adding);
+        openDialog(modelImportDialog);
+        previewModelImport();
+    }
+
+    private void previewModelImport()
+    {
+        enum id = modelImportDialog;
+        auto model = pendingModel;
+        auto list = ui.findControl(id ~ ".tree");
+        while (modelRows)
+        {
+            cast(void) ui.removeCollectionItem(list, modelRows--);
+        }
+        setField(id ~ ".source", model.source.length ? model.source : "No source linked");
+        setField(id ~ ".target", model.resource() ~ "   ·   Updates all placements");
+        try
+        {
+            model.refreshDependencies = isChecked(id ~ ".refresh");
+            model.prepare();
+        }
+        catch (Exception ex)
+        {
+            setField(id ~ ".status", ex.msg);
+            return;
+        }
+        ulong add(string text, ulong parent = 0)
+        {
+            UiCollectionItem row;
+            row.id = ++modelRows;
+            row.parentId = parent;
+            row.text = text;
+            cast(void) ui.insertCollectionItem(list, row);
+            return row.id;
+        }
+        void group(string label, string[] names, bool expand = false)
+        {
+            ulong parent = add(label ~ " (" ~ names.length.to!string ~ ")");
+            foreach (index, name; names)
+            {
+                add(name.length ? name : "Unnamed " ~ (index + 1).to!string, parent);
+            }
+            if (expand)
+            {
+                cast(void) ui.expandCollectionItem(list, parent, true);
+            }
+        }
+        if (model.warnings.length)
+        {
+            group("Reference warnings", model.warnings, true);
+        }
+        auto inventory = model.inventory;
+        ulong root = add("Hierarchy (" ~ inventory.nodes.length.to!string ~ ")");
+        ulong[] rows = new ulong[inventory.nodes.length];
+        foreach (index; 0 .. rows.length)
+        {
+            size_t[] chain;
+            size_t current = index;
+            while (current < rows.length && !rows[current])
+            {
+                rows[current] = root;
+                chain ~= current;
+                current = inventory.parents[current];
+            }
+            ulong parent = current < rows.length ? rows[current] : root;
+            foreach_reverse (node; chain)
+            {
+                string name = inventory.nodes[node];
+                parent = rows[node] = add(name.length ? name : "Node " ~ (node + 1).to!string, parent);
+            }
+        }
+        cast(void) ui.expandCollectionItem(list, root, true);
+        group("Meshes", inventory.meshes);
+        group("Animation clips", inventory.clips);
+        group("Dependencies", model.dependencies);
+        setField(id ~ ".status", model.warnings.length ? "Review unresolved references before applying." :
+            "Ready to import. Placement settings stay unchanged.");
+    }
+
+    private void applyModelImport()
+    {
+        auto model = pendingModel;
+        if (model is null)
+        {
+            return;
+        }
+        try
+        {
+            model.apply();
+        }
+        catch (Exception ex)
+        {
+            setField(modelImportDialog ~ ".status", ex.msg);
+            return;
+        }
+        if (viewport !is null)
+        {
+            string[] changed = ["content://" ~ model.resource()];
+            string folder = "content://" ~ model.dependencyPrefix();
+            foreach (dependency; model.dependencies)
+            {
+                changed ~= folder ~ dependency;
+            }
+            viewport.refreshResources(changed);
+        }
+        closeDialog(modelImportDialog);
+        pendingModel = null;
+        if (addingModel)
+        {
+            confirmAddEntity(model.resource());
+            return;
+        }
+        reloadComposition(null, null, CompositionNodeKind.entity);
+        showStatus("Reimported " ~ model.resource() ~ "." ~
+            (model.warnings.length ? " " ~ model.warnings[0] : ""));
+    }
+
     private void beginEntityPreview()
     {
         size_t entity = compositionEntity(composition, selectedNode);
@@ -5921,6 +6073,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.modalClosed || event.kind == UiEventKind.modalDismissed)
         {
             openModals.remove(event.controlIdentifier);
+            if (event.controlIdentifier == modelImportDialog)
+            {
+                pendingModel = null;
+            }
             if (event.controlIdentifier == previewDialog)
                 endEntityPreview();
             if (event.controlIdentifier == spriteDialog)
@@ -5937,6 +6093,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             event.controlIdentifier.startsWith(spriteDialog ~ "."))
         {
             spriteAction(event.controlIdentifier[spriteDialog.length + 1 .. $]);
+            return true;
+        }
+        if (pendingModel !is null && event.kind == UiEventKind.checkboxChanged &&
+            event.controlIdentifier == modelImportDialog ~ ".refresh")
+        {
+            previewModelImport();
             return true;
         }
         if (handlePreviewEvent(event))
@@ -6035,6 +6197,26 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 togglePhysicsCollider();
                 return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
+            case reimportModel:
+                try
+                {
+                    beginModelImport(ModelImport.forResource(composition.sourceRoot, selectedModelResource()), false);
+                }
+                catch (Exception ex)
+                {
+                    showStatus(ex.msg);
+                }
+                return true;
+            case modelImportDialog ~ ".choose":
+                openSelector("Choose the original model", UiFileSelectorMode.file, pendingModel.source,
+                    modelerAssetExtensions, (string path) {
+                        pendingModel.source = path;
+                        previewModelImport();
+                    });
+                return true;
+            case modelImportDialog ~ ".reload":
+                previewModelImport();
+                return true;
             case modelerAddBrowseIdentifier:
                 if (addKind == modelerAddTiles)
                 {
@@ -6468,7 +6650,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void confirmAddEntity()
+    private void confirmAddEntity(string preparedScene = null)
     {
         if (addKind == 0)
         {
@@ -6601,7 +6783,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string scene;
         string error;
         bool asSceneInstance;
-        if (addKind == modelerAddAssetFile)
+        if (preparedScene.length)
+        {
+            scene = preparedScene;
+        }
+        else if (addKind == modelerAddAssetFile)
         {
             string file = fieldText(modelerAddFileIdentifier).strip;
             if (file.length == 0)
@@ -6609,10 +6795,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 failDialog(modelerAddErrorIdentifier, "Choose a model file.");
                 return;
             }
-            scene = importSceneAsset(composition, file, error);
-            if (scene is null)
+            try
             {
-                failDialog(modelerAddErrorIdentifier, error);
+                auto model = ModelImport.forSource(composition.sourceRoot, file);
+                if (!model.inProject)
+                {
+                    beginModelImport(model, true);
+                    return;
+                }
+                scene = model.resource();
+            }
+            catch (Exception ex)
+            {
+                failDialog(modelerAddErrorIdentifier, ex.msg);
                 return;
             }
         }

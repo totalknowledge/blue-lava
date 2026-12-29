@@ -189,9 +189,20 @@ private void destroySceneDocument(CachedSceneDocument entry)
     GC.removeRoot(cast(void*) entry);
 }
 
+/// Names and parent indices copied from a loaded document for authoring tools.
+struct SceneInventory
+{
+    string[] nodes;
+    uint[] parents;
+    string[] meshes;
+    string[] clips;
+    string[] warnings;
+}
+
 /// Loads the scene resource `identifier` as the Sulfur scene provider does and releases it again, so
 /// tools can check a scene without an engine context. `reason` says why a scene does not load.
-bool canLoadScene(ResourceProviderRegistry providers, string identifier, out string reason)
+bool canLoadScene(ResourceProviderRegistry providers, string identifier, out string reason,
+    SceneInventory* inventory = null)
 {
     string providerIdentifier;
     ResourceId resource;
@@ -209,7 +220,47 @@ bool canLoadScene(ResourceProviderRegistry providers, string identifier, out str
     sulfur_scene_document_diagnostic diagnostic;
     if (loadSceneDocument(providers, source.bytes, location, entry, diagnostic) == SULFUR_STATUS_SUCCESS)
     {
-        destroySceneDocument(entry);
+        scope (exit) destroySceneDocument(entry);
+        if (inventory !is null)
+        {
+            *inventory = SceneInventory.init;
+            sulfur_scene_document_information info;
+            if (sulfur_scene_document_get_information(entry.document, &info) != SULFUR_STATUS_SUCCESS)
+            {
+                reason = "Cannot inspect the scene document.";
+                return false;
+            }
+            foreach (index; 0 .. info.diagnostic_count)
+            {
+                sulfur_scene_document_diagnostic problem;
+                if (sulfur_scene_document_get_diagnostic(entry.document, index, &problem) != SULFUR_STATUS_SUCCESS)
+                {
+                    reason = "Cannot inspect scene diagnostics.";
+                    return false;
+                }
+                string message = SulfurSceneLoader.diagnosticText(problem);
+                if (problem.kind == sulfur_scene_document_diagnostic_kind.SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE)
+                {
+                    reason = message;
+                    return false;
+                }
+                inventory.warnings ~= message;
+            }
+            auto asset = sulfur_scene_document_get_scene(entry.document);
+            foreach (i; 0 .. asset.node_count)
+            {
+                inventory.nodes ~= asset.nodes[i].name.fromStringz.idup;
+                inventory.parents ~= asset.nodes[i].parent;
+            }
+            foreach (i; 0 .. asset.mesh_count)
+            {
+                inventory.meshes ~= asset.meshes[i].name.fromStringz.idup;
+            }
+            foreach (i; 0 .. asset.clip_count)
+            {
+                inventory.clips ~= asset.clips[i].name.fromStringz.idup;
+            }
+        }
         return true;
     }
     if (diagnostic.source.ptr.fromStringz == location)

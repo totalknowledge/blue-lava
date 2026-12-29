@@ -299,6 +299,12 @@ unittest
     assert(parseCliOptions(["cook", "myproj", "--force"], opts, err), err);
     assert(opts.command == CliCommand.cook && opts.projectPath == "myproj" && opts.force);
 
+    assert(parseCliOptions(["reimport", ".", "@scene:ship.obj", "../ship.obj"], opts, err), err);
+    assert(opts.command == CliCommand.reimport && opts.modelResource == "@scene:ship.obj" &&
+        opts.modelSource == "../ship.obj");
+    assert(!parseCliOptions(["reimport", "."], opts, err));
+    assert(!parseCliOptions(["reimport", ".", "@scene:a.obj", "b.obj", "c.obj"], opts, err));
+
     assert(parseCliOptions(["validate", "myproj"], opts, err), err);
     assert(opts.command == CliCommand.validate && opts.projectPath == "myproj");
 
@@ -1071,4 +1077,32 @@ unittest
     // Explicitly passed invalid project path must exit non-zero.
     auto infoBadProj = execute([cliExe, "info", buildPath(work, "does-not-exist")]);
     assert(infoBadProj.status == 1, infoBadProj.output);
+}
+
+unittest
+{
+    import bluelava.cli.commands : runCli;
+    string root = buildPath(tempDir(), "bluelava-cli-reimport-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "project", "game");
+    mkdirRecurse(buildPath(game, "scene"));
+    write(buildPath(root, "project.json"), `{"projectIdentifier":"boat"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"boat"}`);
+    string target = buildPath(game, "scene", "boat.obj");
+    string source = buildPath(root, "design.obj");
+    enum geometry = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    write(target, geometry);
+    write(source, "o Hull\n" ~ geometry);
+    CliOptions options;
+    string error;
+    assert(parseCliOptions(["reimport", root, "@scene:boat.obj", source], options, error), error);
+    auto result = runCli(options);
+    assert(result == 0 && readText(target) == readText(source));
+    write(source, "o Deck\n" ~ geometry);
+    assert(parseCliOptions(["reimport", root, "@scene:boat.obj"], options, error), error);
+    result = runCli(options);
+    assert(result == 0 && readText(target) == readText(source));
+    write(source, "broken");
+    result = runCli(options);
+    assert(result != 0 && readText(target) == "o Deck\n" ~ geometry);
 }

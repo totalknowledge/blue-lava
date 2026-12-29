@@ -76,6 +76,8 @@ d_test(
     data = [
         ":windows_runtime_dlls",
         "//resources:branding",
+        "//:examples/platformer/project/game/scene/models/character.glb",
+        "//:examples/platformer/project/game/scene/models/Textures/colormap.png",
         "@sulfur_sdk//:sulfur_format_image_runfiles",
         "@sulfur_sdk//:sulfur_format_x3d_runfiles",
         "@sulfur_sdk//:sulfur_math_runfiles",
