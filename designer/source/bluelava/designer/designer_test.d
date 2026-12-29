@@ -3948,6 +3948,7 @@ unittest
     assert(field("deadZone").length != 0 && field("invert").length != 0);
     type("deadZone", "0.25");
     assert(file()["bindings"].array[0]["deadZone"].floating == 0.25);
+    string afterDeadZone = readText(path);
     selectRow("Key: D");
     choose("primary", "Right");
     check("requiredModifiers.alt", true);
@@ -3966,7 +3967,9 @@ unittest
     type("identifier", "run");
     assert(file()["actions"].array[0]["context"].str == "run" &&
         "contextIdentifier" !in file()["actions"].array[0].object);
-    assert(controller.undo() && controller.undo() && controller.undo() && readText(path) == hand);
+    // Undo the context rename, modifier and key choice before undoing the dead-zone edit.
+    assert(controller.undo() && controller.undo() && controller.undo() && readText(path) == afterDeadZone);
+    assert(controller.undo() && readText(path) == hand);
 
     // A file changed elsewhere is read again before anything is written over it.
     string outside = hand.replace("mine", "theirs");
@@ -4049,7 +4052,7 @@ unittest
 }
 
 // The Domain Modeler's view slider and tool buttons sit at the bottom of the Property Inspector, below
-// its fields and details, and nothing sits under the viewport.
+// its fields and details. The optional timeline takes no space until opened.
 unittest
 {
     UiControlDescription root = designerInterface();
@@ -4065,7 +4068,8 @@ unittest
         "designer.modeler.dimension.row", "designer.modeler.dimension.stage", "designer.modeler.tools",
         "designer.modeler.actions"], order.to!string);
     const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
-    assert(viewport.children.length == 1 && viewport.children[0].identifier == modelerSurfaceIdentifier);
+    assert(viewport.children.length == 2 && viewport.children[0].identifier == modelerSurfaceIdentifier);
+    assert(viewport.children[1].identifier == timelinePanel && !viewport.children[1].visible);
 }
 
 // The UI Designer's model of an interface file: edits keep every other member and its place.
