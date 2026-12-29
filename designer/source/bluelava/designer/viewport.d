@@ -6,7 +6,9 @@ module bluelava.designer.viewport;
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.tiles;
-import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface;
+import bluelava.designer.sprites;
+import core.time : MonoTime;
+import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface, spriteSurface;
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition,
@@ -241,7 +243,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
+final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, SpritePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -569,6 +571,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
 
     void unload()
     {
+        closeSprites();
         closeTiles();
         stopPreview();
         previewing = previewVisual = false;
@@ -988,7 +991,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
 
     // The painter also works before the first domain has been created.
     private GraphicsHandle tilePane;
-    private sulfur_graphics_geometry* tileQuad;
+    private sulfur_graphics_geometry* imageQuad;
     private sulfur_graphics_texture* atlasTexture;
     private TileMap tiles;
     private bool delegate() saveTiles;
@@ -996,9 +999,9 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
     private bool painting, savePending, cancelPending;
     private PaneBounds tileBounds;
 
-    private bool ensureTileQuad()
+    private bool ensureImageQuad()
     {
-        if (tileQuad !is null)
+        if (imageQuad !is null)
         {
             return true;
         }
@@ -1017,12 +1020,250 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
         quad.indices = indices.ptr;
         quad.index_count = 6;
         quad.topology = SULFUR_GRAPHICS_TRIANGLES;
-        return sulfur_graphics_geometry_create(native, &quad, &tileQuad) == SULFUR_STATUS_SUCCESS;
+        return sulfur_graphics_geometry_create(native, &quad, &imageQuad) == SULFUR_STATUS_SUCCESS;
+    }
+
+    private GraphicsHandle spritePane;
+    private SpriteBook book;
+    private sulfur_graphics_texture*[] spriteTextures;
+    private PaneBounds spriteBounds;
+    private bool spriteVisible, wasPlaying, scrubbing;
+    private MonoTime started;
+    private int sourceOffset;
+
+    bool displaySprites(SpriteBook next, string[] paths)
+    {
+        if (!available() || !ensureImageQuad())
+            return false;
+        closeSprites();
+        scope (failure) closeSprites();
+        foreach (path; paths)
+        {
+            sulfur_image* image;
+            if (sulfur_image_load_file(path.toStringz, null, &image) != SULFUR_STATUS_SUCCESS)
+            {
+                closeSprites();
+                return false;
+            }
+            scope (exit) sulfur_image_destroy(image);
+            sulfur_graphics_texture* texture;
+            if (sulfur_graphics_texture_create_from_image(graphicsAccess.nativeGraphics(), image,
+                &texture) != SULFUR_STATUS_SUCCESS)
+            {
+                closeSprites();
+                return false;
+            }
+            spriteTextures ~= texture;
+        }
+        PaneDescription pane;
+        pane.stackingOrder = overlayStackingOrder + 2;
+        pane.bounds = PaneBounds(0, 0, 1, 1);
+        pane.visible = false;
+        pane.buffered = false;
+        spritePane = graphics.createPane(pane, &drawSprites);
+        auto native = spritePane.isValid() ? graphicsAccess.nativePane(spritePane) : null;
+        if (native is null || sulfur_pane_set_input_handler(native, &spriteInput, cast(void*)this) != SULFUR_STATUS_SUCCESS)
+        {
+            closeSprites();
+            return false;
+        }
+        book = next;
+        sourceOffset = 0;
+        return true;
+    }
+
+    void closeSprites()
+    {
+        if (spritePane.isValid())
+            cast(void) graphics.destroy(spritePane);
+        spritePane = GraphicsHandle.init;
+        foreach (texture; spriteTextures)
+            sulfur_graphics_texture_release(texture);
+        spriteTextures = null;
+        book = null;
+        wasPlaying = scrubbing = false;
+        spriteBounds = PaneBounds.init;
+    }
+
+    void showSprites(bool visible)
+    {
+        spriteVisible = visible;
+        if (spritePane.isValid())
+            cast(void) graphics.setPaneVisible(spritePane, visible);
+    }
+
+    private void updateSprites()
+    {
+        if (book is null || !spriteVisible)
+            return;
+        double x,y,w,h;
+        if (geometry.controlBounds(ui.findControl(spriteSurface),x,y,w,h) != UiStatus.success || w < 1 || h < 1)
+            return;
+        auto bounds = PaneBounds(cast(int)x, cast(int)y, cast(uint)w, cast(uint)h);
+        if (bounds != spriteBounds)
+        {
+            spriteBounds = bounds;
+            cast(void) graphics.setPaneBounds(spritePane, bounds);
+            cast(void) graphics.setPaneVisible(spritePane, true);
+        }
+        if (book.playing && book.clip.frames.length)
+        {
+            import core.time : dur;
+            if (!wasPlaying)
+            {
+                if (book.cursor + 1 == book.clip.frames.length)
+                    book.cursor = 0;
+                started = MonoTime.currTime - dur!"msecs"(book.cursor * book.clip.milliseconds);
+            }
+            long elapsed = (MonoTime.currTime - started).total!"msecs";
+            book.cursor = book.clip.frameAt(elapsed);
+            if (!book.clip.loop && elapsed >= book.clip.frames.length * book.clip.milliseconds)
+                book.playing = false;
+        }
+        wasPlaying = book.playing;
+        cast(void) graphics.invalidate(spritePane);
+    }
+
+    private int spriteColumns()
+    {
+        import std.algorithm.comparison : max;
+        return max(1, (cast(int)spriteBounds.width - 220) / 54);
+    }
+
+    private static extern(C) sulfur_status spriteInput(sulfur_pane* pane, const(sulfur_input_event)* event,
+        sulfur_layout_rect area, sulfur_pane_input_result* result, void* user)
+    {
+        import std.algorithm.comparison : min, max;
+        alias Kind = sulfur_input_event_kind;
+        auto view = cast(SulfurDomainViewport)user;
+        auto model = view.book;
+        if (model is null)
+            return SULFUR_STATUS_SUCCESS;
+        double x = event.x - area.x, y = event.y - area.y;
+        int cols = view.spriteColumns();
+        if (event.kind == Kind.SULFUR_INPUT_BUTTON_RELEASED)
+            view.scrubbing = false;
+        if (event.kind == Kind.SULFUR_INPUT_BUTTON_PRESSED && event.control_index == leftButton)
+        {
+            result.consumed = true;
+            if (y >= 178)
+                view.scrubbing = result.capture = true;
+            else if (x >= 210 && y < 30)
+            {
+                int page = cols * 2;
+                if (x < 265)
+                    view.sourceOffset = max(0, view.sourceOffset-page);
+                else if (view.sourceOffset+page < model.count)
+                    view.sourceOffset += page;
+            }
+            else if (x >= 210 && x < 210+cols*54 && y >= 32 && y < 168)
+            {
+                int id = view.sourceOffset + cast(int)((y-32)/68)*cols + cast(int)((x-210)/54);
+                if (id < model.count && model.clip.frames.length < 4096)
+                    model.insert(id);
+            }
+        }
+        if (view.scrubbing && model.clip.frames.length)
+        {
+            model.playing = false;
+            result.consumed = true;
+            model.cursor = min(model.clip.frames.length-1,
+                cast(size_t)(max(0.0,x) / view.spriteBounds.width * model.clip.frames.length));
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void drawSprites(GraphicsFrame frame)
+    {
+        import std.algorithm.comparison : min, max;
+        auto sf = cast(SulfurGraphicsFrame)frame;
+        auto surface = sf is null ? null : sf.nativeTarget();
+        if (surface is null || book is null)
+            return;
+        alias Color = sulfur_graphics_color;
+        auto ink = Color(0.94f,0.96f,1,1);
+        auto accent = Color(0.04f,0.55f,0.60f,1);
+        float w = spriteBounds.width, h = spriteBounds.height;
+        void rect(float x, float y, float width, float height, Color color)
+        {
+            cast(void) sulfur_graphics_fill_rect(surface,x,y,width,height,color);
+        }
+        void label(string value, float x, float y)
+        {
+            cast(void) sulfur_graphics_draw_text(surface,value.toStringz,x,y,12,w-x,ink);
+        }
+        void picture(int id, float x, float y, float size, bool pivot = false)
+        {
+            if (id < 0 || id >= book.count)
+            {
+                rect(x,y,size,size,Color(0.9f,0.2f,0.2f,1));
+                return;
+            }
+            auto cell = book.region(id);
+            float factor = size / max(cell.width,cell.height);
+            float width = cell.width*factor, height = cell.height*factor;
+            x += (size-width)/2;
+            y += (size-height)/2;
+            auto region = sulfur_graphics_image_region(cell.x,cell.y,cell.width,cell.height);
+            drawRegion(surface, spriteTextures[cell.image],region,x,y,width,height);
+            if (pivot)
+            {
+                float ox = x + width*cast(float)book.originX, oy = y + height*cast(float)book.originY;
+                rect(ox-5,oy,11,1,accent);
+                rect(ox,oy-5,1,11,accent);
+            }
+        }
+        cast(void) sulfur_graphics_set_orthographic(surface,0,w,0,h);
+        rect(0,0,w,h,Color(0.07f,0.09f,0.12f,1));
+        rect(6,6,192,164,Color(0.17f,0.19f,0.23f,1));
+        auto frames = book.clip.frames;
+        if (frames.length)
+        {
+            picture(frames[book.cursor],34,10,136,true);
+            label((book.cursor+1).to!string ~ " / " ~ frames.length.to!string ~
+                (book.playing ? "  Playing" : "  Paused"),20,163);
+        }
+        int cols = spriteColumns();
+        label("< Prev      Next >      Source frames  " ~ (sourceOffset+1).to!string ~ "–" ~
+            min(sourceOffset+cols*2,book.count).to!string ~ " of " ~ book.count.to!string,210,21);
+        foreach (i; 0 .. min(cols*2, book.count-sourceOffset))
+        {
+            float x = 210 + i%cols*54, y = 32 + i/cols*68;
+            picture(sourceOffset+i,x,y,46);
+            label((sourceOffset+i+1).to!string,x+2,y+60);
+        }
+        if (!frames.length)
+        {
+            label("Click a source frame to begin.",12,210);
+            return;
+        }
+        float step = w/frames.length;
+        foreach (i, id; frames)
+        {
+            float x = i*step;
+            rect(x,180,max(1.0f,step-1),54,i == book.cursor ? accent : Color(0.16f,0.19f,0.24f,1));
+            if (step >= 12)
+                picture(id,x+2,184,min(44.0f,step-5));
+            if (step >= 76)
+                label((id+1).to!string,x+49,211);
+        }
+    }
+
+    private void drawRegion(sulfur_graphics_target* surface, sulfur_graphics_texture* texture,
+        sulfur_graphics_image_region region, float x, float y, float w, float h)
+    {
+        if (sulfur_graphics_push_state(surface) != SULFUR_STATUS_SUCCESS)
+            return;
+        auto matrix = sulfur_transform_2d_to_mat4f(sulfur_transform_2d_matrix_f64(w,0,0,h,x,y));
+        if (sulfur_graphics_apply_transform(surface, matrix) == SULFUR_STATUS_SUCCESS)
+            cast(void) sulfur_graphics_draw_textured(surface, imageQuad, texture, &region,
+                SULFUR_GRAPHICS_FILTER_NEAREST, sulfur_graphics_color(1,1,1,1));
+        cast(void) sulfur_graphics_pop_state(surface);
     }
 
     bool openTiles(TileMap map, string path, bool delegate() save)
     {
-        if (!available() || tiles !is null || !ensureTileQuad())
+        if (!available() || tiles !is null || !ensureImageQuad())
             return false;
         sulfur_image* image;
         if (sulfur_image_load_file(path.toStringz, null, &image) != SULFUR_STATUS_SUCCESS)
@@ -1058,10 +1299,10 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
         tilePane = GraphicsHandle.init;
         if (atlasTexture !is null)
             sulfur_graphics_texture_release(atlasTexture);
-        if (tileQuad !is null)
-            sulfur_graphics_geometry_release(tileQuad);
+        if (imageQuad !is null)
+            sulfur_graphics_geometry_release(imageQuad);
         atlasTexture = null;
-        tileQuad = null;
+        imageQuad = null;
         tiles = null;
         saveTiles = null;
         painting = savePending = cancelPending = false;
@@ -1222,13 +1463,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
         {
             auto atlas = tiles.atlas;
             auto region = sulfur_graphics_image_region(atlas.left(id), atlas.top(id), atlas.cell, atlas.cell);
-            if (sulfur_graphics_push_state(surface) != SULFUR_STATUS_SUCCESS)
-                return;
-            auto matrix = sulfur_transform_2d_to_mat4f(sulfur_transform_2d_matrix_f64(size, 0, 0, size, x, y));
-            if (sulfur_graphics_apply_transform(surface, matrix) == SULFUR_STATUS_SUCCESS)
-                cast(void) sulfur_graphics_draw_textured(surface, tileQuad, atlasTexture, &region,
-                    SULFUR_GRAPHICS_FILTER_NEAREST, Color(1, 1, 1, 1));
-            cast(void) sulfur_graphics_pop_state(surface);
+            drawRegion(surface, atlasTexture, region, x, y, size, size);
         }
         cast(void) sulfur_graphics_set_orthographic(surface, 0, w, 0, h);
         rect(0, 0, w, h, Color(0.07f, 0.09f, 0.12f, 1));
@@ -1284,6 +1519,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
     /// Presents the domain and keeps the panes over the center column.
     private void update()
     {
+        updateSprites();
         if (tiles !is null)
         {
             if (savePending || cancelPending)

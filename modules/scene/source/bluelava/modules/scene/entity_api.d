@@ -69,6 +69,12 @@ struct SceneMountComponent
     @Editable
     @Property("parent")
     string parent;
+
+    /// Optional named clip to start once when this representation is placed.
+    @Editable @Property("defaultAnimation")
+    string defaultAnimation;
+    @Editable @Property("loopAnimation")
+    bool loopAnimation;
 }
 
 /// The local transform of the node that represents the entity: the bound node, the placed scene's

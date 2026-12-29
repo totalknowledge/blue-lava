@@ -1673,7 +1673,7 @@ unittest
         integerValue(cast(long) door.entityIdentifier), floatValue(1), floatValue(0), floatValue(0));
     assert(dark.message == "scene_set_light_color: scene: light not found: the entity's representation holds no light");
     EntityReference placed = placedEntity(levelDomain, 4, world);
-    assert(levelDomain.components().attach(placed, SceneMountComponent("memory://scenes/animated.gltf")) ==
+    assert(levelDomain.components().attach(placed, SceneMountComponent("memory://scenes/animated.gltf", null, "Slide", false)) ==
         ComponentStatus.success);
     assert(levelDomain.start() == DomainStatus.success);
     frame(context);
@@ -1681,7 +1681,7 @@ unittest
     assert(access.animationNames(placed) == ["Slide"]);
     assert(access.animationNames(door).length == 0);
     assert(association.playAnimation(placed, "Jump", true, failure) == SceneStatus.animationNotFound);
-    assert(association.playAnimation(placed, "Slide", false, failure) == SceneStatus.success, failure.describe());
+    // The mount starts Slide without a script asking for playback.
     assert(levelDomain.advanceManual(500_000_000) == 500_000_000);
     frame(context);
     sulfur_mat4d local;
