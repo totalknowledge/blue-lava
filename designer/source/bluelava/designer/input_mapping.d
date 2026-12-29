@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Bryan Patrick Coleman
 
 /// The Input page's model of one input definition file (`input/*.json`): its contexts, the actions
-/// in them and the keyboard bindings of each action. Every edit is written at once and keeps the
-/// members, order and layout of everything it does not change. Bindings of other devices are listed
-/// and kept, but only keyboard bindings are edited.
+/// in them and the bindings of each action. Every edit is written at once and keeps the members,
+/// order and layout of everything it does not change. Keyboard, mouse and controller bindings can
+/// be edited, including analog axes, direction and dead zone.
 module bluelava.designer.input_mapping;
 
 import bluelava.designer.json_text : JsonLayout, member, prettyJson, removeMember, setMember;
@@ -123,6 +123,108 @@ string inputKeyCaption(string control)
         }
     }
     return control;
+}
+
+/// A control a binding can use: its portable name, the name shown, and the device that owns it.
+struct InputControlChoice
+{
+    string control;
+    string caption;
+    InputDeviceClassification device;
+    InputControlKind kind;
+}
+
+/// Mouse buttons, controller buttons, analog axes and triggers, after the keyboard keys.
+InputControlChoice[] inputControls()
+{
+    InputControlChoice[] controls;
+    foreach (key; inputKeys())
+    {
+        controls ~= InputControlChoice(key.control, key.caption, InputDeviceClassification.keyboard,
+            InputControlKind.key);
+    }
+    void add(string control, string caption, InputDeviceClassification device, InputControlKind kind)
+    {
+        controls ~= InputControlChoice(control, caption, device, kind);
+    }
+    add("mouse.left", "Left mouse", InputDeviceClassification.pointer, InputControlKind.button);
+    add("mouse.right", "Right mouse", InputDeviceClassification.pointer, InputControlKind.button);
+    add("mouse.middle", "Middle mouse", InputDeviceClassification.pointer, InputControlKind.button);
+    add("mouse.side", "Side mouse", InputDeviceClassification.pointer, InputControlKind.button);
+    add("mouse.extra", "Extra mouse", InputDeviceClassification.pointer, InputControlKind.button);
+    add("scroll.vertical", "Mouse wheel", InputDeviceClassification.pointer, InputControlKind.relativeAxis);
+    add("scroll.horizontal", "Mouse wheel sideways", InputDeviceClassification.pointer,
+        InputControlKind.relativeAxis);
+    add("pointer.delta_x", "Mouse move X", InputDeviceClassification.pointer, InputControlKind.relativeAxis);
+    add("pointer.delta_y", "Mouse move Y", InputDeviceClassification.pointer, InputControlKind.relativeAxis);
+    add("controller.south", "South (A)", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.east", "East (B)", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.west", "West (X)", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.north", "North (Y)", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.left_bumper", "Left bumper", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.right_bumper", "Right bumper", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.select", "Select", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.start", "Start", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.mode", "Guide", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.left_stick", "Left stick press", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.right_stick", "Right stick press", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.dpad_up", "D-pad up", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.dpad_down", "D-pad down", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.dpad_left", "D-pad left", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.dpad_right", "D-pad right", InputDeviceClassification.controller, InputControlKind.button);
+    add("controller.left_x", "Left stick X", InputDeviceClassification.controller, InputControlKind.absoluteAxis);
+    add("controller.left_y", "Left stick Y", InputDeviceClassification.controller, InputControlKind.absoluteAxis);
+    add("controller.right_x", "Right stick X", InputDeviceClassification.controller, InputControlKind.absoluteAxis);
+    add("controller.right_y", "Right stick Y", InputDeviceClassification.controller, InputControlKind.absoluteAxis);
+    add("controller.left_trigger", "Left trigger", InputDeviceClassification.controller, InputControlKind.trigger);
+    add("controller.right_trigger", "Right trigger", InputDeviceClassification.controller, InputControlKind.trigger);
+    return controls;
+}
+
+/// The name shown for any known control, or the portable name when it is unknown.
+string inputControlCaption(string control)
+{
+    foreach (choice; inputControls())
+    {
+        if (choice.control == control)
+        {
+            return choice.caption;
+        }
+    }
+    return control;
+}
+
+/// The device and kind that own `control`, or a keyboard key when the name is unknown.
+InputControlChoice inputControlChoice(string control)
+{
+    foreach (choice; inputControls())
+    {
+        if (choice.control == control)
+        {
+            return choice;
+        }
+    }
+    if (control.startsWith("mouse.") || control.startsWith("scroll.") || control.startsWith("pointer."))
+    {
+        return InputControlChoice(control, control, InputDeviceClassification.pointer,
+            control.startsWith("mouse.") ? InputControlKind.button : InputControlKind.relativeAxis);
+    }
+    if (control.startsWith("controller."))
+    {
+        InputControlKind kind = control.canFind("trigger") ? InputControlKind.trigger :
+            control.canFind("_x") || control.canFind("_y") ? InputControlKind.absoluteAxis :
+            InputControlKind.button;
+        return InputControlChoice(control, control, InputDeviceClassification.controller, kind);
+    }
+    return InputControlChoice(control, control, InputDeviceClassification.keyboard, InputControlKind.key);
+}
+
+/// Whether `control` is an analog axis or trigger, which can use a dead zone and a direction.
+bool inputControlAnalog(string control)
+{
+    InputControlKind kind = inputControlChoice(control).kind;
+    return kind == InputControlKind.absoluteAxis || kind == InputControlKind.trigger ||
+        kind == InputControlKind.relativeAxis;
 }
 
 /// The input definition files of the project at `sourceRoot`, relative to it.
@@ -288,6 +390,7 @@ final class InputDocument
     }
 
     /// Adds a binding of a key that its context does not use yet to the action in row `action`.
+    /// The Property Inspector and Listen can then change it to a mouse or controller control.
     bool addBinding(size_t action, out size_t node, out string error)
     {
         JSONValue added = parseJSON(`{"identifier":"","action":"","context":"","kind":"control"}`,
@@ -374,8 +477,8 @@ final class InputDocument
         return done;
     }
 
-    /// The settings of the entry in row `node`. A binding of another device than the keyboard has
-    /// only its name and action.
+    /// The settings of the entry in row `node`. Chord, gesture and touch bindings keep only their
+    /// name and action.
     InputSetting[] settings(size_t node)
     {
         JSONValue item = entry(root, nodes[node]);
@@ -408,7 +511,7 @@ final class InputDocument
                 controls ~= "";
                 captions ~= "None";
             }
-            foreach (known; inputKeys())
+            foreach (known; inputControls())
             {
                 controls ~= known.control;
                 captions ~= known.caption;
@@ -446,28 +549,40 @@ final class InputDocument
                 text("identifier", "Identifier");
                 string[] actions = identifiers(InputNodeKind.action);
                 choice("action", "Action", textOf(item, "action"), actions, actions);
-                if (!isKeyboard(item))
+                if (!isEditable(item))
                 {
                     break;
                 }
                 InputBindingKind kind = bindingKind(item);
-                choice("kind", "Keys", kind.to!string, ["control", "axis1D", "composite2D"],
-                    ["One key", "Two keys (less and more)", "Four keys (directions)"]);
+                choice("kind", "Controls", kind.to!string, ["control", "axis1D", "composite2D"],
+                    ["One control", "Two controls (less and more)", "Four controls (directions)"]);
+                bool analog;
                 if (kind == InputBindingKind.composite2D)
                 {
                     foreach (index, direction; directions)
                     {
                         key(direction, ["Up", "Down", "Left", "Right"][index], true);
+                        analog = analog || inputControlAnalog(keyOf(item, direction));
                     }
                 }
                 else if (kind == InputBindingKind.axis1D)
                 {
-                    key("negative", "Key for less");
-                    key("primary", "Key for more");
+                    key("negative", "Control for less");
+                    key("primary", "Control for more");
+                    analog = inputControlAnalog(keyOf(item, "negative")) ||
+                        inputControlAnalog(keyOf(item, "primary"));
                 }
                 else
                 {
-                    key("primary", "Key");
+                    key("primary", "Control");
+                    analog = inputControlAnalog(keyOf(item, "primary"));
+                }
+                if (analog)
+                {
+                    JSONValue* dead = member(item, "deadZone");
+                    result ~= InputSetting("deadZone", "Dead zone",
+                        dead is null ? JSONValue(0.0) : *dead, PropertyEditor.number);
+                    flag("invert", "Invert direction", false);
                 }
                 uint required = modifiers(item);
                 foreach (index, modifier; editedModifiers)
@@ -576,9 +691,9 @@ final class InputDocument
         {
             result ~= "This binding's action is not in this file. Choose the action it triggers.";
         }
-        if (!isKeyboard(item))
+        if (!isEditable(item))
         {
-            result ~= "This is not a keyboard binding. Its controls are kept as they are in the file.";
+            result ~= "This binding uses a chord, gesture or touch. Its controls are kept as they are in the file.";
             return result;
         }
         InputBindingKind kind = bindingKind(item);
@@ -592,11 +707,11 @@ final class InputDocument
         }
         if (kind == InputBindingKind.composite2D && valueKind != "vector2")
         {
-            result ~= "Four keys give a direction. Set the action's value to Direction (2D).";
+            result ~= "Four controls give a direction. Set the action's value to Direction (2D).";
         }
         else if (kind == InputBindingKind.axis1D && valueKind != "scalar")
         {
-            result ~= "Two keys give an amount. Set the action's value to Amount.";
+            result ~= "Two controls give an amount. Set the action's value to Amount.";
         }
         foreach (conflict; conflicts(target.index))
         {
@@ -899,21 +1014,46 @@ final class InputDocument
             removeMember(binding, key);
             return;
         }
+        InputControlChoice choice = inputControlChoice(control);
         JSONValue* saved = member(binding, key);
-        if (saved !is null && saved.type == JSONType.string)
+        if (saved !is null && saved.type == JSONType.string && choice.device == InputDeviceClassification.keyboard)
         {
             setMember(binding, key, JSONValue(control));
             return;
         }
         JSONValue match = saved !is null && saved.type == JSONType.object ? *saved :
-            parseJSON(`{"deviceClass":"keyboard","controlKind":"key"}`, JSONOptions.preserveObjectOrder);
+            parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+        setMember(match, "deviceClass", JSONValue(choice.device.to!string));
+        setMember(match, "controlKind", JSONValue(choice.kind.to!string));
         setMember(match, "control", JSONValue(control));
         removeMember(match, "meaning");
         removeMember(match, "nativeCode");
         setMember(binding, key, match);
+        if (inputControlAnalog(control) && member(binding, "deadZone") is null)
+        {
+            setMember(binding, "deadZone", JSONValue(0.2));
+        }
     }
 
     private static bool isKeyboard(JSONValue binding)
+    {
+        if (!isEditable(binding))
+        {
+            return false;
+        }
+        foreach (key; controlMembers(binding))
+        {
+            string control = keyOf(binding, key);
+            if (control.length != 0 && !control.startsWith("key."))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Whether the Input page can edit this binding's controls.
+    private static bool isEditable(JSONValue binding)
     {
         InputBindingKind kind = bindingKind(binding);
         if (kind != InputBindingKind.control && kind != InputBindingKind.axis1D &&
@@ -924,7 +1064,7 @@ final class InputDocument
         foreach (key; controlMembers(binding))
         {
             string control = keyOf(binding, key);
-            if (control.length == 0 ? member(binding, key) !is null : !control.startsWith("key."))
+            if (control.length == 0 && member(binding, key) !is null)
             {
                 return false;
             }
@@ -1039,6 +1179,34 @@ final class InputDocument
             }
             return null;
         }
+        if (key == "deadZone")
+        {
+            if (value.type != JSONType.float_ && value.type != JSONType.integer &&
+                value.type != JSONType.uinteger)
+            {
+                return "The dead zone must be at least 0 and less than 1.";
+            }
+            double zone = value.type == JSONType.float_ ? value.floating :
+                value.type == JSONType.integer ? value.integer : value.uinteger;
+            if (!(zone >= 0 && zone < 1))
+            {
+                return "The dead zone must be at least 0 and less than 1.";
+            }
+            setMember(binding, "deadZone", JSONValue(zone));
+            return null;
+        }
+        if (key == "invert")
+        {
+            if (value.type == JSONType.true_)
+            {
+                setMember(binding, "invert", JSONValue(true));
+            }
+            else
+            {
+                removeMember(binding, "invert");
+            }
+            return null;
+        }
         setKey(binding, key, value.str);
         foreach (control; controlMembers(binding))
         {
@@ -1047,7 +1215,71 @@ final class InputDocument
                 return null;
             }
         }
-        return "A binding needs at least one key.";
+        return "A binding needs at least one control.";
+    }
+
+    /// The control member that Listen writes for the binding in row `node`.
+    string listenMember(size_t node)
+    {
+        if (node >= nodes.length || nodes[node].kind != InputNodeKind.binding)
+        {
+            return null;
+        }
+        JSONValue binding = entry(root, nodes[node]);
+        if (!isEditable(binding))
+        {
+            return null;
+        }
+        InputBindingKind kind = bindingKind(binding);
+        if (kind == InputBindingKind.composite2D)
+        {
+            foreach (direction; directions)
+            {
+                if (keyOf(binding, direction).length == 0)
+                {
+                    return direction;
+                }
+            }
+            return "up";
+        }
+        return "primary";
+    }
+
+    /// Writes a captured control onto the binding in row `node`. Keyboard modifiers from the
+    /// capture become the binding's required modifiers.
+    bool applyCapture(size_t node, string control, uint capturedModifiers, out string error)
+    {
+        string memberName = listenMember(node);
+        if (memberName.length == 0 || control.length == 0)
+        {
+            error = "Select a binding before listening for a control.";
+            return false;
+        }
+        InputNode target = nodes[node];
+        return edit(delegate string(ref JSONValue edited)
+        {
+            JSONValue[] own = entries(edited, InputNodeKind.binding);
+            JSONValue binding = own[target.index];
+            setKey(binding, memberName, control);
+            if (capturedModifiers != 0 && control.startsWith("key."))
+            {
+                JSONValue[] names;
+                foreach (modifier; allModifiers)
+                {
+                    if ((capturedModifiers & modifier) != 0)
+                    {
+                        names ~= JSONValue(modifier.to!string);
+                    }
+                }
+                if (names.length != 0)
+                {
+                    setMember(binding, "requiredModifiers", JSONValue(names));
+                }
+            }
+            own[target.index] = binding;
+            setEntries(edited, InputNodeKind.binding, own);
+            return null;
+        }, error);
     }
 
     private static string modifierPrefix(uint mask)
@@ -1064,12 +1296,22 @@ final class InputDocument
     {
         string[] captions;
         bool keyboard = isKeyboard(binding);
+        string device = "Other device";
         foreach (key; controlMembers(binding))
         {
             string control = keyOf(binding, key);
             if (control.length != 0)
             {
-                captions ~= keyboard ? inputKeyCaption(control) : control;
+                captions ~= inputControlCaption(control);
+                InputDeviceClassification owner = inputControlChoice(control).device;
+                if (owner == InputDeviceClassification.pointer)
+                {
+                    device = "Mouse";
+                }
+                else if (owner == InputDeviceClassification.controller)
+                {
+                    device = "Controller";
+                }
             }
         }
         if (captions.length == 0)
@@ -1077,7 +1319,7 @@ final class InputDocument
             captions = [textOf(binding, "identifier")];
         }
         return keyboard ? "Key: " ~ modifierPrefix(modifiers(binding)) ~ captions.join(" / ") :
-            "Other device: " ~ captions.join(" / ");
+            device ~ ": " ~ captions.join(" / ");
     }
 
     private string bindingContext(JSONValue binding)
@@ -1097,16 +1339,22 @@ final class InputDocument
         return null;
     }
 
-    /// The keys of keyboard binding `index` that are used twice, by the rule the engine reports
-    /// binding conflicts with: the same context, the same modifiers and a shared key.
+    /// The controls of binding `index` that are used twice, by the rule the engine reports
+    /// binding conflicts with: the same context, the same modifiers, the same direction and a
+    /// shared control. Opposite directions of one stick are not a conflict.
     private string[] conflicts(size_t index)
     {
         JSONValue[] bindings = entries(root, InputNodeKind.binding);
         JSONValue own = bindings[index];
         string[] result;
-        if (!isKeyboard(own))
+        if (!isEditable(own))
         {
             return result;
+        }
+        bool inverted(JSONValue binding)
+        {
+            JSONValue* saved = member(binding, "invert");
+            return saved !is null && saved.type == JSONType.true_;
         }
         string[] ownKeys;
         foreach (member; controlMembers(own))
@@ -1114,7 +1362,7 @@ final class InputDocument
             string control = keyOf(own, member);
             if (control.length != 0 && ownKeys.canFind(control))
             {
-                result ~= "This binding uses " ~ inputKeyCaption(control) ~ " more than once.";
+                result ~= "This binding uses " ~ inputControlCaption(control) ~ " more than once.";
             }
             else if (control.length != 0)
             {
@@ -1123,8 +1371,8 @@ final class InputDocument
         }
         foreach (position, other; bindings)
         {
-            if (position == index || !isKeyboard(other) || modifiers(other) != modifiers(own) ||
-                bindingContext(other) != bindingContext(own))
+            if (position == index || !isEditable(other) || modifiers(other) != modifiers(own) ||
+                inverted(other) != inverted(own) || bindingContext(other) != bindingContext(own))
             {
                 continue;
             }
@@ -1133,7 +1381,7 @@ final class InputDocument
                 string control = keyOf(other, member);
                 if (ownKeys.canFind(control))
                 {
-                    result ~= "Conflict: " ~ modifierPrefix(modifiers(own)) ~ inputKeyCaption(control) ~
+                    result ~= "Conflict: " ~ modifierPrefix(modifiers(own)) ~ inputControlCaption(control) ~
                         " also triggers " ~ textOf(other, "action") ~ " in this context (binding " ~
                         textOf(other, "identifier") ~ ").";
                 }
@@ -1148,7 +1396,7 @@ final class InputDocument
         string[] taken;
         foreach (binding; entries(root, InputNodeKind.binding))
         {
-            if (bindingContext(binding) == context && isKeyboard(binding))
+            if (bindingContext(binding) == context && isEditable(binding))
             {
                 foreach (member; controlMembers(binding))
                 {

@@ -140,6 +140,26 @@ d_test(
 )
 
 d_test(
+    name = "designer_input_test",
+    srcs = ["source/bluelava/designer/designer_input_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//modules/input:input_api",
+        "//modules/ui:ui_api",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//resources:builtin",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
     name = "designer_physics_test",
     srcs = ["source/bluelava/designer/designer_physics_test.d"],
     imports = ["source"],

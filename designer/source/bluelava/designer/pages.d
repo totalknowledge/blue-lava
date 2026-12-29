@@ -171,6 +171,9 @@ enum inputTreeIdentifier = "designer.input.tree";
 enum inputAddContextIdentifier = "designer.input.add-context";
 enum inputAddActionIdentifier = "designer.input.add-action";
 enum inputAddBindingIdentifier = "designer.input.add-binding";
+enum inputListenIdentifier = "designer.input.listen";
+enum inputCancelListenIdentifier = "designer.input.cancel-listen";
+enum inputControllerTestIdentifier = "designer.input.controller-test";
 enum inputStatusIdentifier = "designer.input.status";
 enum inputDeleteIdentifier = "designer.input.delete";
 enum inputSelectionIdentifier = "designer.input.selection";
@@ -2253,17 +2256,26 @@ private UiControlDescription inputPage()
         children: [
             designerButton(inputAddContextIdentifier, "Add context", "Add a group of actions that is active together"),
             designerButton(inputAddActionIdentifier, "Add action", "Add an action to the selected context"),
-            designerButton(inputAddBindingIdentifier, "Add key", "Add a keyboard binding to the selected action"),
+            designerButton(inputAddBindingIdentifier, "Add binding",
+                "Add a binding to the selected action, then choose a key, mouse button or controller control"),
+            designerButton(inputListenIdentifier, "Listen",
+                "Capture the next key, mouse button or controller control for the selected binding"),
+            designerButton(inputCancelListenIdentifier, "Cancel", "Stop listening without changing the binding"),
             designerButton(inputDeleteIdentifier, "Delete", "Delete the selected context, action or binding"),
         ],
     };
+    UiControlDescription test = statusField(inputControllerTestIdentifier,
+        "Connect a controller and press its buttons or move its sticks to test it.");
+    test.accessibilityName = "Controller test";
+    test.textField.maxLines = 10;
     UiControlDescription list = {
         kind: UiControlKind.column,
         identifier: "designer.input.list",
         padding: 8,
         gap: 8,
         placement: fill(),
-        children: [wrappedLabel("designer.input.list.title", "Contexts, actions and keys"), file, buttons, tree,
+        children: [wrappedLabel("designer.input.list.title", "Contexts, actions and bindings"), file, buttons, tree,
+            wrappedLabel("designer.input.test.title", "Test controllers"), test,
             statusField(inputStatusIdentifier, "")],
     };
     UiControlDescription selection = wrappedLabel(inputSelectionIdentifier, "");

@@ -877,3 +877,66 @@ unittest
     assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
     assert(input.actionState("file-a", state) && !state.active && !state.pressed);
 }
+
+// Jump bound to Space and a controller button fires from either source, as Player does.
+unittest
+{
+    EngineContext context;
+    InputCapability input = activateHeadlessInput(context);
+    scope (exit) context.destroy();
+
+    InputDefinitionDocument doc;
+    doc.identifier = "mixed-jump";
+    doc.contexts = [
+        InputContextDefinition("gameplay", "Gameplay", "", 0, false, false, true, true)
+    ];
+    doc.actions = [
+        InputActionDefinition("jump", "Jump", "", InputActionValueKind.digital, "gameplay")
+    ];
+    InputBindingDefinition jumpKey;
+    jumpKey.identifier = "jump-key";
+    jumpKey.action = "jump";
+    jumpKey.context = "gameplay";
+    jumpKey.primary = InputControlMatch(InputDeviceClassification.keyboard, "", InputControlKind.key, "key.space");
+    InputBindingDefinition jumpPad;
+    jumpPad.identifier = "jump-pad";
+    jumpPad.action = "jump";
+    jumpPad.context = "gameplay";
+    jumpPad.primary = InputControlMatch(InputDeviceClassification.controller, "", InputControlKind.button,
+        "controller.east");
+    doc.bindings = [jumpKey, jumpPad];
+    InputFailure failure;
+    assert(input.loadDefinition(doc, failure) == InputStatus.success, failure.describe());
+
+    InputDeviceHandle keyboard;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.keyboard,
+            InputConnectionKind.virtualDevice, "KB"),
+        [InputControlInfo(0, InputControlKind.key, 0, 57, 57, "key.space", 0, 1)],
+        keyboard) == InputStatus.success);
+    InputDeviceHandle pad;
+    assert(input.registerVirtualDevice(
+        InputDeviceInfo(InputDeviceHandle.init, InputDeviceClassification.controller,
+            InputConnectionKind.virtualDevice, "Pad"),
+        [InputControlInfo(0, InputControlKind.button, 0, 305, 305, "controller.east", 0, 1)],
+        pad) == InputStatus.success);
+
+    InputActionState state;
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyPressed, 1.0, 0, 0, 0, 0, 100)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("jump", state) && state.active && state.pressed);
+    assert(input.injectControlEvent(keyboard, 0, InputControlEventKind.keyReleased, 0.0, 0, 0, 0, 0, 200)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("jump", state) && !state.active);
+
+    assert(input.injectControlEvent(pad, 0, InputControlEventKind.buttonPressed, 1.0, 0, 0, 0, 0, 300)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("jump", state) && state.active && state.pressed);
+    assert(input.injectControlEvent(pad, 0, InputControlEventKind.buttonReleased, 0.0, 0, 0, 0, 0, 400)
+        == InputStatus.success);
+    assert(context.dispatchEvents() == SULFUR_STATUS_SUCCESS);
+    assert(input.actionState("jump", state) && !state.active);
+}

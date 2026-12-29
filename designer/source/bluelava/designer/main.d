@@ -301,6 +301,16 @@ private int runDesigner(const DesignerOptions options)
     }
     controller.attachEditKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
     scope (exit) controller.detachEditKeys();
+    sulfur_runtime_hook inputHook;
+    bool inputHooked = context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &pollDesignerInput,
+        cast(void*) controller, &inputHook) == SULFUR_STATUS_SUCCESS;
+    scope (exit)
+    {
+        if (inputHooked)
+        {
+            cast(void) context.removeRuntimeHook(inputHook);
+        }
+    }
     ui.addEventListener(controller);
     scope (exit) ui.removeEventListener(controller);
     controller.startup(options.projectPath);
@@ -583,6 +593,17 @@ private bool registerBuiltinResources(EngineContext context, string explicitRoot
         return false;
     }
     return true;
+}
+
+private extern (C) sulfur_status pollDesignerInput(sulfur_runtime* runtime,
+    const(sulfur_runtime_context)* frame, void* user)
+{
+    auto controller = cast(DesignerController) user;
+    if (controller !is null)
+    {
+        controller.pollInput();
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 private extern (C) sulfur_status stopAfterTicks(sulfur_runtime* runtime,

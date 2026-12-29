@@ -46,8 +46,9 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
 import bluelava.designer.script_languages;
 import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
-    InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
-    InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputModifier, InputStatus;
+    InputBindingDefinition, InputCapability, InputCaptureRequest, InputCaptureState, InputContextDefinition,
+    InputControlInfo, InputControlKind, InputDeviceClassification, InputDeviceEvent, InputDeviceInfo,
+    InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
 import std.algorithm.comparison : min;
 import std.algorithm.searching : canFind, endsWith, startsWith;
@@ -1120,6 +1121,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string[] inputNotes;
     private UiControlHandle[] inputNoteRows;
     private enum ulong inputIdBase = 600_000;
+    private bool inputListening;
+    private string inputControllerTest;
     /// The input definitions listed in the manifest by an edit here, by the manifest's path.
     private string[string] listedInputs;
     private bool[string] openModals;
@@ -2575,6 +2578,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void showPage(string page)
     {
+        if (shownPage == inputPageIdentifier && page != inputPageIdentifier && inputListening)
+        {
+            cancelInputListen(null);
+        }
         shownPage = page;
         scope (exit)
         {
@@ -4280,6 +4287,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// row stays selected when the same file is read again.
     private void openInputFile(string file)
     {
+        if (inputListening)
+        {
+            cancelInputListen(null);
+        }
         string previous = inputDocument is null ? null : inputDocument.path;
         string error;
         inputDocument = file.length == 0 ? null : InputDocument.load(buildPath(composition.sourceRoot, file), error);
@@ -4346,8 +4357,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(inputAddActionIdentifier),
             editable && inputDocument !is null && inputDocument.contextOf(inputSelected) != size_t.max);
         cast(void) ui.setEnabled(ui.findControl(inputAddBindingIdentifier), inputActionRow() != size_t.max);
+        cast(void) ui.setEnabled(ui.findControl(inputListenIdentifier),
+            editable && inputDocument !is null && inputDocument.listenMember(inputSelected).length != 0);
+        cast(void) ui.setEnabled(ui.findControl(inputCancelListenIdentifier), inputListening);
         cast(void) ui.setEnabled(ui.findControl(inputDeleteIdentifier), inputSelected != size_t.max);
         showInputSettings(problem);
+        refreshControllerTest();
     }
 
     /// The action row that a new key goes to: the selected one, or the selected binding's.
@@ -4432,7 +4447,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 setField(identifier, setting.kind == PropertyEditor.text ? setting.value.str :
-                    setting.value.toString());
+                    setting.kind == PropertyEditor.number && setting.value.type == JSONType.float_ ?
+                    formatPropertyNumber(setting.value.floating) : setting.value.toString());
             }
         }
     }
@@ -4505,6 +4521,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (event.kind == UiEventKind.collectionSelectionChanged && !applyingFields &&
                 event.itemId > inputIdBase && event.itemId - inputIdBase != inputSelected + 1)
             {
+                if (inputListening)
+                {
+                    cancelInputListen(null);
+                }
                 showInput(cast(size_t)(event.itemId - inputIdBase - 1));
             }
             return true;
@@ -4587,10 +4607,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case inputAddBindingIdentifier:
                 if (inputActionRow() != size_t.max)
                 {
-                    changeInput("Add key", "Added a key. Choose which one in the Property Inspector.",
+                    changeInput("Add binding",
+                        "Added a binding. Choose a key, mouse button or controller control, or press Listen.",
                         (out size_t selected, out string error) =>
                             inputDocument.addBinding(inputActionRow(), selected, error));
                 }
+                return true;
+            case inputListenIdentifier:
+                startInputListen();
+                return true;
+            case inputCancelListenIdentifier:
+                cancelInputListen("Stopped listening.");
                 return true;
             case inputDeleteIdentifier:
                 if (inputDocument !is null && inputSelected < inputDocument.nodes.length)
@@ -4608,6 +4635,138 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /// Starts capture of the next key, mouse button or controller control for the selected binding.
+    private void startInputListen()
+    {
+        if (editInput is null)
+        {
+            showStatus("Listening needs the Designer's input devices.");
+            return;
+        }
+        if (inputDocument is null || inputDocument.listenMember(inputSelected).length == 0)
+        {
+            showStatus("Select a binding before listening.");
+            return;
+        }
+        InputCaptureRequest request;
+        request.action = inputDocument.identifierOf(inputSelected);
+        request.bindingIdentifier = request.action;
+        request.allowKeyboard = true;
+        request.allowMouse = true;
+        request.allowController = true;
+        request.captureModifiers = true;
+        request.applyImmediately = false;
+        InputFailure failure;
+        if (editInput.beginBindingCapture(request, failure) != InputStatus.success)
+        {
+            showStatus(failure.describe());
+            return;
+        }
+        inputListening = true;
+        cast(void) ui.setEnabled(ui.findControl(inputCancelListenIdentifier), true);
+        showStatus("Press a key, mouse button or controller control. Escape or Cancel stops listening.");
+    }
+
+    /// Stops an active Listen without changing the binding.
+    private void cancelInputListen(string message)
+    {
+        if (editInput !is null)
+        {
+            editInput.cancelBindingCapture();
+        }
+        inputListening = false;
+        cast(void) ui.setEnabled(ui.findControl(inputCancelListenIdentifier), false);
+        if (message.length != 0)
+        {
+            showStatus(message);
+        }
+    }
+
+    /// Applies a finished capture and refreshes the controller test while the Input page is shown.
+    void pollInput()
+    {
+        if (inputListening && editInput !is null)
+        {
+            auto capture = editInput.bindingCaptureState();
+            if (capture.state == InputCaptureState.captured)
+            {
+                string control = capture.capturedControl.control;
+                if (control.length == 0)
+                {
+                    control = canonicalControlName(capture.capturedControl.deviceClass,
+                        capture.capturedControl.controlKind, capture.capturedControl.meaning,
+                        capture.capturedControl.nativeCode);
+                }
+                inputListening = false;
+                cast(void) ui.setEnabled(ui.findControl(inputCancelListenIdentifier), false);
+                size_t row = inputSelected;
+                changeInput("Listen", "Bound " ~ inputControlCaption(control) ~ ".",
+                    (out size_t selected, out string error) {
+                        bool changed = inputDocument.applyCapture(row, control, capture.modifiers, error);
+                        selected = changed ? inputDocument.nodeOf(InputNodeKind.binding,
+                            inputDocument.nodes[row].index) : row;
+                        return changed;
+                    });
+            }
+            else if (capture.state == InputCaptureState.cancelled)
+            {
+                cancelInputListen("Stopped listening.");
+            }
+            else if (capture.state == InputCaptureState.timedOut)
+            {
+                cancelInputListen("Listening timed out.");
+            }
+        }
+        if (shownPage == inputPageIdentifier)
+        {
+            refreshControllerTest();
+        }
+    }
+
+    /// Shows connected controllers and the live value of each button, stick and trigger.
+    private void refreshControllerTest()
+    {
+        import std.format : format;
+        string text;
+        if (editInput is null)
+        {
+            text = "Controller testing needs the Designer's input devices.";
+        }
+        else
+        {
+            size_t found;
+            foreach (device; editInput.devices())
+            {
+                if (device.classification != InputDeviceClassification.controller)
+                {
+                    continue;
+                }
+                ++found;
+                text ~= (device.name.length == 0 ? "Controller" : device.name) ~ "\n";
+                foreach (control; editInput.deviceControls(device.handle))
+                {
+                    double value;
+                    if (!editInput.controlState(device.handle, control.index, value))
+                    {
+                        continue;
+                    }
+                    string caption = control.logicalName.length == 0 ? control.kind.to!string :
+                        control.logicalName;
+                    text ~= "  " ~ caption ~ "  " ~ format("%.2f", value) ~ "\n";
+                }
+            }
+            if (found == 0)
+            {
+                text = "No controller is connected. Plug one in, then press its buttons or move its sticks.";
+            }
+        }
+        if (text != inputControllerTest)
+        {
+            inputControllerTest = text;
+            setField(inputControllerTestIdentifier, text);
         }
     }
 
