@@ -22,7 +22,10 @@ DESIGNER_RUNTIME_DATA = [
     "@sulfur_sdk//:sulfur_graphics_runfiles",
     "@sulfur_sdk//:sulfur_embed_workers",
     "@sulfur_sdk//:sulfur_format_x3d_runfiles",
-]
+] + select({
+    "@platforms//os:windows": [],
+    "//conditions:default": ["@sulfur_sdk//:sulfur_audio_pipewire_runfiles"],
+})
 
 DESIGNER_LINKOPTS = elf_linkopts([
     "-Wl,-rpath,$ORIGIN/lib",
@@ -74,6 +77,7 @@ d_library(
         "//cooking:bluelava_cooking",
         "//core:bluelava_core",
         "//integrations/sulfur:bluelava_sulfur",
+        "//modules/audio:audio_api",
         "//modules/graphics:graphics_api",
         "//modules/graphics:graphics_sulfur",
         "//modules/input:input_sulfur",
@@ -95,6 +99,8 @@ d_binary(
     deps = [
         ":designer",
         ":designer_viewport",
+        "//modules/audio:audio_api",
+        "//modules/audio:audio_sulfur",
         "//core:bluelava_core",
         "//modules/graphics:graphics_sulfur",
         "//modules/scene:scene_presentation_sulfur",

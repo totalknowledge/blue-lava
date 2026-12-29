@@ -1,0 +1,40 @@
+load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
+load("@rules_d//d:defs.bzl", "d_library", "d_test")
+
+package(default_visibility = ["//visibility:public"])
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
+d_library(
+    name = "diagnostics_api",
+    srcs = ["source/bluelava/modules/diagnostics/api.d"],
+    imports = ["source"],
+)
+
+d_library(
+    name = "diagnostics",
+    srcs = [
+        "source/bluelava/modules/diagnostics/api.d",
+        "source/bluelava/modules/diagnostics/provider.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "//modules/window:window_api",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+)
+
+d_test(
+    name = "diagnostics_test",
+    srcs = ["source/bluelava/modules/diagnostics/provider_test.d"],
+    imports = ["source"],
+    deps = [
+        ":diagnostics",
+        "//core:bluelava_core",
+        "@sulfur_sdk//:sulfur_embed",
+    ],
+    data = [":windows_runtime_dlls"],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+)

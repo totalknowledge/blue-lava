@@ -1082,6 +1082,54 @@ unittest
     assert(ui.texts[statusIdentifier].canFind("no such program"));
 }
 
+// The development run follows the active editor. An asynchronous build keeps its original
+// selection even if another editor is opened before the development Player launches.
+unittest
+{
+    string root = scratchDirectory("run-selection");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    string manifest = `{"identifier":"harbor","startupDomains":[{"identifier":"menu"},
+        {"identifier":"second","name":"Second level"}],"session":{"startInMainMenu":true,"menuDomains":["menu"]}}`;
+    write(buildPath(game, "manifest.json"), manifest);
+    write(buildPath(game, "ui", "settings.json"),
+        `{"identifier":"options","root":{"kind":"column","identifier":"root"}}`);
+    auto ui = new FakeUi();
+    auto runner = new FakeRunner();
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    UiEvent select;
+    select.kind = UiEventKind.collectionSelectionChanged;
+    select.controlIdentifier = modelerHierarchyIdentifier;
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Domain: Second level")
+            select.itemId = id;
+    assert(select.itemId != 0);
+    controller.onUiEvent(select);
+    controller.onUiEvent(menuEvent(buildBuildAndRunItem));
+    assert(runner.started[1] == "build" && !runner.started.canFind("--domain"));
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    runner.running = false;
+    controller.buildFinished(0);
+    assert(runner.started[1] == "run" && runner.started.canFind(["--domain", "second"]));
+    assert(!runner.started.canFind("--interface") && runner.started.canFind("--no-script-build"));
+    runner.running = false;
+    controller.buildFinished(0);
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runner.started.canFind(["--interface", "options"]) && !runner.started.canFind("--domain"));
+    runner.running = false;
+    controller.buildFinished(0);
+    controller.onUiEvent(buttonEvent(moduleProjectsIdentifier));
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(!runner.started.canFind("--interface") && !runner.started.canFind("--domain"));
+    assert(readText(buildPath(game, "manifest.json")) == manifest);
+}
+
 // The Edit menu offers the edits of the text field that had focus before it, and performs them there
 unittest
 {
@@ -2248,6 +2296,142 @@ unittest
 
     ProjectComposition empty = readProjectComposition(buildPath(root, "absent"));
     assert(empty.nodes.length == 0 && empty.problems.length == 1);
+}
+
+// Entity preview is opt-in and temporary, including when the model is selected from the viewport.
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport, EntityPreview, PreviewAudio, PreviewMaterial;
+
+    static final class PreviewViewport : BlackHole!DomainViewport, EntityPreview
+    {
+        size_t selected;
+        bool open, visible, grid, isolate, loop;
+        string clip;
+        PreviewAudio sound;
+        PreviewMaterial material;
+        override void setVisible(bool value) { visible = value; }
+        override void select(size_t row) { selected = row; }
+        bool hidden;
+        void showPreviewPart(size_t part, bool visible) { hidden = part == 0 && !visible; }
+        bool beginPreview(out string[] clips, out string[] parts)
+        {
+            parts = ["Collar"];
+            open = true;
+            clips = ["Idle", "Run"];
+            return true;
+        }
+        void previewOptions(bool alone, bool showGrid, bool audio)
+        {
+            isolate = alone;
+            grid = showGrid;
+        }
+        string playPreview(string name, bool repeat, PreviewAudio audio)
+        {
+            clip = name;
+            loop = repeat;
+            sound = audio;
+            return name;
+        }
+        void stopPreview() { clip = null; }
+        string previewMaterial(const(PreviewMaterial)* surface)
+        {
+            material = surface is null ? PreviewMaterial.init : *surface;
+            return "Material";
+        }
+        void endPreview(const ProjectComposition composition) { open = false; }
+    }
+
+    string root = scratchDirectory("entity-preview");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"yard","startupDomains":[{"identifier":"level"}],
+        "startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"yard"}]}`);
+    auto path = buildPath(game, "prefab", "yard.json");
+    string prefab = `{"identifier":"yard","entities":[{"localId":"dog","name":"Dog","components":[
+        {"typeIdentifier":"bluelava.audio.source","properties":{"resource":"content://@audio:run.wav",
+        "gain":0.5,"pitch":1.25,"looping":true}},
+        {"typeIdentifier":"bluelava.scene.transform","properties":{"translationX":3}}]}]}`;
+    write(path, prefab);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto viewport = new PreviewViewport();
+    controller.attachViewport(viewport);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    UiEvent selection;
+    selection.controlIdentifier = modelerHierarchyIdentifier;
+    selection.kind = UiEventKind.collectionSelectionChanged;
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Dog")
+            selection.itemId = id;
+    assert(selection.itemId != 0);
+    controller.onUiEvent(selection);
+    assert(!viewport.open && ui.enabled[previewEntity]);
+    controller.viewportSelected(viewport.selected);
+    assert(!viewport.open);
+    controller.onUiEvent(buttonEvent(previewEntity));
+    assert(viewport.open && ui.modals[previewDialog] && ui.texts[previewName].canFind("Dog"));
+    assert(ui.itemsByControl[previewFields].canFind!(id => ui.items[id].text.canFind("Translation X")));
+    assert(ui.dropdownLabels[previewClip] == ["Idle", "Run", "Sound only"]);
+    UiEvent modal;
+    modal.controlIdentifier = previewDialog;
+    modal.kind = UiEventKind.modalOpened;
+    controller.onUiEvent(modal);
+    assert(viewport.visible);
+    UiEvent choice;
+    choice.controlIdentifier = previewFields;
+    choice.kind = UiEventKind.collectionCheckChanged;
+    choice.integerValue = 1;
+    controller.onUiEvent(choice);
+    assert(viewport.hidden);
+    choice.controlIdentifier = previewClip;
+    choice.kind = UiEventKind.dropdownSelectionChanged;
+    choice.itemId = 2;
+    controller.onUiEvent(choice);
+    controller.onUiEvent(buttonEvent(previewPlay));
+    assert(viewport.clip == "Run" && viewport.loop && viewport.sound.resource == "content://@audio:run.wav");
+    assert(viewport.sound.gain == 0.5f && viewport.sound.pitch == 1.25f);
+    controller.onUiEvent(buttonEvent(previewStop));
+    assert(viewport.clip.length == 0);
+    choice.itemId = 3;
+    controller.onUiEvent(choice);
+    controller.onUiEvent(buttonEvent(previewPlay));
+    assert(viewport.clip.length == 0 && viewport.sound.resource.length != 0);
+    ui.values[previewGrid] = 1;
+    choice.kind = UiEventKind.checkboxChanged;
+    choice.controlIdentifier = previewGrid;
+    controller.onUiEvent(choice);
+    assert(viewport.grid && viewport.isolate);
+    string file = buildPath(root, "brass.json");
+    write(file, `{"baseColor":[1,0.5,0.25],"metallic":1,"roughness":0.2}`);
+    controller.onUiEvent(buttonEvent(previewLoad));
+    modal.controlIdentifier = browseDialogIdentifier;
+    controller.onUiEvent(modal);
+    assert(!viewport.visible);
+    closeSelector(ui, controller, file);
+    assert(viewport.visible && viewport.open && viewport.material.metallic == 1);
+    assert(viewport.material.color[1] == 0.5f && viewport.material.roughness == 0.2f);
+    write(file, `{"baseColor":[0,2,0]}`);
+    controller.onUiEvent(buttonEvent(previewLoad));
+    closeSelector(ui, controller, file);
+    assert(viewport.material.metallic == 1 && ui.texts[previewStatus].canFind("between"));
+    controller.onUiEvent(buttonEvent(previewReset));
+    assert(viewport.material.metallic == 0);
+    modal.controlIdentifier = previewDialog;
+    modal.kind = UiEventKind.modalDismissed;
+    controller.onUiEvent(modal);
+    assert(!viewport.open);
+    selection.kind = UiEventKind.collectionActivated;
+    controller.onUiEvent(selection);
+    assert(viewport.open);
+    modal.kind = UiEventKind.modalClosed;
+    controller.onUiEvent(modal);
+    assert(!viewport.open && readText(path) == prefab);
 }
 
 // The Domain Modeler writes Property Inspector edits, duplicates, deletions and additions back to

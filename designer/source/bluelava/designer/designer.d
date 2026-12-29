@@ -23,7 +23,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
-    compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, newAudioSource,
+    compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, entityAudio, newAudioSource,
     newCollider, newRigidBody, physicsBodyComponentType, physicsColliderComponentType, physicsColliderProblem,
     physicsProblems, physicsTransformAuthority, gameplayTransformAuthority, propertyNumber,
     registerInputDefinition, syncBodyPose, writeTransformAuthority,
@@ -523,6 +523,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             packageDialog(),
             packageDoneDialog(),
             modelerAddDialog(),
+            entityPreviewDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
                 wrappedLabel("designer.dialog.designer-new.hint",
                     "Creates ui/<name>.json with a full-screen root column."),
@@ -1070,6 +1071,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong[] compositionIds;
     private size_t selectedNode = size_t.max;
     private bool selectingFromViewport;
+    private bool previewOpen;
+    private enum ulong previewFieldBase = 1_000_000;
+    private string[] previewValues;
+    private string[] previewClips;
+    private string chosenClip;
+    private PreviewAudio previewAudio;
     private DomainViewport viewport;
     private InterfaceCanvas canvas;
     private ButtonSkinPreviewFiles skinPreview;
@@ -1144,6 +1151,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string projectViewPath;
     private DesignerCommand activeCommand;
     private bool runAfterBuild;
+    private string runDomain, runInterface, runProject;
     private PackageProject packaging;
     private string[] requestedPackages;
     private string packageOutput;
@@ -1579,9 +1587,32 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             }
         }
+        // Capture both the project and the target before an asynchronous build. The user can
+        // continue navigating while it runs. Only the development run receives the selection.
+        string error;
+        runDomain = runInterface = null;
+        runProject = projectPath;
+        if (command == DesignerCommand.run || thenRun)
+        {
+            if (shownPage == modelerPageIdentifier)
+            {
+                size_t domain = compositionDomain(composition, selectedNode);
+                if (domain != size_t.max)
+                    runDomain = composition.nodes[domain].domainIdentifier;
+            }
+            else if (shownPage == designerPageIdentifier && uiDocument !is null)
+            {
+                string resource = interfaceResource(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), error);
+                if (!resource.length || isChecked(headlessIdentifier))
+                {
+                    showStatus(resource.length ? "Turn off Headless to playtest an interface." : error);
+                    return;
+                }
+                runInterface = resource["content://@ui:".length .. $];
+            }
+        }
         runAfterBuild = thenRun && command == DesignerCommand.build;
         activeCommand = command;
-        string error;
         if (!launchCommand(command, false, error))
         {
             runAfterBuild = false;
@@ -1652,6 +1683,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         DesignerCommandRequest request;
         request.command = command;
         request.projectPath = projectPath;
+        if (command == DesignerCommand.run)
+        {
+            if (projectPath != runProject)
+            {
+                error = "The open project changed during the build.";
+                return false;
+            }
+            request.runDomain = runDomain;
+            request.runInterface = runInterface;
+        }
         request.outputPath = fieldText(outputFieldIdentifier);
         request.headless = isChecked(headlessIdentifier);
         request.forceRecook = isChecked(forceRecookIdentifier);
@@ -1674,7 +1715,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return false;
         }
         activeCommand = command;
-        string line = "$ bluelavacli " ~ commandVerb(command) ~ " " ~ projectPath ~ "\n";
+        string target = request.runDomain.length ? " --domain " ~ request.runDomain :
+            request.runInterface.length ? " --interface " ~ request.runInterface : "";
+        string line = "$ bluelavacli " ~ commandVerb(command) ~ " " ~ projectPath ~ target ~ "\n";
         if (continueLog && log.length != 0)
         {
             log ~= "\n" ~ line;
@@ -1692,7 +1735,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) ui.setText(ui.findControl(logIdentifier), log);
         cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), false);
-        showStatus(commandProgress(command) ~ " " ~ projectName(projectPath) ~ "...");
+        showStatus(commandProgress(command) ~ " " ~ projectName(projectPath) ~ target ~ "...");
         return true;
     }
 
@@ -2723,7 +2766,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onInputAction(const InputActionState state)
     {
-        if (state.phase != InputActionPhase.pressed)
+        if (state.phase != InputActionPhase.pressed || previewOpen)
         {
             return;
         }
@@ -3146,6 +3189,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 transform = nodeTransform(node);
             }
         }
+        cast(void) ui.setEnabled(ui.findControl(previewEntity),
+            compositionEntity(composition, selectedNode) != size_t.max);
         setField(modelerSelectionIdentifier, selection);
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
@@ -4842,6 +4887,168 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return true;
     }
 
+    private void showPreviewFields(size_t entity, string[] parts)
+    {
+        auto list = ui.findControl(previewFields);
+        foreach_reverse (index; 0 .. previewValues.length)
+            cast(void) ui.removeCollectionItem(list, previewFieldBase + index + 1);
+        previewValues = null;
+        ulong add(string text, ulong parent = 0, ulong part = 0)
+        {
+            UiCollectionItem row;
+            previewValues ~= text;
+            if (part)
+            {
+                import bluelava.sulfur.native : SULFUR_UI_ITEM_CHECKBOX, SULFUR_UI_ITEM_CHECKED;
+                row.flags = SULFUR_UI_ITEM_CHECKBOX | SULFUR_UI_ITEM_CHECKED;
+                row.value = part;
+            }
+            row.id = previewFieldBase + previewValues.length;
+            row.parentId = parent;
+            row.text = text;
+            cast(void) ui.insertCollectionItem(list, row);
+            return row.id;
+        }
+        auto owner = composition.nodes[entity];
+        add("ID  " ~ owner.localId);
+        if (parts.length)
+        {
+            ulong group = add("Mesh visibility (" ~ parts.length.to!string ~ ")");
+            foreach (index, name; parts)
+                add(name, group, index + 1);
+            if (parts.length <= 2)
+                cast(void) ui.expandCollectionItem(list, group, true);
+        }
+        foreach (node; composition.nodes)
+        {
+            if (node.parent != entity || node.kind != CompositionNodeKind.component)
+                continue;
+            ulong group = add(compositionLabel(node));
+            foreach (property; componentProperties(node.name, node.properties, owner.sceneHost.length != 0))
+            {
+                import bluelava.designer.json_text : compactJson;
+                string label = property.label.length ? property.label : propertyDisplayName(property.key);
+                string value = property.value.type == JSONType.string ? property.value.str :
+                    property.value.type == JSONType.float_ ? formatPropertyNumber(property.value.floating) :
+                    compactJson(property.value);
+                add(label ~ "  " ~ value, group);
+            }
+            cast(void) ui.expandCollectionItem(list, group, true);
+        }
+    }
+
+    private void beginEntityPreview()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || previewOpen || openModals.length != 0)
+            return;
+        auto preview = cast(EntityPreview) viewport;
+        previewAudio = entityAudio(composition, entity);
+        setField(previewName, composition.nodes[entity].name ~ "    /    " ~ composition.nodes[entity].prefabIdentifier);
+        string[] parts;
+        previewClips = null;
+        bool visual = preview !is null && preview.beginPreview(previewClips, parts);
+        showPreviewFields(entity, parts);
+        bool sound = preview !is null && previewAudio.resource.length != 0;
+        chosenClip = previewClips.length ? previewClips[0] : null;
+        UiDropdownItem[] items;
+        foreach (index, clip; previewClips)
+            items ~= UiDropdownItem(index + 1, 0, index + 1, clip);
+        if (!items.length)
+            items ~= UiDropdownItem(1, 0, 1, "No animation clips");
+        else if (sound)
+        {
+            previewClips ~= cast(string) null;
+            items ~= UiDropdownItem(previewClips.length, 0, previewClips.length, "Sound only");
+        }
+        auto list = ui.findControl(previewClip);
+        cast(void) ui.setDropdownItems(list, items);
+        cast(void) ui.selectDropdownItem(list, 1);
+        cast(void) ui.setEnabled(list, previewClips.length != 0);
+        foreach (id; [previewLoad, previewReset])
+            cast(void) ui.setEnabled(ui.findControl(id), parts.length != 0);
+        foreach (id; [previewGrid, previewSolo, previewFrame])
+            cast(void) ui.setEnabled(ui.findControl(id), visual);
+        foreach (id; [previewPlay, previewStop, previewLoop])
+            cast(void) ui.setEnabled(ui.findControl(id), sound || previewClips.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(previewSound), sound);
+        setChecked(previewGrid, false);
+        setChecked(previewSolo, visual);
+        setChecked(previewLoop, previewAudio.looping);
+        setChecked(previewSound, sound);
+        setField(previewStatus, visual ? "Drag to orbit or pan. Scroll to zoom. Changes are temporary." :
+            sound ? "Play the attached audio source." : "Fields only. No scene or sound available.");
+        previewOpen = true;
+        if (ui.openModal(ui.findControl(previewDialog)) != UiStatus.success)
+            endEntityPreview();
+    }
+
+    private void endEntityPreview()
+    {
+        if (!previewOpen)
+            return;
+        previewOpen = false;
+        if (auto preview = cast(EntityPreview) viewport)
+            preview.endPreview(composition);
+    }
+
+    private bool handlePreviewEvent(const UiEvent event)
+    {
+        if (event.kind == UiEventKind.activated && event.controlIdentifier == previewEntity)
+        {
+            beginEntityPreview();
+            return true;
+        }
+        if (previewOpen && event.controlIdentifier == previewFields &&
+            event.kind == UiEventKind.collectionSelectionChanged && event.itemId > previewFieldBase &&
+            event.itemId - previewFieldBase <= previewValues.length)
+        {
+            setField(previewStatus, previewValues[cast(size_t)(event.itemId - previewFieldBase - 1)]);
+            return true;
+        }
+        auto preview = cast(EntityPreview) viewport;
+        if (!previewOpen || preview is null || !event.controlIdentifier.startsWith(previewDialog ~ "."))
+            return false;
+        if (event.kind == UiEventKind.collectionCheckChanged && event.controlIdentifier == previewFields &&
+            event.integerValue > 0)
+            preview.showPreviewPart(cast(size_t) event.integerValue - 1, event.flag);
+        if (event.kind == UiEventKind.dropdownSelectionChanged && event.controlIdentifier == previewClip &&
+            event.itemId && event.itemId <= previewClips.length)
+            chosenClip = previewClips[cast(size_t) event.itemId - 1];
+        if (event.kind == UiEventKind.checkboxChanged)
+            preview.previewOptions(isChecked(previewSolo), isChecked(previewGrid), isChecked(previewSound));
+        if (event.kind != UiEventKind.activated)
+            return true;
+        switch (event.controlIdentifier)
+        {
+            case previewFrame: viewport.frameSelection(); break;
+            case previewPlay:
+                setField(previewStatus, preview.playPreview(chosenClip, isChecked(previewLoop),
+                    isChecked(previewSound) ? previewAudio : PreviewAudio.init));
+                break;
+            case previewStop:
+                preview.stopPreview();
+                setField(previewStatus, "Playback stopped.");
+                break;
+            case previewReset:
+                setField(previewStatus, preview.previewMaterial(null));
+                break;
+            case previewLoad:
+                openSelector("Load preview material", UiFileSelectorMode.file, composition.sourceRoot, [".json"],
+                    (string path) {
+                        if (!previewOpen)
+                            return;
+                        PreviewMaterial material;
+                        string error;
+                        setField(previewStatus, readPreviewMaterial(path, material, error) ?
+                            preview.previewMaterial(&material) ~ "  " ~ baseName(path) : error);
+                    });
+                break;
+            default: break;
+        }
+        return true;
+    }
+
     /// Handles the Domain Modeler's toolbar, Add menu and Property Inspector. True when handled.
     private bool handleModelerEvent(const UiEvent event)
     {
@@ -4854,15 +5061,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.modalClosed || event.kind == UiEventKind.modalDismissed)
         {
             openModals.remove(event.controlIdentifier);
+            if (event.controlIdentifier == previewDialog)
+                endEntityPreview();
             updateViewportVisibility();
             return false;
         }
-        if (event.kind == UiEventKind.collectionSelectionChanged &&
+        if (handlePreviewEvent(event))
+            return true;
+        if ((event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated) &&
             event.controlIdentifier == modelerHierarchyIdentifier)
         {
             if (!selectingFromViewport)
             {
                 showCompositionNode(event.itemId);
+                if (event.kind == UiEventKind.collectionActivated && selectedNode < composition.nodes.length &&
+                    event.itemId == compositionIdBase + selectedNode + 1 &&
+                    composition.nodes[selectedNode].kind == CompositionNodeKind.entity)
+                    beginEntityPreview();
             }
             return true;
         }
@@ -4967,7 +5182,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (viewport !is null)
         {
-            viewport.setVisible(shownPage == modelerPageIdentifier && openModals.length == 0);
+            viewport.setVisible(shownPage == modelerPageIdentifier && (openModals.length == 0 ||
+                (previewOpen && openModals.length == 1 && previewDialog in openModals)));
         }
         if (canvas !is null)
         {

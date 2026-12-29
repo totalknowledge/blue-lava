@@ -188,6 +188,7 @@ private final class World
     EntityReference[sulfur_physics_body] entities;
     Joint[ulong] joints;
     sulfur_status eventStatus;
+    QueuedPhysicsEvent[] overflow;
     version (BlueLavaPhysicsScene)
     {
         sulfur_scene_physics* bridge;
@@ -225,10 +226,79 @@ private final class World
             case PhysicsEventKind.contact: type = &physicsContactEventType; break;
             case PhysicsEventKind.trigger: type = &physicsTriggerEventType; break;
         }
+        if (overflow.length != 0)
+        {
+            buffer(type, event);
+            return;
+        }
         auto status = engine.enqueueEvent(type, &event);
-        if (eventStatus == SULFUR_STATUS_SUCCESS)
+        if (status == SULFUR_STATUS_RESOURCE_BUSY)
+            buffer(type, event);
+        else if (eventStatus == SULFUR_STATUS_SUCCESS)
             eventStatus = status;
     }
+
+    /// Holds a contact event until the runtime queue has room again. The queue is bounded, and a
+    /// physics step can publish more events than remain before the next dispatch.
+    private void buffer(const(sulfur_event_type)* type, const ref PhysicsEvent event)
+    {
+        if (overflow.length == overflow.capacity)
+            overflow.reserve(overflow.length < 256 ? 256 : overflow.length * 2);
+        overflow ~= QueuedPhysicsEvent(type, event);
+    }
+
+    /// Moves buffered contact events into the runtime queue, dispatching whenever the queue is full.
+    /// Then dispatches what this step published so the next fixed step starts with room.
+    bool flushEvents()
+    {
+        size_t index;
+        while (index < overflow.length)
+        {
+            auto status = engine.enqueueEvent(overflow[index].type, &overflow[index].event);
+            if (status == SULFUR_STATUS_RESOURCE_BUSY)
+            {
+                auto dispatched = engine.dispatchEvents(size_t.max);
+                if (dispatched != SULFUR_STATUS_SUCCESS)
+                {
+                    if (eventStatus == SULFUR_STATUS_SUCCESS)
+                        eventStatus = dispatched;
+                    overflow = overflow[index .. $];
+                    return false;
+                }
+                status = engine.enqueueEvent(overflow[index].type, &overflow[index].event);
+                if (status == SULFUR_STATUS_RESOURCE_BUSY)
+                {
+                    if (eventStatus == SULFUR_STATUS_SUCCESS)
+                        eventStatus = status;
+                    overflow = overflow[index .. $];
+                    return false;
+                }
+            }
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                if (eventStatus == SULFUR_STATUS_SUCCESS)
+                    eventStatus = status;
+                overflow = overflow[index .. $];
+                return false;
+            }
+            ++index;
+        }
+        overflow.length = 0;
+        auto dispatched = engine.dispatchEvents(size_t.max);
+        if (dispatched != SULFUR_STATUS_SUCCESS)
+        {
+            if (eventStatus == SULFUR_STATUS_SUCCESS)
+                eventStatus = dispatched;
+            return false;
+        }
+        return true;
+    }
+}
+
+private struct QueuedPhysicsEvent
+{
+    const(sulfur_event_type)* type;
+    PhysicsEvent event;
 }
 
 private extern(C) sulfur_event_flow forwardEvent(PhysicsEventKind kind)(const(void)* payload, void* user)
@@ -595,8 +665,9 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
                 return false;
         }
         world.eventStatus = SULFUR_STATUS_SUCCESS;
-        if (!succeeded(sulfur_physics_world_step_seconds(world.native, seconds, null)) ||
-            !succeeded(world.eventStatus))
+        auto stepped = succeeded(sulfur_physics_world_step_seconds(world.native, seconds, null));
+        auto flushed = world.flushEvents();
+        if (!stepped || !flushed || !succeeded(world.eventStatus))
             return false;
         version (BlueLavaPhysicsScene)
             if (world.bridge !is null && !succeeded(sulfur_scene_physics_push(world.bridge)))

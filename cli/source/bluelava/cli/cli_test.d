@@ -8,15 +8,115 @@ import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : any, canFind, endsWith, startsWith;
-import std.array : array, replace;
+import std.array : array, replace, split;
 import std.conv : to;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, readText, remove,
-    rmdirRecurse, SpanMode, tempDir, write;
+    rmdirRecurse, SpanMode, tempDir, thisExePath, write;
 import std.json : JSONValue, parseJSON;
 import std.path : absolutePath, buildPath, dirName, relativePath;
 import std.process : Config, environment, execute;
-import std.string : indexOf, lineSplitter;
+import std.string : indexOf, lineSplitter, replace, strip;
 import std.uuid : randomUUID;
+
+/// Resolves a Bazel runfile on Linux trees and Windows manifests.
+private string runfilePath(string relative)
+{
+    string[] names = [relative];
+    version (Windows)
+    {
+        if (!relative.endsWith(".exe"))
+        {
+            names ~= relative ~ ".exe";
+        }
+    }
+    foreach (name; names)
+    {
+        if (exists(name) && isFile(name))
+        {
+            return absolutePath(name);
+        }
+    }
+    string found = findRunfile(names, false);
+    return found.length != 0 ? found : absolutePath(names[$ - 1]);
+}
+
+private string runfileDir(string relative)
+{
+    if (exists(relative) && isDir(relative))
+    {
+        return absolutePath(relative);
+    }
+    string found = findRunfile([relative], true);
+    return found.length != 0 ? found : absolutePath(relative);
+}
+
+private string findRunfile(const string[] names, bool directory)
+{
+    string[] manifests;
+    string envManifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (envManifest.length != 0)
+    {
+        manifests ~= envManifest;
+    }
+    try
+    {
+        string exe = thisExePath();
+        manifests ~= exe ~ ".runfiles_manifest";
+        manifests ~= buildPath(exe ~ ".runfiles", "MANIFEST");
+    }
+    catch (Exception)
+    {
+    }
+    foreach (manifest; manifests)
+    {
+        try
+        {
+            if (!exists(manifest) || !isFile(manifest))
+            {
+                continue;
+            }
+            foreach (line; readText(manifest).lineSplitter)
+            {
+                ptrdiff_t separator = line.indexOf(' ');
+                if (separator <= 0)
+                {
+                    continue;
+                }
+                string key = line[0 .. separator].replace("\\", "/");
+                string target = line[separator + 1 .. $].strip;
+                foreach (name; names)
+                {
+                    string unixName = name.replace("\\", "/");
+                    if (directory)
+                    {
+                        string prefix = "_main/" ~ unixName ~ "/";
+                        if (key.startsWith(prefix) && exists(target))
+                        {
+                            string resolved = absolutePath(target);
+                            string suffix = key[prefix.length .. $];
+                            foreach (_; 0 .. suffix.split("/").length)
+                            {
+                                resolved = dirName(resolved);
+                            }
+                            if (exists(resolved) && isDir(resolved))
+                            {
+                                return resolved;
+                            }
+                        }
+                    }
+                    else if ((key == unixName || key == "_main/" ~ unixName) && exists(target) && isFile(target))
+                    {
+                        return absolutePath(target);
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+    return null;
+}
 
 private void copyTree(string srcDir, string dstDir)
 {
@@ -73,7 +173,7 @@ unittest
     string project = scriptProject(work, "javascript", "smoke.js", false, "function on_init() {}\n");
     string source = buildPath(project, "project", "game", "script", "src");
     mkdirRecurse(source);
-    string cliExe = absolutePath("cli/bluelavacli");
+    string cliExe = runfilePath("cli/bluelavacli");
     string[string] settings = ["NoDefaultCurrentDirectoryInExePath": "1"];
     auto cook(string[] options...)
     {
@@ -160,6 +260,16 @@ unittest
     assert(opts.gameDatabaseName == "my_db");
     assert(opts.playerArgs == ["--frames", "4", "--dev-trust", "--live-reload-interval-ms", "0",
         "--continue-game", "--size", "800x600"]);
+    assert(parseCliOptions(["run", ".", "--domain", "second"], opts, err), err);
+    assert(opts.playerArgs == ["--domain", "second"]);
+    assert(parseCliOptions(["run", ".", "--interface", "options"], opts, err), err);
+    assert(opts.playerArgs == ["--interface", "options"]);
+    assert(!parseCliOptions(["run", "--domain", "first", "--interface", "options"], opts, err));
+    assert(!parseCliOptions(["run", "--domain", "first", "--domain", "second"], opts, err));
+    assert(!parseCliOptions(["run", "--domain", "second", "--continue-game"], opts, err));
+    assert(!parseCliOptions(["run", "--headless", "--interface", "options"], opts, err));
+    assert(!parseCliOptions(["build", "--domain", "second"], opts, err));
+    assert(!parseCliOptions(["package", "--interface", "options"], opts, err));
     assert(!parseCliOptions(["run", ".", "--icon", "game://@asset:icon.png"], opts, err));
     assert(!parseCliOptions(["run", ".", "--title", "Game"], opts, err));
 
@@ -242,6 +352,13 @@ unittest
     assert(loc.findPlayerExecutable(false, true, null, headlessExe, err), err);
     assert(loc.findPlayerExecutable(false, false, null, windowedExe, err), err);
 
+    string glslcPath, spirvValPath;
+    loc.findShaderTools(glslcPath, spirvValPath);
+    assert(glslcPath.length != 0 && exists(glslcPath),
+        "glslc should be found from Bazel runfiles or the Vulkan SDK");
+    assert(spirvValPath.length != 0 && exists(spirvValPath),
+        "spirv-val should be found from Bazel runfiles or the Vulkan SDK");
+
     version (Windows)
     {
         import bluelava.cli.runtime_locator : readPeImportedLibraries;
@@ -293,7 +410,7 @@ unittest
 //    verifying standalone redistributable bundle execution after deleting the source project!
 unittest
 {
-    string cliExe = absolutePath("cli/bluelavacli");
+    string cliExe = runfilePath("cli/bluelavacli");
     assert(exists(cliExe), "bluelavacli binary not found in runfiles");
 
     // version & help & invalid usage exit codes
@@ -312,7 +429,7 @@ unittest
     mkdirRecurse(work);
     scope (exit) rmdirRecurse(work);
 
-    string srcProject = "tests/integration/fixtures/frontier";
+    string srcProject = runfileDir("tests/integration/fixtures/frontier");
     assert(exists(srcProject) && isDir(srcProject));
     string projDir = buildPath(work, "frontier");
     copyTree(srcProject, projDir);
@@ -449,12 +566,19 @@ cp bootstrap.input ../bootstrap.js
     auto failedBuild = execute([cliExe, "build", projDir, "--headless", "--dev-trust", "--output", failedBundle]);
     assert(failedBuild.status == 1 && failedBuild.output.canFind("exit status 37"), failedBuild.output);
     assert(!exists(failedBundle));
-    auto directPlayer = execute([absolutePath("player/bluelava-player-dev-headless"), "--project",
+    auto directPlayer = execute([runfilePath("player/bluelava-player-dev-headless"), "--project",
         projDir, "--frames", "2"]);
     assert(directPlayer.status == 0 && !directPlayer.output.canFind("compiler failed"), directPlayer.output);
     remove(buildScript);
 
     string bundledExe = buildPath(headlessBundle, "frontier-headless");
+    version (Windows)
+    {
+        if (!exists(bundledExe) && exists(bundledExe ~ ".exe"))
+        {
+            bundledExe ~= ".exe";
+        }
+    }
     assert(exists(bundledExe) && isFile(bundledExe));
     assert(!exists(buildPath(headlessBundle, "bundle.json")));
     assert(!exists(buildPath(headlessBundle, "bluelava-admin")));
@@ -465,11 +589,19 @@ cp bootstrap.input ../bootstrap.js
         "northern-reaches", ".catalog.drw")));
     assert(exists(buildPath(headlessBundle, "mod", "enhanced-weather",
         "enhanced-weather", ".catalog.drw")));
-    assert(exists(buildPath(headlessBundle, "lib", "libsulfur-core.so.0")));
-    assert(exists(buildPath(headlessBundle, "lib", "libwardrobe-client.so")));
-    assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-window.so.0")));
-    assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-ui.so.0")));
-    assert(!exists(buildPath(headlessBundle, "resources")));
+    version (Windows)
+    {
+        assert(exists(buildPath(headlessBundle, "lib", "wardrobe_c.dll")));
+        assert(exists(buildPath(headlessBundle, "lib", "libcurl-x64.dll")));
+    }
+    else
+    {
+        assert(exists(buildPath(headlessBundle, "lib", "libsulfur-core.so.0")));
+        assert(exists(buildPath(headlessBundle, "lib", "libwardrobe-client.so")));
+        assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-window.so.0")));
+        assert(!exists(buildPath(headlessBundle, "lib", "libsulfur-ui.so.0")));
+        assert(!exists(buildPath(headlessBundle, "resources")));
+    }
     version (linux)
     {
         // The project's scripts are JavaScript, so its bundle has no other language.
@@ -482,20 +614,33 @@ cp bootstrap.input ../bootstrap.js
         }
     }
     string headlessNotices = readText(buildPath(headlessBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
-    assert(headlessNotices.indexOf("QuickJS") >= 0);
     version (linux)
     {
+        assert(headlessNotices.indexOf("QuickJS") >= 0);
         assert(headlessNotices.indexOf("WAMR") < 0);
+        assert(headlessNotices.indexOf("libaom-PATENTS") >= 0);
+        assert(headlessNotices.indexOf("xdg_toplevel_icon") < 0 && headlessNotices.indexOf("xdg-toplevel-icon") < 0);
+        assert(headlessNotices.indexOf("curl-COPYING") < 0 &&
+            headlessNotices.indexOf("OpenSSL-WebTransport-LICENSE") < 0);
+        assert((headlessNotices.indexOf("Picoquic-LICENSE") >= 0) ==
+            exists(buildPath(headlessBundle, "lib", "libsulfur-network-webtransport.so.0")));
+        assert(headlessNotices.indexOf("Samuli Raivio") >= 0 && headlessNotices.indexOf("ALTERNATIVE B") < 0);
+        assert(headlessNotices.indexOf("Copyright 2019 The Fuchsia Authors.") >= 0);
     }
-    assert(headlessNotices.indexOf("Wardrobe") >= 0 && headlessNotices.indexOf("libaom-PATENTS") >= 0);
-    assert(headlessNotices.indexOf("xdg_toplevel_icon") < 0 && headlessNotices.indexOf("xdg-toplevel-icon") < 0);
+    else
+    {
+        assert(headlessNotices.indexOf("libcurl-x64.dll") >= 0);
+    }
+    version (linux)
+    {
+        assert(headlessNotices.indexOf("Wardrobe") >= 0);
+    }
+    else
+    {
+        assert(headlessNotices.indexOf("wardrobe_c.dll") >= 0 ||
+            exists(buildPath(headlessBundle, "licenses", "WARDROBE-LICENSE.txt")));
+    }
     assert(headlessNotices.indexOf("CPython") < 0 && headlessNotices.indexOf("Temurin") < 0);
-    assert(headlessNotices.indexOf("curl-COPYING") < 0 &&
-        headlessNotices.indexOf("OpenSSL-WebTransport-LICENSE") < 0);
-    assert((headlessNotices.indexOf("Picoquic-LICENSE") >= 0) ==
-        exists(buildPath(headlessBundle, "lib", "libsulfur-network-webtransport.so.0")));
-    assert(headlessNotices.indexOf("Samuli Raivio") >= 0 && headlessNotices.indexOf("ALTERNATIVE B") < 0);
-    assert(headlessNotices.indexOf("Copyright 2019 The Fuchsia Authors.") >= 0);
     foreach (entry; dirEntries(buildPath(headlessBundle, "licenses"), SpanMode.shallow))
     {
         assert(entry.isFile, entry.name);
@@ -512,55 +657,73 @@ cp bootstrap.input ../bootstrap.js
     auto buildWindowed = execute([cliExe, "build", "."], null, Config.none, size_t.max, projDir);
     assert(buildWindowed.status == 0, "bluelavacli build . failed:\n" ~ buildWindowed.output);
     string windowedBundle = buildPath(projDir, "bundle");
-    assert(exists(buildPath(windowedBundle, "frontier")));
+    version (Windows)
+    {
+        assert(exists(buildPath(windowedBundle, "frontier.exe")));
+        assert(exists(buildPath(windowedBundle, "lib", "wardrobe_c.dll")));
+        assert(exists(buildPath(windowedBundle, "install.cmd")));
+    }
+    else
+    {
+        assert(exists(buildPath(windowedBundle, "frontier")));
+    }
     assert(!exists(buildPath(windowedBundle, "bundle.json")));
     assert(!exists(buildPath(windowedBundle, "bluelava-admin")));
     assert(readText(buildPath(windowedBundle, "README.md")) == readme);
     assert(exists(buildPath(windowedBundle, "resources", "branding", "icon.png")));
     enum appId = "com.totalknowledge.BlueLava.Game.frontier";
-    string launcher = readText(buildPath(windowedBundle, "share", "applications", appId ~ ".desktop"));
-    assert(launcher.canFind("Icon=" ~ appId) && launcher.canFind("Exec=\"frontier\""), launcher);
-    assert(exists(buildPath(windowedBundle, "share", "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
-    assert(!exists(buildPath(headlessBundle, "share", "applications")));
-    assert(!exists(buildPath(headlessBundle, "install.sh")));
-    assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
-    assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
-
-    string packages = buildPath(work, "packages");
-    auto packaged = execute([cliExe, "package", projDir, "--no-build", "--format", "tar.gz", "--output", packages]);
-    assert(packaged.status == 0, packaged.output);
-    string[] produced = dirEntries(packages, SpanMode.shallow).map!(entry => entry.name.idup).array;
-    assert(produced.length == 1 && produced[0].endsWith(".tar.gz"), produced.to!string);
-    auto listing = execute(["tar", "-tvzf", produced[0]]);
-    assert(listing.status == 0, listing.output);
-    assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/frontier")),
-        listing.output);
-    assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/install.sh")),
-        listing.output);
-    string home = buildPath(work, "test home");
-    string data = buildPath(home, "user data");
-    mkdirRecurse(buildPath(home, "Desktop"));
-    string extracted = buildPath(work, "Game 100% complete");
-    mkdirRecurse(extracted);
-    auto unpack = execute(["tar", "-xzf", produced[0], "--strip-components=1", "-C", extracted]);
-    assert(unpack.status == 0, unpack.output);
-    foreach (folder; [windowedBundle, extracted])
+    version (linux)
     {
-        auto install = execute([buildPath(folder, "install.sh")],
-            ["HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": data]);
-        assert(install.status == 0, install.output);
-        auto installed = readText(buildPath(data, "applications", appId ~ ".desktop"));
-        string command = folder.canFind("%") ? "Exec=/usr/bin/env -- " : "Exec=";
-        assert(installed.canFind(command ~ "\"" ~ folder.replace("%", "%%") ~ "/frontier\""), installed);
-        assert(readText(buildPath(home, "Desktop", appId ~ ".desktop")) == installed);
-        assert(exists(buildPath(data, "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
+        string launcher = readText(buildPath(windowedBundle, "share", "applications", appId ~ ".desktop"));
+        assert(launcher.canFind("Icon=" ~ appId) && launcher.canFind("Exec=\"frontier\""), launcher);
+        assert(exists(buildPath(windowedBundle, "share", "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
+        assert(!exists(buildPath(headlessBundle, "share", "applications")));
+        assert(!exists(buildPath(headlessBundle, "install.sh")));
+        assert(exists(buildPath(windowedBundle, "lib", "libsulfur-window.so.0")));
+        assert(exists(buildPath(windowedBundle, "lib", "libsulfur-ui.so.0")));
+    }
+
+    version (linux)
+    {
+        string packages = buildPath(work, "packages");
+        auto packaged = execute([cliExe, "package", projDir, "--no-build", "--format", "tar.gz", "--output", packages]);
+        assert(packaged.status == 0, packaged.output);
+        string[] produced = dirEntries(packages, SpanMode.shallow).map!(entry => entry.name.idup).array;
+        assert(produced.length == 1 && produced[0].endsWith(".tar.gz"), produced.to!string);
+        auto listing = execute(["tar", "-tvzf", produced[0]]);
+        assert(listing.status == 0, listing.output);
+        assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/frontier")),
+            listing.output);
+        assert(listing.output.lineSplitter.any!(line => line.startsWith("-rwxr-xr-x") && line.endsWith("/install.sh")),
+            listing.output);
+        string home = buildPath(work, "test home");
+        string data = buildPath(home, "user data");
+        mkdirRecurse(buildPath(home, "Desktop"));
+        string extracted = buildPath(work, "Game 100% complete");
+        mkdirRecurse(extracted);
+        auto unpack = execute(["tar", "-xzf", produced[0], "--strip-components=1", "-C", extracted]);
+        assert(unpack.status == 0, unpack.output);
+        foreach (folder; [windowedBundle, extracted])
+        {
+            auto install = execute([buildPath(folder, "install.sh")],
+                ["HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": data]);
+            assert(install.status == 0, install.output);
+            auto installed = readText(buildPath(data, "applications", appId ~ ".desktop"));
+            string command = folder.canFind("%") ? "Exec=/usr/bin/env -- " : "Exec=";
+            assert(installed.canFind(command ~ "\"" ~ folder.replace("%", "%%") ~ "/frontier\""), installed);
+            assert(readText(buildPath(home, "Desktop", appId ~ ".desktop")) == installed);
+            assert(exists(buildPath(data, "icons", "hicolor", "256x256", "apps", appId ~ ".png")));
+        }
+        auto wrongHost = execute([cliExe, "package", projDir, "--format", "msix"]);
+        assert(wrongHost.status == 1 && wrongHost.output.canFind("Needs Windows"), wrongHost.output);
     }
     auto unknownFormat = execute([cliExe, "package", projDir, "--format", "floppy"]);
     assert(unknownFormat.status == 1 && unknownFormat.output.canFind("unknown package format"));
-    auto wrongHost = execute([cliExe, "package", projDir, "--format", "msix"]);
-    assert(wrongHost.status == 1 && wrongHost.output.canFind("Needs Windows"), wrongHost.output);
     string windowedNotices = readText(buildPath(windowedBundle, "licenses", "THIRD-PARTY-NOTICES.txt"));
-    assert(windowedNotices.indexOf("xdg-toplevel-icon") >= 0);
+    version (linux)
+    {
+        assert(windowedNotices.indexOf("xdg-toplevel-icon") >= 0);
+    }
     assert(windowedNotices.indexOf("CPython") < 0 && windowedNotices.indexOf("Temurin") < 0);
     assert(!exists(buildPath(windowedBundle, "project")));
 
@@ -676,7 +839,7 @@ unittest
 // A bundle includes only the languages in use, and names the package to install for a missing one.
 version (linux) unittest
 {
-    string cliExe = absolutePath("cli/bluelavacli");
+    string cliExe = runfilePath("cli/bluelavacli");
     string work = buildPath(tempDir(), "bluelava-languages-" ~ randomUUID().toString());
     mkdirRecurse(work);
     scope (exit) rmdirRecurse(work);
@@ -743,7 +906,7 @@ version (linux) unittest
     {
         return;
     }
-    string cliExe = absolutePath("cli/bluelavacli");
+    string cliExe = runfilePath("cli/bluelavacli");
     string work = buildPath(tempDir(), "bluelava-java-" ~ randomUUID().toString());
     mkdirRecurse(work);
     scope (exit) rmdirRecurse(work);
@@ -831,7 +994,7 @@ unittest
     assert(!scaffoldNewProject(directDir, "Again", created, err));
 
     // End-to-end CLI commands: new -> validate -> cook -> info.
-    string cliExe = absolutePath("cli/bluelavacli");
+    string cliExe = runfilePath("cli/bluelavacli");
     assert(exists(cliExe), "bluelavacli binary not found in runfiles");
 
     auto newMissing = execute([cliExe, "new"]);
@@ -864,6 +1027,11 @@ unittest
     // The new project lists `headless`, so it runs headless unchanged.
     auto headlessRun = execute([cliExe, "run", cliProject, "--headless", "--frames", "5"]);
     assert(headlessRun.status == 0, "headless run of scaffolded project failed:\n" ~ headlessRun.output);
+
+    auto selected = execute([cliExe, "run", cliProject, "--headless", "--domain", "world", "--frames", "3"]);
+    assert(selected.status == 0 && selected.output.canFind("playtesting domain world (active)"), selected.output);
+    auto missing = execute([cliExe, "run", cliProject, "--headless", "--domain", "missing", "--frames", "3"]);
+    assert(missing.status != 0 && missing.output.canFind("Domain 'missing' is not runnable"), missing.output);
 
     // A scene the Player cannot load stops `validate`, `build` and `run`.
     string worldScene = buildPath(cliProject, "project", "game", "scene", "world.x3d");

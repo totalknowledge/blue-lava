@@ -59,6 +59,13 @@ interface DevelopmentLiveSession
     DevelopmentLiveUpdateResult poll(EngineContext context);
 }
 
+/// The development Player can supply a one-shot entry point after the game has been loaded.
+/// The normal manifest stays bound for future session transitions.
+interface DevelopmentPlaytest
+{
+    bool start(EngineContext context, out string error);
+}
+
 /// Output produced by an injected development cooker hook (`bluelava-player-dev`).
 /// Production Player never links the cooking library and leaves the hook null.
 struct DevelopmentCookOutput
@@ -67,6 +74,7 @@ struct DevelopmentCookOutput
     string modRoot;
     bool developmentTrustEnabled;
     DevelopmentLiveSession liveSession;
+    DevelopmentPlaytest playtest;
 }
 
 alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
@@ -404,9 +412,9 @@ private bool mountDefaultSaveStore(EngineContext context, const PlayerOptions op
 /// Binds the game's manifest, activates its modules and capabilities, and applies configuration
 /// from the game database and then from the user's preferences database.
 bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
-    out string error)
+    out string error, bool normalStartup = true)
 {
-    if (!applyApplicationManifest(context, options, game, error))
+    if (!applyApplicationManifest(context, options, game, error, normalStartup))
     {
         return false;
     }
@@ -464,7 +472,7 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
 
     if (!applyGameInputDefinitions(context, options, game, error, preferences))
         return false;
-    if (!applyGameStartupInterfaces(context, game, error))
+    if (normalStartup && !applyGameStartupInterfaces(context, game, error))
         return false;
 
     return restoreStartupSaves(context, options, game.manifest, error);
@@ -515,6 +523,11 @@ bool applyGameInputDefinitions(EngineContext context, const PlayerOptions option
 /// scripts start. Headless runs without an active UI capability skip cleanly.
 bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out string error)
 {
+    return startInterfaces(context, game.manifest.startupInterfaces, error);
+}
+
+package bool startInterfaces(EngineContext context, const(StartupUiInterface)[] interfaces, out string error)
+{
     auto uiProvider = context.modules().capabilityProvider(uiCapability);
     if (uiProvider is null)
         return true;
@@ -525,7 +538,7 @@ bool applyGameStartupInterfaces(EngineContext context, GameDatabase game, out st
         return true;
 
     manager.applyConfiguredPreferences();
-    foreach (uiDef; game.manifest.startupInterfaces)
+    foreach (uiDef; interfaces)
     {
         if (uiDef.domainIdentifier.length != 0)
         {
@@ -645,7 +658,7 @@ private InputCommandBridge startCommandBindings(EngineContext context, const Gam
 /// listening endpoint, authenticated with the token grants in the user configuration database.
 int runLocalAuthority(EngineContext context, const PlayerOptions options, const GameManifest manifest,
     GameplayScripting scripting = null, DevelopmentLiveSession liveSession = null,
-    AuthorityMode mode = AuthorityMode.local)
+    AuthorityMode mode = AuthorityMode.local, DevelopmentPlaytest playtest = null)
 {
     auto authority = new AuthorityService(context, manifest);
     scope (exit) authority.close();
@@ -697,7 +710,8 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
     }
 
     auto sessionPresentation = new PlayerSessionPresentationHandler();
-    bool presentationRegistered = context.session().registerHandler(sessionPresentation) == SessionStatus.success;
+    bool presentationRegistered = playtest is null &&
+        context.session().registerHandler(sessionPresentation) == SessionStatus.success;
     scope (exit)
     {
         if (presentationRegistered && !context.isDestroyed() && context.session() !is null)
@@ -722,7 +736,18 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
         manifest.session.menuDomains.length != 0 &&
         !options.newGame && !options.continueGame && options.loadSaves.length == 0;
 
-    if (useMainMenuStartup)
+    if (playtest !is null)
+    {
+        string error;
+        if (!playtest.start(context, error))
+        {
+            stderr.writeln("bluelava-player: cannot start playtest: ", error);
+            return 1;
+        }
+        // The selection has already opened its own screens. Resume normal UI on later transitions.
+        presentationRegistered = context.session().registerHandler(sessionPresentation) == SessionStatus.success;
+    }
+    else if (useMainMenuStartup)
     {
         SessionResult menuRes = context.session().enterMainMenu();
         if (!menuRes.ok())
@@ -790,7 +815,7 @@ int runLocalAuthority(EngineContext context, const PlayerOptions options, const 
 
     CutsceneCapability startupCinematic;
     CutsceneHandle cinematicHandle;
-    if (manifest.startupCutscene.resource.length != 0 &&
+    if (playtest is null && manifest.startupCutscene.resource.length != 0 &&
         (options.newGame || (!options.continueGame && options.loadSaves.length == 0)))
     {
         startupCinematic = cast(CutsceneCapability) context.modules().capabilityProvider(cutsceneCapability);
@@ -869,6 +894,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     string effectiveModRoot;
     bool effectiveDevTrust = false;
     DevelopmentLiveSession liveSession;
+    DevelopmentPlaytest playtest;
 
     if (isDevMode)
     {
@@ -888,6 +914,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         effectiveModRoot = cooked.modRoot;
         effectiveDevTrust = cooked.developmentTrustEnabled || options.devTrust;
         liveSession = cooked.liveSession;
+        playtest = cooked.playtest;
     }
     else
     {
@@ -972,7 +999,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    if (hasGame && !applyGame(context, options, game, error))
+    if (hasGame && !applyGame(context, options, game, error, playtest is null))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
@@ -999,8 +1026,9 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
 
     GameplayScripting scripting;
     bool restoreRequested = !options.newGame && (options.continueGame || options.loadSaves.length != 0);
+    bool deferScripts = restoreRequested || playtest !is null;
     if (hasGame && !options.noScripts &&
-        !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error, restoreRequested))
+        !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error, deferScripts))
     {
         stderr.writeln("bluelava-player: ", error, ".");
         return 1;
@@ -1018,7 +1046,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     }
     if (mode == AuthorityMode.remote)
         return runRemoteAuthority(context, options, game.manifest, scripting);
-    return runLocalAuthority(context, options, game.manifest, scripting, liveSession, mode);
+    return runLocalAuthority(context, options, game.manifest, scripting, liveSession, mode, playtest);
 }
 
 private final class RemoteSessionWatch

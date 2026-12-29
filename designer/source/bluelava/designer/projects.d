@@ -3,6 +3,8 @@
 
 module bluelava.designer.projects;
 
+import bluelava.designer.modeling : PreviewAudio;
+
 import std.algorithm.searching : canFind, count, endsWith, startsWith;
 import std.conv : to;
 import std.algorithm.sorting : sort;
@@ -2164,6 +2166,26 @@ string[] physicsProblems(const ProjectComposition composition)
         problems ~= "The project uses physics components, so manifest.json must list bluelava.physics.";
     }
     return problems;
+}
+
+/// Audition the selected entity's source without starting its gameplay components.
+PreviewAudio entityAudio(ProjectComposition composition, size_t entity)
+{
+    size_t index;
+    PreviewAudio result;
+    if (!entityComponent(composition, entity, audioSourceComponentType, index))
+        return result;
+    auto properties = composition.nodes[index].properties;
+    if (properties.type != JSONType.object)
+        return result;
+    if (auto resource = "resource" in properties)
+        if (resource.type == JSONType.string)
+            result.resource = resource.str;
+    result.gain = cast(float) numberValue(properties, "gain", 1);
+    result.pitch = cast(float) numberValue(properties, "pitch", 1);
+    if (auto looping = "looping" in properties)
+        result.looping = looping.type == JSONType.true_;
+    return result;
 }
 
 /// Appends `component` to the entity with `localId` in the prefab at `prefabPath`. `index` is its

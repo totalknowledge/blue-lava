@@ -27,11 +27,65 @@ import bluelava.wardrobe;
 import std.algorithm.searching : canFind;
 import std.bitmanip : bigEndianToNative;
 import std.conv : to;
-import std.file : copy, exists, mkdirRecurse, read, readText, remove, rmdirRecurse, tempDir, write;
+import std.file : copy, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rmdirRecurse,
+    tempDir, thisExePath, write;
 import std.json : JSONValue, parseJSON;
-import std.path : buildPath;
-import std.process : execute;
+import std.path : absolutePath, buildPath, dirName;
+import std.process : environment, execute;
+import std.string : indexOf, lineSplitter, replace, strip;
 import std.uuid : randomUUID;
+
+/// Resolves a Bazel runfile on Linux trees and Windows manifests.
+private string runfilePath(string relative)
+{
+    if (exists(relative) && isFile(relative))
+    {
+        return absolutePath(relative);
+    }
+    string[] manifests;
+    string envManifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (envManifest.length != 0)
+    {
+        manifests ~= envManifest;
+    }
+    try
+    {
+        string exe = thisExePath();
+        manifests ~= exe ~ ".runfiles_manifest";
+        manifests ~= buildPath(exe ~ ".runfiles", "MANIFEST");
+    }
+    catch (Exception)
+    {
+    }
+    foreach (manifest; manifests)
+    {
+        try
+        {
+            if (!exists(manifest) || !isFile(manifest))
+            {
+                continue;
+            }
+            foreach (line; readText(manifest).lineSplitter)
+            {
+                ptrdiff_t separator = line.indexOf(' ');
+                if (separator <= 0)
+                {
+                    continue;
+                }
+                string key = line[0 .. separator].replace("\\", "/");
+                string target = line[separator + 1 .. $].strip;
+                if ((key == relative || key == "_main/" ~ relative) && exists(target) && isFile(target))
+                {
+                    return absolutePath(target);
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+    return relative;
+}
 
 /// Test-only helper generating an ephemeral Ed25519 keypair via OpenSSL and signing canonical bytes.
 private struct TestEd25519Key
@@ -1123,7 +1177,7 @@ unittest
         sulfur_image_decode_memory, sulfur_image_get_information, sulfur_image_destroy;
 
     assert(desktopIcons([0, 1, 2], true).length == 0);
-    auto icons = desktopIcons(cast(ubyte[]) read("resources/branding/icon.png"), true);
+    auto icons = desktopIcons(cast(ubyte[]) read(runfilePath("resources/branding/icon.png")), true);
     assert(icons.length == iconSizes.length);
     foreach (i, bytes; icons)
     {
@@ -1410,7 +1464,7 @@ unittest
     write(buildPath(root, "not-an-image.png"), "png");
     refused(PackageFormat.msix, "assets", "not-an-image.png", "must be a PNG");
     refused(PackageFormat.msix, "assets", "missing.png", "does not exist");
-    copy("resources/branding/logo.png", buildPath(root, "logo.png"));
+    copy(runfilePath("resources/branding/logo.png"), buildPath(root, "logo.png"));
     PackageProject fromImage = project;
     fromImage.settings.fields = project.settings.fields.dup;
     fromImage.settings.fields["assets"] = "logo.png";

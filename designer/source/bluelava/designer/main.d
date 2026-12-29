@@ -18,6 +18,8 @@ import bluelava.core.module_registry : ModuleActivationFailure;
 import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
 import bluelava.designer.viewport : ButtonSkinPreviewProvider, ProjectSourceProvider, SulfurDomainViewport;
+import bluelava.modules.audio.api : audioCapability;
+import bluelava.modules.audio.sulfur_provider : sulfurAudioModuleDescriptor;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -134,6 +136,25 @@ private int runDesigner(const DesignerOptions options)
     adoptBuilderSettings(settingsPath);
     auto projects = new ProjectCatalog(settingsPath, findBlueLavaRoot(sdkStarts));
 
+    version (linux)
+    {
+        // In Bazel, the optional backend lives in runfiles, separate from libsulfur-audio's $ORIGIN.
+        // Packaged builds keep the two libraries together and Sulfur loads it on demand.
+        import core.sys.posix.dlfcn : dlopen, dlclose, RTLD_NOW, RTLD_LOCAL;
+        import std.path : buildPath;
+        import std.string : toStringz;
+
+        void* backend;
+        foreach (root; search.runfilesRoots)
+        {
+            string path = buildPath(root, "+sulfur_release_repository+sulfur_sdk", "lib",
+                "libsulfur-audio-pipewire.so.0");
+            if (exists(path) && isFile(path) && (backend = dlopen(path.toStringz, RTLD_NOW | RTLD_LOCAL)) !is null)
+                break;
+        }
+        scope (exit) if (backend !is null) dlclose(backend);
+    }
+
     EngineConfig config;
     config.mode = EngineExecutionMode.fixedRate;
     config.fixedDeltaNanoseconds = 16_666_667;
@@ -182,6 +203,7 @@ private int runDesigner(const DesignerOptions options)
         sulfurUiModuleDescriptor(context),
         sulfurGraphicsModuleDescriptor(context),
         sulfurSceneModuleDescriptor(context),
+        sulfurAudioModuleDescriptor(context),
         sulfurScenePresentationModuleDescriptor(context),
     ])
     {
@@ -197,6 +219,9 @@ private int runDesigner(const DesignerOptions options)
     {
         return fail("unable to open the Designer window: " ~ activation.describe() ~ ".");
     }
+
+    if (context.modules().activateCapabilities([audioCapability], activation) != ModuleActivationStatus.success)
+        stderr.writeln(applicationName, ": audio preview unavailable: ", activation.describe());
 
     if (geometry.maximized)
     {

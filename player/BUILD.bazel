@@ -49,6 +49,7 @@ CLIENT_PROVIDER_DEPS = [
     "//modules/shader:shader_sulfur",
     "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",
+    "//modules/diagnostics:diagnostics",
 ]
 
 # Statically linked Sulfur providers used by the headless Player: scenes, graphics for offscreen
@@ -67,6 +68,7 @@ HEADLESS_PROVIDER_DEPS = [
     "//modules/scene:scene_presentation_sulfur_offscreen",
     "//modules/scene:scene_sulfur",
     "//modules/shader:shader_sulfur_offscreen",
+    "//modules/diagnostics:diagnostics",
 ]
 
 # Linux opens the script language adapters a game bundles when a script needs them. Windows links them.
@@ -160,10 +162,15 @@ DEV_COOKING_TOOLS = [
 
 d_library(
     name = "player_dev_cooking",
-    srcs = ["source/bluelava/player/dev_cooking.d"],
+    srcs = [
+        "source/bluelava/player/dev_cooking.d",
+        "source/bluelava/player/dev_selection.d",
+    ],
     imports = ["source"],
     deps = [
         ":player",
+        "//modules/ui:ui_api",
+        "//modules/ui:ui_binding",
         "//cooking:bluelava_cooking",
         "//core:bluelava_core",
         "//integrations/wardrobe:bluelava_wardrobe",
@@ -195,7 +202,7 @@ d_test(
     # The headless registration is compiled against the windowed graphics provider here, since one
     # binary links only one build of it; both builds share the same module descriptor.
     srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS +
-           ["source/bluelava/player/player_test.d"],
+           ["source/bluelava/player/dev_selection.d", "source/bluelava/player/player_test.d"],
     imports = ["source"],
     versions = NETWORK_VERSIONS,
     deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,

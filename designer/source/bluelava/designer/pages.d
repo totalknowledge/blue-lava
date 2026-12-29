@@ -187,6 +187,23 @@ enum modelerRotationZIdentifier = "designer.modeler.rotation-z";
 enum modelerScaleXIdentifier = "designer.modeler.scale-x";
 enum modelerScaleYIdentifier = "designer.modeler.scale-y";
 enum modelerScaleZIdentifier = "designer.modeler.scale-z";
+enum previewEntity = "designer.modeler.preview";
+enum previewDialog = "designer.dialog.entity-preview";
+enum previewSurface = previewDialog ~ ".surface";
+enum previewFields = previewDialog ~ ".fields";
+enum previewName = previewDialog ~ ".name";
+enum previewStatus = previewDialog ~ ".status";
+enum previewClip = previewDialog ~ ".clip";
+enum previewGrid = previewDialog ~ ".grid";
+enum previewSolo = previewDialog ~ ".solo";
+enum previewSound = previewDialog ~ ".sound";
+enum previewLoop = previewDialog ~ ".loop";
+enum previewPlay = previewDialog ~ ".play";
+enum previewStop = previewDialog ~ ".stop";
+enum previewFrame = previewDialog ~ ".frame";
+enum previewLoad = previewDialog ~ ".load";
+enum previewReset = previewDialog ~ ".reset";
+
 /// The column the Domain Modeler's live viewport covers.
 enum modelerSurfaceIdentifier = "designer.modeler.surface";
 enum modelerAddButtonIdentifier = "designer.modeler.add";
@@ -1109,6 +1126,7 @@ private UiControlDescription modelerPage()
     };
     UiControlDescription inspector = sideColumn("designer.modeler.inspector", "Property Inspector", [
         selection,
+        modelerButton(previewEntity, "Preview entity", "Inspect the selected entity and try its animation and sound"),
         inspectorRow("Entity", [entityName]),
         vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
@@ -1477,6 +1495,74 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddAssetFile: return "Model";
         default: return null;
     }
+}
+
+/// The viewport moves over the left column while this dialog is open.
+UiControlDescription entityPreviewDialog()
+{
+    UiControlDescription surface = {
+        kind: UiControlKind.column,
+        identifier: previewSurface,
+        minHeight: 240,
+        maxHeight: 240,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [wrappedLabel(previewSurface ~ ".empty", "This entity has no scene to display.")],
+    };
+    UiControlDescription fields = {
+        kind: UiControlKind.collection,
+        identifier: previewFields,
+        minWidth: 260,
+        maxWidth: 260,
+        minHeight: 240,
+        maxHeight: 240,
+        accessibilityName: "Entity and component fields",
+    };
+    fields.collection.allowEmpty = true;
+    fields.collection.tree = true;
+    UiControlDescription clips = {
+        kind: UiControlKind.dropdown,
+        identifier: previewClip,
+        dropdownKind: UiDropdownKind.select,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Animation clip",
+    };
+    UiControlDescription row(UiControlDescription[] children)
+    {
+        UiControlDescription result = {
+            kind: UiControlKind.row,
+            gap: 8,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: children,
+        };
+        return result;
+    }
+    UiControlDescription dialog = {
+        kind: UiControlKind.modal,
+        identifier: previewDialog,
+        minWidth: 700,
+    };
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.tone = UiModalTone.information;
+    dialog.modal.title = "Entity preview";
+    dialog.modal.blocking = true;
+    dialog.modal.dimBackground = true;
+    dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [UiModalActionDescription(2, "Close", true, true, true)];
+    dialog.modalBody = [
+        wrappedLabel(previewName, ""),
+        row([surface, fields]),
+        row([checkedBox(previewSolo, "Isolate", true), checkedBox(previewGrid, "Grid", false),
+            checkedBox(previewLoop, "Loop", false), checkedBox(previewSound, "Sound", true),
+            modelerButton(previewFrame, "Frame", "Frame the entity")]),
+        row([clips, modelerButton(previewPlay, "Play", "Play animation and attached audio"),
+            modelerButton(previewStop, "Stop", "Stop animation and audio")]),
+        row([modelerButton(previewLoad, "Load material…", "Try a surface material from a JSON file"),
+            modelerButton(previewReset, "Original material", "Restore the authored surfaces")]),
+        wrappedLabel(previewStatus, "Preview only. Closing restores the scene."),
+    ];
+    return dialog;
 }
 
 /// The Domain Modeler's Add dialog: what to add on the left, its name, position and model file
