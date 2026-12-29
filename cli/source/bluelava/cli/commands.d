@@ -1552,6 +1552,51 @@ private int runClean(const CliOptions options)
     return 0;
 }
 
+private int runReimport(const CliOptions options)
+{
+    string root = buildNormalizedPath(absolutePath(options.projectPath));
+    ProjectConfig config;
+    string error;
+    if (!loadProjectConfig(root, config, error))
+    {
+        stderr.writeln("bluelavacli: ", error);
+        return 1;
+    }
+    try
+    {
+        string game = buildPath(resolveProjectPath(root, config.sourceRoot), "game");
+        if (findPackageManifestFile(game) is null)
+        {
+            if (findPackageManifestFile(root) is null)
+            {
+                stderr.writeln("bluelavacli: no game manifest at ", game);
+                return 1;
+            }
+            game = root;
+        }
+        auto model = ModelImport.forResource(game, options.modelResource);
+        if (options.modelSource.length)
+        {
+            model.source = options.modelSource;
+        }
+        model.prepare();
+        foreach (warning; model.warnings)
+        {
+            stderr.writeln("bluelavacli: warning: ", warning);
+        }
+        model.apply();
+        writeln("Reimported ", model.resource(), " from ", model.source, " (",
+            model.inventory.nodes.length, " nodes, ", model.inventory.meshes.length, " meshes, ",
+            model.inventory.clips.length, " clips, ", model.dependencies.length, " dependencies).");
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        stderr.writeln("bluelavacli: reimport failed: ", ex.msg);
+        return 1;
+    }
+}
+
 int runCli(const CliOptions options)
 {
     if (options.showHelp || options.command == CliCommand.help)
@@ -1570,6 +1615,8 @@ int runCli(const CliOptions options)
             return runNew(options);
         case CliCommand.info:
             return runInfo(options, locator);
+        case CliCommand.reimport:
+            return runReimport(options);
         case CliCommand.validate:
             return runValidate(options, locator);
         case CliCommand.cook:

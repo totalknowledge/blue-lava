@@ -2852,16 +2852,25 @@ string ensureSourceFile(const ProjectComposition composition, string relativePat
 /// The folder under scene/ where the Domain Modeler writes its built-in primitives.
 enum string designerSceneDirectory = "designer";
 
-/// The folder under scene/ where the Domain Modeler copies model files chosen from outside the project.
-enum string importedSceneDirectory = "models";
-
-/// The `@scene:` path of the model file at `path`. A file already beneath the project's scene
-/// folder is used where it is. Any other file is copied into scene/models, under a new name when
-/// a different file already has its name; a glTF file brings the files its buffers and images
-/// name by relative URI.
+/// Use a project scene in place. External files are checked with their dependencies before publication.
 string importSceneAsset(const ProjectComposition composition, string path, out string error)
 {
-    return importProjectFile(composition, path, "scene", importedSceneDirectory, error);
+    import bluelava.cooking.cooker : ModelImport;
+    try
+    {
+        auto model = ModelImport.forSource(composition.sourceRoot, path);
+        if (!model.inProject)
+        {
+            model.prepare();
+            model.apply();
+        }
+        return model.resource();
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return null;
+    }
 }
 
 /// Validate before importing. A font already in the project keeps its existing resource path.
@@ -3159,10 +3168,6 @@ string importProjectFile(const ProjectComposition composition, string path, stri
         if (!exists(target))
         {
             copy(source, target);
-            if (category == "scene" && extension.toLower() == ".gltf")
-            {
-                copyGltfResources(source, dirName(target));
-            }
         }
         return "@" ~ category ~ ":" ~ subfolder ~ "/" ~ baseName(target);
     }
@@ -3170,36 +3175,6 @@ string importProjectFile(const ProjectComposition composition, string path, stri
     {
         error = ex.msg;
         return null;
-    }
-}
-
-/// Copies the files a glTF document's buffers and images name by relative URI next to its copy.
-private void copyGltfResources(string gltf, string targetFolder)
-{
-    JSONValue document = parseJSON(readText(gltf));
-    foreach (key; ["buffers", "images"])
-    {
-        auto list = key in document;
-        if (list is null || list.type != JSONType.array)
-        {
-            continue;
-        }
-        foreach (entry; list.array)
-        {
-            auto uri = entry.type == JSONType.object ? "uri" in entry : null;
-            if (uri is null || uri.type != JSONType.string || uri.str.canFind(":") || uri.str.startsWith("/") ||
-                uri.str.canFind(".."))
-            {
-                continue;
-            }
-            string from = buildPath(dirName(gltf), uri.str);
-            string to = buildPath(targetFolder, uri.str);
-            if (exists(from) && isFile(from) && !exists(to))
-            {
-                mkdirRecurse(dirName(to));
-                copy(from, to);
-            }
-        }
     }
 }
 

@@ -197,6 +197,8 @@ enum modelerRotationZIdentifier = "designer.modeler.rotation-z";
 enum modelerScaleXIdentifier = "designer.modeler.scale-x";
 enum modelerScaleYIdentifier = "designer.modeler.scale-y";
 enum modelerScaleZIdentifier = "designer.modeler.scale-z";
+enum reimportModel = "designer.modeler.reimport";
+enum modelImportDialog = "designer.dialog.model-import";
 enum previewEntity = "designer.modeler.preview";
 enum previewDialog = "designer.dialog.entity-preview";
 enum previewSurface = previewDialog ~ ".surface";
@@ -1142,6 +1144,7 @@ private UiControlDescription modelerPage()
         selection,
         inspectorRow("", [modelerButton(previewEntity, "Preview entity", "Inspect the selected entity and try its animation and sound"),
             modelerButton(tl ~ "toggle", "Timeline", "Edit animation tracks and sound cues")]),
+        inspectorRow("", [modelerButton(reimportModel, "Reimport model…", "Review and refresh the selected scene resource")]),
         inspectorRow("Entity", [entityName]),
         vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
@@ -1595,6 +1598,39 @@ UiControlDescription spriteEditorDialog()
         row([button("play","Play / Pause"), button("left","Move left"), button("right","Move right"),
             button("remove","Remove frame"), button("all","Use all"), button("clear","Clear frames")]),
         wrappedLabel(spriteStatus, "Click source frames to insert. Drag the timeline to scrub."),
+    ];
+    return dialog;
+}
+
+UiControlDescription modelImportWindow()
+{
+    enum id = modelImportDialog;
+    UiControlDescription tree = {
+        kind: UiControlKind.collection, identifier: id ~ ".tree",
+        minHeight: 280, maxHeight: 280, accessibilityName: "Model contents",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    tree.collection.tree = true;
+    tree.collection.allowEmpty = true;
+    UiControlDescription dialog = {kind: UiControlKind.modal, identifier: id, minWidth: 600};
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.title = "Import 3D model";
+    dialog.modal.blocking = true;
+    dialog.modal.dimBackground = true;
+    dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [
+        UiModalActionDescription(1, "Apply import", true, false, false),
+        UiModalActionDescription(2, "Cancel", false, true, true),
+    ];
+    dialog.modalBody = [
+        wrappedLabel(id ~ ".target", ""),
+        wrappedLabel(id ~ ".source", ""),
+        inspectorRow("", [modelerButton(id ~ ".choose", "Choose source…", "Link the original model file"),
+            modelerButton(id ~ ".reload", "Reload preview", "Read the source again")]),
+        checkedBox(id ~ ".refresh", "Refresh textures and other dependencies from source", true),
+        tree, wrappedLabel(id ~ ".status", ""),
     ];
     return dialog;
 }

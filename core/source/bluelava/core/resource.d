@@ -425,7 +425,12 @@ final class ResourceProviderRegistry
         {
             return null;
         }
-        return scheme ~ "://" ~ providerIdentifier ~ "/" ~ encodeLocationPath(resourceId.value);
+        string path = resourceId.value;
+        if (path.startsWith("@scene:"))
+        {
+            path = "@scene:/" ~ path["@scene:".length .. $];
+        }
+        return scheme ~ "://" ~ providerIdentifier ~ "/" ~ encodeLocationPath(path);
     }
 
     string identityOfNativeLocation(const(char)[] location, out string providerIdentifier)
@@ -580,6 +585,10 @@ private bool splitNativeLocation(ResourceProviderRegistry registry, const(char)[
     }
     providerIdentifier = rest[0 .. slash].idup;
     resourcePath = decodeLocationPath(rest[slash + 1 .. $]);
+    if (resourcePath.startsWith("@scene:/"))
+    {
+        resourcePath = "@scene:" ~ resourcePath["@scene:/".length .. $];
+    }
     return resourcePath.length != 0;
 }
 

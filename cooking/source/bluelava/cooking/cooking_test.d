@@ -1628,6 +1628,100 @@ unittest
     assert(!validateScriptDefinition(script, error) && error.canFind("update entry point"), error);
 }
 
+unittest
+{
+    import std.exception : assertThrown;
+    enum fixture = "examples/platformer/project/game/scene/models/";
+    enum image = "Textures/colormap.png";
+    enum placements = `{"identifier":"pair","entities":[
+        {"localId":"first","components":[{"typeIdentifier":"bluelava.scene.mount",
+            "properties":{"scene":"content://@scene:models/character.glb","defaultAnimation":"Lost"}},
+            {"typeIdentifier":"bluelava.scene.transform","properties":{"scaleX":2}}]},
+        {"localId":"second","components":[{"typeIdentifier":"bluelava.scene.mount",
+            "properties":{"scene":"content://@scene:models/character.glb"}},
+            {"typeIdentifier":"bluelava.scene.transform","properties":{"scaleX":4}}]},
+        {"localId":"marker","components":[{"typeIdentifier":"bluelava.scene.node","properties":{"node":"Gone"}}],
+            "relationships":[{"name":"bluelava.scene.host","targetLocalId":"second"}]}]}`;
+    string root = buildPath(tempDir(), "bluelava-reimport-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "project", "game");
+    string art = buildPath(root, "art");
+    string source = buildPath(art, "character.glb");
+    string texture = buildPath(art, image);
+    mkdirRecurse(dirName(texture));
+    mkdirRecurse(buildPath(game, "prefab"));
+    string prefab = buildPath(game, "prefab", "pair.json");
+    write(prefab, placements);
+    auto original = read(runfilePath(fixture ~ "character.glb"));
+    auto png = read(runfilePath(fixture ~ image));
+    write(source, original);
+    write(texture, png);
+
+    foreach (folder; ["models/", ""])
+    {
+        string id = "@scene:" ~ folder ~ "character.glb";
+        string target = buildPath(game, "scene", folder ~ "character.glb");
+        string copied = buildPath(dirName(target), image);
+        if (!folder.length)
+        {
+            write(target, original);
+        }
+        auto model = folder.length ? ModelImport.forSource(game, source) : ModelImport.forResource(game, id);
+        model.source = source;
+        model.prepare();
+        assert(model.resource() == id && model.dependencies.canFind(image));
+        assert(model.inventory.nodes.length && model.inventory.meshes.length && model.inventory.clips.length);
+        if (folder.length)
+        {
+            assert(model.warnings.canFind!(line => line.canFind("first") && line.canFind("Lost")));
+            assert(model.warnings.canFind!(line => line.canFind("marker") && line.canFind("Gone")));
+        }
+        model.apply();
+        assert(read(target) == original && read(copied) == png);
+        auto changed = read(runfilePath("resources/branding/icon.png"));
+        write(texture, changed);
+        if (folder.length)
+        {
+            string other = buildPath(root, "other", "alien.glb");
+            mkdirRecurse(buildPath(dirName(other), "Textures"));
+            write(other, original);
+            write(buildPath(dirName(other), image), changed);
+            auto collision = ModelImport.forSource(game, other);
+            assertThrown!Exception(collision.prepare());
+            assert(read(copied) == png && !exists(buildPath(dirName(target), "alien.glb")));
+        }
+        auto again = ModelImport.forResource(game, id);
+        assert(again.source == source && again.refreshDependencies);
+        again.prepare();
+        again.apply();
+        assert(read(copied) == changed && read(target) == original);
+        assert(readText(prefab) == placements);
+        write(texture, png);
+        again.refreshDependencies = false;
+        again.prepare();
+        again.apply();
+        assert(!ModelImport.forResource(game, id).refreshDependencies && read(copied) == changed);
+        again.refreshDependencies = true;
+        remove(texture);
+        assertThrown!Exception(again.prepare());
+        assertThrown!Exception(again.apply());
+        write(texture, png);
+        write(source, "invalid model");
+        assertThrown!Exception(again.prepare());
+        assert(read(copied) == changed && read(target) == original && readText(prefab) == placements);
+        write(source, original);
+    }
+    assertThrown!Exception(ModelImport.forResource(game, "@scene:../escape.glb"));
+    import std.file : rename;
+    string moved = root ~ "-moved";
+    rename(root, moved);
+    root = moved;
+    auto portable = ModelImport.forResource(buildPath(root, "project", "game"), "@scene:character.glb");
+    assert(portable.source == buildPath(root, "art", "character.glb") && !portable.refreshDependencies);
+    portable.prepare();
+    portable.apply();
+}
+
 // Validation and cooking refuse a scene that Sulfur does not load, and check scenes again when a file they
 // refer to changes. Other files in the scene folder are not scenes.
 unittest

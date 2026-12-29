@@ -27,6 +27,8 @@ alias(
 exports_files([
     "LICENSE.md",
     "README.md",
+    "examples/platformer/project/game/scene/models/character.glb",
+    "examples/platformer/project/game/scene/models/Textures/colormap.png",
 ])
 
 filegroup(
