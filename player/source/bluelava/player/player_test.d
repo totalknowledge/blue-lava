@@ -86,13 +86,13 @@ unittest
     PlayerOptions options;
     string error;
     assert(parsePlayerOptions([], options, error));
-    assert(!options.headless && options.frames == 0);
+    assert(!options.headless && options.frames == 0 && !options.sizeGiven);
     assert(requestedCapabilities(options) == defaultClientCapabilities);
 
     assert(parsePlayerOptions(["--frames", "3", "--size", "800x600",
         "--provider", "bluelava.ui=bluelava.ui.sulfur"], options, error));
     assert(options.frames == 3);
-    assert(options.width == 800 && options.height == 600);
+    assert(options.sizeGiven && options.width == 800 && options.height == 600);
     assert(options.providers[uiCapability] == sulfurUiModuleIdentifier);
 
     assert(parsePlayerOptions(["--headless"], options, error));
@@ -382,7 +382,7 @@ private Prefab beaconPrefab()
 
 unittest
 {
-    import bluelava.core.configuration : settingWindowFullscreen;
+    import bluelava.core.configuration : settingWindowFullscreen, settingWindowWidth;
     import std.file : exists;
     import std.process : environment;
 
@@ -419,6 +419,12 @@ unittest
         string error;
         GameManifest manifest = testGameManifest();
         manifest.persistUserPreferences = true;
+        manifest.requiredModules = ["bluelava.test.player.counting"];
+        ConfigurationLayer defaults;
+        defaults.sourceIdentifier = "game.window";
+        defaults.entries = [ConfigurationEntry(settingWindowWidth,
+            PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 960))];
+        assert(builder.upsertConfiguration(defaults, error), error);
         manifest.settings = [difficultyPolicy()];
         assert(builder.upsertManifest(manifest, error), error);
     });
@@ -433,7 +439,17 @@ unittest
         EngineContext context = createPlayerContext(options, game.manifest.title);
         scope (exit) context.destroy();
         assert(adoptGameDatabase(context, game, error), error);
+        ulong widthAtActivation;
+        auto probe = countingDescriptor(null);
+        probe.instanceFactory = () {
+            PropertyValue width;
+            assert(context.configuration().get(settingWindowWidth, width));
+            widthAtActivation = width.unsignedValue;
+            return cast(EngineModule) new CountingDomainModule();
+        };
+        assert(context.modules().registerDescriptor(probe) == ModuleRegistrationStatus.success);
         assert(applyGame(context, options, game, error), error);
+        assert(widthAtActivation == (restart ? 1440 : 960));
         auto configuration = context.configuration();
         assert(exists(buildPath(configDirectory, "bluelava", game.manifest.identifier, "preferences")));
 
@@ -443,6 +459,8 @@ unittest
             auto fullscreen = PropertyValue(PropertyValueKind.boolean, true);
             assert(configuration.stageUserPreference("game.difficulty", difficulty) == ManifestStatus.success);
             assert(configuration.stageUserPreference(settingWindowFullscreen, fullscreen) == ManifestStatus.success);
+            assert(configuration.stageUserPreference(settingWindowWidth,
+                PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 1440)) == ManifestStatus.success);
             auto applied = configuration.applyPendingChanges();
             assert(applied.ok() && applied.persisted, applied.persistenceError);
         }

@@ -184,6 +184,7 @@ private int runDesigner(const DesignerOptions options)
         {
             window.width = savedWidth;
             window.height = savedHeight;
+            window.maximized = savedMaximized;
             geometry = WindowGeometry(savedWidth, savedHeight, savedMaximized);
         }
     }
@@ -223,14 +224,6 @@ private int runDesigner(const DesignerOptions options)
     if (context.modules().activateCapabilities([audioCapability], activation) != ModuleActivationStatus.success)
         stderr.writeln(applicationName, ": audio preview unavailable: ", activation.describe());
 
-    if (geometry.maximized)
-    {
-        auto windowAccess = cast(WindowCapability) context.modules().capabilityProvider(windowCapability);
-        if (windowAccess is null || !windowAccess.setMaximized(true))
-        {
-            stderr.writeln(applicationName, ": warning: the saved maximized window state could not be restored.");
-        }
-    }
     // Save the window's size soon after it changes, not only on a clean close, so a resize survives
     // the Designer being stopped from a terminal. A drag reports many sizes; the save waits for a
     // quiet half second.

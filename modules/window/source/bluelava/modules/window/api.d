@@ -18,6 +18,9 @@ struct WindowRequest
     /// the icon. Bundled games leave this off.
     bool developmentDiagnostics;
     string applicationId = "com.totalknowledge.BlueLava.Player";
+    bool maximized;
+    /// Resolve the client size from the active settings when the provider initializes.
+    bool useConfiguredSize;
 }
 
 struct WindowDisplayInfo

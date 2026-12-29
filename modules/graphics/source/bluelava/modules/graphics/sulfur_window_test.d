@@ -43,6 +43,10 @@ private extern(C) sulfur_status receivePaneInput(sulfur_pane* pane, const(sulfur
 // panes inside the window's frames in pane space, and keeps the window active until it shuts down.
 unittest
 {
+    import bluelava.core.configuration : settingWindowWidth, settingWindowHeight;
+    import bluelava.core.manifest;
+    import bluelava.core.types : PropertyValue, PropertyValueKind;
+
     EngineConfig config;
     config.mode = EngineExecutionMode.manual;
     EngineContext context = EngineContext.create(config);
@@ -51,13 +55,27 @@ unittest
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.client);
     WindowRequest request;
     request.title = "Blue Lava graphics test";
-    request.width = 320;
-    request.height = 200;
+    request.useConfiguredSize = true;
     assert(context.modules().registerDescriptor(sulfurGraphicsModuleDescriptor(context)) ==
         ModuleRegistrationStatus.success);
     assert(context.modules().registerDescriptor(sulfurWindowModuleDescriptor(context, request)) ==
         ModuleRegistrationStatus.success);
     assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+
+    GameManifest manifest;
+    manifest.identifier = "bluelava.test.window";
+    manifest.title = request.title;
+    manifest.gameVersion = ModuleVersion(1, 0, 0);
+    manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+    manifest.supportedEnvironments = [ModuleExecutionEnvironment.client];
+    assert(context.applyManifest(manifest) == ManifestStatus.success);
+    ConfigurationLayer layer;
+    layer.sourceIdentifier = "test.window";
+    layer.entries = [
+        ConfigurationEntry(settingWindowWidth, PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 640)),
+        ConfigurationEntry(settingWindowHeight, PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 480)),
+    ];
+    assert(context.configuration().applyLayer(layer, ModuleExecutionEnvironment.client) == ManifestStatus.success);
 
     assert(context.modules().activateCapabilities([graphicsCapability]) ==
         ModuleActivationStatus.success);
@@ -68,6 +86,13 @@ unittest
     SulfurWindowAccess window =
         cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
     assert(graphics.windowed());
+    sulfur_window_information windowInfo;
+    assert(sulfur_window_get_information(window.nativeWindow(), &windowInfo) == SULFUR_STATUS_SUCCESS);
+    version (Windows)
+    {
+        assert(windowInfo.logical_width == 640 && windowInfo.logical_height == 480);
+        assert(!windowInfo.visible);
+    }
     sulfur_graphics_context* windowGraphics;
     assert(sulfur_window_context_get_graphics(window.nativeWindowContext(), &windowGraphics) ==
         SULFUR_STATUS_SUCCESS);
@@ -101,8 +126,8 @@ unittest
     PaneInputProbe input;
     auto nativePane = (cast(SulfurGraphicsAccess) graphics).nativePane(pane);
     assert(sulfur_pane_set_input_handler(nativePane, &receivePaneInput, &input) == SULFUR_STATUS_SUCCESS);
-    sulfur_window_information windowInfo;
     assert(sulfur_window_get_information(window.nativeWindow(), &windowInfo) == SULFUR_STATUS_SUCCESS);
+    assert(windowInfo.visible);
     sulfur_input_event event;
     event.window_id = windowInfo.id;
     event.device_id = 1;
@@ -118,6 +143,14 @@ unittest
     event.focused = false;
     assert(sulfur_event_emit(context.eventContext(), &sulfur_input_event_type, &event) == SULFUR_STATUS_SUCCESS);
     assert(input.cancelled);
+
+    version (Windows)
+    {
+        layer.entries[0].value.unsignedValue = 720;
+        assert(context.configuration().applyLayer(layer, ModuleExecutionEnvironment.client) == ManifestStatus.success);
+        assert(sulfur_window_get_information(window.nativeWindow(), &windowInfo) == SULFUR_STATUS_SUCCESS);
+        assert(windowInfo.logical_width == 720 && windowInfo.logical_height == 480);
+    }
 
     assert(context.modules().deactivateModule(sulfurWindowModuleIdentifier) ==
         ModuleActivationStatus.dependentsActive);

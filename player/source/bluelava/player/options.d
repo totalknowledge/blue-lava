@@ -72,6 +72,7 @@ struct PlayerOptions
     string resourceRoot;
     uint width = 1280;
     uint height = 720;
+    bool sizeGiven;
     string projectPath;
     bool devTrust;
     string buildDirOverride;
@@ -205,6 +206,7 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
                     error = "--size must look like 1280x720.";
                     return false;
                 }
+                options.sizeGiven = true;
                 options.width = parts[0].to!uint;
                 options.height = parts[2].to!uint;
                 if (options.width == 0 || options.height == 0)

@@ -308,6 +308,8 @@ private ModuleRegistrationStatus registerPlayerProviders(EngineContext context, 
     window.iconResource = windowIcon(gameIcon);
     window.width = options.width;
     window.height = options.height;
+    window.useConfiguredSize = !options.sizeGiven && options.width == PlayerOptions.init.width &&
+        options.height == PlayerOptions.init.height;
     window.developmentDiagnostics = resourceMode == BuiltinResourceMode.development;
     return linkedProviders(context, options, window);
 }
@@ -409,15 +411,9 @@ private bool mountDefaultSaveStore(EngineContext context, const PlayerOptions op
     return true;
 }
 
-/// Binds the game's manifest, activates its modules and capabilities, and applies configuration
-/// from the game database and then from the user's preferences database.
-bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
-    out string error, bool normalStartup = true)
+private bool loadPlayerPreferences(EngineContext context, const PlayerOptions options,
+    GameDatabase game, out WardrobeResourceProvider preferences, out string error)
 {
-    if (!applyApplicationManifest(context, options, game, error, normalStartup))
-    {
-        return false;
-    }
     auto environment = context.modules().actualExecutionEnvironment();
 
     string userConfigPath = options.userConfigPath;
@@ -440,7 +436,6 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         }
     }
 
-    WardrobeResourceProvider preferences;
     if (userConfigPath.length != 0)
     {
         bool writable;
@@ -467,6 +462,28 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
         }
         context.configuration().setUserPreferenceStore(preferences);
     }
+
+    return true;
+}
+
+/// Bind manifest policies and resolve game, package and user settings before module activation.
+bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase game,
+    out string error, bool normalStartup = true, bool usePackageLayout = false)
+{
+    WardrobeResourceProvider preferences;
+    // Resolve every layer after manifest policies bind and before any module opens a window.
+    if (!applyApplicationManifest(context, options, game, error, normalStartup, {
+        if (usePackageLayout)
+        {
+            auto backend = new WardrobePackageBackend();
+            PackageResolutionResult result;
+            cast(void) context.packages().activatePackages(
+                context.packages().activePackageOrder(), backend, result);
+        }
+        return loadPlayerPreferences(context, options, game, preferences, error)
+            ? ManifestStatus.success : ManifestStatus.invalidSettingValue;
+    }))
+        return false;
 
     reportUnavailableOptionalModules(context, game.manifest, "bluelava-player");
 
@@ -999,20 +1016,10 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    if (hasGame && !applyGame(context, options, game, error, playtest is null))
+    if (hasGame && !applyGame(context, options, game, error, playtest is null, usePackageLayout))
     {
         stderr.writeln("bluelava-player: ", error);
         return 1;
-    }
-
-    // Re-apply active expansion & mod configuration layers once the game manifest's setting
-    // policies have been bound into ConfigurationManager!
-    if (usePackageLayout)
-    {
-        auto backend = new WardrobePackageBackend();
-        PackageResolutionResult reapplyRes;
-        cast(void) context.packages().activatePackages(
-            context.packages().activePackageOrder(), backend, reapplyRes);
     }
 
     const(string)[] capabilities = hasGame ? options.capabilities : requestedCapabilities(options);
