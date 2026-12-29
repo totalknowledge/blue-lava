@@ -587,6 +587,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         string node;
         string mountScene;
         string mountParent;
+        bool defaultStarted;
         SceneInstanceHandle host;
         Instance hostInstance;
         /// The entity waits for a host entity that holds an instance.
@@ -2511,6 +2512,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 if (mountScene(target, record.mountDefinition, scene, failure) == SceneStatus.success)
                 {
                     record.mountScene = scene;
+                    record.defaultStarted = false;
+                    record.mountedAnimation = null;
                     ++associationRevision;
                     if (relocate(record, target))
                         return false;
@@ -2656,6 +2659,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         ++associationRevision;
         record.occurrence = uint.max;
         record.mountDefinition = uint.max;
+        record.defaultStarted = false;
+        record.mountedAnimation = null;
         record.mountGroup = null;
         record.mountBatch = null;
     }
@@ -3275,6 +3280,25 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             SceneTransformComponent* transform = componentOf!"transformComponent"(record);
             record.refreshedAuthority = transform is null ? TransformAuthority.unknown
                 : transformAuthority(transform.authority);
+        }
+        // Placements can replace a running clip or add a new one on this same tick.
+        animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
+        foreach (record; sceneEntityList)
+        {
+            if (!record.defaultStarted && record.placed() && record.mountDefinition != uint.max)
+            {
+                auto mount = componentOf!"mountComponent"(record);
+                if (mount !is null && mount.defaultAnimation.length)
+                {
+                    record.defaultStarted = true;
+                    SceneFailure failure;
+                    if (record.mountedAnimation is null &&
+                        playMountedAnimation(record, mount.defaultAnimation, mount.loopAnimation, 1, failure) != SceneStatus.success)
+                        reportEntityFailure(record.entity, failure);
+                }
+            }
+            if (record.mountedAnimation !is null)
+                animatedEntities ~= record;
         }
     }
 

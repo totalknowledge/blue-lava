@@ -7144,3 +7144,124 @@ unittest
     assert(controller.undo());
     assert(parseJSON(readText(prefab))["entities"].array == entities);
 }
+
+unittest
+{
+    import bluelava.designer.sprites;
+    import bluelava.designer.modeling : builtinSceneText, NewEntity;
+    import std.exception : assertThrown;
+    import std.file : copy;
+
+    auto book = new SpriteBook;
+    book.width = 256;
+    book.height = 128;
+    book.rows = 2;
+    book.columns = 4;
+    book.images = ["sheet.png"];
+    book.clips = [SpriteClip("Idle", [0,1], 125), SpriteClip("Walk", [4,6,5], 75, false)];
+    assert(book.region(5) == SpriteRegion(0,64,64,64,64));
+    assert(book.clip.frameAt(124) == 0 && book.clip.frameAt(125) == 1 && book.clip.frameAt(250) == 0);
+    book.active = 1;
+    assert(book.clip.frameAt(150) == 2 && book.clip.frameAt(300) == 2);
+    book.insert(7);
+    book.move(1);
+    assert(book.clip.frames == [4,6,7,5]);
+    book.removeFrame();
+    assert(book.clip.frames == [4,6,5]);
+    book.primary = 1;
+    auto document = parseJSON(book.gltf());
+    auto reopened = SpriteBook.decode(document["extras"]);
+    assert(reopened.clips == book.clips && reopened.active == 1);
+    assert(document["animations"][1]["samplers"][0]["interpolation"].str == "STEP");
+    book.rows = 1;
+    assertThrown(book.validate());
+    book.columns = 1;
+    book.images = ["a.png","b.png"];
+    book.clips = [SpriteClip("Cycle", [1,0])];
+    book.primary = 0;
+    assert(book.region(1).image == 1 && parseJSON(book.gltf())["images"].array.length == 2);
+
+    string root = scratchDirectory("sprite-clips");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "sample");
+    writeBareProject(project, "sample", "Sample");
+    auto game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "scene"));
+    mkdirRecurse(buildPath(game, "asset"));
+    auto sheet = buildPath(game, "asset", "sheet.png");
+    copy("resources/branding/icon.png", sheet);
+    write(buildPath(game, "scene", "world.x3d"), builtinSceneText(NewEntity.world2D));
+    write(buildPath(game, "manifest.json"), `{"identifier":"sample","title":"Sample","version":"1.0.0",
+        "packageKind":"game","supportedEnvironments":["client","headless"],
+        "optionalCapabilities":["bluelava.scene.presentation"],
+        "startupDomains":[{"identifier":"world","name":"World","stepMode":"fixed","fixedDeltaNanoseconds":16666667}],
+        "startupInstances":[{"domainIdentifier":"world","prefabIdentifier":"sample"}]}`);
+    string path = buildPath(game, "prefab", "sample.json");
+    write(path, `{"identifier":"sample","entities":[
+        {"localId":"world","name":"World","components":[
+            {"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:world.x3d"}},
+            {"typeIdentifier":"bluelava.scene.view","properties":{"enabled":true}}]},
+        {"localId":"actor","name":"Actor","relationships":[{"name":"bluelava.scene.host","targetLocalId":"world"}],
+        "components":[{"typeIdentifier":"bluelava.scene.mount","properties":{"scene":"content://@scene:designer/quad-2d.x3d"}},
+            {"typeIdentifier":"bluelava.scene.transform","properties":{"authority":"gameplay","scaleX":8,"scaleY":8}}]}]}`);
+    string original = readText(path);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root,"settings.json"),root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Actor")
+        {
+            UiEvent event;
+            event.kind = UiEventKind.collectionSelectionChanged;
+            event.controlIdentifier = modelerHierarchyIdentifier;
+            event.itemId = id;
+            controller.onUiEvent(event);
+            break;
+        }
+    void press(string key) { controller.onUiEvent(buttonEvent(spriteDialog ~ "." ~ key)); }
+    controller.onUiEvent(buttonEvent(spriteButton));
+    press("sheet");
+    closeSelector(ui,controller,sheet);
+    ui.texts[spriteDialog ~ ".rows"] = "2";
+    ui.texts[spriteDialog ~ ".columns"] = "2";
+    press("slice");
+    press("new");
+    ui.texts[spriteDialog ~ ".name"] = "Walk";
+    ui.texts[spriteDialog ~ ".ms"] = "250";
+    ui.texts[spriteDialog ~ ".x"] = "0.25";
+    press("all");
+    press("right");
+    press("default");
+    controller.onUiEvent(dialogEvent(spriteDialog));
+    auto props = parseJSON(readText(path))["entities"][1]["components"][0]["properties"];
+    assert("defaultAnimation" in props, ui.texts[spriteStatus]);
+    assert(props["defaultAnimation"].str == "Walk" && props["loopAnimation"].boolean);
+    auto file = contentPath(game, props["scene"].str);
+    auto saved = SpriteBook.decode(parseJSON(readText(file))["extras"]);
+    assert(saved.primary == 1 && saved.clip.frames == [1,0,2,3] && saved.clip.milliseconds == 250);
+    assert(saved.originX == 0.25);
+    assert(controller.undo() && !exists(file) && readText(path) == original);
+    assert(controller.redo() && exists(file));
+    remove(sheet);
+    controller.onUiEvent(buttonEvent(spriteButton));
+    assert(ui.texts[spriteStatus].canFind("Missing frame"), ui.texts[spriteStatus]);
+    copy("resources/branding/icon.png", sheet);
+    string folder = buildPath(root, "sequence");
+    mkdirRecurse(folder);
+    copy(sheet, buildPath(folder,"02.png"));
+    copy(sheet, buildPath(folder,"01.png"));
+    press("sequence");
+    closeSelector(ui, controller, folder);
+    assert(ui.texts[spriteStatus].canFind("Missing frame"), ui.texts[spriteStatus]);
+    press("all");
+    press("previous");
+    press("all");
+    controller.onUiEvent(dialogEvent(spriteDialog));
+    auto sequence = SpriteBook.decode(parseJSON(readText(file))["extras"]);
+    assert(sequence.images == ["sprites/01.png","sprites/02.png"]);
+    assert(sequence.clip.frames == [0,1]);
+    assert(controller.undo() && SpriteBook.decode(parseJSON(readText(file))["extras"]).clip.frames == [1,0,2,3]);
+}

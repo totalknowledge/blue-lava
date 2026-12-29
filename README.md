@@ -76,6 +76,12 @@ At the 2D end of the slider, the Domain Modeler is in 2D mode. The view stays fr
 
 To give a 2D entity a picture, select it in the Domain Modeler and click **Choose artwork** in the Property Inspector. Pick a PNG or SVG. Designer copies files from outside the project into the game's `asset/artwork/` folder and reuses files already under `asset/`. The picture keeps its proportions and moves with the entity. **Replace** picks another file and **Clear** returns to the plain quad. Neither changes the entity's transform, audio or scripts. Designer draws an SVG to a PNG when you choose it, so choose it again after editing the file.
 
+To animate a 2D quad, select it and open **Artwork → Clips**. Choose **Sheet**, enter the row and column counts, and press **Slice**. The cells must divide the image evenly. **Sequence folder** reads equal-size PNG and JPEG files in filename order. Use zero-padded names such as `walk-01.png` and `walk-02.png`.
+
+- Name the clip and click source frames to insert them after the selected frame. Use **Clear frames** to start fresh. Select a timeline frame and use **Move left**, **Move right** or **Remove frame**. Drag the timeline to scrub.
+- **New clip** adds a named sequence using the same source. **Frame ms** and **Loop** apply to the current clip. Origin X and Y apply to the whole sprite, measured from the upper left. Use `0.5, 1` for bottom center.
+- **Play / Pause** previews the clip in Designer. Choose **Set default** and **Save clips** to start that clip when the entity is placed. Reopen **Clips** to edit it. Missing images, changes to image dimensions and references outside a resized grid are flagged. Select a replacement source and repair the affected frames before saving.
+
 To paint a level, choose **Add → 2D Tile Map**. Give it a name, browse for a PNG, JPEG or WebP atlas, and enter the square cell size, outer margin and spacing in pixels, in that order. Use a new prefab for the default 32 × 18 camera, or select a prefab with an existing 2D scene to mount the map in it.
 
 - Pick a tile in the palette. The preview on the right shows its region. **Solid** marks every occurrence of that tile in the map. Orange lines show collisions.

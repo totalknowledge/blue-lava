@@ -14,6 +14,7 @@ import bluelava.designer.input_mapping;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.tiles;
+import bluelava.designer.sprites;
 import bluelava.designer.pages;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
@@ -30,7 +31,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     registerInputDefinition, syncBodyPose, writeTransformAuthority,
     domainShowsScene, entityComponent, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
     sceneInstanceComponentType, sceneShown, sceneViewComponentType,
-    removeComponent, transformComponentType, writeComponentProperty,
+    removeComponent, transformComponentType, writeComponentProperty, writeComponentProperties,
     writeEntityEdit, isProjectDirectory, modFilesystemAccessLabel, modScriptAccessLabel, readProjectComposition,
     readProjectDetails,
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
@@ -526,6 +527,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             packageDoneDialog(),
             modelerAddDialog(),
             entityPreviewDialog(),
+            spriteEditorDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
                 wrappedLabel("designer.dialog.designer-new.hint",
                     "Creates ui/<name>.json with a full-screen root column."),
@@ -1884,6 +1886,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case directoryDialogIdentifier:
                 confirmDirectory();
+                return;
+            case spriteDialog:
+                spriteAction("save");
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
@@ -3256,7 +3261,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 node.name == "bluelava.scene.mount" && node.prefabPath.length != 0)
             {
                 string scene = mountedScene(node);
-                return scene == plainQuadScene || sceneArtwork(scene).length != 0 ? index : size_t.max;
+                return scene == plainQuadScene || spriteScene(scene) || sceneArtwork(scene).length != 0 ? index : size_t.max;
             }
         }
         return size_t.max;
@@ -3284,7 +3289,27 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
-        string artwork = sceneArtwork(mountedScene(composition.nodes[mount]));
+        string scene = mountedScene(composition.nodes[mount]);
+        if (spriteScene(scene))
+        {
+            string label;
+            try
+            {
+                auto book = loadSprites(scene);
+                spritePaths(book);
+                label = book.clips[book.primary].name ~ " (" ~ book.clips.length.to!string ~ " clips)";
+            }
+            catch (Exception ex)
+            {
+                label = ex.msg;
+            }
+            setField(modelerArtworkNameIdentifier, label);
+            setField(modelerArtworkChooseIdentifier, "Replace");
+            cast(void) ui.setEnabled(ui.findControl(modelerArtworkClearIdentifier), true);
+            cast(void) ui.setVisible(ui.findControl(modelerArtworkPreviewIdentifier), false);
+            return;
+        }
+        string artwork = sceneArtwork(scene);
         string path = artwork.length == 0 ? null : contentPath(composition.sourceRoot, artwork);
         bool found = path.length != 0 && exists(path);
         setField(modelerArtworkNameIdentifier, artwork.length == 0 ? "None" :
@@ -3310,6 +3335,303 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         };
         UiFailure failure;
         cast(void) ui.createControl(ui.findControl(modelerArtworkPreviewIdentifier), image, artworkPreview, failure);
+    }
+
+    private SpriteBook sprites;
+    private string[] spriteFiles;
+    private CompositionNode spriteMount;
+
+    private SpriteBook loadSprites(string scene)
+    {
+        auto path = contentPath(composition.sourceRoot, scene);
+        if (!path.length || !exists(path))
+            throw new Exception("Missing sprite animation.");
+        return SpriteBook.decode(parseJSON(readText(path))["extras"]);
+    }
+
+    private string[] spritePaths(SpriteBook book)
+    {
+        string[] paths;
+        foreach (image; book.images)
+        {
+            string path = contentPath(composition.sourceRoot, "content://@asset:" ~ image);
+            checkSpriteImage(book, path);
+            paths ~= path;
+        }
+        return paths;
+    }
+
+    private static void checkSpriteImage(SpriteBook book, string path)
+    {
+        double width, height;
+        string error;
+        if (!path.length || !artworkSize(path, width, height, error))
+            throw new Exception("Missing frame image: " ~ baseName(path));
+        if (book.width && (book.width != width || book.height != height))
+            throw new Exception("Missing frames: image dimensions changed in " ~ baseName(path));
+        book.width = cast(int)width;
+        book.height = cast(int)height;
+    }
+
+    private void editSprites()
+    {
+        auto mount = artworkMount();
+        if (mount == size_t.max)
+            return;
+        spriteMount = composition.nodes[mount];
+        sprites = new SpriteBook;
+        sprites.clips = [SpriteClip("Idle")];
+        spriteFiles = null;
+        string scene = mountedScene(spriteMount);
+        openDialog(spriteDialog);
+        showSpriteFields();
+        try
+        {
+            if (spriteScene(scene))
+            {
+                sprites = loadSprites(scene);
+                showSpriteFields();
+                spriteFiles = spritePaths(sprites);
+                displaySprites();
+            }
+            else if (sceneArtwork(scene).length)
+                importSprites([contentPath(composition.sourceRoot, sceneArtwork(scene))]);
+        }
+        catch (Exception ex)
+        {
+            failDialog(spriteStatus, ex.msg);
+        }
+    }
+
+    private void displaySprites()
+    {
+        sprites.playing = false;
+        sprites.cursor = 0;
+        auto preview = cast(SpritePreview)viewport;
+        if (preview !is null && !preview.displaySprites(sprites, spriteFiles))
+            throw new Exception("Cannot preview these images.");
+        showSpriteFields();
+    }
+
+    private void showSpriteFields()
+    {
+        setField(spriteDialog ~ ".rows", sprites.rows.to!string);
+        setField(spriteDialog ~ ".columns", sprites.columns.to!string);
+        setField(spriteDialog ~ ".name", sprites.clip.name);
+        setField(spriteDialog ~ ".ms", sprites.clip.milliseconds.to!string);
+        setChecked(spriteDialog ~ ".loop", sprites.clip.loop);
+        setField(spriteDialog ~ ".x", sprites.originX.to!string);
+        setField(spriteDialog ~ ".y", sprites.originY.to!string);
+        setField(spriteStatus, "Clip " ~ (sprites.active+1).to!string ~ " of " ~ sprites.clips.length.to!string ~
+            "    Default: " ~ sprites.clips[sprites.primary].name ~ "    Click frames to insert. Drag timeline to scrub.");
+    }
+
+    private void importSprites(string[] paths)
+    {
+        import std.exception : enforce;
+        enforce(paths.length && paths.length <= 256, "Choose 1–256 PNG or JPEG files.");
+        auto next = new SpriteBook;
+        next.images = paths.dup;
+        foreach (path; paths)
+            checkSpriteImage(next, path);
+        next.clips = sprites.clips;
+        next.active = sprites.active;
+        next.primary = sprites.primary;
+        next.originX = sprites.originX;
+        next.originY = sprites.originY;
+        if (paths.length == 1 && next.width % sprites.columns == 0 && next.height % sprites.rows == 0)
+        {
+            next.rows = sprites.rows;
+            next.columns = sprites.columns;
+        }
+        next.checkGrid();
+        sprites = next;
+        spriteFiles = paths;
+        if (sprites.clips.length == 1 && !sprites.clip.frames.length)
+            allSpriteFrames();
+        displaySprites();
+        sprites.validate();
+    }
+
+    private void allSpriteFrames()
+    {
+        sprites.clip.frames = null;
+        foreach (id; 0 .. sprites.count)
+            sprites.clip.frames ~= id;
+        sprites.cursor = 0;
+    }
+
+    private void spriteAction(string action)
+    {
+        import std.exception : enforce;
+        import std.algorithm.mutation : remove;
+        import std.file : dirEntries, SpanMode;
+        if (sprites is null)
+            return;
+        try
+        {
+            sprites.clip.name = fieldText(spriteDialog ~ ".name").strip;
+            sprites.clip.loop = isChecked(spriteDialog ~ ".loop");
+            auto ms = fieldText(spriteDialog ~ ".ms").strip.to!int;
+            enforce(ms > 0 && ms <= 60000, "Use 1–60000 ms per frame.");
+            sprites.clip.milliseconds = ms;
+            sprites.originX = fieldText(spriteDialog ~ ".x").strip.to!double;
+            sprites.originY = fieldText(spriteDialog ~ ".y").strip.to!double;
+            enforce(sprites.originX >= 0 && sprites.originX <= 1 && sprites.originY >= 0 && sprites.originY <= 1,
+                "Origin must be between 0 and 1.");
+            if (action == "sheet" || action == "sequence")
+            {
+                bool folder = action == "sequence";
+                string[] extensions = [".png", ".jpg", ".jpeg"];
+                openSelector(folder ? "Choose image sequence folder" : "Choose sprite sheet",
+                    folder ? UiFileSelectorMode.directory : UiFileSelectorMode.file,
+                    buildPath(composition.sourceRoot, "asset"), folder ? null : extensions, (string path) {
+                        if (sprites is null || !path.length)
+                            return;
+                        try
+                        {
+                            string[] files;
+                            if (folder)
+                            {
+                                foreach (entry; dirEntries(path, SpanMode.shallow))
+                                    if (entry.isFile && extensions.canFind(extension(entry.name).toLower()))
+                                        files ~= entry.name;
+                                files.sort();
+                            }
+                            else
+                                files = [path];
+                            importSprites(files);
+                        }
+                        catch (Exception ex)
+                        {
+                            failDialog(spriteStatus, ex.msg);
+                        }
+                    });
+                return;
+            }
+            enforce(spriteFiles.length, "Choose a sheet or sequence first.");
+            if (action == "play")
+            {
+                sprites.validate();
+                sprites.playing = !sprites.playing;
+                return;
+            }
+            sprites.playing = false;
+            switch (action)
+            {
+                case "slice":
+                    enforce(spriteFiles.length == 1, "Choose a single sheet to slice.");
+                    auto grid = new SpriteBook;
+                    grid.width = sprites.width;
+                    grid.height = sprites.height;
+                    grid.images = sprites.images;
+                    grid.rows = fieldText(spriteDialog ~ ".rows").strip.to!int;
+                    grid.columns = fieldText(spriteDialog ~ ".columns").strip.to!int;
+                    grid.checkGrid();
+                    bool first = sprites.count == 1 && sprites.clips.length == 1 && sprites.clip.frames == [0];
+                    sprites.rows = grid.rows;
+                    sprites.columns = grid.columns;
+                    if (first)
+                        allSpriteFrames();
+                    displaySprites();
+                    sprites.validate();
+                    return;
+                case "all": allSpriteFrames(); break;
+                case "clear": sprites.clip.frames = null; sprites.cursor = 0; break;
+                case "left": sprites.move(-1); break;
+                case "right": sprites.move(1); break;
+                case "remove": sprites.removeFrame(); break;
+                case "default": sprites.primary = sprites.active; break;
+                case "new":
+                    sprites.active = sprites.clips.length;
+                    sprites.clips ~= SpriteClip("Clip " ~ (sprites.active+1).to!string);
+                    sprites.cursor = 0;
+                    break;
+                case "delete":
+                    enforce(sprites.clips.length > 1, "Keep at least one clip.");
+                    sprites.clips = sprites.clips.remove(sprites.active);
+                    if (sprites.primary == sprites.active)
+                        sprites.primary = 0;
+                    else if (sprites.primary > sprites.active)
+                        --sprites.primary;
+                    sprites.active = sprites.primary;
+                    sprites.cursor = 0;
+                    break;
+                case "previous", "next":
+                    auto n = sprites.clips.length;
+                    sprites.active = (sprites.active + (action == "next" ? 1 : n-1)) % n;
+                    sprites.cursor = 0;
+                    break;
+                case "save":
+                    saveSprites();
+                    return;
+                default: return;
+            }
+            showSpriteFields();
+        }
+        catch (Exception ex)
+        {
+            failDialog(spriteStatus, ex.msg);
+        }
+    }
+
+    private void saveSprites()
+    {
+        import bluelava.designer.projects : importProjectFile;
+        import std.exception : enforce;
+        import std.file : mkdirRecurse;
+        import std.path : dirName;
+        sprites.validate();
+        auto mount = artworkMount();
+        enforce(mount != size_t.max && composition.nodes[mount].prefabPath == spriteMount.prefabPath &&
+            composition.nodes[mount].localId == spriteMount.localId, "The selected entity changed.");
+        string error;
+        foreach (i, file; spriteFiles)
+        {
+            checkSpriteImage(sprites, file);
+            auto resource = importProjectFile(composition, file, "asset", "sprites", error);
+            if (!resource.length)
+                throw new Exception(error);
+            sprites.images[i] = resource["@asset:".length .. $];
+        }
+        string scene = mountedScene(spriteMount);
+        // Duplicated entities may still refer to the original document.
+        if (!spriteScene(scene) || composition.nodes.canFind!(node =>
+            node.kind == CompositionNodeKind.component && mountedScene(node) == scene &&
+            (node.prefabPath != spriteMount.prefabPath || node.localId != spriteMount.localId)))
+            scene = animationPrefix ~ randomUUID().toString() ~ ".gltf";
+        auto path = contentPath(composition.sourceRoot, scene);
+        enforce(path.length && spriteScene(scene), "Invalid clip destination.");
+        auto before = captureFiles([path, spriteMount.prefabPath]);
+        foreach (state; before)
+            enforce(state.exists || !exists(state.path), "Cannot read " ~ state.path);
+        mkdirRecurse(dirName(path));
+        auto primary = sprites.clips[sprites.primary];
+        try
+        {
+            write(path, sprites.gltf());
+            if (!writeComponentProperties(spriteMount.prefabPath, spriteMount.localId, spriteMount.componentIndex,
+                ["scene", "defaultAnimation", "loopAnimation"],
+                [JSONValue(scene), JSONValue(primary.name), JSONValue(primary.loop)], error))
+                throw new Exception(error);
+        }
+        catch (Exception ex)
+        {
+            foreach (state; before)
+                state.restore(error);
+            throw ex;
+        }
+        recordModeler("Edit sprite clips", before);
+        if (viewport !is null)
+        {
+            string[] changed = [scene];
+            foreach (image; sprites.images)
+                changed ~= "content://@asset:" ~ image;
+            viewport.refreshResources(changed);
+        }
+        closeDialog(spriteDialog);
+        reloadComposition(spriteMount.prefabPath, spriteMount.localId, CompositionNodeKind.entity);
+        showStatus("Saved sprite clips. Default: " ~ primary.name);
     }
 
     private void chooseArtwork()
@@ -3393,8 +3715,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string entity = composition.nodes[node.parent].name;
         FileState[] before = modelerSnapshot();
         string error;
-        if (mountedScene(node) != scene &&
-            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "scene", JSONValue(scene), error))
+        bool animated = spriteScene(mountedScene(node));
+        if (mountedScene(node) != scene && !(animated ?
+            writeComponentProperties(node.prefabPath, node.localId, node.componentIndex,
+                ["scene", "defaultAnimation", "loopAnimation"], [JSONValue(scene), JSONValue(""), JSONValue(false)], error) :
+            writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "scene", JSONValue(scene), error)))
         {
             showStatus(error);
             return;
@@ -5272,8 +5597,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             openModals.remove(event.controlIdentifier);
             if (event.controlIdentifier == previewDialog)
                 endEntityPreview();
+            if (event.controlIdentifier == spriteDialog)
+            {
+                auto preview = cast(SpritePreview)viewport;
+                if (preview !is null)
+                    preview.closeSprites();
+                sprites = null;
+            }
             updateViewportVisibility();
             return false;
+        }
+        if (sprites !is null && event.kind == UiEventKind.activated &&
+            event.controlIdentifier.startsWith(spriteDialog ~ "."))
+        {
+            spriteAction(event.controlIdentifier[spriteDialog.length + 1 .. $]);
+            return true;
         }
         if (handlePreviewEvent(event))
             return true;
@@ -5347,6 +5685,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case modelerDuplicateIdentifier: duplicateSelection(); return true;
             case modelerDeleteIdentifier: deleteSelection(); return true;
+            case spriteButton: editSprites(); return true;
             case modelerArtworkChooseIdentifier: chooseArtwork(); return true;
             case modelerArtworkClearIdentifier: clearArtwork(); return true;
             case modelerSceneViewIdentifier: toggleSceneView(); return true;
@@ -5398,6 +5737,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (viewport !is null)
         {
+            auto preview = cast(SpritePreview)viewport;
+            if (preview !is null)
+                preview.showSprites(openModals.length == 1 && spriteDialog in openModals);
             viewport.setVisible(shownPage == modelerPageIdentifier && (openModals.length == 0 ||
                 (previewOpen && openModals.length == 1 && previewDialog in openModals)));
         }

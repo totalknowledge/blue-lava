@@ -155,6 +155,11 @@ enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
+enum spriteDialog = "designer.dialog.sprites";
+enum spriteSurface = spriteDialog ~ ".surface";
+enum spriteStatus = spriteDialog ~ ".status";
+enum spriteButton = "designer.modeler.sprites";
+
 enum modelerArtworkIdentifier = "designer.modeler.artwork";
 enum modelerArtworkNameIdentifier = "designer.modeler.artwork.name";
 enum modelerArtworkPreviewIdentifier = "designer.modeler.artwork.preview";
@@ -1048,6 +1053,7 @@ private UiControlDescription modelerPage()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
             modelerButton(modelerArtworkChooseIdentifier, "Choose artwork", "Choose the image this entity shows"),
+            modelerButton(spriteButton, "Clips", "Edit sprite animation clips"),
             modelerButton(modelerArtworkClearIdentifier, "Clear", "Show the plain quad again"),
         ],
     };
@@ -1505,6 +1511,52 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddAssetFile: return "Model";
         default: return null;
     }
+}
+
+UiControlDescription spriteEditorDialog()
+{
+    UiControlDescription row(UiControlDescription[] children)
+    {
+        UiControlDescription result = {kind: UiControlKind.row, gap: 6,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: children};
+        return result;
+    }
+    UiControlDescription field(string id, string text)
+    {
+        UiControlDescription input = {kind: UiControlKind.textField, identifier: spriteDialog ~ "." ~ id,
+            minWidth: 46, accessibilityName: text, placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+        input.textField.placeholder = text;
+        return input;
+    }
+    UiControlDescription button(string id, string text)
+    {
+        return modelerButton(spriteDialog ~ "." ~ id, text, text);
+    }
+    UiControlDescription surface = {kind: UiControlKind.column, identifier: spriteSurface,
+        minHeight: 238, maxHeight: 238, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [wrappedLabel(spriteSurface ~ ".empty", "Choose a sheet or a folder of images.")]};
+    UiControlDescription dialog = {kind: UiControlKind.modal, identifier: spriteDialog, minWidth: 740};
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.title = "Sprite clips";
+    dialog.modal.blocking = dialog.modal.dimBackground = dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [UiModalActionDescription(1, "Save clips", true, false, false),
+        UiModalActionDescription(2, "Cancel", false, true, true)];
+    dialog.modalBody = [
+        row([button("sheet", "Sheet…"), button("sequence", "Sequence folder…"),
+            inspectorRow("Rows", [field("rows","Rows")]), inspectorRow("Columns", [field("columns","Columns")]),
+            button("slice", "Slice")]),
+        row([button("previous", "Previous clip"), field("name","Clip name"), button("next","Next clip"),
+            button("new","New clip"), button("delete","Delete clip"), button("default","Set default")]),
+        row([inspectorRow("Frame ms", [field("ms","Milliseconds")]), checkedBox(spriteDialog ~ ".loop","Loop",true),
+            inspectorRow("Origin X", [field("x","0–1")]), inspectorRow("Origin Y", [field("y","0–1")])]),
+        surface,
+        row([button("play","Play / Pause"), button("left","Move left"), button("right","Move right"),
+            button("remove","Remove frame"), button("all","Use all"), button("clear","Clear frames")]),
+        wrappedLabel(spriteStatus, "Click source frames to insert. Drag the timeline to scrub."),
+    ];
+    return dialog;
 }
 
 /// The viewport moves over the left column while this dialog is open.

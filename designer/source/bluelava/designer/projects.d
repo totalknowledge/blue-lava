@@ -1632,6 +1632,14 @@ JSONValue propertyNumber(double value)
 bool writeComponentProperty(string prefabPath, string localId, size_t componentIndex, string key,
     JSONValue value, out string error)
 {
+    return writeComponentProperties(prefabPath, localId, componentIndex, [key], [value], error);
+}
+
+/// Update related fields together so a mount never references a clip from another scene.
+bool writeComponentProperties(string prefabPath, string localId, size_t componentIndex,
+    string[] keys, JSONValue[] values, out string error)
+{
+    assert(keys.length == values.length);
     JSONValue prefab;
     if (!readOrderedPrefab(prefabPath, prefab, error))
     {
@@ -1662,7 +1670,8 @@ bool writeComponentProperty(string prefabPath, string localId, size_t componentI
             setMember(component, "properties", JSONValue(string[string].init));
             properties = member(component, "properties");
         }
-        setMember(*properties, key, value);
+        foreach (i, key; keys)
+            setMember(*properties, key, values[i]);
         return writeOrderedPrefab(prefabPath, prefab, error);
     }
     error = "The entity '" ~ localId ~ "' has no component " ~ (componentIndex + 1).to!string ~ ".";
