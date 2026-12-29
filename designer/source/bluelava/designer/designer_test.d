@@ -3804,7 +3804,7 @@ unittest
     // Two and four keys, and the value they need.
     type("identifier", "walk");
     selectRow("Key: Shift+Space");
-    choose("kind", "Four keys (directions)");
+    choose("kind", "Four controls (directions)");
     assert(note().canFind("Direction (2D)"));
     selectRow("Action (walk)");
     choose("valueKind", "Direction (2D)");
@@ -3817,9 +3817,9 @@ unittest
     choose("down", "None");
     choose("left", "None");
     choose("right", "None");
-    assert(ui.texts[statusIdentifier] == "A binding needs at least one key.");
+    assert(ui.texts[statusIdentifier] == "A binding needs at least one control.");
     assert(file()["bindings"].array[1]["right"]["control"].str == "key.d");
-    choose("kind", "Two keys (less and more)");
+    choose("kind", "Two controls (less and more)");
     binding = file()["bindings"].array[1];
     assert(binding["negative"]["control"].str != binding["primary"]["control"].str && "right" !in binding.object);
 
@@ -3869,7 +3869,7 @@ unittest
     assert(controller.redo() && file()["actions"].array.length == 1);
     assert(controller.undo() && readText(path) == full);
 
-    // Bindings of other devices, members the page does not show and untouched lines stay as they are.
+    // Mixed-device bindings stay editable. Changing one binding leaves the others as they are.
     string hand = `{
   "identifier": "controls", "origin": "mine",
   "contexts": [
@@ -3887,17 +3887,19 @@ unittest
 `;
     write(path, hand);
     openDesigner();
-    assert(rows() == ["Context: play", "go", "Other device: controller.left_x", "Key: D", "Key: Keypad +"],
+    assert(rows() == ["Context: play", "go", "Controller: Left stick X", "Key: D", "Key: Keypad +"],
         rows().to!string);
-    selectRow("Other device: controller.left_x");
-    assert(note().canFind("not a keyboard binding"));
+    selectRow("Controller: Left stick X");
+    assert(field("deadZone").length != 0 && field("invert").length != 0);
+    type("deadZone", "0.25");
+    assert(file()["bindings"].array[0]["deadZone"].floating == 0.25);
     selectRow("Key: D");
     choose("primary", "Right");
     check("requiredModifiers.alt", true);
     string written = readText(path);
     foreach (line; [`{ "identifier": "play", "activeByDefault": true, "extra": 1 }`,
         `{ "identifier": "go", "valueKind": "scalar", "context": "play", "repeatDelaySeconds": 0.25 }`,
-        `"control": "controller.left_x" }, "deadZone": 0.20 }`, `{ "nativeCode": 78 }`])
+        `"control": "controller.left_x" }, "deadZone": 0.25 }`, `{ "nativeCode": 78 }`])
     {
         assert(written.canFind(line), written);
     }
