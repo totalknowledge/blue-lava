@@ -36,7 +36,8 @@
 <p>On Linux, the first build installs the latest Sulfur release in <code>external/sulfur/</code> unless that
 folder already holds the same or a newer version. On Windows, Bazel downloads the latest official SDK archive into its own
 repository and generates <code>@sulfur_sdk</code> targets from the SDK manifest, including the DLLs each library needs. Both
-check the archive's SHA-256 and require Sulfur 0.26.1227 or newer.</p>
+check the archive's SHA-256 and require Sulfur 0.26.1229 or newer.</p>
+<p>The release workflow sets <code>BLUELAVA_PIN_SULFUR=1</code> to build both platforms against the exact SDK version in <code>tools/sulfur_release.bzl</code>. For Blue Lava 0.26.1229, that version is Sulfur 0.26.1229.</p>
 <h2 id="resource-resolution">Resource resolution</h2>
 <p>Each <code>ResourceProviderRegistry</code> registers a Sulfur asset provider under a per-context URI scheme and unregisters it during destruction. <code>nativeLocation(identifier)</code> names a resource as <code>&lt;scheme&gt;://&lt;provider&gt;/&lt;percent-encoded resource path&gt;</code>. Sulfur resolves relative references using its URL rules and asks the registry's provider callback for the bytes. The callback checks the source document's scheme, provider, and drawer. Sulfur's location-based cache keeps resources from separate registries distinct.</p>
 <p>Native callback-owned resource bytes are allocated outside the D GC and released exactly once through <code>sulfur_asset_resource.release</code>. Empty and oversized resources are refused using Sulfur's byte limit.</p>
