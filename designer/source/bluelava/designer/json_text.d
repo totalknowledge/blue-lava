@@ -162,6 +162,43 @@ struct JsonLayout
         return depth.to!string ~ "\n" ~ compact;
     }
 
+    /// Keep a single-line record on one line when an editor changes a scalar field.
+    /// Structural edits and new records still use the normal multi-line formatter.
+    void keepInlineRecord(size_t depth, const JSONValue before, const JSONValue after)
+    {
+        import std.string : indexOf;
+        if (before.type != JSONType.object || after.type != JSONType.object ||
+            before.orderedObject.length != after.orderedObject.length)
+            return;
+        auto span = original(depth, compactJson(before));
+        if (!span.length || span.indexOf('\n') >= 0 || span.indexOf('\r') >= 0)
+            return;
+        auto key = keyOf(depth, compactJson(after));
+        if (key in spans)
+            return;
+
+        string text = "{ ";
+        foreach (i, entry; after.orderedObject)
+        {
+            auto prior = before.orderedObject[i];
+            if (entry.key != prior.key)
+                return;
+            auto value = compactJson(entry.value);
+            if (entry.value.type == JSONType.object || entry.value.type == JSONType.array)
+            {
+                if (value != compactJson(prior.value))
+                    return;
+                value = original(depth + 1, value);
+                if (value is null)
+                    return;
+            }
+            if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0)
+                return;
+            text ~= (i ? ", " : "") ~ compactJson(JSONValue(entry.key)) ~ ": " ~ value;
+        }
+        spans[key] = text ~ " }";
+    }
+
     /// The original text of `compact` at `depth`, or null.
     string original(size_t depth, string compact) const
     {

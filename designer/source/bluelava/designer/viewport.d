@@ -8,6 +8,7 @@ import bluelava.designer.modeling;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import core.time : MonoTime;
+import bluelava.designer.timeline : TimelinePreview;
 import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface, spriteSurface;
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
@@ -243,7 +244,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, SpritePreview
+final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, SpritePreview, TimelinePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -571,6 +572,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
 
     void unload()
     {
+        stopCues();
+        posed = null;
         closeSprites();
         closeTiles();
         stopPreview();
@@ -1919,10 +1922,66 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         return true;
     }
 
-    private void applyTransform(size_t row)
+    private bool[size_t] posed;
+
+    void showPose(size_t row, EntityTransform pose)
+    {
+        if (row !in transforms)
+            return;
+        posed[row] = true;
+        applyTransform(row, &pose);
+    }
+
+    void clearPose()
+    {
+        foreach (row; posed.byKey)
+            applyTransform(row);
+        posed = null;
+    }
+
+    private struct Voice
+    {
+        SoundHandle handle;
+        ulong remaining;
+    }
+    private Voice[] voices;
+
+    bool playCue(string resource, ulong duration)
+    {
+        SoundHandle sound;
+        audio = cast(AudioCapability) context.modules().capabilityProvider(audioCapability);
+        if (audio is null || audio.createUiSound(resource, sound) != AudioStatus.success)
+            return false;
+        if (audio.play(sound) != AudioStatus.success)
+        {
+            cast(void) audio.destroySound(sound);
+            return false;
+        }
+        voices ~= Voice(sound, duration);
+        return true;
+    }
+
+    void stopCues() { tickCues(ulong.max); }
+
+    void tickCues(ulong delta)
+    {
+        import std.algorithm : remove;
+        foreach_reverse (i; 0 .. voices.length)
+        {
+            if (voices[i].remaining > delta)
+                voices[i].remaining -= delta;
+            else
+            {
+                cast(void) audio.destroySound(voices[i].handle);
+                voices = voices.remove(i);
+            }
+        }
+    }
+
+    private void applyTransform(size_t row, EntityTransform* preview = null)
     {
         auto reference = row in entities;
-        auto transform = row in transforms;
+        auto transform = preview is null ? row in transforms : preview;
         if (domain is null || reference is null || transform is null)
             return;
         SceneTransformComponent value;

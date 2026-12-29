@@ -15,13 +15,16 @@ import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
+import bluelava.designer.timeline;
+import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInterpolation, sampleKeys;
+import core.time : MonoTime;
 import bluelava.designer.pages;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
-    designerSceneDirectory, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
+    designerSceneDirectory, assignTimeline, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
     importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
@@ -3004,6 +3007,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void reloadComposition(string prefabPath, string localId, CompositionNodeKind kind,
         size_t componentIndex = size_t.max)
     {
+        if (timelineOpen)
+            resetTimeline(true);
         CompositionNode previous;
         bool hadSelection = selectedNode < composition.nodes.length;
         if (hadSelection)
@@ -3199,6 +3204,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         selectedNode = index;
+        if (timelineOpen)
+        {
+            if (composition.nodes[index].domainIdentifier != timeline.domain)
+                resetTimeline(true);
+            else
+                showTimeline();
+        }
         if (fromViewport)
         {
             cast(void) ui.selectCollectionItem(tree, compositionIdBase + index + 1, true);
@@ -3335,6 +3347,310 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         };
         UiFailure failure;
         cast(void) ui.createControl(ui.findControl(modelerArtworkPreviewIdentifier), image, artworkPreview, failure);
+    }
+
+    private SceneTimeline timeline;
+    private bool timelineOpen, timelinePlaying, syncingTime;
+    private ulong cursor;
+    private size_t channel, soundIndex;
+    private string[] sounds;
+    private KeyInterpolation curve;
+    private MonoTime lastTick;
+
+    private string timelinePath()
+    {
+        return buildPath(composition.sourceRoot, "cutscene", timelineId ~ ".json");
+    }
+
+    private void resetTimeline(bool close = false)
+    {
+        timelinePlaying = false;
+        auto preview = cast(TimelinePreview) viewport;
+        if (preview !is null)
+        {
+            preview.clearPose();
+            preview.stopCues();
+        }
+        cursor = 0;
+        if (close)
+        {
+            timelineOpen = false;
+            cast(void) ui.setVisible(ui.findControl(timelinePanel), false);
+        }
+    }
+
+    private void showTimeline(bool fields = true)
+    {
+        syncingTime = true;
+        scope (exit) syncingTime = false;
+        auto row = compositionEntity(composition, selectedNode);
+        string summary = (cursor/ms).to!string ~ " / " ~ (timeline.duration/ms).to!string ~ " ms";
+        auto property = transformProperties[channel];
+        size_t active = size_t.max;
+        double value;
+        if (row < composition.nodes.length)
+        {
+            auto node = composition.nodes[row];
+            active = timeline.find(node, property);
+            value = channel < 3 ? node.translation[channel] : node.scale[channel-3];
+            summary ~= "   " ~ node.localId ~ "." ~ property;
+        }
+        foreach (i, cue; timeline.cues)
+        {
+            if (i == active)
+            {
+                value = sampleKeys(cue.keys, cursor);
+                foreach (key; cue.keys)
+                {
+                    summary ~= "   " ~ (key.timeNanoseconds == cursor ? "◆ " : "◇ ") ~
+                        (key.timeNanoseconds/ms).to!string;
+                    if (key.timeNanoseconds == cursor && fields)
+                        curve = key.interpolation;
+                }
+            }
+            if (!cue.keys.length)
+                summary ~= "   ♪ " ~ baseName(cue.resource) ~ " @ " ~ (cue.startNanoseconds/ms).to!string;
+        }
+        setField(tl ~ "tracks", summary);
+        setField(tl ~ "play", timelinePlaying ? "Pause" : "Play");
+        cast(void) ui.setValue(ui.findControl(tl ~ "scrub"), 1000.0 * cursor / timeline.duration);
+        setField(tl ~ "time", (cursor/ms).to!string);
+        if (fields)
+        {
+            setField(tl ~ "value", value.to!string);
+            setField(tl ~ "property", property);
+            setField(tl ~ "curve", curve.to!string);
+            setField(tl ~ "sound", sounds.length ? baseName(sounds[soundIndex]) ~ " ›" : "No audio");
+        }
+    }
+
+    private void sampleTimeline(ulong time, bool playing, bool first = false)
+    {
+        auto preview = cast(TimelinePreview) viewport;
+        if (preview !is null)
+        {
+            if (!playing)
+                preview.stopCues();
+            else
+                preview.tickCues(time - cursor);
+            foreach (row, pose; timeline.pose(composition, time))
+                preview.showPose(row, pose);
+            if (playing)
+                foreach (cue; timeline.cues)
+                {
+                    ulong start = cue.startNanoseconds;
+                    ulong end = start + cue.durationNanoseconds;
+                    if (!cue.keys.length && (start > cursor || (first && start == cursor)) &&
+                        start <= time && time < end && !preview.playCue("content://" ~ cue.resource, end - time))
+                        showStatus("Cannot play " ~ cue.resource ~ " at " ~ (start/ms).to!string ~ " ms.");
+                }
+        }
+        cursor = time;
+        timelinePlaying = playing && time < timeline.duration;
+        showTimeline(!timelinePlaying);
+    }
+
+    private void tickTimeline()
+    {
+        if (!timelineOpen || !timelinePlaying)
+            return;
+        auto now = MonoTime.currTime;
+        ulong delta = (now - lastTick).total!"nsecs";
+        lastTick = now;
+        try
+        {
+            sampleTimeline(cursor + min(delta, timeline.duration - cursor), true);
+        }
+        catch (Exception ex)
+        {
+            resetTimeline();
+            showStatus(ex.msg);
+        }
+    }
+
+    private void timelineAction(string action, double slider = 0)
+    {
+        import std.exception : enforce;
+        import std.file : mkdirRecurse;
+        import std.path : dirName;
+        import std.algorithm : remove;
+        try
+        {
+            if (action == "toggleClose" || (timelineOpen && action == "toggle"))
+            {
+                resetTimeline(true);
+                return;
+            }
+            if (action == "undo")
+            {
+                if (undo() && !timelineOpen)
+                    timelineAction("toggle");
+                return;
+            }
+            auto row = compositionEntity(composition, selectedNode);
+            enforce(row < composition.nodes.length, "Select a transformed entity in the hierarchy.");
+            auto node = composition.nodes[row];
+            auto path = timelinePath();
+            if (action == "toggle")
+            {
+                timeline = exists(path) ? SceneTimeline.decode(readText(path)) : SceneTimeline(node.domainIdentifier);
+                enforce(timeline.domain == node.domainIdentifier, "Select an entity in domain " ~ timeline.domain);
+                sounds = projectAudioResources(composition.sourceRoot);
+                soundIndex = 0;
+                timelineOpen = true;
+                cast(void) ui.setVisible(ui.findControl(timelinePanel), true);
+                setField(tl ~ "length", "1000");
+                showTimeline();
+                timeline.pose(composition, 0);
+                return;
+            }
+            if (!timelineOpen)
+                return;
+            auto preview = cast(TimelinePreview) viewport;
+            if (action == "play")
+            {
+                if (timelinePlaying)
+                    sampleTimeline(cursor, false);
+                else
+                {
+                    if (cursor >= timeline.duration)
+                        cursor = 0;
+                    lastTick = MonoTime.currTime;
+                    sampleTimeline(cursor, true, true);
+                }
+                return;
+            }
+            timelinePlaying = false;
+            setField(tl ~ "play", "Play");
+            if (preview !is null)
+                preview.stopCues();
+            auto property = transformProperties[channel];
+            auto track = timeline.find(node, property);
+            ulong timeField(string field)
+            {
+                auto value = fieldText(tl ~ field).strip.to!uint;
+                return value * ms;
+            }
+            switch (action)
+            {
+                case "reset": resetTimeline(); showTimeline(); return;
+                case "scrub":
+                    sampleTimeline(cast(ulong)(slider * timeline.duration / (1000.0 * ms) + 0.5) * ms, false);
+                    return;
+                case "go": sampleTimeline(min(timeField("time"), timeline.duration), false); return;
+                case "track":
+                    foreach (step; 1 .. timeline.cues.length + 1)
+                    {
+                        auto cue = timeline.cues[(track == size_t.max ? step - 1 : track + step) % timeline.cues.length];
+                        if (!cue.keys.length)
+                            continue;
+                        auto target = timeline.resolve(composition, cue);
+                        foreach (i, name; transformProperties)
+                            if (name == cue.target)
+                                channel = i;
+                        selectNode(target, true, [target]);
+                        return;
+                    }
+                    showStatus("Set a key to create a track.");
+                    return;
+                case "property":
+                    channel = (channel + 1) % transformProperties.length;
+                    showTimeline();
+                    return;
+                case "curve":
+                    curve = cast(KeyInterpolation)((curve + 1) % 3);
+                    setField(tl ~ "curve", curve.to!string);
+                    return;
+                case "sound":
+                    if (sounds.length)
+                        soundIndex = (soundIndex + 1) % sounds.length;
+                    showTimeline();
+                    return;
+                case "previous", "next":
+                    enforce(track != size_t.max, "Set a key first.");
+                    auto keys = timeline.cues[track].keys;
+                    ulong next = action == "next" ? keys[0].timeNanoseconds : keys[$-1].timeNanoseconds;
+                    foreach (key; keys)
+                    {
+                        if (action == "previous" && key.timeNanoseconds < cursor)
+                            next = key.timeNanoseconds;
+                        if (action == "next" && key.timeNanoseconds > cursor)
+                        {
+                            next = key.timeNanoseconds;
+                            break;
+                        }
+                    }
+                    sampleTimeline(next, false);
+                    return;
+                case "put", "move", "erase", "add", "remove", "startup": break;
+                default: return;
+            }
+            auto edit = exists(path) ? SceneTimeline.decode(readText(path)) : SceneTimeline(timeline.domain);
+            enforce(edit.domain == node.domainIdentifier, "Select an entity in domain " ~ edit.domain);
+            ulong at = timeField("time");
+            if (action == "put" || action == "move")
+                edit.put(node, property, TransformKey(at, fieldText(tl ~ "value").strip.to!double, curve),
+                    action == "move" ? cursor : ulong.max);
+            if (action == "erase")
+                edit.erase(edit.find(node, property), cursor);
+            if (action == "add" || action == "remove")
+            {
+                enforce(sounds.length, "Add a project sound to audio/ first.");
+                if (action == "add")
+                    edit.sound(at, sounds[soundIndex], timeField("length"));
+                else
+                {
+                    auto count = edit.cues.length;
+                    foreach (i, cue; edit.cues)
+                        if (cue.startNanoseconds == at && "content://" ~ cue.resource == sounds[soundIndex])
+                        {
+                            edit.cues = edit.cues.remove(i);
+                            break;
+                        }
+                    enforce(count != edit.cues.length, "No matching sound at that time.");
+                }
+            }
+            edit.pose(composition, at);
+            string text = edit.encode();
+            SceneTimeline.decode(text);
+            auto manifest = composition.manifestPath;
+            bool startup = action == "startup";
+            bool audio = action == "add" || (startup && edit.cues.canFind!(c => !c.keys.length));
+            auto before = captureFiles(startup ? [manifest] : audio ? [path, manifest] : [path]);
+            foreach (state; before)
+                enforce(state.exists || !exists(state.path), "Cannot read " ~ state.path);
+            mkdirRecurse(dirName(path));
+            string error;
+            try
+            {
+                if (startup)
+                {
+                    enforce(edit.cues.length, "Add a key or sound first.");
+                    if (!assignTimeline(manifest, timelineResource, edit.domain, error))
+                        throw new Exception(error);
+                }
+                else
+                    write(path, text);
+                if (audio && !enableManifestAudio(manifest, error))
+                    throw new Exception(error);
+            }
+            catch (Exception ex)
+            {
+                foreach (state; before)
+                    state.restore(error);
+                throw ex;
+            }
+            recordModeler("Timeline " ~ action, before);
+            timeline = edit;
+            if (preview !is null)
+                preview.clearPose();
+            sampleTimeline(min(at, timeline.duration), false);
+            showStatus(action == "startup" ? "Assigned startup cutscene." : "Saved timeline.");
+        }
+        catch (Exception ex)
+        {
+            showStatus(ex.msg);
+        }
     }
 
     private SpriteBook sprites;
@@ -5050,6 +5366,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Applies a finished capture and refreshes the controller test while the Input page is shown.
     void pollInput()
     {
+        tickTimeline();
         if (inputListening && editInput !is null)
         {
             auto capture = editInput.bindingCaptureState();
@@ -5586,6 +5903,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Handles the Domain Modeler's toolbar, Add menu and Property Inspector. True when handled.
     private bool handleModelerEvent(const UiEvent event)
     {
+        if (event.controlIdentifier.startsWith(tl))
+        {
+            if (event.kind == UiEventKind.activated)
+                timelineAction(event.controlIdentifier[tl.length .. $]);
+            else if (!syncingTime && event.controlIdentifier == tl ~ "scrub" &&
+                (event.kind == UiEventKind.sliderPreviewChanged || event.kind == UiEventKind.sliderValueChanged))
+                timelineAction("scrub", event.value);
+            return true;
+        }
         if (event.kind == UiEventKind.modalOpened)
         {
             openModals[event.controlIdentifier] = true;
@@ -5735,6 +6061,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void updateViewportVisibility()
     {
+        if (timelineOpen && (shownPage != modelerPageIdentifier || openModals.length))
+            resetTimeline(true);
         if (viewport !is null)
         {
             auto preview = cast(SpritePreview)viewport;

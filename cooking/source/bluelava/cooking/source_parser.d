@@ -2680,6 +2680,29 @@ private bool parseCutsceneCueJson(const ref JSONValue obj, out CutsceneCue cue, 
         return false;
     }
     cue.camera = cast(uint) cameraVal;
+    if (auto keys = "keys" in obj)
+    {
+        if (keys.type != JSONType.array || !keys.array.length ||
+            !readOptStr(obj, "prefab", cue.prefab, error) ||
+            !readOptStr(obj, "localId", cue.localId, error))
+        {
+            error = "Invalid transform track " ~ cue.identifier;
+            return false;
+        }
+        foreach (ref item; keys.array)
+        {
+            TransformKey key;
+            if (item.type != JSONType.object || !("timeNanoseconds" in item) || !("value" in item) ||
+                !readOptUlong(item, "timeNanoseconds", key.timeNanoseconds, error) ||
+                !readOptDouble(item, "value", key.value, error) ||
+                !readOptEnum!KeyInterpolation(item, "interpolation", key.interpolation, error))
+            {
+                error = "Invalid key on " ~ cue.identifier ~ ": " ~ error;
+                return false;
+            }
+            cue.keys ~= key;
+        }
+    }
 
     if (auto caps = "captions" in obj)
     {

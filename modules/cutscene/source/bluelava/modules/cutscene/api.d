@@ -26,6 +26,38 @@ struct CaptionText
     bool accessibility;
 }
 
+enum transformProperties = ["translationX", "translationY", "translationZ", "scaleX", "scaleY", "scaleZ"];
+enum KeyInterpolation { linear, step, smooth }
+
+struct TransformKey
+{
+    ulong timeNanoseconds;
+    double value;
+    KeyInterpolation interpolation;
+}
+
+/// Keys are relative to the cue. The outgoing key controls the following interval.
+double sampleKeys(const(TransformKey)[] keys, ulong time)
+{
+    assert(keys.length);
+    if (time <= keys[0].timeNanoseconds)
+        return keys[0].value;
+    foreach (i; 1 .. keys.length)
+    {
+        auto b = keys[i];
+        if (time >= b.timeNanoseconds)
+            continue;
+        auto a = keys[i - 1];
+        if (a.interpolation == KeyInterpolation.step)
+            return a.value;
+        double t = cast(double)(time - a.timeNanoseconds) / (b.timeNanoseconds - a.timeNanoseconds);
+        if (a.interpolation == KeyInterpolation.smooth)
+            t = t * t * (3 - 2 * t);
+        return a.value * (1 - t) + b.value * t;
+    }
+    return keys[$ - 1].value;
+}
+
 struct CutsceneCue
 {
     string identifier;
@@ -40,6 +72,8 @@ struct CutsceneCue
     bool retain;
     uint camera;
     ulong fadeInNanoseconds, fadeOutNanoseconds;
+    string prefab, localId;
+    TransformKey[] keys;
 }
 
 struct CutsceneSegment
@@ -215,6 +249,20 @@ private bool validCue(const CutsceneCue cue)
         cue.fadeInNanoseconds > cue.durationNanoseconds ||
         cue.fadeOutNanoseconds > cue.durationNanoseconds - cue.fadeInNanoseconds)
         return false;
+    if (cue.keys.length)
+    {
+        import std.algorithm : canFind;
+        if (cue.kind != CutsceneCueKind.transform || !cue.authoritative || cue.entity ||
+            cue.values.length || !cue.durationNanoseconds || !validIdentifier(cue.prefab) ||
+            !validIdentifier(cue.localId) || !transformProperties.canFind(cue.target))
+            return false;
+        foreach (i, key; cue.keys)
+            if (!isFinite(key.value) || key.timeNanoseconds > cue.durationNanoseconds ||
+                (i && key.timeNanoseconds <= cue.keys[i-1].timeNanoseconds) ||
+                key.interpolation < KeyInterpolation.min || key.interpolation > KeyInterpolation.max)
+                return false;
+        return true;
+    }
     foreach (value; cue.values)
         if (!isFinite(value))
         return false;

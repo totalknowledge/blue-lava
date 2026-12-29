@@ -662,9 +662,11 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
                 if (!signal(sequence, cue))
                     return fail(sequence, "unable to publish cue " ~ cue.identifier);
             }
-            else if (!entry.complete && !beginCue(sequence, cue, seeking || sequence.request.manual ? localTime - start : 0, entry))
+            else if (!entry.complete && !beginCue(sequence, cue, seeking || sequence.request.manual || cue.keys.length ? localTime - start : 0, entry))
             {
-                return fail(sequence, "unable to start cue " ~ cue.identifier);
+                return fail(sequence, "unable to start cue " ~ cue.identifier ~
+                    (cue.keys.length ? " (" ~ cue.prefab ~ "/" ~ cue.localId ~ "." ~ cue.target ~
+                        " at " ~ localTime.to!string ~ " ns)" : ""));
             }
             sequence.cues[cue.identifier] = entry;
         }
@@ -684,7 +686,9 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
             case CutsceneCueKind.shader: return changeShader(sequence, cue, running);
             case CutsceneCueKind.ui: return changeVisibility(cue, running);
             case CutsceneCueKind.prefab: return spawnPrefab(sequence, cue, running);
-            case CutsceneCueKind.transform: return changeTransform(sequence, cue, running);
+            case CutsceneCueKind.transform:
+                return cue.keys.length ? startTrack(sequence, cue, offset, running)
+                    : changeTransform(sequence, cue, running);
             case CutsceneCueKind.signal: return false;
         }
     }
@@ -817,6 +821,61 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
             };
         }
         return true;
+    }
+
+    private bool startTrack(Sequence sequence, const(CutsceneCue) cue, ulong offset, ref RunningCue running)
+    {
+        if (sequence.domain is null)
+            return false;
+        Entity entity;
+        foreach (candidate; sequence.domain.entities().enumerate())
+        {
+            if (candidate.definitionId() != cue.prefab || candidate.localId() != cue.localId)
+                continue;
+            if (entity !is null)
+                return false;
+            entity = candidate;
+        }
+        if (entity is null)
+            return false;
+        auto reference = entity.reference();
+        auto components = sequence.domain.components();
+        SceneTransformComponent original;
+        if (components.has(reference, "bluelava.physics.body") ||
+            components.read(reference, original) != ComponentStatus.success || original.authority != gameplayAuthority)
+            return false;
+
+        static foreach (property; transformProperties)
+        {
+            if (cue.target == property)
+            {
+                ulong elapsed = offset;
+                double last = __traits(getMember, original, property);
+                bool apply(double value)
+                {
+                    // Merge independent tracks without overwriting another property's latest sample.
+                    SceneTransformComponent current;
+                    if (components.read(reference, current) != ComponentStatus.success ||
+                        current.authority != gameplayAuthority)
+                        return false;
+                    __traits(getMember, current, property) = last = value;
+                    return components.set(reference, current) == ComponentStatus.success;
+                }
+                running.advance = (delta) {
+                    elapsed += min(delta, cue.durationNanoseconds - elapsed);
+                    return apply(sampleKeys(cue.keys, elapsed));
+                };
+                if (!cue.retain)
+                    running.cleanup = () {
+                        SceneTransformComponent latest;
+                        return components.read(reference, latest) != ComponentStatus.success ||
+                            __traits(getMember, latest, property) != last ||
+                            apply(__traits(getMember, original, property));
+                    };
+                return running.advance(0);
+            }
+        }
+        return false;
     }
 
     private bool changeTransform(Sequence sequence, const(CutsceneCue) cue, ref RunningCue running)

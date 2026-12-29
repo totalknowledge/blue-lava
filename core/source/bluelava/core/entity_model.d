@@ -332,6 +332,10 @@ final class Entity
     ulong contextId() const { return contextIdentifier; }
     string name() const { return entityName; }
     string description() const { return entityDescription; }
+    // The source identity is independent of display names and allocation order.
+    package string prefabLocalId;
+    string localId() const { return prefabLocalId; }
+
     string definitionId() const { return definitionIdentifier; }
     EntityLifecycleState state() const { return lifecycleState; }
 

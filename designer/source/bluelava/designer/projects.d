@@ -2486,6 +2486,39 @@ bool ensureManifestCapability(string manifestPath, string capability, out string
     return true;
 }
 
+/// Assign only a free startup slot. Preserve unrelated cutscenes and manifest layout.
+bool assignTimeline(string manifestPath, string resource, string domain, out string error)
+{
+    JSONValue manifest;
+    JsonLayout layout;
+    bool changed;
+    if (!readEditableManifest(manifestPath, manifest, error, &layout) ||
+        !ensureCapability(manifest, "bluelava.cutscene", changed, error))
+        return false;
+    auto current = member(manifest, "startupCutscene");
+    if (current !is null && jsonText(*current, "resource", "").length &&
+        jsonText(*current, "resource", "") != resource)
+    {
+        error = "A different startup cutscene is already assigned.";
+        return false;
+    }
+    auto start = parseJSON("{}", JSONOptions.preserveObjectOrder);
+    start["resource"] = resource;
+    start["domain"] = domain;
+    start["allowGameplay"] = true;
+    setMember(manifest, "startupCutscene", start);
+    try
+    {
+        write(manifestPath, prettyJson(manifest, "", &layout) ~ "\n");
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.msg;
+        return false;
+    }
+}
+
 /// Enables the audio capability in the manifest and declares the setting that lets the Player send a
 /// domain's sounds to the speakers, which it does not do without one. A setting that the project
 /// already declares keeps its value.

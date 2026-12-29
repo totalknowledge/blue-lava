@@ -740,6 +740,14 @@ final class InputDocument
                 return false;
             }
             JsonLayout layout = JsonLayout.of(text);
+            foreach (kind; [InputNodeKind.context, InputNodeKind.action, InputNodeKind.binding])
+            {
+                auto before = entries(root, kind);
+                auto after = entries(edited, kind);
+                if (before.length == after.length)
+                    foreach (i, item; after)
+                        layout.keepInlineRecord(2, before[i], item);
+            }
             string written = prettyJson(edited, "", &layout) ~ "\n";
             write(path, written);
             text = written;

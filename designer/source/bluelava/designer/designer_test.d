@@ -3948,6 +3948,7 @@ unittest
     assert(field("deadZone").length != 0 && field("invert").length != 0);
     type("deadZone", "0.25");
     assert(file()["bindings"].array[0]["deadZone"].floating == 0.25);
+    string afterDeadZone = readText(path);
     selectRow("Key: D");
     choose("primary", "Right");
     check("requiredModifiers.alt", true);
@@ -3966,7 +3967,9 @@ unittest
     type("identifier", "run");
     assert(file()["actions"].array[0]["context"].str == "run" &&
         "contextIdentifier" !in file()["actions"].array[0].object);
-    assert(controller.undo() && controller.undo() && controller.undo() && readText(path) == hand);
+    // Undo the context rename, modifier and key choice before undoing the dead-zone edit.
+    assert(controller.undo() && controller.undo() && controller.undo() && readText(path) == afterDeadZone);
+    assert(controller.undo() && readText(path) == hand);
 
     // A file changed elsewhere is read again before anything is written over it.
     string outside = hand.replace("mine", "theirs");
@@ -4049,7 +4052,7 @@ unittest
 }
 
 // The Domain Modeler's view slider and tool buttons sit at the bottom of the Property Inspector, below
-// its fields and details, and nothing sits under the viewport.
+// its fields and details. The optional timeline takes no space until opened.
 unittest
 {
     UiControlDescription root = designerInterface();
@@ -4065,7 +4068,8 @@ unittest
         "designer.modeler.dimension.row", "designer.modeler.dimension.stage", "designer.modeler.tools",
         "designer.modeler.actions"], order.to!string);
     const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
-    assert(viewport.children.length == 1 && viewport.children[0].identifier == modelerSurfaceIdentifier);
+    assert(viewport.children.length == 2 && viewport.children[0].identifier == modelerSurfaceIdentifier);
+    assert(viewport.children[1].identifier == timelinePanel && !viewport.children[1].visible);
 }
 
 // The UI Designer's model of an interface file: edits keep every other member and its place.
@@ -7264,4 +7268,154 @@ unittest
     assert(sequence.images == ["sprites/01.png","sprites/02.png"]);
     assert(sequence.clip.frames == [0,1]);
     assert(controller.undo() && SpriteBook.decode(parseJSON(readText(file))["extras"]).clip.frames == [1,0,2,3]);
+}
+
+// A saved track uses the same cutscene parser and timebase as the packaged Player.
+unittest
+{
+    import bluelava.designer.timeline;
+    import bluelava.modules.cutscene.api;
+    import bluelava.designer.edit_history;
+    import std.exception : collectException;
+    CompositionNode entity;
+    entity.kind = CompositionNodeKind.entity;
+    entity.domainIdentifier = "world";
+    entity.prefabIdentifier = "hero";
+    entity.localId = "camera";
+    entity.translation = [42, 3, 1];
+    CompositionNode component;
+    component.kind = CompositionNodeKind.component;
+    component.name = transformComponentType;
+    component.parent = 0;
+    component.properties = parseJSON(`{"authority":"gameplay"}`);
+    ProjectComposition scene;
+    scene.nodes = [entity, component];
+    SceneTimeline timeline = SceneTimeline("world");
+    timeline.put(entity, "translationX", TransformKey(1000 * ms, 8));
+    timeline.put(entity, "translationX", TransformKey(0, 0));
+    timeline.put(entity, "translationX", TransformKey(500 * ms, 6, KeyInterpolation.step));
+    timeline.sound(500 * ms, "content://@audio:click.wav", 250 * ms);
+    auto saved = timeline.encode();
+    auto loaded = SceneTimeline.decode(saved);
+    assert(loaded.pose(scene, 250 * ms)[0].translation[0] == 3);
+    assert(loaded.pose(scene, 750 * ms)[0].translation[0] == 6);
+    assert(loaded.pose(scene, 1000 * ms)[0].translation[0] == 8);
+    assert(scene.nodes[0].translation[0] == 42);
+    assert(loaded.cues[1].startNanoseconds == loaded.cues[0].keys[1].timeNanoseconds);
+    loaded.put(entity, "translationX", TransformKey(600 * ms, 5, KeyInterpolation.smooth), 500 * ms);
+    assert(loaded.pose(scene, 800 * ms)[0].translation[0] == 6.5);
+    loaded.erase(0, 600 * ms);
+    assert(loaded.cues[0].keys.length == 2);
+    auto folder = scratchDirectory("timeline");
+    scope (exit) rmdirRecurse(folder);
+    auto path = buildPath(folder, "timeline.json");
+    write(path, saved);
+    auto before = captureFiles([path]);
+    write(path, loaded.encode());
+    auto history = new EditHistory;
+    assert(history.record("Move and delete", before));
+    string label, error;
+    assert(history.undo(label, error) && readText(path) == saved);
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    auto game = buildPath(folder, "project", "game");
+    foreach (name; ["prefab", "audio", "cutscene"])
+        mkdirRecurse(buildPath(game, name));
+    write(buildPath(folder, "project.json"), `{"projectIdentifier":"demo"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"demo","title":"Demo","version":"1.0.0",
+        "license":"MIT","supportedEnvironments":["headless"],"requiredCapabilities":["bluelava.scene"],
+        "startupDomains":[{"identifier":"world","stepMode":"fixed"}],
+        "startupInstances":[{"domainIdentifier":"world","prefabIdentifier":"hero"}]}`);
+    auto prefab = buildPath(game, "prefab", "hero.json");
+    write(prefab, `{"identifier":"hero","entities":[{"localId":"camera","name":"Camera","components":[
+        {"typeIdentifier":"bluelava.scene.transform","properties":{"authority":"gameplay"}}]}]}`);
+    write(buildPath(game, "cutscene", timelineId ~ ".json"), saved);
+    write(buildPath(game, "audio", "click.wav"), "sound fixture");
+    string issue;
+    assert(assignTimeline(buildPath(game, "manifest.json"), timelineResource, "world", issue), issue);
+    assert(enableManifestAudio(buildPath(game, "manifest.json"), issue), issue);
+    auto cooker = new ContentCooker;
+    auto report = cooker.cookProject(folder);
+    assert(report.ok, report.diagnostics.to!string);
+    {
+        auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+        assert(db !is null);
+        scope (exit) db.destroy();
+        CutsceneDefinition packaged;
+        assert(db.loadCutsceneDefinition(timelineId, packaged, error), error);
+        auto cues = packaged.segments[0].cues;
+        assert(cues[0].keys == timeline.cues[0].keys);
+        assert(cues[1].resource == "@audio:click.wav" && cues[1].startNanoseconds == 500 * ms);
+        foreach (time; [0, 250, 500, 750, 1000])
+            assert(sampleKeys(cues[0].keys, time * ms) == timeline.pose(scene, time * ms)[0].translation[0]);
+    }
+    remove(prefab);
+    foreach (broken; [cooker.validateProject(folder), cooker.cookProject(folder)])
+        assert(!broken.ok && broken.diagnostics.to!string.canFind("hero/camera.translationX at 0 ms"));
+    scene.nodes[0].localId = "missing";
+    auto failure = collectException(loaded.pose(scene, 0));
+    assert(failure.msg.canFind("hero/camera.translationX at 0 ms"));
+}
+
+unittest
+{
+    import bluelava.designer.timeline;
+    import bluelava.designer.modeling : DomainViewport, EntityTransform;
+
+    static class TimelineViewport : BlackHole!DomainViewport, TimelinePreview
+    {
+        double x = -1;
+        void showPose(size_t row, EntityTransform pose) { x = pose.translation[0]; }
+        void clearPose() { x = -1; }
+        bool playCue(string resource, ulong duration) { return true; }
+        void stopCues() {}
+        void tickCues(ulong delta) {}
+    }
+
+    string root = scratchDirectory("timeline-panel");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"yard","startupDomains":[{"identifier":"level"}],
+        "startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"yard"}]}`);
+    auto path = buildPath(game, "prefab", "yard.json");
+    string prefab = `{"identifier":"yard","entities":[{"localId":"dog","name":"Dog","components":[
+        {"typeIdentifier":"bluelava.scene.transform","properties":{"authority":"gameplay","translationX":3}}]}]}`;
+    write(path, prefab);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto viewport = new TimelineViewport;
+    controller.attachViewport(viewport);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    UiEvent selection;
+    selection.controlIdentifier = modelerHierarchyIdentifier;
+    selection.kind = UiEventKind.collectionSelectionChanged;
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Dog")
+            selection.itemId = id;
+    controller.onUiEvent(selection);
+    void press(string id) { controller.onUiEvent(buttonEvent(tl ~ id)); }
+    press("toggle");
+    press("put");
+    assert(viewport.x == 3, ui.texts[statusIdentifier]);
+    ui.texts[tl ~ "time"] = "1000";
+    ui.texts[tl ~ "value"] = "9";
+    press("put");
+    UiEvent scrub;
+    scrub.controlIdentifier = tl ~ "scrub";
+    scrub.kind = UiEventKind.sliderPreviewChanged;
+    scrub.value = 500;
+    controller.onUiEvent(scrub);
+    assert(viewport.x == 6);
+    press("reset");
+    assert(viewport.x == -1 && readText(path) == prefab);
+    press("startup");
+    auto manifest = parseJSON(readText(buildPath(game, "manifest.json")));
+    assert(manifest["startupCutscene"]["resource"].str == timelineResource);
+    press("undo");
+    assert(!("startupCutscene" in parseJSON(readText(buildPath(game, "manifest.json")))));
 }
