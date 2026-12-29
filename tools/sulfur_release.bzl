@@ -10,9 +10,9 @@ installed. An SDK of the same or a newer version, such as one built locally and 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _LINUX_ARCHIVE = "sulfur-linux-x86_64.tar.gz"
 _WINDOWS_ARCHIVE = "sulfur-windows-x86_64.zip"
-_SELECTOR_RELEASE = "0.26.1227"
-_LINUX_SELECTOR_SHA256 = "24319916a91a47c072657ba6e090e67af92f05c95f3a12b6cd4823b091a4d7cf"
-_WINDOWS_SELECTOR_SHA256 = "cce3b80f9d260902b222253d9b291294848dd04c92e3c3d68ac0a8b1b836efec"
+_SELECTOR_RELEASE = "0.26.1229"
+_LINUX_SELECTOR_SHA256 = "fdb06b3410dc44f2edcbae2fc8fa7cd61a0c16e87d15e4da73a4289c3c7baab8"
+_WINDOWS_SELECTOR_SHA256 = "fc44f6b490e4e5e2a0759d6fa5c893bc96b51e31b702b1fc4a40e0dee82623ad"
 
 def _version_numbers(version):
     numbers = []
@@ -223,6 +223,8 @@ def _install_windows_release(rctx, release, release_version, sdk_path):
     print("Installed Sulfur release %s." % release_version)
 
 def _lookup_release(rctx):
+    if rctx.getenv("BLUELAVA_PIN_SULFUR") == "1":
+        return None, _SELECTOR_RELEASE
     rctx.report_progress("Checking the latest Sulfur release")
     lookup = rctx.download(url = _LATEST_RELEASE_API, output = "latest-release.json", allow_fail = True)
     release = None
@@ -259,6 +261,8 @@ def _sulfur_release_repository_impl(rctx):
     release, release_version = _lookup_release(rctx)
     installed_numbers = _version_numbers(installed_version) if installed_version != None else None
     release_numbers = _version_numbers(release_version)
+    if installed_numbers != None and installed_numbers > release_numbers and rctx.getenv("BLUELAVA_PIN_SULFUR") == "1":
+        fail("Release builds require exactly Sulfur %s, found %s." % (_SELECTOR_RELEASE, installed_version))
     if installed_numbers == None or release_numbers > installed_numbers:
         installed_subsystems = []
         if installed_numbers != None:
