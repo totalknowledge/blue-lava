@@ -506,6 +506,7 @@ final class PrefabRegistry
                     "creating the entity failed with " ~ createSt.to!string);
             }
             EntityReference createdRef = entOut.reference;
+            liveEnt.prefabLocalId = entSpec.localId;
             result.entities ~= createdRef;
             result.byLocalId[entSpec.localId] = createdRef;
 

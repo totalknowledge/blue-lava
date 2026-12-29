@@ -787,7 +787,7 @@ final class ContentCooker
                         ++pkgRep.cookedCount;
                     }
                 }
-                CookDiagnostic[] sceneProblems = checkScenes(files, layout);
+                CookDiagnostic[] sceneProblems = checkScenes(files, layout) ~ checkTimeline(files, layout, manifest);
                 if (sceneProblems.length != 0)
                 {
                     pkgRep.ok = false;
@@ -1054,6 +1054,14 @@ final class ContentCooker
         if (!scanSourceFiles(layout.sourceDirectory, layout.manifestPath, files, parseErr, &sourceHashes))
         {
             rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.sourceDirectory, parseErr);
+            return rep;
+        }
+
+        // A removed prefab or sound can break an unchanged track during incremental cooking.
+        auto timelineProblems = checkTimeline(files, layout, manifest);
+        if (timelineProblems.length)
+        {
+            rep.diagnostics ~= timelineProblems;
             return rep;
         }
 
@@ -1609,6 +1617,85 @@ final class ContentCooker
         }
         error = null;
         return true;
+    }
+
+    private CookDiagnostic[] checkTimeline(const SourceFileEntry[] files, const SourcePackageLayout layout,
+        const GameManifest manifest)
+    {
+        import bluelava.modules.cutscene.api : CutsceneCueKind;
+        enum path = "cutscene/designer.timeline.json";
+        CookDiagnostic[] errors;
+        void report(string message)
+        {
+            errors ~= CookDiagnostic(true, layout.packageIdentifier, path, message);
+        }
+        bool startup = manifest.startupCutscene.resource == "game://@cutscene:designer.timeline";
+        if (!files.canFind!(f => f.relativePathStr == path))
+        {
+            if (startup)
+                report("Missing startup timeline.");
+            return errors;
+        }
+        string text = readText(buildPath(layout.sourceDirectory, path));
+        string error;
+        CutsceneDefinition def;
+        if (!parseCutsceneDefinitionJson(text, "designer.timeline", def, error) ||
+            !validateCutsceneDefinition(def, error))
+        {
+            report(error);
+            return errors;
+        }
+        auto root = parseJSON(text);
+        auto domain = "designerDomain" in root;
+        if (domain is null || domain.type != JSONType.string)
+            return errors; // A hand-authored cutscene with the same file name.
+        if (startup && manifest.startupCutscene.domain != domain.str)
+            report("Timeline domain does not match the startup cutscene.");
+        Prefab[string] prefabs;
+        foreach (ref file; files)
+        {
+            if ((file.category != "prefab" && file.category != "entity") ||
+                file.relativePathStr.extension.toLower != ".json")
+                continue;
+            Prefab prefab;
+            auto stem = stripExtension(file.relativePathStr[file.category.length + 1 .. $]);
+            if (parsePrefabJson(readText(file.absolutePath), stem, prefab, error))
+                prefabs[prefab.identifier] = prefab;
+        }
+        foreach (segment; def.segments)
+        foreach (cue; segment.cues)
+        {
+            if (cue.kind == CutsceneCueKind.audio && cue.resource.startsWith("@audio:") &&
+                !files.canFind!(f => f.relativePathStr == "audio/" ~ cue.resource[7 .. $]))
+                report("Missing sound " ~ cue.resource ~ " on " ~ cue.identifier ~ " at " ~
+                    (cue.startNanoseconds / 1_000_000).to!string ~ " ms");
+            if (!cue.keys.length)
+                continue;
+            size_t instances;
+            foreach (instance; manifest.startupInstances)
+                if (instance.domainIdentifier == domain.str && instance.prefabIdentifier == cue.prefab)
+                    ++instances;
+            bool gameplay, physics;
+            if (auto prefab = cue.prefab in prefabs)
+            foreach (entity; prefab.entities)
+            {
+                if (entity.localId != cue.localId)
+                    continue;
+                foreach (component; entity.components)
+                {
+                    physics |= component.typeIdentifier == "bluelava.physics.body";
+                    if (component.typeIdentifier == "bluelava.scene.transform")
+                        foreach (property; component.properties)
+                            if (property.identifier == "authority")
+                                gameplay = property.value.stringValue == "gameplay";
+                }
+            }
+            if (instances != 1 || !gameplay || physics)
+                report("Invalid or ambiguous track " ~ cue.prefab ~ "/" ~ cue.localId ~ "." ~ cue.target ~
+                    " at " ~ (cue.keys[0].timeNanoseconds / 1_000_000).to!string ~
+                    " ms. Expected one gameplay transform without a physics body in " ~ domain.str ~ ".");
+        }
+        return errors;
     }
 
     /// Loads each scene in the package's `scene/` folder as the Player does and describes the ones that

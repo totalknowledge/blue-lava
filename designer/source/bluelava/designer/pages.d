@@ -155,6 +155,8 @@ enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
+enum timelinePanel = "designer.modeler.timeline";
+enum tl = timelinePanel ~ ".";
 enum spriteDialog = "designer.dialog.sprites";
 enum spriteSurface = spriteDialog ~ ".surface";
 enum spriteStatus = spriteDialog ~ ".status";
@@ -1010,7 +1012,7 @@ private UiControlDescription modelerPage()
         kind: UiControlKind.column,
         identifier: "designer.modeler.viewport",
         placement: fill(),
-        children: [surface],
+        children: [surface, timelineControls()],
     };
     UiControlDescription entityName = {
         kind: UiControlKind.textField,
@@ -1138,7 +1140,8 @@ private UiControlDescription modelerPage()
     };
     UiControlDescription inspector = sideColumn("designer.modeler.inspector", "Property Inspector", [
         selection,
-        modelerButton(previewEntity, "Preview entity", "Inspect the selected entity and try its animation and sound"),
+        inspectorRow("", [modelerButton(previewEntity, "Preview entity", "Inspect the selected entity and try its animation and sound"),
+            modelerButton(tl ~ "toggle", "Timeline", "Edit animation tracks and sound cues")]),
         inspectorRow("Entity", [entityName]),
         vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
@@ -1511,6 +1514,43 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddAssetFile: return "Model";
         default: return null;
     }
+}
+
+private UiControlDescription timelineControls()
+{
+    auto width = UiPlacement(UiSize(UiSizeMode.fill, 1));
+    UiControlDescription row(UiControlDescription[] children)
+    {
+        UiControlDescription result = {kind: UiControlKind.row, placement: width, gap: 4, children: children};
+        return result;
+    }
+    UiControlDescription action(string id, string label)
+    {
+        return modelerButton(tl ~ id, label, label);
+    }
+    UiControlDescription field(string id, string label)
+    {
+        UiControlDescription result = {kind: UiControlKind.textField, identifier: tl ~ id,
+            placement: width, accessibilityName: label};
+        result.textField.placeholder = label;
+        compactField(result);
+        return result;
+    }
+    UiControlDescription scrub = {kind: UiControlKind.slider, identifier: tl ~ "scrub",
+        placement: width, minimum: 0, maximum: 1000, tickCount: 11, accessibilityName: "Timeline playhead"};
+    UiControlDescription panel = {kind: UiControlKind.column, identifier: timelinePanel,
+        visible: false, gap: 4, placement: width, children: [
+            wrappedLabel(tl ~ "tracks", "Select an entity to key its transform."),
+            scrub,
+            row([action("play", "Play / pause"), action("reset", "Reset"), field("time", "Time (ms)"),
+                action("go", "Go to ms"), action("previous", "‹ Key"), action("next", "Key ›")]),
+            row([action("property", "Position X"), field("value", "Value"), action("curve", "Linear"),
+                action("put", "Set key"), action("move", "Move to ms"), action("erase", "Delete key")]),
+            row([action("sound", "Sound ›"), field("length", "Length (ms)"), action("add", "Add sound"),
+                action("remove", "Remove sound")]),
+            row([action("track", "Next track"), action("undo", "Undo"), action("startup", "Use at startup"), action("toggleClose", "Close")]),
+        ]};
+    return panel;
 }
 
 UiControlDescription spriteEditorDialog()

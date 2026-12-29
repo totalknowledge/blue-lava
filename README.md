@@ -60,6 +60,13 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+To animate a scene, select an entity with a gameplay transform and choose **Timeline** in the Property Inspector. Use a prefab placed once in its domain. The timeline identifies each entity by prefab and local ID, so changing its display name does not break a track. Physics bodies keep control of their own transforms.
+
+1. Cycle the property button to **translationX**. Enter a time in milliseconds and a value, then click **Set key**. Try values 0, 6 and 8 at 0, 500 and 1000 ms. The interpolation button cycles through linear, step and smooth for the interval after the key.
+2. Select another property or entity to add a track. **Next track** visits existing tracks. Use the key arrows to select a key, enter a new time and click **Move to ms**, or choose **Delete key**. **Undo** reverses the last edit.
+3. To synchronize a sound, cycle through files from the project's `audio/` folder, enter 500 in the time field and set the sound duration in milliseconds. Click **Add sound**. To remove it, choose the same file and time and click **Remove sound**.
+4. Drag the playhead to inspect poses. **Play** runs the tracks with sound. **Reset** restores the authored pose. Edits save to `cutscene/designer.timeline.json` without rewriting the prefab. Choose **Use at startup** to play this timeline when a new game starts. Designer keeps an existing, different startup cutscene intact.
+
 To inspect one entity, double-click it in the Domain Modeler hierarchy or select it and choose **Preview entity** in the Property Inspector. A single click still selects for editing. The preview shows the entity's fields beside the model. Click a field to see its full value. Drag to orbit, Shift-drag to pan, scroll to zoom and use **Frame** to recenter. Toggle individual meshes, the grid or **Isolate** to compare the entity with its surroundings.
 
 Pick a named clip, set **Loop** and **Sound**, then press **Play**. Sound uses the entity's attached audio source with its volume and pitch. Choose **Sound only** to audition it separately. **Stop** ends playback. Closing the preview restores the editor camera and scene without writing to the prefab.

@@ -3808,3 +3808,107 @@ unittest
         }
     }
 }
+
+// Reopen a packaged timeline in the headless Player. Observe the pose at the audio call
+// rather than depending on an audio device or a particular frame rate.
+unittest
+{
+    import bluelava.modules.cutscene.api;
+    import bluelava.modules.audio.api;
+    import bluelava.modules.scene.entity_api : SceneTransformComponent;
+    import std.typecons : BlackHole;
+    import core.thread : Thread;
+    import core.time : msecs;
+
+    static class Probe : BlackHole!AudioCapability, EngineModule
+    {
+        Domain world;
+        string resource;
+        double atPlay = -1;
+        override AudioStatus createSound(string domain, SoundSourceComponent source, out SoundHandle handle)
+        {
+            resource = source.resource;
+            handle = SoundHandle(1);
+            return AudioStatus.success;
+        }
+        override AudioStatus play(SoundHandle handle)
+        {
+            auto entity = world.entities().enumerate()[0];
+            atPlay = world.components().get!SceneTransformComponent(entity.reference()).translationX;
+            return AudioStatus.success;
+        }
+        override AudioStatus destroySound(SoundHandle handle) { return AudioStatus.success; }
+    }
+
+    string location = testDatabaseLocation("timeline");
+    scope (exit) rmdirRecurse(location);
+    enum middle = 50_000_000UL;
+    enum end = 1_000_000_000UL;
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = startupGameManifest();
+        manifest.requiredCapabilities = [sceneCapability, cutsceneCapability, audioCapability];
+        assert(builder.upsertManifest(manifest, error), error);
+        auto prefab = beaconPrefab();
+        PropertyValue authority;
+        authority.kind = PropertyValueKind.string;
+        authority.stringValue = "gameplay";
+        prefab.entities[0].components = [PrefabComponentTemplate("bluelava.scene.transform",
+            [PrefabPropertyValue("authority", authority)])];
+        assert(builder.upsertPrefab(prefab, error), error);
+        CutsceneCue track;
+        track.identifier = "move";
+        track.kind = CutsceneCueKind.transform;
+        track.prefab = prefab.identifier;
+        track.localId = "beacon";
+        track.authoritative = track.retain = true;
+        track.target = "translationX";
+        track.durationNanoseconds = end;
+        track.keys = [TransformKey(0, 0), TransformKey(middle, 6, KeyInterpolation.step), TransformKey(end, 8)];
+        CutsceneCue sound;
+        sound.identifier = "click";
+        sound.kind = CutsceneCueKind.audio;
+        sound.resource = "@audio:click.wav";
+        sound.startNanoseconds = middle;
+        sound.durationNanoseconds = end - middle;
+        CutsceneDefinition def;
+        def.identifier = "timeline";
+        def.segments = [CutsceneSegment("main", end, false, [track, sound])];
+        assert(builder.upsertCutsceneDefinition(def, error), error);
+    });
+    PlayerOptions options;
+    options.headless = true;
+    auto context = createPlayerContext(options, "Timeline", &registerHeadlessProviders);
+    scope (exit) context.destroy();
+    auto probe = new Probe;
+    auto descriptor = countingDescriptor(null);
+    descriptor.identifier = "test.timeline.audio";
+    descriptor.providedCapabilities = [audioCapability];
+    descriptor.instanceFactory = () => cast(EngineModule)probe;
+    assert(context.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+    assert(context.modules().selectCapabilityProvider(audioCapability, descriptor.identifier));
+    GameDatabase game;
+    string error;
+    assert(openGameDatabase(location, null, game, error), error);
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+    assert(context.domains().lookup("bluelava.test.player.world", probe.world));
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    auto player = cast(CutsceneCapability)context.modules().capabilityProvider(cutsceneCapability);
+    CutsceneHandle handle;
+    assert(player.start(CutsceneRequest("game://@cutscene:timeline", probe.world.identifier(), false, true),
+        handle, error) == CutsceneStatus.success, error);
+    foreach (i; 0 .. 200)
+    {
+        Thread.sleep(2.msecs);
+        assert(context.tick() == SULFUR_STATUS_SUCCESS);
+        CutsceneProgress progress;
+        assert(player.inspect(handle, progress) == CutsceneStatus.success);
+        assert(progress.state != CutsceneState.failed, progress.error);
+        if (progress.positionNanoseconds < middle)
+            assert(probe.atPlay == -1);
+        else
+            break;
+    }
+    assert(probe.atPlay == 6 && probe.resource == "game://@audio:click.wav");
+}
