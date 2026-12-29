@@ -33,3 +33,57 @@ unittest
     assert(info["host"]["arch"].str.length != 0);
     assert("vulkanDevices" in info);
 }
+
+version (linux) unittest
+{
+    import std.conv : octal;
+    import std.file : exists, mkdir, readText, remove, rmdirRecurse, setAttributes, tempDir, write;
+    import std.path : buildPath;
+    import std.process : environment;
+    import std.uuid : randomUUID;
+
+    string root = buildPath(tempDir(), "bluelava-dialog-" ~ randomUUID().toString());
+    mkdir(root);
+    scope (exit) rmdirRecurse(root);
+    auto oldPath = environment.get("PATH");
+    auto oldHome = environment.get("HOME");
+    scope (exit)
+    {
+        environment["PATH"] = oldPath;
+        environment["HOME"] = oldHome;
+    }
+    environment["PATH"] = root;
+    environment["HOME"] = root;
+
+    string zenity = buildPath(root, "zenity");
+    string kdialog = buildPath(root, "kdialog");
+    foreach (dialog; [zenity, kdialog])
+    {
+        write(dialog, `#!/bin/sh
+echo "$HOME/Warning: dialog diagnostic" >&2
+echo "$0 report.json"
+`);
+        setAttributes(dialog, octal!700);
+    }
+
+    auto diagnostics = new DiagnosticsModule(null);
+    string saved = diagnostics.exportReportAs("profile.json", "first");
+    assert(saved == zenity ~ " report.json");
+    assert(readText(saved) == "first");
+    assert(!exists(buildPath(root, "Warning: dialog diagnostic\n")));
+
+    write(zenity, "#!/bin/sh\nexit 1\n");
+    string cancelled = diagnostics.exportReportAs("profile.json", "cancelled");
+    assert(cancelled.length == 0);
+    assert(!exists(kdialog ~ " report.json"));
+
+    write(zenity, "#!/bin/sh\necho \"$HOME/warning\" >&2\n");
+    saved = diagnostics.exportReportAs("profile.json", "fallback");
+    assert(saved == kdialog ~ " report.json");
+    assert(!exists(buildPath(root, "warning")));
+
+    remove(zenity);
+    saved = diagnostics.exportReportAs("profile.json", "second");
+    assert(saved == kdialog ~ " report.json");
+    assert(readText(saved) == "second");
+}
