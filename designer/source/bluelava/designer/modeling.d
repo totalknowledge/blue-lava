@@ -29,6 +29,14 @@ enum ViewportCommand
     duplicateSelection,
 }
 
+/// Collider size and offset the viewport handles edit.
+struct ColliderEdit
+{
+    double radius = 0.5;
+    double[3] half = [0.5, 0.5, 0.5];
+    double[3] offset = [0, 0, 0];
+}
+
 /// What the viewport reports to the Domain Modeler. Node indexes are rows of the composition the
 /// viewport last loaded.
 interface DomainViewportListener
@@ -36,6 +44,8 @@ interface DomainViewportListener
     void viewportSelected(size_t node);
     /// `committed` is false while a gizmo drag is in progress and true when it ends.
     void viewportTransformChanged(size_t node, EntityTransform transform, bool committed);
+    /// `committed` is false while a collider handle drag is in progress and true when it ends.
+    void viewportColliderChanged(size_t node, ColliderEdit edit, bool committed);
     void viewportToolChanged(GizmoTool tool);
     void viewportCommand(ViewportCommand command);
     void viewportStatus(string text);

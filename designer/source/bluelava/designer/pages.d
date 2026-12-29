@@ -146,6 +146,12 @@ enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
 /// Adds an audio source to the selection, or removes the selected one.
 enum modelerAudioSourceIdentifier = "designer.modeler.audio-source";
+/// Adds a static body and a compatible collider to the selected entity, or removes the body.
+enum modelerStaticBodyIdentifier = "designer.modeler.static-body";
+/// Adds a dynamic body and a compatible collider to the selected entity, or removes the body.
+enum modelerDynamicBodyIdentifier = "designer.modeler.dynamic-body";
+/// Adds a compatible collider to the selected entity, or removes the collider.
+enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
@@ -228,6 +234,11 @@ enum ulong modelerAddNewPrefab = 19;
 enum ulong modelerAddWorld2D = 20;
 enum ulong modelerAddQuad2D = 21;
 enum ulong modelerAddAudioSource = 22;
+enum ulong modelerAddPhysicsGroup = 23;
+enum ulong modelerAddStaticBody = 24;
+enum ulong modelerAddDynamicBody = 25;
+enum ulong modelerAddStaticFloor = 26;
+enum ulong modelerAddFallingCrate = 27;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
 immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
@@ -988,6 +999,15 @@ private UiControlDescription modelerPage()
     UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
         "Add an audio source to the selection, or remove the selected one");
     audioSource.visible = false;
+    UiControlDescription staticBody = modelerButton(modelerStaticBodyIdentifier, "Add static body",
+        "Add a static body and a compatible collider to the selection, or remove the body");
+    staticBody.visible = false;
+    UiControlDescription dynamicBody = modelerButton(modelerDynamicBodyIdentifier, "Add dynamic body",
+        "Add a dynamic body and a compatible collider to the selection, or remove the body");
+    dynamicBody.visible = false;
+    UiControlDescription collider = modelerButton(modelerColliderIdentifier, "Add collider",
+        "Add a compatible collider to the selection, or remove the collider");
+    collider.visible = false;
     UiControlDescription sceneView = modelerButton(modelerSceneViewIdentifier, "Show in game",
         "Show this scene in the game behind its screens, or stop showing it");
     sceneView.visible = false;
@@ -1097,6 +1117,9 @@ private UiControlDescription modelerPage()
         artwork,
         sceneView,
         audioSource,
+        staticBody,
+        dynamicBody,
+        collider,
         details,
         properties,
         inspectorSpacer,
@@ -1364,9 +1387,9 @@ string modelerDimensionName(double dimension)
     return names[stage < 0 ? 0 : stage > 3 ? 3 : stage];
 }
 
-/// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, a model
-/// file, and the project's prefabs, whose item ids run from `modelerAddPrefabBase`. Group rows
-/// have value 0. In 2D mode the 3D shapes, lights and camera are left out.
+/// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, physics,
+/// a model file, and the project's prefabs, whose item ids run from `modelerAddPrefabBase`. Group
+/// rows have value 0. In 2D mode the 3D shapes, lights and camera are left out.
 UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional = false)
 {
     UiCollectionItem item(ulong id, ulong parent, string text, uint flags = 0)
@@ -1417,6 +1440,11 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional 
         ];
     }
     items ~= [
+        item(modelerAddPhysicsGroup, 0, "Physics"),
+        item(modelerAddStaticBody, modelerAddPhysicsGroup, "Static Body"),
+        item(modelerAddDynamicBody, modelerAddPhysicsGroup, "Dynamic Body"),
+        item(modelerAddStaticFloor, modelerAddPhysicsGroup, "Static Floor"),
+        item(modelerAddFallingCrate, modelerAddPhysicsGroup, "Falling Crate"),
         item(modelerAddAssetGroup, 0, "Mesh / 3D Asset"),
         item(modelerAddAssetFile, modelerAddAssetGroup, "Model file…"),
     ];
@@ -1436,6 +1464,10 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddQuad2D: return "Quad";
         case modelerAddCamera: return "Camera";
         case modelerAddAudioSource: return "Sound";
+        case modelerAddStaticBody: return "Static Body";
+        case modelerAddDynamicBody: return "Dynamic Body";
+        case modelerAddStaticFloor: return "Floor";
+        case modelerAddFallingCrate: return "Crate";
         case modelerAddBox: return "Box";
         case modelerAddSphere: return "Sphere";
         case modelerAddCylinder: return "Cylinder";
