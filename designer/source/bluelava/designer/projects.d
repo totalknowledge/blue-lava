@@ -22,6 +22,8 @@ import bluelava.core.scripting : scriptingApiSettingPrefix;
 import bluelava.core.types : componentIdentifierOf;
 import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
 import bluelava.modules.input.api : inputCapability;
+import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape,
+    RigidBodyComponent, physicsCapability;
 import bluelava.modules.ui.api : uiCapability;
 import bluelava.designer.interface_designer : ButtonAction, actionIsSessionFlow, contentPath;
 import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
@@ -1677,6 +1679,14 @@ struct ComponentProperty
 
 /// The type of the component that plays a sound.
 enum string audioSourceComponentType = componentIdentifierOf!SoundSourceComponent;
+/// Rigid body, collider, material and constraint components the Domain Modeler authors.
+enum string physicsBodyComponentType = componentIdentifierOf!RigidBodyComponent;
+enum string physicsColliderComponentType = componentIdentifierOf!ColliderComponent;
+enum string physicsMaterialComponentType = "bluelava.physics.material";
+enum string physicsConstraintComponentType = "bluelava.physics.constraint";
+enum string physicsCapabilityName = physicsCapability;
+enum string gameplayTransformAuthority = "gameplay";
+enum string physicsTransformAuthority = "physics";
 
 /// The properties of a component of type `typeIdentifier` holding `properties`: the saved ones
 /// sorted by name, or for an audio source every setting it has, with the runtime's default for
@@ -1725,6 +1735,65 @@ ComponentProperty[] componentProperties(string typeIdentifier, JSONValue propert
         setting("pitch", "Pitch", source.pitch);
         setting("streaming", "Stream from disk", source.streaming);
     }
+    else if (typeIdentifier == physicsBodyComponentType || typeIdentifier == physicsColliderComponentType)
+    {
+        void setting(T)(string key, string label, T initial)
+        {
+            JSONValue value;
+            static if (is(T : double) && !is(T == bool))
+            {
+                value = propertyNumber(initial);
+            }
+            else static if (is(T == PhysicsMotion) || is(T == PhysicsShape))
+            {
+                value = JSONValue(cast(long) initial);
+            }
+            else
+            {
+                value = JSONValue(initial);
+            }
+            if (auto found = key in saved)
+            {
+                value = *found;
+            }
+            result ~= ComponentProperty(key, label, value, propertyEditor(value));
+        }
+        if (typeIdentifier == physicsBodyComponentType)
+        {
+            RigidBodyComponent body;
+            setting("motion", "Motion (0 static, 1 dynamic, 2 kinematic)", body.motion);
+            setting("mass", "Mass", body.mass);
+            setting("x", "Body X", body.x);
+            setting("y", "Body Y", body.y);
+            setting("z", "Body Z", body.z);
+            setting("rotationX", "Body rotation X", body.rotationX);
+            setting("rotationY", "Body rotation Y", body.rotationY);
+            setting("rotationZ", "Body rotation Z", body.rotationZ);
+            setting("rotationW", "Body rotation W", body.rotationW);
+            setting("velocityX", "Velocity X", body.velocityX);
+            setting("velocityY", "Velocity Y", body.velocityY);
+            setting("velocityZ", "Velocity Z", body.velocityZ);
+            setting("continuous", "Continuous collision", body.continuous);
+            setting("allowSleep", "Allow sleep", body.allowSleep);
+        }
+        else
+        {
+            ColliderComponent collider;
+            setting("shape", "Shape (0 sphere, 1 circle, 2 box, 3 capsule, 4 plane)", collider.shape);
+            setting("radius", "Radius", collider.radius);
+            setting("halfX", "Half X", collider.halfX);
+            setting("halfY", "Half Y", collider.halfY);
+            setting("halfZ", "Half Z", collider.halfZ);
+            setting("x", "Offset X", collider.x);
+            setting("y", "Offset Y", collider.y);
+            setting("z", "Offset Z", collider.z);
+            setting("normalX", "Plane normal X", collider.normalX);
+            setting("normalY", "Plane normal Y", collider.normalY);
+            setting("normalZ", "Plane normal Z", collider.normalZ);
+            setting("planeOffset", "Plane offset", collider.planeOffset);
+            setting("trigger", "Trigger", collider.trigger);
+        }
+    }
     foreach (key; saved.keys.sort)
     {
         if (!result.canFind!(property => property.key == key))
@@ -1772,6 +1841,331 @@ JSONValue newAudioSource(double[3] position)
         setNumber(*member(component, "properties"), key, position[axis], 0);
     }
     return component;
+}
+
+/// A rigid body of `motion` whose pose matches the entity transform.
+JSONValue newRigidBody(PhysicsMotion motion, double[3] position, double[4] rotation = [0, 0, 0, 1])
+{
+    JSONValue component = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(component, "typeIdentifier", JSONValue(physicsBodyComponentType));
+    JSONValue properties = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(properties, "motion", JSONValue(cast(long) motion));
+    setMember(properties, "mass", JSONValue(1));
+    foreach (axis, key; ["x", "y", "z"])
+    {
+        setNumber(properties, key, position[axis], 0);
+    }
+    foreach (axis, key; ["rotationX", "rotationY", "rotationZ", "rotationW"])
+    {
+        setNumber(properties, key, rotation[axis], axis == 3 ? 1 : 0);
+    }
+    setMember(properties, "allowSleep", JSONValue(true));
+    setMember(component, "properties", properties);
+    return component;
+}
+
+/// A collider with the saved shape, size and offset.
+JSONValue newCollider(const ColliderComponent collider)
+{
+    JSONValue component = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(component, "typeIdentifier", JSONValue(physicsColliderComponentType));
+    JSONValue properties = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(properties, "shape", JSONValue(cast(long) collider.shape));
+    setNumber(properties, "radius", collider.radius, 0.5);
+    setNumber(properties, "halfX", collider.halfX, 0.5);
+    setNumber(properties, "halfY", collider.halfY, 0.5);
+    setNumber(properties, "halfZ", collider.halfZ, 0.5);
+    setNumber(properties, "x", collider.x, 0);
+    setNumber(properties, "y", collider.y, 0);
+    setNumber(properties, "z", collider.z, 0);
+    setNumber(properties, "normalX", collider.normalX, 0);
+    setNumber(properties, "normalY", collider.normalY, 1);
+    setNumber(properties, "normalZ", collider.normalZ, 0);
+    setNumber(properties, "planeOffset", collider.planeOffset, 0);
+    setMember(component, "properties", properties);
+    return component;
+}
+
+/// Reads a collider from saved properties, filling the runtime defaults.
+ColliderComponent colliderFromProperties(JSONValue properties)
+{
+    ColliderComponent collider;
+    if (properties.type != JSONType.object)
+    {
+        return collider;
+    }
+    collider.shape = cast(PhysicsShape) cast(int) numberValue(properties, "shape", 0);
+    collider.radius = numberValue(properties, "radius", 0.5);
+    collider.halfX = numberValue(properties, "halfX", 0.5);
+    collider.halfY = numberValue(properties, "halfY", 0.5);
+    collider.halfZ = numberValue(properties, "halfZ", 0.5);
+    collider.x = numberValue(properties, "x", 0);
+    collider.y = numberValue(properties, "y", 0);
+    collider.z = numberValue(properties, "z", 0);
+    collider.normalX = numberValue(properties, "normalX", 0);
+    collider.normalY = numberValue(properties, "normalY", 1);
+    collider.normalZ = numberValue(properties, "normalZ", 0);
+    collider.planeOffset = numberValue(properties, "planeOffset", 0);
+    return collider;
+}
+
+/// A collider that matches the entity's mounted shape or name, sized by its scale.
+ColliderComponent compatibleCollider(const ProjectComposition composition, size_t entity)
+{
+    ColliderComponent collider;
+    if (entity >= composition.nodes.length)
+    {
+        return collider;
+    }
+    const CompositionNode node = composition.nodes[entity];
+    string hint = node.name;
+    foreach (child; composition.nodes)
+    {
+        if (child.kind == CompositionNodeKind.component && child.parent == entity &&
+            child.name == sceneMountComponentType)
+        {
+            auto scene = child.properties.type == JSONType.object ? "scene" in child.properties : null;
+            if (scene !is null && scene.type == JSONType.string)
+            {
+                hint ~= " " ~ scene.str;
+            }
+        }
+    }
+    hint = hint.toLower;
+    if (hint.canFind("sphere"))
+    {
+        collider.shape = PhysicsShape.sphere;
+        collider.radius = 0.5;
+    }
+    else if (hint.canFind("cylinder") || hint.canFind("capsule"))
+    {
+        collider.shape = PhysicsShape.capsule;
+        collider.radius = 0.5;
+        collider.halfY = 0.5;
+    }
+    else if (hint.canFind("plane") || hint.canFind("floor"))
+    {
+        collider.shape = PhysicsShape.box;
+        collider.halfX = hint.canFind("floor") ? 5 : 0.5;
+        collider.halfY = 0.05;
+        collider.halfZ = hint.canFind("floor") ? 5 : 0.5;
+        collider.y = -0.05;
+    }
+    else if (hint.canFind("quad") || hint.canFind("2d"))
+    {
+        collider.shape = PhysicsShape.box;
+        collider.halfX = 0.5;
+        collider.halfY = 0.5;
+        collider.halfZ = 0.05;
+    }
+    else
+    {
+        collider.shape = PhysicsShape.box;
+        collider.halfX = 0.5;
+        collider.halfY = 0.5;
+        collider.halfZ = 0.5;
+    }
+    return collider;
+}
+
+/// Enables `bluelava.physics` in the manifest.
+bool enableManifestPhysics(string manifestPath, out string error)
+{
+    return ensureManifestCapability(manifestPath, physicsCapabilityName, error);
+}
+
+/// Writes the transform authority of the entity with `localId`.
+bool writeTransformAuthority(string prefabPath, string localId, string authority, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    if (entity is null)
+    {
+        error = "No entity '" ~ localId ~ "' in " ~ prefabPath ~ ".";
+        return false;
+    }
+    JSONValue* properties = transformProperties(*entity);
+    if (properties is null)
+    {
+        error = "The entity '" ~ localId ~ "' has no transform.";
+        return false;
+    }
+    setMember(*properties, "authority", JSONValue(authority));
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Copies the entity transform onto its rigid body pose, so Player starts from the authored place.
+bool syncBodyPose(string prefabPath, string localId, double[3] translation, double[4] rotation, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* entity = findEntity(prefab, localId);
+    JSONValue* components = entity is null ? null : member(*entity, "components");
+    if (components is null || components.type != JSONType.array)
+    {
+        return true;
+    }
+    bool found;
+    foreach (ref JSONValue component; components.array)
+    {
+        if (component.type != JSONType.object ||
+            jsonText(component, "typeIdentifier", "") != physicsBodyComponentType)
+        {
+            continue;
+        }
+        JSONValue* properties = member(component, "properties");
+        if (properties is null || properties.type != JSONType.object)
+        {
+            setMember(component, "properties", JSONValue(string[string].init));
+            properties = member(component, "properties");
+        }
+        foreach (axis, key; ["x", "y", "z"])
+        {
+            setNumber(*properties, key, translation[axis], 0);
+        }
+        foreach (axis, key; ["rotationX", "rotationY", "rotationZ", "rotationW"])
+        {
+            setNumber(*properties, key, rotation[axis], axis == 3 ? 1 : 0);
+        }
+        found = true;
+        break;
+    }
+    return !found || writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Why a collider cannot run, or null.
+string physicsColliderProblem(const ColliderComponent collider)
+{
+    import std.math : isFinite;
+
+    bool finite(double value)
+    {
+        return isFinite(value);
+    }
+    if (!finite(collider.radius) || !finite(collider.halfX) || !finite(collider.halfY) ||
+        !finite(collider.halfZ) || !finite(collider.x) || !finite(collider.y) || !finite(collider.z))
+    {
+        return "has a size or offset that is not a finite number";
+    }
+    final switch (collider.shape)
+    {
+        case PhysicsShape.sphere, PhysicsShape.circle:
+            return collider.radius <= 0 ? "needs a radius greater than 0" : null;
+        case PhysicsShape.box:
+            return collider.halfX <= 0 || collider.halfY <= 0 || collider.halfZ <= 0 ?
+                "needs half extents greater than 0" : null;
+        case PhysicsShape.capsule:
+            return collider.radius <= 0 || collider.halfY <= 0 ?
+                "needs a radius and half length greater than 0" : null;
+        case PhysicsShape.plane:
+            return null;
+        case PhysicsShape.convexHull, PhysicsShape.triangleMesh:
+            return "needs a collision resource";
+    }
+}
+
+/// Invalid physics combinations in `composition`, named so they can be shown before running.
+string[] physicsProblems(const ProjectComposition composition)
+{
+    string[] problems;
+    JSONValue manifest;
+    string error;
+    bool hasPhysics;
+    if (composition.manifestPath.length != 0 && readJsonObject(composition.manifestPath, manifest, error))
+    {
+        hasPhysics = jsonTexts(manifest, "requiredCapabilities").canFind(physicsCapabilityName) ||
+            jsonTexts(manifest, "optionalCapabilities").canFind(physicsCapabilityName);
+    }
+    bool anyPhysics;
+    foreach (index, node; composition.nodes)
+    {
+        if (node.kind != CompositionNodeKind.entity)
+        {
+            continue;
+        }
+        size_t body, collider, transform;
+        bool hasBody = entityComponent(composition, index, physicsBodyComponentType, body);
+        bool hasCollider = entityComponent(composition, index, physicsColliderComponentType, collider);
+        bool hasTransform = entityComponent(composition, index, transformComponentType, transform);
+        if (!hasBody && !hasCollider)
+        {
+            continue;
+        }
+        anyPhysics = true;
+        if (hasBody && !hasCollider)
+        {
+            string authored;
+            auto properties = composition.nodes[body].properties;
+            auto authoredBody = properties.type == JSONType.object ? "authoredBody" in properties : null;
+            if (authoredBody !is null && authoredBody.type == JSONType.string)
+            {
+                authored = authoredBody.str;
+            }
+            if (authored.length == 0)
+            {
+                problems ~= node.name ~ " has a physics body without a collider.";
+            }
+        }
+        if (hasCollider && !hasBody)
+        {
+            problems ~= node.name ~ " has a collider without a physics body.";
+        }
+        if (hasCollider)
+        {
+            string reason = physicsColliderProblem(colliderFromProperties(composition.nodes[collider].properties));
+            auto resource = composition.nodes[collider].properties.type == JSONType.object ?
+                "resource" in composition.nodes[collider].properties : null;
+            if (reason == "needs a collision resource" && resource !is null &&
+                resource.type == JSONType.string && resource.str.length != 0)
+            {
+                reason = null;
+            }
+            if (reason.length != 0)
+            {
+                problems ~= node.name ~ " collider " ~ reason ~ ".";
+            }
+        }
+        if (hasBody)
+        {
+            long motion = 1;
+            auto properties = composition.nodes[body].properties;
+            if (properties.type == JSONType.object)
+            {
+                motion = cast(long) numberValue(properties, "motion", 1);
+            }
+            string authority = gameplayTransformAuthority;
+            if (hasTransform)
+            {
+                auto saved = composition.nodes[transform].properties;
+                auto value = saved.type == JSONType.object ? "authority" in saved : null;
+                if (value !is null && value.type == JSONType.string)
+                {
+                    authority = value.str;
+                }
+            }
+            if (motion == cast(long) PhysicsMotion.dynamicBody && authority != physicsTransformAuthority)
+            {
+                problems ~= node.name ~ " is a dynamic body, so its transform authority must be physics.";
+            }
+            if (motion == cast(long) PhysicsMotion.staticBody && authority == physicsTransformAuthority)
+            {
+                problems ~= node.name ~
+                    " is a static body with physics authority; keep gameplay authority so the Domain Modeler can still move it.";
+            }
+        }
+    }
+    if (anyPhysics && !hasPhysics)
+    {
+        problems ~= "The project uses physics components, so manifest.json must list bluelava.physics.";
+    }
+    return problems;
 }
 
 /// Audition the selected entity's source without starting its gameplay components.

@@ -3119,6 +3119,160 @@ unittest
     assert(controller.undo() && readText(prefabPath) == original && readText(manifestPath) == originalManifest);
 }
 
+// Physics bodies and colliders can be attached in the Domain Modeler, keep transform authority,
+// undo, and report invalid combinations before running.
+unittest
+{
+    import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape;
+
+    assert(physicsColliderProblem(compatibleCollider(ProjectComposition.init, 0)) is null);
+    ColliderComponent flat;
+    flat.shape = PhysicsShape.box;
+    flat.halfY = 0;
+    assert(physicsColliderProblem(flat).canFind("half extents"));
+
+    string root = scratchDirectory("modeler-physics");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    string manifestPath = buildPath(game, "manifest.json");
+    write(manifestPath, `{"identifier": "yard", "title": "Yard",
+        "requiredCapabilities": ["bluelava.scene.presentation"],
+        "startupDomains": [{"identifier": "yard", "name": "Yard"}],
+        "startupInstances": [{"domainIdentifier": "yard", "prefabIdentifier": "yard"}]}`);
+    string prefabPath = buildPath(game, "prefab", "yard.json");
+    write(prefabPath, `{"identifier": "yard", "displayName": "Yard", "entities": [
+        {"localId": "world", "name": "World", "components": [
+            {"typeIdentifier": "bluelava.scene.instance", "properties": {"scene": "content://@scene:world.x3d"}}]},
+        {"localId": "crate", "name": "Crate", "components": [
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:designer/box.x3d"}},
+            {"typeIdentifier": "bluelava.scene.transform", "properties": {"authority": "gameplay", "translationY": 3}}],
+            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]}`);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    FakeUi ui;
+    DesignerController controller;
+    void openDesigner()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    JSONValue entity(string localId)
+    {
+        foreach (item; parseJSON(readText(prefabPath))["entities"].array)
+        {
+            if (item["localId"].str == localId)
+            {
+                return item;
+            }
+        }
+        assert(false, localId);
+    }
+    JSONValue component(string localId, string type)
+    {
+        foreach (item; entity(localId)["components"].array)
+        {
+            if (item["typeIdentifier"].str == type)
+            {
+                return item;
+            }
+        }
+        assert(false, type);
+    }
+    bool hasComponent(string localId, string type)
+    {
+        foreach (item; entity(localId)["components"].array)
+        {
+            if (item["typeIdentifier"].str == type)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    void addKind(ulong kind, string name = null)
+    {
+        controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+        UiEvent pick;
+        pick.kind = UiEventKind.collectionSelectionChanged;
+        pick.controlIdentifier = modelerAddKindsIdentifier;
+        pick.itemId = 900_000 + kind;
+        controller.onUiEvent(pick);
+        if (name.length != 0)
+        {
+            ui.texts[modelerAddNameIdentifier] = name;
+        }
+        controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+        assert(!ui.modals[modelerAddDialogIdentifier], ui.texts[modelerAddErrorIdentifier]);
+    }
+
+    openDesigner();
+    selectRow("Crate");
+    assert(ui.texts[modelerDynamicBodyIdentifier] == "Add dynamic body");
+    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    assert(hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
+    assert(component("crate", physicsBodyComponentType)["properties"]["motion"].integer ==
+        cast(long) PhysicsMotion.dynamicBody);
+    assert(component("crate", physicsColliderComponentType)["properties"]["shape"].integer ==
+        cast(long) PhysicsShape.box);
+    assert(component("crate", transformComponentType)["properties"]["authority"].str == "physics");
+    assert(component("crate", physicsBodyComponentType)["properties"]["y"].integer == 3);
+    assert(parseJSON(readText(manifestPath))["optionalCapabilities"].array.canFind(JSONValue("bluelava.physics")));
+    assert(ui.texts[modelerDynamicBodyIdentifier] == "Remove dynamic body");
+
+    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    assert(!hasComponent("crate", physicsBodyComponentType));
+    assert(component("crate", transformComponentType)["properties"]["authority"].str == "gameplay");
+    assert(controller.undo() && hasComponent("crate", physicsBodyComponentType));
+    assert(controller.redo() && !hasComponent("crate", physicsBodyComponentType));
+    assert(controller.undo());
+
+    selectRow("Crate");
+    addKind(modelerAddStaticFloor);
+    addKind(modelerAddFallingCrate, "Falling Crate");
+    assert(hasComponent("floor", physicsBodyComponentType) && hasComponent("floor", physicsColliderComponentType));
+    assert(component("floor", physicsBodyComponentType)["properties"]["motion"].integer == 0);
+    assert(component("floor", transformComponentType)["properties"]["authority"].str == "gameplay");
+    assert(hasComponent("falling-crate", physicsBodyComponentType));
+    assert(component("falling-crate", physicsBodyComponentType)["properties"]["motion"].integer == 1);
+    assert(component("falling-crate", transformComponentType)["properties"]["authority"].str == "physics");
+    assert(component("falling-crate", transformComponentType)["properties"]["translationY"].integer == 3);
+
+    // Reopen and confirm the authored bodies survived.
+    openDesigner();
+    auto composition = readProjectComposition(project);
+    assert(physicsProblems(composition).length == 0, physicsProblems(composition).to!string);
+
+    // A collider with no body is reported before Run.
+    selectRow("Crate");
+    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    assert(!hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
+    controller.startDesignerCommand(DesignerCommand.run);
+    assert(ui.texts[statusIdentifier].canFind("collider without a physics body"), ui.texts[statusIdentifier]);
+}
+
 // The game shows a 2D scene behind its screens once the scene has a view, and the Designer names what
 // still keeps a scene, or a game started from a menu, from being seen.
 unittest
@@ -3791,7 +3945,7 @@ unittest
             children[item.parentId] ~= item.text;
         }
     }
-    assert(groups == ["Domain", "Prefab", "Entity", "Shape / Primitive", "Light", "Mesh / 3D Asset"],
+    assert(groups == ["Domain", "Prefab", "Entity", "Shape / Primitive", "Light", "Physics", "Mesh / 3D Asset"],
         groups.to!string);
     assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
     assert(children[modelerAddPrefabGroup] == ["New Prefab", "crate", "tree"]);
@@ -3799,6 +3953,7 @@ unittest
         "Audio Source"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
     assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
+    assert(children[modelerAddPhysicsGroup] == ["Static Body", "Dynamic Body", "Static Floor", "Falling Crate"]);
     UiCollectionItem[] none = modelerAddKinds(null);
     string[] emptyPrefabChildren;
     foreach (item; none)
@@ -3815,6 +3970,8 @@ unittest
     assert(modelerAddDefaultName(modelerAddWorld2D) == "World 2D");
     assert(modelerAddDefaultName(modelerAddQuad2D) == "Quad");
     assert(modelerAddDefaultName(modelerAddPointLight) == "Point Light");
+    assert(modelerAddDefaultName(modelerAddStaticFloor) == "Floor");
+    assert(modelerAddDefaultName(modelerAddFallingCrate) == "Crate");
     assert(modelerAddDefaultName(modelerAddShapeGroup) is null);
     assert(modelerAssetExtensions == [".glb", ".gltf", ".x3d", ".obj", ".fbx"]);
 }

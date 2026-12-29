@@ -8,7 +8,8 @@ import bluelava.designer.modeling;
 import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface;
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
-import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition;
+import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition,
+    physicsColliderComponentType;
 import bluelava.cooking.desktop : pngFile;
 import bluelava.core.component_pool : ComponentStatus;
 import bluelava.core.context : EngineContext;
@@ -261,6 +262,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     private EntityReference[size_t] entities;
     private size_t[ulong] nodesByEntity;
     private EntityTransform[size_t] transforms;
+    private ViewportCollider[size_t] colliders;
     private EntityReference host;
     private bool hasHost;
     private string problem;
@@ -303,12 +305,23 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
     private string loadedKey;
     private string framedKey;
 
-    private enum Drag { none, orbit, pan, gizmo, pick }
+    private enum Drag { none, orbit, pan, gizmo, collider, pick }
     private Drag drag;
     private double lastX, lastY, pressX, pressY;
     private int gizmoAxis = -1;
+    private int colliderHandle = -1;
     private EntityTransform dragStart;
+    private ViewportCollider colliderStart;
     private double dragAmount = 0;
+
+    private struct ViewportCollider
+    {
+        int shape;
+        double radius = 0.5;
+        double halfX = 0.5, halfY = 0.5, halfZ = 0.5;
+        double x, y, z;
+        double normalX, normalY = 1, normalZ, planeOffset;
+    }
 
     this(EngineContext context, UiCapability ui, ProjectSourceProvider source)
     {
@@ -494,6 +507,14 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 transform.rotation = entity.rotation;
                 transform.scale = entity.scale;
                 transforms[entityRow] = transform;
+                foreach (component; composition.nodes)
+                {
+                    if (component.kind == CompositionNodeKind.component && component.parent == entityRow &&
+                        component.name == physicsColliderComponentType)
+                    {
+                        colliders[entityRow] = readViewportCollider(component.properties);
+                    }
+                }
                 if (!hasHost)
                 {
                     foreach (component; composition.nodes)
@@ -545,6 +566,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         entities = null;
         nodesByEntity = null;
         transforms = null;
+        colliders = null;
         hasHost = false;
         selected = size_t.max;
         problem = null;
@@ -1358,10 +1380,17 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 else if (event.control_index == leftButton)
                 {
                     gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
+                    colliderHandle = tool == GizmoTool.select ? colliderHandleAt(event.x - area.x, event.y - area.y) : -1;
                     if (gizmoAxis >= 0)
                     {
                         drag = Drag.gizmo;
                         dragStart = transforms[selected];
+                        dragAmount = 0;
+                    }
+                    else if (colliderHandle >= 0)
+                    {
+                        drag = Drag.collider;
+                        colliderStart = colliders[selected];
                         dragAmount = 0;
                     }
                     else
@@ -1397,6 +1426,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                 }
                 else if (drag == Drag.gizmo)
                     dragGizmo(dx, dy);
+                else if (drag == Drag.collider)
+                    dragCollider(dx, dy);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED:
                 if (drag == Drag.none)
@@ -1406,7 +1437,10 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                     pickAt(event.x, event.y);
                 else if (drag == Drag.gizmo && selected != size_t.max && listener !is null)
                     listener.viewportTransformChanged(selected, transforms[selected], true);
+                else if (drag == Drag.collider && selected != size_t.max && listener !is null)
+                    listener.viewportColliderChanged(selected, colliderEdit(colliders[selected]), true);
                 drag = Drag.none;
+                colliderHandle = -1;
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_SCROLLED:
                 if (event.control_index != 0 || !isFinite(event.value))
@@ -1471,7 +1505,14 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                     if (listener !is null)
                         listener.viewportTransformChanged(selected, dragStart, false);
                 }
+                else if (drag == Drag.collider && selected != size_t.max)
+                {
+                    colliders[selected] = colliderStart;
+                    if (listener !is null)
+                        listener.viewportColliderChanged(selected, colliderEdit(colliderStart), false);
+                }
                 drag = Drag.none;
+                colliderHandle = -1;
                 return;
             default:
                 return;
@@ -1486,18 +1527,19 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
 
     private void pickAt(double x, double y)
     {
-        if (!presented.isValid())
-            return;
-        bool found;
-        ScenePresentationHit hit;
-        ScenePresentationFailure failure;
-        if (picking.pick(presented, x, y, found, hit, failure) != ScenePresentationStatus.success)
-            return;
-        size_t row = size_t.max;
-        if (found)
+        size_t row = colliderAt(x, y);
+        if (row == size_t.max && presented.isValid())
         {
-            if (auto entry = hit.entity.entityIdentifier in nodesByEntity)
-                row = *entry;
+            bool found;
+            ScenePresentationHit hit;
+            ScenePresentationFailure failure;
+            if (picking.pick(presented, x, y, found, hit, failure) != ScenePresentationStatus.success)
+                return;
+            if (found)
+            {
+                if (auto entry = hit.entity.entityIdentifier in nodesByEntity)
+                    row = *entry;
+            }
         }
         selected = row;
         redrawOverlay();
@@ -1696,7 +1738,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         if (status != SULFUR_STATUS_SUCCESS)
             report("Could not replay the viewport's grid: " ~ status.to!string);
         if (!previewing)
+        {
+            drawColliders(target);
             drawSelection(target);
+            drawColliderHandles(target);
+        }
     }
 
     /// The ground grid (XZ) toward 3D, and the XY plane toward 2D, with the world axes.
@@ -1787,6 +1833,374 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
                     cast(float) polyline[1][1] - size / 2, size, size, color);
             }
         }
+    }
+
+    private static double propertyNumber(JSONValue properties, string key, double fallback)
+    {
+        if (properties.type != JSONType.object)
+            return fallback;
+        auto value = key in properties.object;
+        if (value is null)
+            return fallback;
+        if (value.type == JSONType.float_)
+            return value.floating;
+        if (value.type == JSONType.integer)
+            return value.integer;
+        if (value.type == JSONType.uinteger)
+            return value.uinteger;
+        return fallback;
+    }
+
+    private static ViewportCollider readViewportCollider(JSONValue properties)
+    {
+        ViewportCollider collider;
+        collider.shape = cast(int) propertyNumber(properties, "shape", 0);
+        collider.radius = propertyNumber(properties, "radius", 0.5);
+        collider.halfX = propertyNumber(properties, "halfX", 0.5);
+        collider.halfY = propertyNumber(properties, "halfY", 0.5);
+        collider.halfZ = propertyNumber(properties, "halfZ", 0.5);
+        collider.x = propertyNumber(properties, "x", 0);
+        collider.y = propertyNumber(properties, "y", 0);
+        collider.z = propertyNumber(properties, "z", 0);
+        collider.normalX = propertyNumber(properties, "normalX", 0);
+        collider.normalY = propertyNumber(properties, "normalY", 1);
+        collider.normalZ = propertyNumber(properties, "normalZ", 0);
+        collider.planeOffset = propertyNumber(properties, "planeOffset", 0);
+        return collider;
+    }
+
+    private static ColliderEdit colliderEdit(const ViewportCollider collider)
+    {
+        ColliderEdit edit;
+        edit.radius = collider.radius;
+        edit.half = [collider.halfX, collider.halfY, collider.halfZ];
+        edit.offset = [collider.x, collider.y, collider.z];
+        return edit;
+    }
+
+    private double[3] rotatePoint(const double[4] rotation, const double[3] point)
+    {
+        double[4] vector = [point[0], point[1], point[2], 0];
+        double[4] conjugate = [-rotation[0], -rotation[1], -rotation[2], rotation[3]];
+        double[4] rotated = multiply(multiply(rotation, vector), conjugate);
+        return [rotated[0], rotated[1], rotated[2]];
+    }
+
+    private bool colliderWorld(size_t row, const double[3] local, out double[3] world)
+    {
+        auto transform = row in transforms;
+        if (transform is null)
+            return false;
+        double[3] scaled = [
+            local[0] * transform.scale[0],
+            local[1] * transform.scale[1],
+            local[2] * transform.scale[2],
+        ];
+        double[3] turned = rotatePoint(transform.rotation, scaled);
+        world = [
+            transform.translation[0] + turned[0],
+            transform.translation[1] + turned[1],
+            transform.translation[2] + turned[2],
+        ];
+        return true;
+    }
+
+    private double[3] colliderCenter(size_t row, const ViewportCollider collider)
+    {
+        double[3] world;
+        if (!colliderWorld(row, [collider.x, collider.y, collider.z], world))
+            return [0, 0, 0];
+        return world;
+    }
+
+    private void strokeWorld(sulfur_graphics_target* target, const double[3] from, const double[3] to,
+        float thickness, sulfur_graphics_color color)
+    {
+        line(target, from, to, thickness, color);
+    }
+
+    private void drawColliderShape(sulfur_graphics_target* target, size_t row, const ViewportCollider collider,
+        sulfur_graphics_color color)
+    {
+        double[3] center = colliderCenter(row, collider);
+        if (collider.shape == 2)
+        {
+            double[3][8] corners;
+            foreach (index; 0 .. 8)
+            {
+                double[3] local = [
+                    collider.x + ((index & 1) ? collider.halfX : -collider.halfX),
+                    collider.y + ((index & 2) ? collider.halfY : -collider.halfY),
+                    collider.z + ((index & 4) ? collider.halfZ : -collider.halfZ),
+                ];
+                if (!colliderWorld(row, local, corners[index]))
+                    return;
+            }
+            foreach (index; 0 .. 8)
+            {
+                foreach (bit; [1, 2, 4])
+                {
+                    if ((index & bit) == 0)
+                        strokeWorld(target, corners[index], corners[index | bit], 1.5f, color);
+                }
+            }
+            return;
+        }
+        if (collider.shape == 4)
+        {
+            double[3] normal = [collider.normalX, collider.normalY, collider.normalZ];
+            double length = sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+            if (length < 1e-9)
+                normal = [0, 1, 0];
+            else
+            {
+                normal[0] /= length;
+                normal[1] /= length;
+                normal[2] /= length;
+            }
+            double[3] helper = abs(normal[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+            double[3] across = cross(normal, helper);
+            double acrossLength = sqrt(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
+            foreach (axis; 0 .. 3)
+                across[axis] /= acrossLength == 0 ? 1 : acrossLength;
+            double[3] along = cross(normal, across);
+            double extent = 4;
+            double[3] origin = center;
+            foreach (axis; 0 .. 3)
+                origin[axis] += normal[axis] * collider.planeOffset;
+            double[3][4] corners;
+            corners[0] = origin;
+            corners[1] = origin;
+            corners[2] = origin;
+            corners[3] = origin;
+            foreach (axis; 0 .. 3)
+            {
+                corners[0][axis] += -across[axis] * extent - along[axis] * extent;
+                corners[1][axis] += across[axis] * extent - along[axis] * extent;
+                corners[2][axis] += across[axis] * extent + along[axis] * extent;
+                corners[3][axis] += -across[axis] * extent + along[axis] * extent;
+            }
+            foreach (index; 0 .. 4)
+                strokeWorld(target, corners[index], corners[(index + 1) % 4], 1.5f, color);
+            return;
+        }
+        double radius = collider.shape == 3 ? collider.radius : collider.radius;
+        if (collider.shape == 3)
+        {
+            double[3] topLocal = [collider.x, collider.y + collider.halfY, collider.z];
+            double[3] bottomLocal = [collider.x, collider.y - collider.halfY, collider.z];
+            double[3] top, bottom;
+            if (!colliderWorld(row, topLocal, top) || !colliderWorld(row, bottomLocal, bottom))
+                return;
+            drawCircle(target, top, radius, color);
+            drawCircle(target, bottom, radius, color);
+            foreach (axis; 0 .. 2)
+            {
+                double[3] offset = axis == 0 ? [radius, 0, 0] : [0, 0, radius];
+                double[3] a = top, b = bottom;
+                foreach (i; 0 .. 3)
+                {
+                    a[i] += offset[i];
+                    b[i] += offset[i];
+                }
+                strokeWorld(target, a, b, 1.5f, color);
+                foreach (i; 0 .. 3)
+                {
+                    a[i] -= 2 * offset[i];
+                    b[i] -= 2 * offset[i];
+                }
+                strokeWorld(target, a, b, 1.5f, color);
+            }
+            return;
+        }
+        drawCircle(target, center, radius, color);
+    }
+
+    private void drawCircle(sulfur_graphics_target* target, const double[3] center, double radius,
+        sulfur_graphics_color color)
+    {
+        double[3] previous;
+        bool have;
+        foreach (step; 0 .. 33)
+        {
+            double angle = step * 2 * PI / 32;
+            double[3] point = [center[0] + cos(angle) * radius, center[1], center[2] + sin(angle) * radius];
+            if (have)
+                strokeWorld(target, previous, point, 1.5f, color);
+            previous = point;
+            have = true;
+        }
+        have = false;
+        foreach (step; 0 .. 33)
+        {
+            double angle = step * 2 * PI / 32;
+            double[3] point = [center[0] + cos(angle) * radius, center[1] + sin(angle) * radius, center[2]];
+            if (have)
+                strokeWorld(target, previous, point, 1.5f, color);
+            previous = point;
+            have = true;
+        }
+    }
+
+    private void drawColliders(sulfur_graphics_target* target)
+    {
+        foreach (row, collider; colliders)
+        {
+            bool active = row == selected;
+            auto color = active ? sulfur_graphics_color(0.2f, 0.85f, 0.95f, 0.95f) :
+                sulfur_graphics_color(0.25f, 0.7f, 0.8f, 0.7f);
+            drawColliderShape(target, row, collider, color);
+        }
+    }
+
+    private size_t colliderAt(double x, double y)
+    {
+        size_t found = size_t.max;
+        double best = 8;
+        foreach (row, collider; colliders)
+        {
+            double[3] center = colliderCenter(row, collider);
+            double[2] screen;
+            if (!project(center, screen))
+                continue;
+            double gap = sqrt((screen[0] - x) * (screen[0] - x) + (screen[1] - y) * (screen[1] - y));
+            double radius = collider.shape == 2 ?
+                sqrt(collider.halfX * collider.halfX + collider.halfY * collider.halfY +
+                    collider.halfZ * collider.halfZ) :
+                collider.radius;
+            double[3] edge = center;
+            edge[0] += radius;
+            double[2] rim;
+            double reach = project(edge, rim) ?
+                sqrt((rim[0] - screen[0]) * (rim[0] - screen[0]) + (rim[1] - screen[1]) * (rim[1] - screen[1])) : 12;
+            if (gap <= reach + 6 && gap < best + reach)
+            {
+                best = gap;
+                found = row;
+            }
+        }
+        return found;
+    }
+
+    private int colliderHandleAt(double x, double y)
+    {
+        auto collider = selected in colliders;
+        if (selected == size_t.max || collider is null)
+            return -1;
+        double best = 8;
+        int found = -1;
+        foreach (int handle; 0 .. 6)
+        {
+            double[3] point;
+            if (!colliderHandlePoint(selected, *collider, handle, point))
+                continue;
+            double[2] screen;
+            if (!project(point, screen))
+                continue;
+            double gap = sqrt((screen[0] - x) * (screen[0] - x) + (screen[1] - y) * (screen[1] - y));
+            if (gap < best)
+            {
+                best = gap;
+                found = handle;
+            }
+        }
+        return found;
+    }
+
+    private bool colliderHandlePoint(size_t row, const ViewportCollider collider, int handle, out double[3] point)
+    {
+        double[3] local = [collider.x, collider.y, collider.z];
+        if (handle < 3)
+        {
+            if (collider.shape == 0 || collider.shape == 1)
+                local[handle] += collider.radius;
+            else if (handle == 0)
+                local[0] += collider.halfX;
+            else if (handle == 1)
+                local[1] += collider.shape == 3 ? collider.halfY : collider.halfY;
+            else
+                local[2] += collider.halfZ;
+        }
+        return colliderWorld(row, local, point);
+    }
+
+    private void drawColliderHandles(sulfur_graphics_target* target)
+    {
+        auto collider = selected in colliders;
+        if (tool != GizmoTool.select || selected == size_t.max || collider is null)
+            return;
+        static immutable float[3][3] colors = [[0.95f, 0.3f, 0.3f], [0.35f, 0.9f, 0.35f], [0.3f, 0.55f, 1]];
+        double[3] center = colliderCenter(selected, *collider);
+        foreach (int handle; 0 .. 6)
+        {
+            double[3] point;
+            if (!colliderHandlePoint(selected, *collider, handle, point))
+                continue;
+            double[2] from, to;
+            if (!project(center, from) || !project(point, to))
+                continue;
+            int axis = handle % 3;
+            bool active = drag == Drag.collider && colliderHandle == handle;
+            auto color = active ? sulfur_graphics_color(1, 0.9f, 0.2f, 1) :
+                sulfur_graphics_color(colors[axis][0], colors[axis][1], colors[axis][2], handle < 3 ? 1 : 0.7f);
+            if (handle < 3)
+                cast(void) sulfur_graphics_stroke_line(target, cast(float) from[0], cast(float) from[1],
+                    cast(float) to[0], cast(float) to[1], 2, color);
+            float size = handle < 3 ? 8 : 6;
+            cast(void) sulfur_graphics_fill_rect(target, cast(float) to[0] - size / 2, cast(float) to[1] - size / 2,
+                size, size, color);
+        }
+    }
+
+    private void dragCollider(double dx, double dy)
+    {
+        auto collider = selected in colliders;
+        if (collider is null || colliderHandle < 0)
+            return;
+        double[3] origin = colliderCenter(selected, *collider);
+        int axis = colliderHandle % 3;
+        double[3] end = origin;
+        end[axis] += 1;
+        double[2] from, to;
+        if (!project(origin, from) || !project(end, to))
+            return;
+        double ax = to[0] - from[0], ay = to[1] - from[1];
+        double squared = ax * ax + ay * ay;
+        if (squared < 1)
+            return;
+        double along = (dx * ax + dy * ay) / squared;
+        ViewportCollider next = *collider;
+        if (colliderHandle >= 3)
+        {
+            dragAmount += along;
+            if (axis == 0)
+                next.x = colliderStart.x + dragAmount;
+            else if (axis == 1)
+                next.y = colliderStart.y + dragAmount;
+            else
+                next.z = colliderStart.z + dragAmount;
+        }
+        else
+        {
+            dragAmount += along;
+            double size = (collider.shape == 0 || collider.shape == 1 || (collider.shape == 3 && axis != 1) ?
+                colliderStart.radius : axis == 0 ? colliderStart.halfX : axis == 1 ? colliderStart.halfY :
+                colliderStart.halfZ) + dragAmount;
+            if (size < 0.01)
+                size = 0.01;
+            if (collider.shape == 0 || collider.shape == 1 || (collider.shape == 3 && axis != 1))
+                next.radius = size;
+            else if (axis == 0)
+                next.halfX = size;
+            else if (axis == 1)
+                next.halfY = size;
+            else
+                next.halfZ = size;
+        }
+        colliders[selected] = next;
+        redrawOverlay();
+        if (listener !is null)
+            listener.viewportColliderChanged(selected, colliderEdit(next), false);
     }
 }
 

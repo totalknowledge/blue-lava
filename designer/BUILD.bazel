@@ -57,6 +57,7 @@ d_library(
         "//modules/audio:audio_api",
         "@sulfur_sdk//:sulfur_format_audio",
         "//modules/input:input_api",
+        "//modules/physics:physics_api",
         "//modules/ui:ui_api",
     ],
 )
@@ -139,11 +140,32 @@ d_test(
 )
 
 d_test(
+    name = "designer_physics_test",
+    srcs = ["source/bluelava/designer/designer_physics_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//modules/physics:physics_api",
+        "//modules/ui:ui_api",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//resources:builtin",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
     name = "designer_test",
     srcs = ["source/bluelava/designer/designer_test.d"],
     imports = ["source"],
     deps = [
         ":designer",
+        "//modules/physics:physics_api",
         "//modules/ui:ui_api",
         "@sulfur_sdk//:sulfur_format_svg",
         "@sulfur_sdk//:sulfur_scene",

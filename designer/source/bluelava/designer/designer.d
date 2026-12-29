@@ -23,7 +23,10 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     importSceneAsset, slugIdentifier,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
-    componentProperties, entityAudio, newAudioSource, propertyNumber, registerInputDefinition,
+    compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, entityAudio, newAudioSource,
+    newCollider, newRigidBody, physicsBodyComponentType, physicsColliderComponentType, physicsColliderProblem,
+    physicsProblems, physicsTransformAuthority, gameplayTransformAuthority, propertyNumber,
+    registerInputDefinition, syncBodyPose, writeTransformAuthority,
     domainShowsScene, entityComponent, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
     sceneInstanceComponentType, sceneShown, sceneViewComponentType,
     removeComponent, transformComponentType, writeComponentProperty,
@@ -41,6 +44,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     projectScriptApis, requestScriptApi, savedScriptArtifact, ScriptArtifact, scriptRequestedApis,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
 import bluelava.designer.script_languages;
+import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
     InputBindingDefinition, InputCapability, InputContextDefinition, InputControlKind,
     InputDeviceClassification, InputDeviceEvent, InputFailure, InputListener, InputModifier, InputStatus;
@@ -51,7 +55,7 @@ import std.algorithm.sorting : sort;
 import std.array : join, replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText, write;
-import std.json : JSONType, JSONValue;
+import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
 import std.string : indexOf, split, strip, toLower;
 import std.uni : toUpper;
@@ -1568,6 +1572,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             showStatus("The open project is missing: " ~ projectPath);
             return;
+        }
+        if (command == DesignerCommand.run || command == DesignerCommand.build)
+        {
+            string[] problems = physicsProblems(readProjectComposition(projectPath));
+            if (problems.length != 0)
+            {
+                showStatus(commandName(command) ~ " not started: " ~ problems[0]);
+                foreach (problem; problems)
+                {
+                    log ~= "physics: " ~ problem ~ "\n";
+                }
+                cast(void) ui.setText(ui.findControl(logIdentifier), log);
+                return;
+            }
         }
         // Capture both the project and the target before an asynchronous build. The user can
         // continue navigating while it runs. Only the development run receives the selection.
@@ -3374,6 +3392,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         bool audioSource = selectedAudioSource();
         cast(void) ui.setVisible(ui.findControl(modelerAudioSourceIdentifier), composition.nodes.length != 0);
         setField(modelerAudioSourceIdentifier, audioSource ? "Remove audio source" : "Add audio source");
+        showPhysicsButtons();
         size_t entity = compositionEntity(composition, selectedNode);
         size_t instance;
         cast(void) ui.setVisible(ui.findControl(modelerSceneViewIdentifier), entity != size_t.max &&
@@ -3641,6 +3660,426 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
     }
 
+    private void showPhysicsButtons()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        bool shown = composition.nodes.length != 0;
+        cast(void) ui.setVisible(ui.findControl(modelerStaticBodyIdentifier), shown);
+        cast(void) ui.setVisible(ui.findControl(modelerDynamicBodyIdentifier), shown);
+        cast(void) ui.setVisible(ui.findControl(modelerColliderIdentifier), shown);
+        if (!shown)
+        {
+            return;
+        }
+        size_t body, collider;
+        bool hasBody = entity != size_t.max && entityComponent(composition, entity, physicsBodyComponentType, body);
+        bool hasCollider = entity != size_t.max &&
+            entityComponent(composition, entity, physicsColliderComponentType, collider);
+        long motion = -1;
+        if (hasBody)
+        {
+            auto properties = composition.nodes[body].properties;
+            if (properties.type == JSONType.object)
+            {
+                auto value = "motion" in properties.object;
+                if (value !is null && (value.type == JSONType.integer || value.type == JSONType.uinteger))
+                {
+                    motion = value.type == JSONType.integer ? value.integer : cast(long) value.uinteger;
+                }
+            }
+        }
+        setField(modelerStaticBodyIdentifier, hasBody && motion == 0 ? "Remove static body" :
+            hasBody ? "Make static" : "Add static body");
+        setField(modelerDynamicBodyIdentifier, hasBody && motion == 1 ? "Remove dynamic body" :
+            hasBody ? "Make dynamic" : "Add dynamic body");
+        setField(modelerColliderIdentifier, hasCollider ? "Remove collider" : "Add collider");
+    }
+
+    private bool selectedEntityPhysics(out size_t entity, out string error)
+    {
+        entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
+        {
+            error = "Select an entity to attach physics.";
+            return false;
+        }
+        return true;
+    }
+
+    private void togglePhysicsBody(PhysicsMotion motion)
+    {
+        size_t entity;
+        string error;
+        if (!selectedEntityPhysics(entity, error))
+        {
+            if (!addPhysicsEntity(motion == PhysicsMotion.staticBody ? "Static Body" : "Dynamic Body",
+                motion, [0, 0, 0], false, error))
+            {
+                showStatus(error);
+            }
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        size_t body;
+        bool hasBody = entityComponent(composition, entity, physicsBodyComponentType, body);
+        FileState[] before = modelerSnapshot();
+        if (hasBody)
+        {
+            long current = 1;
+            auto properties = composition.nodes[body].properties;
+            if (properties.type == JSONType.object)
+            {
+                auto value = "motion" in properties.object;
+                if (value !is null && value.type == JSONType.integer)
+                {
+                    current = value.integer;
+                }
+            }
+            if (current == cast(long) motion)
+            {
+                if (!removeComponent(node.prefabPath, node.localId, composition.nodes[body].componentIndex, error) ||
+                    !writeTransformAuthority(node.prefabPath, node.localId, gameplayTransformAuthority, error))
+                {
+                    showStatus(error);
+                    return;
+                }
+                recordModeler("Remove physics body from " ~ node.name, before);
+                showStatus("Removed the physics body from " ~ node.name ~ ".");
+                reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+                return;
+            }
+            if (!writeComponentProperty(node.prefabPath, node.localId, composition.nodes[body].componentIndex,
+                    "motion", JSONValue(cast(long) motion), error) ||
+                !applyBodyAuthority(node, motion, error))
+            {
+                showStatus(error);
+                return;
+            }
+            recordModeler((motion == PhysicsMotion.dynamicBody ? "Make " : "Make ") ~ node.name ~
+                (motion == PhysicsMotion.dynamicBody ? " dynamic" : " static"), before);
+            showStatus(node.name ~ (motion == PhysicsMotion.dynamicBody ?
+                " is dynamic. Transform authority is physics." :
+                " is static. Transform authority is gameplay."));
+            reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+            return;
+        }
+        if (!attachPhysics(node, motion, true, error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Add " ~ (motion == PhysicsMotion.dynamicBody ? "dynamic" : "static") ~
+            " body to " ~ node.name, before);
+        showStatus(addedPhysicsStatus(node.name, motion));
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+    }
+
+    private void togglePhysicsCollider()
+    {
+        size_t entity;
+        string error;
+        if (!selectedEntityPhysics(entity, error))
+        {
+            showStatus(error);
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        size_t collider;
+        FileState[] before = modelerSnapshot();
+        if (entityComponent(composition, entity, physicsColliderComponentType, collider))
+        {
+            if (!removeComponent(node.prefabPath, node.localId, composition.nodes[collider].componentIndex, error))
+            {
+                showStatus(error);
+                return;
+            }
+            recordModeler("Remove collider from " ~ node.name, before);
+            showStatus("Removed the collider from " ~ node.name ~ ".");
+            reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+            return;
+        }
+        size_t index;
+        if (!enableManifestPhysics(composition.manifestPath, error) ||
+            !appendComponent(node.prefabPath, node.localId, newCollider(compatibleCollider(composition, entity)),
+                index, error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Add collider to " ~ node.name, before);
+        showStatus("Added a compatible collider to " ~ node.name ~ ".");
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, index);
+    }
+
+    private bool applyBodyAuthority(const CompositionNode node, PhysicsMotion motion, out string error)
+    {
+        string authority = motion == PhysicsMotion.dynamicBody ? physicsTransformAuthority :
+            gameplayTransformAuthority;
+        return writeTransformAuthority(node.prefabPath, node.localId, authority, error) &&
+            syncBodyPose(node.prefabPath, node.localId, node.translation, node.rotation, error);
+    }
+
+    private bool attachPhysics(const CompositionNode node, PhysicsMotion motion, bool addCollider, out string error)
+    {
+        size_t index;
+        if (!enableManifestPhysics(composition.manifestPath, error) ||
+            !appendComponent(node.prefabPath, node.localId,
+                newRigidBody(motion, node.translation, node.rotation), index, error))
+        {
+            return false;
+        }
+        size_t collider;
+        if (addCollider && !entityComponent(composition, compositionEntity(composition, selectedNode),
+            physicsColliderComponentType, collider))
+        {
+            // Reload is deferred; read the prefab through a fresh composition after the body write.
+            ProjectComposition latest = readProjectComposition(projects.openProjectPath());
+            size_t entity = size_t.max;
+            foreach (row, item; latest.nodes)
+            {
+                if (item.kind == CompositionNodeKind.entity && item.prefabPath == node.prefabPath &&
+                    item.localId == node.localId)
+                {
+                    entity = row;
+                    break;
+                }
+            }
+            if (entity == size_t.max ||
+                (!entityComponent(latest, entity, physicsColliderComponentType, collider) &&
+                    !appendComponent(node.prefabPath, node.localId, newCollider(compatibleCollider(latest, entity)),
+                        index, error)))
+            {
+                if (error.length == 0)
+                {
+                    error = "Could not add a collider to " ~ node.name ~ ".";
+                }
+                return false;
+            }
+        }
+        return applyBodyAuthority(node, motion, error);
+    }
+
+    private string addedPhysicsStatus(string entity, PhysicsMotion motion)
+    {
+        return "Added a " ~ (motion == PhysicsMotion.dynamicBody ? "dynamic" : "static") ~ " body and a " ~
+            "compatible collider to " ~ entity ~ ". " ~
+            (motion == PhysicsMotion.dynamicBody ?
+                "Transform authority is physics, so the body drives the entity in Player." :
+                "Transform authority stays gameplay, so the Domain Modeler can still move it.");
+    }
+
+    private void confirmAddPhysics()
+    {
+        string name = fieldText(modelerAddNameIdentifier).strip;
+        if (name.length == 0)
+        {
+            failDialog(modelerAddErrorIdentifier, "Give the entity a name.");
+            return;
+        }
+        double[3] position;
+        if (!readNumbers([modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier], position))
+        {
+            failDialog(modelerAddErrorIdentifier, "Position X, Y and Z must be numbers.");
+            return;
+        }
+        string error;
+        if (addKind == modelerAddStaticBody || addKind == modelerAddDynamicBody)
+        {
+            size_t entity = compositionEntity(composition, selectedNode);
+            PhysicsMotion motion = addKind == modelerAddDynamicBody ? PhysicsMotion.dynamicBody :
+                PhysicsMotion.staticBody;
+            if (entity != size_t.max && composition.nodes[entity].prefabPath.length != 0)
+            {
+                FileState[] before = modelerSnapshot();
+                CompositionNode node = composition.nodes[entity];
+                size_t body;
+                if (entityComponent(composition, entity, physicsBodyComponentType, body))
+                {
+                    failDialog(modelerAddErrorIdentifier, node.name ~ " already has a physics body.");
+                    return;
+                }
+                if (!attachPhysics(node, motion, true, error))
+                {
+                    failDialog(modelerAddErrorIdentifier, error);
+                    return;
+                }
+                recordModeler("Add physics to " ~ node.name, before);
+                closeDialog(modelerAddDialogIdentifier);
+                showStatus(addedPhysicsStatus(node.name, motion));
+                reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+                return;
+            }
+            if (!addPhysicsEntity(name, motion, position, false, error))
+            {
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
+            }
+            closeDialog(modelerAddDialogIdentifier);
+            return;
+        }
+        bool crate = addKind == modelerAddFallingCrate;
+        if (crate && position[1] == 0)
+        {
+            position[1] = 3;
+        }
+        if (!addPhysicsEntity(name, crate ? PhysicsMotion.dynamicBody : PhysicsMotion.staticBody, position, true,
+            error, crate ? NewEntity.box : NewEntity.plane))
+        {
+            failDialog(modelerAddErrorIdentifier, error);
+            return;
+        }
+        closeDialog(modelerAddDialogIdentifier);
+    }
+
+    private bool addPhysicsEntity(string name, PhysicsMotion motion, double[3] position, bool visual,
+        out string error, NewEntity shape = NewEntity.box)
+    {
+        FileState[] before = modelerSnapshot();
+        size_t prefab = ensureTargetPrefab(name, error);
+        if (prefab == size_t.max)
+        {
+            return false;
+        }
+        JSONValue[] components;
+        if (visual)
+        {
+            string file = builtinSceneFile(shape);
+            if (ensureSourceFile(composition, buildPath("scene", designerSceneDirectory, file),
+                builtinSceneText(shape), error) is null ||
+                !ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error))
+            {
+                return false;
+            }
+            components ~= newComponent("bluelava.scene.mount", "scene",
+                "content://@scene:" ~ designerSceneDirectory ~ "/" ~ file);
+        }
+        if (!enableManifestPhysics(composition.manifestPath, error))
+        {
+            return false;
+        }
+        string host = sceneHost(prefab);
+        string localId;
+        string base = name.toLower.replace(" ", "-");
+        JSONValue entity = newEntity(name, components, position, host);
+        if (!appendEntity(composition.nodes[prefab].prefabPath, entity, base, localId, error))
+        {
+            return false;
+        }
+        ProjectComposition latest = readProjectComposition(projects.openProjectPath());
+        size_t row = size_t.max;
+        foreach (index, node; latest.nodes)
+        {
+            if (node.kind == CompositionNodeKind.entity && node.prefabPath == composition.nodes[prefab].prefabPath &&
+                node.localId == localId)
+            {
+                row = index;
+                break;
+            }
+        }
+        if (row == size_t.max)
+        {
+            error = "Could not read the new entity " ~ name ~ ".";
+            return false;
+        }
+        CompositionNode node = latest.nodes[row];
+        size_t bodyIndex, colliderIndex;
+        if (!appendComponent(node.prefabPath, node.localId, newRigidBody(motion, position, node.rotation),
+                bodyIndex, error) ||
+            !appendComponent(node.prefabPath, node.localId, newCollider(compatibleCollider(latest, row)),
+                colliderIndex, error) ||
+            !applyBodyAuthority(node, motion, error))
+        {
+            return false;
+        }
+        if (shape == NewEntity.plane)
+        {
+            EntityEdit edit;
+            edit.transform = true;
+            edit.translation = node.translation;
+            edit.rotation = node.rotation;
+            edit.scale = [10, 1, 10];
+            if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
+            {
+                return false;
+            }
+        }
+        if (visual && !showHostScene(node.prefabPath, error))
+        {
+            return false;
+        }
+        recordModeler("Add " ~ name, before);
+        showStatus(addedPhysicsStatus(name, motion));
+        reloadComposition(node.prefabPath, localId, CompositionNodeKind.entity);
+        return true;
+    }
+
+    /// Shows the host scene in the game when a physics shape is added and the domain is not already shown.
+    private bool showHostScene(string prefabPath, out string error)
+    {
+        ProjectComposition current = readProjectComposition(projects.openProjectPath());
+        size_t prefab = size_t.max;
+        foreach (index, node; current.nodes)
+        {
+            if (node.kind == CompositionNodeKind.prefab && node.prefabPath == prefabPath)
+            {
+                prefab = index;
+                break;
+            }
+        }
+        if (prefab == size_t.max)
+        {
+            return true;
+        }
+        string host;
+        foreach (node; current.nodes)
+        {
+            if (node.kind == CompositionNodeKind.component && node.name == "bluelava.scene.instance" &&
+                current.nodes[node.parent].parent == prefab)
+            {
+                host = node.localId;
+                break;
+            }
+        }
+        if (host.length == 0)
+        {
+            return true;
+        }
+        size_t entity = size_t.max;
+        foreach (index, node; current.nodes)
+        {
+            if (node.kind == CompositionNodeKind.entity && node.localId == host &&
+                node.prefabPath == prefabPath)
+            {
+                entity = index;
+                break;
+            }
+        }
+        if (entity == size_t.max || sceneShown(current, entity))
+        {
+            return true;
+        }
+        size_t domain = compositionDomain(current, entity);
+        if (domain != size_t.max && domainShowsScene(current, domain))
+        {
+            return true;
+        }
+        size_t view, index;
+        bool existing = entityComponent(current, entity, sceneViewComponentType, view);
+        bool written = existing ?
+            writeComponentProperty(current.nodes[entity].prefabPath, host, current.nodes[view].componentIndex,
+                "enabled", JSONValue(true), error) :
+            appendComponent(current.nodes[entity].prefabPath, host,
+                newSceneView(isMenuDomain(current.manifestPath, current.nodes[entity].domainIdentifier)),
+                index, error);
+        if (!written || !placeEntitiesInScene(current.nodes[entity].prefabPath, host, error) ||
+            !ensureManifestCapability(current.manifestPath, "bluelava.scene.presentation", error))
+        {
+            return false;
+        }
+        lightWorldScene();
+        return true;
+    }
+
     /// The index of the property whose editor `identifier` names, or `size_t.max`.
     private size_t propertyIndex(string identifier)
     {
@@ -3737,6 +4176,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (problem.length == 0 && audioSource)
         {
             string reason = audioSourceProblem(key, value);
+            problem = reason.length == 0 ? null : name ~ " " ~ reason ~ ".";
+        }
+        if (problem.length == 0 && node.name == physicsColliderComponentType)
+        {
+            JSONValue preview = parseJSON(node.properties.type == JSONType.object ? node.properties.toString() : `{}`);
+            preview.object[key] = value;
+            string reason = physicsColliderProblem(colliderFromProperties(preview));
+            if (reason == "needs a collision resource")
+            {
+                auto resource = "resource" in preview.object;
+                if (resource !is null && resource.type == JSONType.string && resource.str.length != 0)
+                {
+                    reason = null;
+                }
+            }
             problem = reason.length == 0 ? null : name ~ " " ~ reason ~ ".";
         }
         if (problem.length != 0)
@@ -4380,7 +4834,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         string error;
         FileState[] before = modelerSnapshot();
-        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
+        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error) ||
+            (edit.transform && !syncBodyPose(node.prefabPath, node.localId, edit.translation, edit.rotation, error)))
         {
             showStatus(error);
             showInspector();
@@ -4695,6 +5150,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     addAudioSource();
                 }
                 return true;
+            case modelerStaticBodyIdentifier:
+                togglePhysicsBody(PhysicsMotion.staticBody);
+                return true;
+            case modelerDynamicBodyIdentifier:
+                togglePhysicsBody(PhysicsMotion.dynamicBody);
+                return true;
+            case modelerColliderIdentifier:
+                togglePhysicsCollider();
+                return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
             case modelerAddBrowseIdentifier:
                 openBrowser(modelerAddFileIdentifier, UiFileSelectorMode.file, "Select", modelerAssetExtensions,
@@ -4966,6 +5430,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (addKind == 0)
         {
             failDialog(modelerAddErrorIdentifier, "Choose what to add.");
+            return;
+        }
+        if (addKind == modelerAddStaticBody || addKind == modelerAddDynamicBody ||
+            addKind == modelerAddStaticFloor || addKind == modelerAddFallingCrate)
+        {
+            confirmAddPhysics();
             return;
         }
         if (addKind == modelerAddGameplayDomain || addKind == modelerAddMenuDomain)
@@ -7758,13 +8228,58 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string error;
         // A drag writes once, when it ends, so the whole drag is one undo step.
         FileState[] before = modelerSnapshot();
-        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error))
+        if (!writeEntityEdit(node.prefabPath, node.localId, edit, error) ||
+            !syncBodyPose(node.prefabPath, node.localId, edit.translation, edit.rotation, error))
         {
             showStatus(error);
             return;
         }
         recordModeler("Move " ~ node.name, before);
         showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+    }
+
+    void viewportColliderChanged(size_t index, ColliderEdit edit, bool committed)
+    {
+        size_t entity = compositionEntity(composition, index);
+        size_t collider;
+        if (entity == size_t.max || !entityComponent(composition, entity, physicsColliderComponentType, collider))
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[collider];
+        if (index == selectedNode || entity == selectedNode || collider == selectedNode)
+        {
+            applyingFields = true;
+            showInspector();
+            applyingFields = false;
+        }
+        if (!committed || node.prefabPath.length == 0)
+        {
+            return;
+        }
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "radius",
+                propertyNumber(edit.radius), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "halfX",
+                propertyNumber(edit.half[0]), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "halfY",
+                propertyNumber(edit.half[1]), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "halfZ",
+                propertyNumber(edit.half[2]), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "x",
+                propertyNumber(edit.offset[0]), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "y",
+                propertyNumber(edit.offset[1]), error) ||
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, "z",
+                propertyNumber(edit.offset[2]), error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Edit the collider of " ~ composition.nodes[entity].name, before);
+        showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
     }
 
     void viewportToolChanged(GizmoTool tool)
