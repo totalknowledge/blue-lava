@@ -259,6 +259,7 @@ enum ulong modelerAddStaticBody = 24;
 enum ulong modelerAddDynamicBody = 25;
 enum ulong modelerAddStaticFloor = 26;
 enum ulong modelerAddFallingCrate = 27;
+enum ulong modelerAddTiles = 29;
 enum ulong modelerAddSelection = 28;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
@@ -1447,6 +1448,7 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional 
     }
     items ~= [
         item(modelerAddWorld2D, modelerAddBasicGroup, "2D Scene"),
+        item(modelerAddTiles, modelerAddBasicGroup, "2D Tile Map"),
         item(modelerAddQuad2D, modelerAddBasicGroup, "2D Quad"),
         item(modelerAddAudioSource, modelerAddBasicGroup, "Audio Source"),
     ];
@@ -1486,6 +1488,7 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddNewPrefab: return "Scene";
         case modelerAddEmpty: return "Entity";
         case modelerAddWorld2D: return "World 2D";
+        case modelerAddTiles: return "Level";
         case modelerAddQuad2D: return "Quad";
         case modelerAddCamera: return "Camera";
         case modelerAddAudioSource: return "Sound";
@@ -1612,13 +1615,15 @@ UiControlDescription modelerAddDialog()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         accessibilityName: "Model file",
     };
-    file.textField.placeholder = ".glb, .gltf, .x3d, .obj or .fbx file";
+    file.textField.placeholder = "Model or tile atlas file";
     UiControlDescription browse = {
         kind: UiControlKind.button,
         identifier: modelerAddBrowseIdentifier,
         text: "Browse",
         accessibilityName: "Browse for a model file",
     };
+    auto coordinates = inspectorRow("Position", position);
+    coordinates.children[0].identifier = modelerAddDialogIdentifier ~ ".coordinates";
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: "designer.dialog.modeler-add.properties",
@@ -1627,7 +1632,7 @@ UiControlDescription modelerAddDialog()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
             inspectorRow("Name", [name]),
-            inspectorRow("Position", position),
+            coordinates,
             inspectorRow("File", [file, browse]),
             wrappedLabel(modelerAddHintIdentifier, ""),
             wrappedLabel(modelerAddErrorIdentifier, ""),

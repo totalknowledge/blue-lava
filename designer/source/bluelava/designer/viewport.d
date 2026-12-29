@@ -5,6 +5,7 @@ module bluelava.designer.viewport;
 
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
+import bluelava.designer.tiles;
 import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface;
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
@@ -240,7 +241,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, EntityPreview
+final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter
 {
     private EngineContext context;
     private UiCapability ui;
@@ -568,6 +569,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
 
     void unload()
     {
+        closeTiles();
         stopPreview();
         previewing = previewVisual = false;
         releasePresentation();
@@ -984,9 +986,329 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview
         return SULFUR_STATUS_SUCCESS;
     }
 
-    /// Presents the domain once its scene is loaded, and keeps the panes over the center column.
+    // The painter also works before the first domain has been created.
+    private GraphicsHandle tilePane;
+    private sulfur_graphics_geometry* tileQuad;
+    private sulfur_graphics_texture* atlasTexture;
+    private TileMap tiles;
+    private bool delegate() saveTiles;
+    private int cursor = -1, previousCell = -1, paletteOffset;
+    private bool painting, savePending, cancelPending;
+    private PaneBounds tileBounds;
+
+    private bool ensureTileQuad()
+    {
+        if (tileQuad !is null)
+        {
+            return true;
+        }
+        sulfur_graphics_context* native = graphicsAccess is null ? null : graphicsAccess.nativeGraphics();
+        if (native is null)
+        {
+            return false;
+        }
+        immutable float[8] corners = [0, 0, 1, 0, 1, 1, 0, 1];
+        immutable uint[6] indices = [0, 1, 2, 0, 2, 3];
+        sulfur_graphics_geometry_description quad;
+        quad.positions = corners.ptr;
+        quad.position_components = 2;
+        quad.vertex_count = 4;
+        quad.texcoords = corners.ptr;
+        quad.indices = indices.ptr;
+        quad.index_count = 6;
+        quad.topology = SULFUR_GRAPHICS_TRIANGLES;
+        return sulfur_graphics_geometry_create(native, &quad, &tileQuad) == SULFUR_STATUS_SUCCESS;
+    }
+
+    bool openTiles(TileMap map, string path, bool delegate() save)
+    {
+        if (!available() || tiles !is null || !ensureTileQuad())
+            return false;
+        sulfur_image* image;
+        if (sulfur_image_load_file(path.toStringz, null, &image) != SULFUR_STATUS_SUCCESS)
+            return false;
+        scope (exit) sulfur_image_destroy(image);
+        if (sulfur_graphics_texture_create_from_image(graphicsAccess.nativeGraphics(), image,
+            &atlasTexture) != SULFUR_STATUS_SUCCESS)
+            return false;
+        PaneDescription pane;
+        pane.stackingOrder = overlayStackingOrder + 1;
+        pane.bounds = PaneBounds(0, 0, 1, 1);
+        pane.visible = false;
+        pane.buffered = false;
+        tilePane = graphics.createPane(pane, &drawTiles);
+        auto native = tilePane.isValid() ? graphicsAccess.nativePane(tilePane) : null;
+        if (native is null || sulfur_pane_set_input_handler(native, &onTileInput, cast(void*)this) != SULFUR_STATUS_SUCCESS)
+        {
+            closeTiles();
+            return false;
+        }
+        tiles = map;
+        saveTiles = save;
+        paletteOffset = 0;
+        cursor = previousCell = -1;
+        tileBounds = PaneBounds.init;
+        return true;
+    }
+
+    private void closeTiles()
+    {
+        if (tilePane.isValid())
+            cast(void) graphics.destroy(tilePane);
+        tilePane = GraphicsHandle.init;
+        if (atlasTexture !is null)
+            sulfur_graphics_texture_release(atlasTexture);
+        if (tileQuad !is null)
+            sulfur_graphics_geometry_release(tileQuad);
+        atlasTexture = null;
+        tileQuad = null;
+        tiles = null;
+        saveTiles = null;
+        painting = savePending = cancelPending = false;
+    }
+
+    bool undoTileStroke()
+    {
+        if (tiles is null)
+            return false;
+        painting = false;
+        tiles.undo();
+        cast(void) graphics.invalidate(tilePane);
+        return true;
+    }
+
+    private struct TileLayout
+    {
+        float size, x, y, width;
+        int slots;
+        this(float w, float h)
+        {
+            import std.algorithm.comparison : min, max;
+            width = w;
+            slots = max(1, cast(int)((w - 132) / 36));
+            size = max(1.0f, min((w - 12) / mapWidth, (h - 160) / mapHeight));
+            x = (w - size * mapWidth) / 2;
+            y = 116 + (h - 152 - size * mapHeight) / 2;
+        }
+        int cell(double px, double py)
+        {
+            if (px < x || py < y || px >= x + size * mapWidth || py >= y + size * mapHeight)
+                return -1;
+            return cast(int)((py-y)/size) * mapWidth + cast(int)((px-x)/size);
+        }
+    }
+
+    private static extern(C) sulfur_status onTileInput(sulfur_pane* pane, const(sulfur_input_event)* event,
+        sulfur_layout_rect area, sulfur_pane_input_result* result, void* user)
+    {
+        auto view = cast(SulfurDomainViewport) user;
+        try
+        {
+            if (view.tiles !is null)
+                view.tileInput(*event, event.x - area.x, event.y - area.y, *result);
+        }
+        catch (Exception ex)
+        {
+            view.report(ex.msg);
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private void tileInput(const sulfur_input_event event, double x, double y, ref sulfur_pane_input_result result)
+    {
+        import std.algorithm.comparison : min, max;
+        import std.math : round;
+        alias Kind = sulfur_input_event_kind;
+        auto layout = TileLayout(tileBounds.width, tileBounds.height);
+        cursor = layout.cell(x, y);
+        result.consumed = true;
+        scope (exit) cast(void) graphics.invalidate(tilePane);
+        if (event.kind == Kind.SULFUR_INPUT_BUTTON_RELEASED)
+        {
+            if (painting)
+                tiles.finish();
+            painting = false;
+        }
+        else if (event.kind == Kind.SULFUR_INPUT_POINTER_MOVED && painting)
+        {
+            if (cursor < 0 || previousCell < 0)
+            {
+                previousCell = cursor;
+                if (cursor >= 0)
+                    tiles.paint(cursor);
+                return;
+            }
+            int a = previousCell % mapWidth, b = previousCell / mapWidth;
+            int dx = cursor % mapWidth - a, dy = cursor / mapWidth - b;
+            int steps = max(abs(dx), abs(dy));
+            foreach (i; 1 .. steps + 1)
+            {
+                int cx = a + cast(int)round(dx * i / cast(double)steps);
+                int cy = b + cast(int)round(dy * i / cast(double)steps);
+                tiles.paint(cy * mapWidth + cx);
+            }
+            previousCell = cursor;
+        }
+        else if (event.kind == Kind.SULFUR_INPUT_BUTTON_PRESSED && event.control_index == leftButton &&
+            x >= 0 && x < layout.width && y >= 0)
+        {
+            if (y < 32)
+            {
+                int button = cast(int)(x * 8 / layout.width);
+                if (button < 4)
+                {
+                    tiles.choose(tiles.brush);
+                    tiles.tool = cast(TileTool)button;
+                }
+                else if (button == 4) tiles.toggleSolid();
+                else if (button == 5) tiles.undo();
+                else if (button == 6) savePending = true;
+                else if (button == 7) cancelPending = true;
+            }
+            else if (y < 64)
+                tiles.layer = min(2, cast(int)(x * 3 / layout.width));
+            else if (y < 110)
+            {
+                if (x < 32)
+                    paletteOffset = max(0, paletteOffset - layout.slots);
+                else if (x >= layout.width - 96)
+                {
+                    if (paletteOffset + layout.slots < tiles.atlas.count)
+                        paletteOffset += layout.slots;
+                }
+                else
+                {
+                    int slot = cast(int)((x - 32) / 36);
+                    int id = paletteOffset + slot + 1;
+                    if (slot < layout.slots && id <= tiles.atlas.count)
+                        tiles.choose(id);
+                }
+            }
+            else if (cursor >= 0)
+            {
+                result.capture = true;
+                painting = true;
+                previousCell = cursor;
+                tiles.begin(cursor);
+            }
+        }
+        else if (event.kind == Kind.SULFUR_INPUT_KEY_PRESSED)
+            result.consumed = false;
+    }
+
+    private void drawTiles(GraphicsFrame frame)
+    {
+        import std.algorithm.comparison : min, max;
+        auto sf = cast(SulfurGraphicsFrame)frame;
+        auto surface = sf is null ? null : sf.nativeTarget();
+        if (surface is null || tiles is null)
+            return;
+        float w = tileBounds.width, h = tileBounds.height;
+        auto layout = TileLayout(w, h);
+        alias Color = sulfur_graphics_color;
+        auto ink = Color(0.95f, 0.97f, 1, 1);
+        auto panel = Color(0.15f, 0.18f, 0.23f, 1);
+        auto accent = Color(0.05f, 0.48f, 0.50f, 1);
+        auto solid = Color(1, 0.52f, 0.16f, 1);
+        void rect(float x, float y, float width, float height, Color color)
+        {
+            cast(void) sulfur_graphics_fill_rect(surface, x, y, width, height, color);
+        }
+        void label(string text, float x, float y, float width)
+        {
+            cast(void) sulfur_graphics_draw_text(surface, text.toStringz, x+4, y+20, 12, width-6, ink);
+        }
+        void tile(int id, float x, float y, float size)
+        {
+            auto atlas = tiles.atlas;
+            auto region = sulfur_graphics_image_region(atlas.left(id), atlas.top(id), atlas.cell, atlas.cell);
+            if (sulfur_graphics_push_state(surface) != SULFUR_STATUS_SUCCESS)
+                return;
+            auto matrix = sulfur_transform_2d_to_mat4f(sulfur_transform_2d_matrix_f64(size, 0, 0, size, x, y));
+            if (sulfur_graphics_apply_transform(surface, matrix) == SULFUR_STATUS_SUCCESS)
+                cast(void) sulfur_graphics_draw_textured(surface, tileQuad, atlasTexture, &region,
+                    SULFUR_GRAPHICS_FILTER_NEAREST, Color(1, 1, 1, 1));
+            cast(void) sulfur_graphics_pop_state(surface);
+        }
+        cast(void) sulfur_graphics_set_orthographic(surface, 0, w, 0, h);
+        rect(0, 0, w, h, Color(0.07f, 0.09f, 0.12f, 1));
+        foreach (i, text; ["Paint", "Fill", "Select", "Erase", "Solid", "Undo", "Save", "Cancel"])
+        {
+            rect(i*w/8, 0, w/8-1, 30, i == 4 && tiles.state.solid[tiles.brush] ? solid :
+                i == tiles.tool ? accent : panel);
+            label(text, i*w/8, 0, w/8);
+        }
+        foreach (i, name; layerNames)
+        {
+            rect(i*w/3, 32, w/3-1, 30, i == tiles.layer ? accent : panel);
+            label((i+1).to!string ~ "  " ~ name, i*w/3, 32, w/3);
+        }
+        label("<", 6, 70, 24);
+        label(">", w-96, 70, 24);
+        foreach (i; 0 .. layout.slots)
+        {
+            int id = paletteOffset+i+1;
+            if (id > tiles.atlas.count)
+                break;
+            float x = 32 + i*36;
+            rect(x, 67, 34, 36, tiles.brush == id ? accent : panel);
+            tile(id, x+3, 70, 28);
+            if (tiles.state.solid[id])
+                rect(x, 100, 34, 3, solid);
+        }
+        tile(tiles.brush, w-66, 66, 38);
+        float size = layout.size;
+        foreach (i; 0 .. mapCells)
+        {
+            int col = i % mapWidth, row = i / mapWidth;
+            float x = layout.x + size*col, y = layout.y + size*row;
+            rect(x, y, size-1, size-1, panel);
+            foreach (ref cells; tiles.state.layers)
+                if (cells[i])
+                    tile(cells[i], x, y, size);
+            if (tiles.blocked(i))
+                rect(x, y+size-2, size, 2, solid);
+            if (tiles.first >= 0 && col >= min(tiles.first%mapWidth, tiles.last%mapWidth) &&
+                col <= max(tiles.first%mapWidth, tiles.last%mapWidth) &&
+                row >= min(tiles.first, tiles.last)/mapWidth && row <= max(tiles.first, tiles.last)/mapWidth)
+                rect(x, y, size, size, Color(0.2f, 0.8f, 1, 0.35f));
+            if (cursor == i)
+                rect(x, y, size, size, Color(1, 1, 1, 0.4f));
+        }
+        string position = cursor < 0 ? "32 x 18" : "X " ~ (cursor%mapWidth-mapWidth/2).to!string ~
+            "   Y " ~ (mapHeight/2-1-cursor/mapWidth).to!string;
+        label(position ~ "     Tile " ~ tiles.brush.to!string ~ "/" ~ tiles.atlas.count.to!string ~
+            "     Orange = solid     Select to copy", 4, h-30, w);
+    }
+
+    /// Presents the domain and keeps the panes over the center column.
     private void update()
     {
+        if (tiles !is null)
+        {
+            if (savePending || cancelPending)
+            {
+                savePending = false;
+                if (cancelPending || saveTiles())
+                    closeTiles();
+            }
+            else
+            {
+                double x, y, w, h;
+                bool visible = wantVisible && geometry.controlBounds(ui.findControl(modelerSurfaceIdentifier),
+                    x, y, w, h) == UiStatus.success && w > 0 && h > 0;
+                if (visible)
+                {
+                    auto next = PaneBounds(cast(int)x, cast(int)y, cast(uint)w, cast(uint)h);
+                    if (next != tileBounds)
+                    {
+                        tileBounds = next;
+                        cast(void) graphics.setPaneBounds(tilePane, next);
+                    }
+                }
+                cast(void) graphics.setPaneVisible(tilePane, visible);
+            }
+        }
         if (domain !is null && hasHost && !presented.isValid())
             present(association.entityInstance(host));
         updatePanes();

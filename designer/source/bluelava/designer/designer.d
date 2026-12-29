@@ -13,6 +13,7 @@ import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
 import bluelava.designer.input_mapping;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
+import bluelava.designer.tiles;
 import bluelava.designer.pages;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
@@ -4868,6 +4869,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// page shows them again. False when there was nothing to undo.
     bool undo()
     {
+        auto painter = cast(TilePainter) viewport;
+        if (shownPage == modelerPageIdentifier && painter !is null && painter.undoTileStroke())
+            return true;
         return step(true);
     }
 
@@ -5367,6 +5371,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
             case modelerAddBrowseIdentifier:
+                if (addKind == modelerAddTiles)
+                {
+                    openBrowser(modelerAddFileIdentifier, UiFileSelectorMode.file, "Choose atlas or saved map",
+                        [".png", ".jpg", ".jpeg", ".webp", ".json"], buildPath(composition.sourceRoot, "asset"));
+                    return true;
+                }
                 openBrowser(modelerAddFileIdentifier, UiFileSelectorMode.file, "Select", modelerAssetExtensions,
                     buildPath(composition.sourceRoot, "scene"));
                 return true;
@@ -5529,8 +5539,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    /// Opens the Add dialog with every domain, prefab, entity, 2D starting point, and model import
-    /// option available, even when the project contains only its manifest.
+    private string[3] savedAddPosition;
+
+    /// Opens the Add dialog even when the project contains only its manifest.
     private void beginAddEntity()
     {
         if (projects.openProjectPath().length == 0)
@@ -5553,9 +5564,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerAddErrorIdentifier, "");
         setField(modelerAddNameIdentifier, "");
         addDefaultName = null;
+        addKind = 0;
         ulong initial = firstDomain() == size_t.max ? modelerAddGameplayDomain
             : targetPrefab() == size_t.max ? modelerAddNewPrefab
             : twoDimensionalView(modelerView) ? modelerAddQuad2D : modelerAddEmpty;
+        if (entity != size_t.max && composition.nodes[entity].localId.startsWith("tiles-") &&
+            exists(buildPath(composition.sourceRoot, "asset", "tiles",
+                "tiles-" ~ slugIdentifier(composition.nodes[entity].name, "level") ~ ".json")))
+        {
+            initial = modelerAddTiles;
+            setField(modelerAddNameIdentifier, composition.nodes[entity].name);
+        }
         cast(void) ui.selectCollectionItem(ui.findControl(modelerAddKindsIdentifier), addKindIdBase + initial, true);
         chooseAddKind(initial);
         openDialog(modelerAddDialogIdentifier);
@@ -5565,6 +5584,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// relevant fields, and explains what will be created or placed.
     private void chooseAddKind(ulong kind)
     {
+        bool wasTiles = addKind == modelerAddTiles;
         bool prefab = kind >= modelerAddPrefabBase;
         bool isDomain = kind == modelerAddGameplayDomain || kind == modelerAddMenuDomain;
         bool isNewPrefab = kind == modelerAddNewPrefab || kind == modelerAddSelection;
@@ -5577,7 +5597,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(modelerAddNameIdentifier, defaultName);
             addDefaultName = defaultName;
         }
-        bool asset = kind == modelerAddAssetFile;
+        bool asset = kind == modelerAddAssetFile || kind == modelerAddTiles;
+        setField(modelerAddDialogIdentifier ~ ".coordinates", kind == modelerAddTiles ? "Tile set" : "Position");
+        if ((kind == modelerAddTiles) != wasTiles)
+        {
+            foreach (i, field; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
+            {
+                if (!wasTiles)
+                    savedAddPosition[i] = fieldText(field);
+                setField(field, wasTiles ? savedAddPosition[i] : i == 0 ? "16" : "0");
+            }
+        }
         cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
         foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
         {
@@ -5598,6 +5628,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 ? "Creates a gameplay domain and registers it in manifest.json."
                 : "Creates a menu domain and registers it in manifest.json.";
         }
+        else if (kind == modelerAddTiles)
+            hint = "Cell size, margin, spacing (px). Choose an image or map JSON. Reopen by name.";
         else if (kind == modelerAddSelection)
             hint = "Copies selected entities and their internal relationships to a reusable prefab. Originals stay in place.";
         else if (isNewPrefab)
@@ -5633,11 +5665,149 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerAddHintIdentifier, hint);
     }
 
+    private void openTileMap()
+    {
+        import bluelava.designer.projects : importProjectFile, writeTileEntities;
+        import std.exception : enforce;
+        import std.file : readText, write, mkdirRecurse;
+        import std.path : dirName;
+        auto painter = cast(TilePainter) viewport;
+        try
+        {
+            enforce(painter !is null, "Tile painting needs the live viewport.");
+            string name = fieldText(modelerAddNameIdentifier).strip;
+            enforce(name.length, "Give the map a name.");
+            string id = "tiles-" ~ slugIdentifier(name, "level");
+            string root = composition.sourceRoot;
+            string data = buildPath(root, "asset", "tiles", id ~ ".json");
+            string scenePath = buildPath(root, "asset", "tiles", id ~ ".x3d");
+            string scene = "content://@asset:tiles/" ~ id ~ ".x3d";
+            string file = fieldText(modelerAddFileIdentifier).strip;
+            bool existing = exists(data);
+            enforce(!existing || !file.length, "Map already exists. Clear File to reopen or choose a new name.");
+            string error;
+            TileMap map;
+            if (existing || extension(file) == ".json")
+                map = TileMap.decode(readText(existing ? data : file), !existing);
+            else
+            {
+                double w, h;
+                if (!artworkSize(file, w, h, error))
+                    throw new Exception(error);
+                auto atlas = TileSet("atlas", cast(int)w, cast(int)h,
+                    fieldText(modelerAddXIdentifier).strip.to!int, fieldText(modelerAddYIdentifier).strip.to!int,
+                    fieldText(modelerAddZIdentifier).strip.to!int);
+                atlas.validate();
+
+                map = new TileMap(atlas);
+            }
+            bool importAtlas = !existing && extension(file) != ".json";
+            string image = importAtlas ? file : buildPath(root, "asset", map.atlas.image);
+            double width, height;
+            enforce(artworkSize(image, width, height, error) && width == map.atlas.width &&
+                height == map.atlas.height, "Missing atlas or changed image dimensions.");
+            size_t prefab = targetPrefab();
+            if (existing)
+            {
+                prefab = size_t.max;
+                foreach (row, node; composition.nodes)
+                    if (node.kind == CompositionNodeKind.entity && node.localId == id)
+                        prefab = node.parent;
+                enforce(prefab != size_t.max, "Cannot locate the original tile map prefab.");
+            }
+            else
+                enforce(!exists(scenePath), "Scene file already exists.");
+
+            string manifest = composition.manifestPath;
+            bool save()
+            {
+                if (root != composition.sourceRoot)
+                    return false;
+                auto before = captureFiles([data, scenePath, manifest]);
+                foreach (state; before)
+                    if (!state.exists && exists(state.path))
+                    {
+                        showStatus("Cannot read " ~ state.path);
+                        return false;
+                    }
+                string path;
+                try
+                {
+                    if (prefab == size_t.max)
+                        prefab = targetPrefab();
+                    if (prefab == size_t.max)
+                    {
+                        prefab = ensureTargetPrefab(name, error);
+                        if (prefab == size_t.max)
+                            throw new Exception(error);
+                        path = composition.nodes[prefab].prefabPath;
+                        before ~= FileState(path, false, null);
+                    }
+                    else
+                    {
+                        path = composition.nodes[prefab].prefabPath;
+                        auto prior = FileState.capture(path);
+                        enforce(prior.exists, "Cannot read the target prefab.");
+                        before ~= prior;
+                    }
+                    if (importAtlas)
+                    {
+                        string pointer = importProjectFile(composition, file, "asset", "atlases", error);
+                        if (!pointer.length)
+                            throw new Exception(error);
+                        map.atlas.image = pointer["@asset:".length .. $];
+                        map.atlas.validate();
+                    }
+                    string host = sceneHost(prefab);
+                    bool standalone = !host.length || host == id;
+                    bool menu = isMenuDomain(manifest, composition.nodes[prefab].domainIdentifier);
+                    mkdirRecurse(dirName(data));
+                    string xml = map.scene(standalone ? builtinSceneText(NewEntity.world2D) : null);
+                    write(data, map.encode());
+                    write(scenePath, xml);
+                    if (!writeTileEntities(path, id, name, host, scene, menu, existing, map, error) ||
+                        !ensureManifestCapability(manifest, "bluelava.scene.presentation", error) ||
+                        (map.runs().length && !enableManifestPhysics(manifest, error)))
+                        throw new Exception(error);
+                }
+                catch (Exception ex)
+                {
+                    foreach (state; before)
+                        state.restore(error);
+                    if (path.length && !exists(path))
+                    {
+                        prefab = size_t.max;
+                        composition = readProjectComposition(projects.openProjectPath());
+                    }
+                    showStatus(ex.msg);
+                    return false;
+                }
+                recordModeler("Save " ~ name, before);
+                viewport.refreshResources([scene, "content://@asset:" ~ map.atlas.image]);
+                reloadComposition(path, id, CompositionNodeKind.entity);
+                showStatus("Saved " ~ name ~ " and its collision geometry.");
+                return true;
+            }
+            enforce(painter.openTiles(map, image, &save), "Cannot open atlas in the viewport.");
+            closeDialog(modelerAddDialogIdentifier);
+            showStatus(name ~ " • Paint on the active layer. Select a rectangle to stamp it.");
+        }
+        catch (Exception ex)
+        {
+            failDialog(modelerAddErrorIdentifier, ex.msg);
+        }
+    }
+
     private void confirmAddEntity()
     {
         if (addKind == 0)
         {
             failDialog(modelerAddErrorIdentifier, "Choose what to add.");
+            return;
+        }
+        if (addKind == modelerAddTiles)
+        {
+            openTileMap();
             return;
         }
         if (addKind == modelerAddStaticBody || addKind == modelerAddDynamicBody ||
