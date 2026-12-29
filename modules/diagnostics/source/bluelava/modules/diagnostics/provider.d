@@ -18,8 +18,8 @@ import std.conv : to;
 import std.file : exists, mkdirRecurse, write;
 import std.json : JSONValue;
 import std.path : baseName, buildPath, dirName;
-import std.process : environment, execute;
-import std.string : fromStringz, indexOf, strip, toLower;
+import std.process : Config, environment, execute;
+import std.string : chomp, fromStringz, indexOf, strip, toLower;
 import core.stdc.string : memcpy;
 
 enum diagnosticsModuleIdentifier = "bluelava.diagnostics.host";
@@ -257,44 +257,28 @@ private string chooseSavePath(string suggestedName)
     }
     else
     {
-        try
+        foreach (command; [
+            ["zenity", "--file-selection", "--save", "--filename=" ~ suggestedName],
+            ["kdialog", "--getsavefilename", suggestedName, "*.json"]
+        ])
         {
-            auto zenity = execute(["zenity", "--file-selection", "--save", "--confirm-overwrite",
-                "--filename=" ~ suggestedName]);
-            if (zenity.status == 0)
+            try
             {
-                string path = zenity.output.strip;
-                if (path.length != 0)
+                auto result = execute(command, null, Config.stderrPassThrough);
+                if (result.status == 1)
+                {
+                    return null;
+                }
+                string path = result.output.chomp;
+                if (result.status == 0 && path.length != 0)
                 {
                     return path;
                 }
             }
-            if (zenity.status == 1)
+            catch (Exception)
             {
-                return null;
+                continue;
             }
-        }
-        catch (Exception)
-        {
-        }
-        try
-        {
-            auto kdialog = execute(["kdialog", "--getsavefilename", suggestedName, "*.json"]);
-            if (kdialog.status == 0)
-            {
-                string path = kdialog.output.strip;
-                if (path.length != 0)
-                {
-                    return path;
-                }
-            }
-            if (kdialog.status == 1)
-            {
-                return null;
-            }
-        }
-        catch (Exception)
-        {
         }
         string home = environment.get("HOME", "");
         if (home.length == 0)
