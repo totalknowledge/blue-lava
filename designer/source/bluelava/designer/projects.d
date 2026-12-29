@@ -3,6 +3,8 @@
 
 module bluelava.designer.projects;
 
+import bluelava.designer.tiles : TileMap;
+
 import bluelava.designer.modeling : PreviewAudio;
 
 import std.algorithm.searching : canFind, count, endsWith, startsWith;
@@ -3080,7 +3082,7 @@ string importEntityArtwork(const ProjectComposition composition, string path,
     return scene;
 }
 
-private string importProjectFile(const ProjectComposition composition, string path, string category,
+string importProjectFile(const ProjectComposition composition, string path, string category,
     string subfolder, out string error)
 {
     if (composition.sourceRoot.length == 0)
@@ -6595,3 +6597,63 @@ private immutable string[] contentCategories = [
     "persistence",
     "module",
 ];
+
+/// Replace the generated collision runs for this map. Leave unrelated entities intact.
+bool writeTileEntities(string path, string id, string name, string host, string scene,
+    bool menu, bool existing, TileMap map, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
+    JSONValue[] entities;
+    string prefix = id ~ "-run-";
+    bool found;
+    foreach (entity; jsonObjects(prefab, "entities"))
+    {
+        string key = jsonText(entity, "localId", "");
+        if (key == id)
+        {
+            foreach (component; jsonObjects(entity, "components"))
+                if ("properties" in component && jsonText(component["properties"], "scene", "") == scene)
+                    found = true;
+        }
+        if (key.startsWith(prefix) && jsonText(entity, "name", "") == "Solid " ~ key && existing)
+            continue;
+        entities ~= entity;
+    }
+    if (existing != found || (!existing && findEntity(prefab, id) !is null))
+    {
+        error = "Map name already taken or the original map entity is missing.";
+        return false;
+    }
+    if (!existing)
+    {
+        JSONValue[] components = [newComponent(host.length ? "bluelava.scene.mount" :
+            "bluelava.scene.instance", "scene", scene)];
+        if (!host.length)
+            components ~= newSceneView(menu);
+        auto entity = newEntity(name, components, [0, 0, 0], host);
+        setMember(entity, "localId", JSONValue(id));
+        entities ~= entity;
+    }
+    foreach (i, run; map.runs())
+    {
+        string key = prefix ~ i.to!string;
+        foreach (entity; entities)
+            if (jsonText(entity, "localId", "") == key)
+            {
+                error = "Map collider identifier already in use: " ~ key;
+                return false;
+            }
+        ColliderComponent box;
+        box.shape = PhysicsShape.box;
+        box.halfX = run.length / 2.0;
+        double[3] center = [run.x + box.halfX, run.y + 0.5, 0];
+        auto body = newEntity("Solid " ~ key, [newRigidBody(PhysicsMotion.staticBody, center),
+            newCollider(box)], center, null);
+        setMember(body, "localId", JSONValue(key));
+        entities ~= body;
+    }
+    setMember(prefab, "entities", JSONValue(entities));
+    return writeOrderedPrefab(path, prefab, error);
+}

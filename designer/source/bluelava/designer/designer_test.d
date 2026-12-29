@@ -4006,7 +4006,7 @@ unittest
         groups.to!string);
     assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
     assert(children[modelerAddPrefabGroup] == ["Prefab from Selection", "New Prefab", "crate", "tree"]);
-    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Quad",
+    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Tile Map", "2D Quad",
         "Audio Source"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
     assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
@@ -7027,4 +7027,120 @@ unittest
     assert(ui.texts[scriptApiStatusIdentifier].canFind("Not allowed in this project: input."));
     controller.onUiEvent(buttonEvent(scriptAttachIdentifier));
     assert(!settings()["scripting.api.input"].boolean);
+}
+
+// Layer edits, palette reuse and the exact scene/physics records handed to the cooker.
+unittest
+{
+    import bluelava.designer.tiles;
+    import bluelava.designer.modeling : DomainViewport;
+    import std.exception : assertThrown;
+    import std.file : copy;
+
+    auto sample = new TileMap(TileSet("atlas.png", 37, 37, 16, 2, 1));
+    assert(sample.atlas.count == 4 && sample.atlas.left(4) == 19 && sample.atlas.top(4) == 19);
+    assertThrown(new TileMap(TileSet("bad.png", 10, 10, 0, 1, 1)));
+    sample.tool = TileTool.fill;
+    sample.begin(0);
+    assert(sample.state.layers[0][mapCells-1] == 1);
+    sample.layer = 1;
+    sample.choose(4);
+    sample.toggleSolid();
+    sample.begin(1);
+    sample.paint(2);
+    sample.paint(3);
+    assert(sample.runs() == [SolidRun(-15, 8, 3)]);
+    sample.undo();
+    assert(!sample.blocked(1) && !sample.blocked(3) && sample.state.layers[0][1] == 1);
+    sample.begin(1);
+    sample.tool = TileTool.select;
+    sample.begin(1);
+    sample.paint(2);
+    sample.finish();
+    sample.begin(4);
+    assert(sample.blocked(4) && !sample.blocked(5));
+    sample.tool = TileTool.erase;
+    sample.begin(4);
+    assert(!sample.blocked(4) && sample.state.layers[0][4] == 1);
+    auto decoded = TileMap.decode(sample.encode());
+    assert(decoded.scene() == sample.scene() && decoded.runs() == sample.runs());
+    auto palette = TileMap.decode(sample.encode(), true);
+    assert(palette.state.solid[4] && !palette.runs().length);
+    auto invalid = parseJSON(sample.encode());
+    invalid["Floor"].array[0] = 9;
+    assertThrown(TileMap.decode(invalid.toString()));
+
+    static final class Painter : BlackHole!DomainViewport, TilePainter
+    {
+        TileMap active;
+        bool delegate() save;
+        bool openTiles(TileMap map, string path, bool delegate() commit)
+        {
+            active = map;
+            save = commit;
+            return exists(path);
+        }
+        bool undoTileStroke() { return false; }
+        override size_t loadedDomain() { return size_t.max; }
+    }
+    string root = scratchDirectory("tile-level");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "garden");
+    writeBareProject(project, "garden", "Garden");
+    auto game = buildPath(project, "project", "game");
+    write(buildPath(game, "manifest.json"), `{"identifier":"garden","title":"Garden","version":"1.0.0",
+        "packageKind":"game","supportedEnvironments":["client","headless"]}`);
+    auto atlas = buildPath(root, "garden.png");
+    copy("resources/branding/icon.png", atlas);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto painter = new Painter();
+    controller.attachViewport(painter);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    void openMap(string file)
+    {
+        controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+        UiEvent pick;
+        pick.kind = UiEventKind.collectionSelectionChanged;
+        pick.controlIdentifier = modelerAddKindsIdentifier;
+        pick.itemId = 900_000 + modelerAddTiles;
+        controller.onUiEvent(pick);
+        ui.texts[modelerAddFileIdentifier] = file;
+        ui.texts[modelerAddNameIdentifier] = "Garden";
+        ui.texts[modelerAddXIdentifier] = "64";
+        controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+        assert(painter.active !is null, ui.texts.get(modelerAddErrorIdentifier, "Tile painter did not open"));
+    }
+    openMap(atlas);
+    auto map = painter.active;
+    map.choose(6);
+    map.tool = TileTool.fill;
+    map.begin(0);
+    map.layer = 1;
+    map.choose(11);
+    map.toggleSolid();
+    map.begin(272);
+    map.paint(273);
+    assert(painter.save(), ui.texts.get(statusIdentifier, ""));
+    auto prefab = buildPath(game, "prefab", "world.json");
+    auto entities = parseJSON(readText(prefab))["entities"].array;
+    assert(entities.length == 2);
+    auto run = entities[1]["components"].array;
+    assert(run[1]["properties"]["halfX"].integer == 1);
+    assert(run[0]["properties"]["x"].integer == 1);
+    assert(run[0]["properties"]["y"].floating == 0.5);
+    auto scene = buildPath(game, "asset", "tiles", "tiles-garden.x3d");
+    assert(readText(scene).canFind("OrthoViewpoint") && readText(scene).canFind("/@asset:atlases/garden.png"));
+    painter.active = null;
+    openMap("");
+    assert(painter.active.runs() == map.runs() && painter.active.scene() == map.scene());
+    painter.active.layer = 1;
+    painter.active.tool = TileTool.erase;
+    painter.active.begin(273);
+    assert(painter.save());
+    assert(parseJSON(readText(prefab))["entities"].array.length == 2);
+    assert(controller.undo());
+    assert(parseJSON(readText(prefab))["entities"].array == entities);
 }

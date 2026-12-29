@@ -44,6 +44,7 @@ d_library(
         "source/bluelava/designer/interface_designer.d",
         "source/bluelava/designer/json_text.d",
         "source/bluelava/designer/modeling.d",
+        "source/bluelava/designer/tiles.d",
         "source/bluelava/designer/options.d",
         "source/bluelava/designer/pages.d",
         "source/bluelava/designer/projects.d",
