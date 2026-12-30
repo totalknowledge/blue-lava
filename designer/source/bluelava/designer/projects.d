@@ -1133,6 +1133,10 @@ struct CompositionNode
     string localId;
     /// For an entity: the local identifier of the entity whose scene it is placed in.
     string sceneHost;
+    /// For an entity that holds a scene: the local identifier of the camera entity the game uses in it.
+    string sceneCamera;
+    /// For an entity: it is the camera the game uses in its scene.
+    bool gameCamera;
     /// For a prefab or its entities: the prefab builds on another one, whose entities are not listed.
     bool inherits;
     bool hasTransform;
@@ -1162,7 +1166,7 @@ string compositionLabel(const CompositionNode node)
         case CompositionNodeKind.manifest: return "Manifest: " ~ node.name;
         case CompositionNodeKind.domain: return "Domain: " ~ node.name;
         case CompositionNodeKind.prefab: return "Prefab: " ~ node.name;
-        case CompositionNodeKind.entity: return node.name;
+        case CompositionNodeKind.entity: return node.gameCamera ? "Game camera: " ~ node.name : node.name;
         case CompositionNodeKind.component:
             return node.name.length > 9 && node.name[0 .. 9] == "bluelava." ? node.name[9 .. $] : node.name;
         case CompositionNodeKind.script: return "Script: " ~ node.name;
@@ -1239,6 +1243,12 @@ private ProjectComposition readSourceComposition(string sourceRoot, string defau
             }
         }
     }
+    foreach (index; 0 .. composition.nodes.length)
+    {
+        size_t scene = placedScene(composition, index);
+        composition.nodes[index].gameCamera = scene != size_t.max &&
+            composition.nodes[scene].sceneCamera == composition.nodes[index].localId;
+    }
     reportHiddenScenes(composition, capabilities ~ jsonTexts(manifest, "optionalCapabilities"));
     return composition;
 }
@@ -1255,6 +1265,23 @@ bool entityComponent(const ProjectComposition composition, size_t entity, string
         }
     }
     return false;
+}
+
+/// The row of the entity whose scene the entity in row `entity` is placed in, or `size_t.max`.
+size_t placedScene(const ProjectComposition composition, size_t entity)
+{
+    const node = composition.nodes[entity];
+    if (node.kind == CompositionNodeKind.entity && node.sceneHost.length != 0)
+    {
+        foreach (scene; prefabScenes(composition, node.parent))
+        {
+            if (composition.nodes[scene].localId == node.sceneHost)
+            {
+                return scene;
+            }
+        }
+    }
+    return size_t.max;
 }
 
 /// Whether the entity in row `entity` holds a scene that the game shows without a cutscene.
@@ -1480,6 +1507,10 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
             {
                 entity.sceneHost = jsonText(relationship, "targetLocalId", "");
             }
+            else if (jsonText(relationship, "name", "") == sceneCameraRelationshipName)
+            {
+                entity.sceneCamera = jsonText(relationship, "targetLocalId", "");
+            }
         }
         size_t entityIndex = composition.nodes.length;
         composition.nodes ~= entity;
@@ -1555,6 +1586,8 @@ enum sceneViewComponentType = "bluelava.scene.view";
 private enum scenePresentationCapabilityName = "bluelava.scene.presentation";
 /// Relationship from an entity placed in a scene to the entity holding that scene.
 enum sceneHostRelationshipName = "bluelava.scene.host";
+/// Relationship from an entity holding a scene to the entity in it whose camera the game uses.
+enum sceneCameraRelationshipName = "bluelava.scene.camera";
 private immutable string[3] translationKeys = ["translationX", "translationY", "translationZ"];
 private immutable string[4] rotationKeys = ["rotationX", "rotationY", "rotationZ", "rotationW"];
 private immutable string[3] scaleKeys = ["scaleX", "scaleY", "scaleZ"];
@@ -2364,7 +2397,8 @@ bool appendEntity(string prefabPath, JSONValue entity, string localIdBase, out s
 }
 
 /// Copies the entity with `localId` in the prefab at `prefabPath` as a new entity after it, named
-/// with " copy", keeping its components, scripts and relationships.
+/// with " copy", keeping its components, scripts and relationships. The camera of a copied scene stays
+/// in the original one, so the copy names none.
 bool duplicateEntity(string prefabPath, string localId, out string copyLocalId, out string error)
 {
     JSONValue prefab;
@@ -2386,6 +2420,11 @@ bool duplicateEntity(string prefabPath, string localId, out string copyLocalId, 
             copyLocalId = unusedLocalId(prefab, localId);
             setMember(copy, "localId", JSONValue(copyLocalId));
             setMember(copy, "name", JSONValue(jsonText(entity, "name", localId) ~ " copy"));
+            if (jsonObjects(copy, "relationships").canFind!(relationship =>
+                jsonText(relationship, "name", "") == sceneCameraRelationshipName))
+            {
+                setSceneCamera(copy, null);
+            }
             entities.array = entities.array[0 .. index + 1] ~ copy ~ entities.array[index + 1 .. $];
             return writeOrderedPrefab(prefabPath, prefab, error);
         }
@@ -2914,6 +2953,39 @@ bool placeEntitiesInScene(string prefabPath, string hostLocalId, out string erro
         }
     }
     return !changed || writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+/// Makes the entity `cameraLocalId` the camera that the game uses in the scene of the entity `hostLocalId`,
+/// or, for null, leaves the choice to the scene itself.
+bool writeSceneCamera(string prefabPath, string hostLocalId, string cameraLocalId, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(prefabPath, prefab, error))
+    {
+        return false;
+    }
+    JSONValue* host = findEntity(prefab, hostLocalId);
+    if (host is null)
+    {
+        error = "No entity '" ~ hostLocalId ~ "' in " ~ prefabPath ~ ".";
+        return false;
+    }
+    setSceneCamera(*host, cameraLocalId);
+    return writeOrderedPrefab(prefabPath, prefab, error);
+}
+
+private void setSceneCamera(ref JSONValue host, string cameraLocalId)
+{
+    JSONValue[] relationships = jsonObjects(host, "relationships").filter!(relationship =>
+        jsonText(relationship, "name", "") != sceneCameraRelationshipName).array;
+    if (cameraLocalId.length != 0)
+    {
+        JSONValue camera = parseJSON(`{"name":"` ~ sceneCameraRelationshipName ~ `"}`,
+            JSONOptions.preserveObjectOrder);
+        setMember(camera, "targetLocalId", JSONValue(cameraLocalId));
+        relationships ~= camera;
+    }
+    setMember(host, "relationships", JSONValue(relationships));
 }
 
 /// A component object of type `typeIdentifier` with one string property.

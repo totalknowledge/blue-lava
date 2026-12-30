@@ -277,6 +277,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private EntityReference[size_t] entities;
     private size_t[ulong] nodesByEntity;
     private EntityTransform[size_t] transforms;
+    private string[size_t] names;
     private ViewportCollider[size_t] colliders;
     private EntityReference host;
     private bool hasHost;
@@ -549,6 +550,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 transform.rotation = entity.rotation;
                 transform.scale = entity.scale;
                 transforms[entityRow] = transform;
+                names[entityRow] = entity.name;
                 foreach (component; composition.nodes)
                 {
                     if (component.kind == CompositionNodeKind.component && component.parent == entityRow &&
@@ -619,6 +621,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         entities = null;
         nodesByEntity = null;
         transforms = null;
+        names = null;
         colliders = null;
         hasHost = false;
         hostScene = null;
@@ -644,6 +647,13 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             return;
         transforms[node] = transform;
         applyTransform(node);
+    }
+
+    void setName(size_t node, string name)
+    {
+        names[node] = name;
+        shownCamera = uint.max;
+        updateGameCamera();
     }
 
     void showGameFrame(GameFrame frame)
@@ -711,11 +721,18 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         return true;
     }
 
-    /// The name the scene gives a camera. Without one of its own, a scene is seen through a default view.
+    /// The name of the camera's entity, or the name the scene gives a camera of its own. Without one, a
+    /// scene is seen through a default view.
     private string cameraName(uint camera)
     {
         if (camera == viewpoint)
             return noGameCamera;
+        EntityReference entity;
+        if (association.nodeEntity(presentedInstance, SceneNode(camera), entity) && entity != host)
+        {
+            if (auto row = entity.entityIdentifier in nodesByEntity)
+                return names[*row];
+        }
         uint index = uint.max;
         const asset = sulfur_scene_instance_get_asset(instance);
         if (sulfur_scene_instance_get_associations(instance, camera, null, &index, null) != SULFUR_STATUS_SUCCESS ||

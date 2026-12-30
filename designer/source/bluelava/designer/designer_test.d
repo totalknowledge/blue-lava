@@ -3963,6 +3963,117 @@ unittest
     assert(ui.texts[statusIdentifier].canFind("collider without a physics body"), ui.texts[statusIdentifier]);
 }
 
+// An added camera is used by the game once the author chooses it. One camera at a time is used in a scene,
+// the hierarchy marks it, and deleting it or copying the scene leaves no stale choice.
+unittest
+{
+    string root = scratchDirectory("modeler-game-camera");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench");
+    string game = buildPath(project, "project", "game");
+    string prefabPath = buildPath(game, "prefab", "trench.json");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(project, "project.json"), `{"projectIdentifier": "trench"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier": "trench", "title": "Trench",
+        "startupDomains": [{"identifier": "deep", "name": "Deep"}],
+        "startupInstances": [{"domainIdentifier": "deep", "prefabIdentifier": "trench"}]}`);
+    write(prefabPath, `{"identifier": "trench", "displayName": "Trench", "entities": [
+        {"localId": "world", "name": "World", "components": [{"typeIdentifier": "bluelava.scene.instance",
+            "properties": {"scene": "content://@scene:world.x3d"}}, {"typeIdentifier": "bluelava.scene.view"}],
+         "relationships": [{"name": "game.owner", "targetLocalId": "pearl"}]},
+        {"localId": "pearl", "name": "Pearl", "components": [{"typeIdentifier": "bluelava.scene.mount",
+            "properties": {"scene": "content://@scene:designer/sphere.x3d"}}],
+         "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]}`);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    void addCamera(string name)
+    {
+        controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+        UiEvent pick;
+        pick.kind = UiEventKind.collectionSelectionChanged;
+        pick.controlIdentifier = modelerAddKindsIdentifier;
+        pick.itemId = 900_000 + modelerAddCamera;
+        controller.onUiEvent(pick);
+        ui.texts[modelerAddNameIdentifier] = name;
+        controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+        assert(!ui.modals[modelerAddDialogIdentifier], ui.texts[modelerAddErrorIdentifier]);
+    }
+    string gameCamera(string localId = "world")
+    {
+        foreach (node; readProjectComposition(project).nodes)
+        {
+            if (node.kind == CompositionNodeKind.entity && node.localId == localId)
+            {
+                return node.sceneCamera;
+            }
+        }
+        assert(false, localId);
+    }
+
+    selectRow("Pearl");
+    assert(!ui.visible[modelerCameraIdentifier]);
+    addCamera("Lookout");
+    assert(ui.texts[statusIdentifier].canFind("Use in game"));
+    assert(ui.visible[modelerCameraIdentifier] && ui.texts[modelerCameraUseIdentifier] == "Use in game");
+    assert(ui.texts[modelerCameraNoteIdentifier].canFind("does not use this camera. It uses the view of World."));
+    assert(gameCamera() is null);
+
+    string before = readText(prefabPath);
+    controller.onUiEvent(buttonEvent(modelerCameraUseIdentifier));
+    assert(gameCamera() == "lookout", ui.texts[statusIdentifier]);
+    assert(ui.texts[modelerCameraNoteIdentifier] == "The game uses this camera.");
+    assert(ui.texts[modelerCameraUseIdentifier] == "Stop using in game");
+    assert(controller.undo() && readText(prefabPath) == before);
+    assert(controller.redo() && gameCamera() == "lookout");
+
+    // A second camera takes over, and the scene keeps its other relationships.
+    addCamera("Side");
+    assert(ui.texts[modelerCameraNoteIdentifier].canFind("It uses Lookout."));
+    controller.onUiEvent(buttonEvent(modelerCameraUseIdentifier));
+    assert(gameCamera() == "side");
+    selectRow("Lookout");
+    assert(ui.texts[modelerCameraNoteIdentifier].canFind("It uses Side."));
+    assert(parseJSON(readText(prefabPath))["entities"][0]["relationships"].array.length == 2);
+
+    // A copy of the scene does not name a camera that is in the original.
+    selectRow("World");
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assert(gameCamera() == "side" && gameCamera("world-2") is null);
+    assert(controller.undo());
+
+    selectRow("Game camera: Side");
+    controller.onUiEvent(buttonEvent(modelerCameraUseIdentifier));
+    assert(gameCamera() is null);
+    controller.onUiEvent(buttonEvent(modelerCameraUseIdentifier));
+    assert(gameCamera() == "side");
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(gameCamera() is null);
+    selectRow("Lookout");
+    assert(ui.texts[modelerCameraNoteIdentifier].canFind("It uses the view of World."));
+}
+
 // The game shows a 2D scene behind its screens once the scene has a view, and the Designer names what
 // still keeps a scene, or a game started from a menu, from being seen.
 unittest

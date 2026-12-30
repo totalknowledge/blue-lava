@@ -26,7 +26,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
     designerSceneDirectory, assignTimeline, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
-    sceneMountComponentType, slugIdentifier, baseColorText, sceneMaterialComponentType, writeBaseColor,
+    sceneMountComponentType, slugIdentifier, baseColorText, sceneMaterialComponentType, writeBaseColor, writeSceneCamera,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
     compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, entityAudio, newAudioSource,
@@ -34,7 +34,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     physicsProblems, physicsTransformAuthority, gameplayTransformAuthority, propertyNumber,
     registerInputDefinition, syncBodyPose, writeTransformAuthority,
     domainShowsScene, entityComponent, entityWithoutScene, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
-    prefabScenes, sceneInstanceComponentType, sceneShown, sceneViewComponentType, showsScenesInCutscenes,
+    placedScene, prefabScenes, sceneInstanceComponentType, sceneShown, sceneViewComponentType, showsScenesInCutscenes,
     removeComponent, transformComponentType, writeComponentProperty, writeComponentProperties,
     writeEntityEdit, isProjectDirectory, modFilesystemAccessLabel, modScriptAccessLabel, readProjectComposition,
     readProjectDetails,
@@ -3726,6 +3726,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showScenePlacement();
         showArtwork();
         showObjectColor();
+        showSceneCamera();
         showComponentProperties(details);
     }
 
@@ -4074,6 +4075,67 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         recordModeler("Remove the color of " ~ node.name, before);
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
         showStatus(node.name ~ " uses its shared material's color again.");
+    }
+
+    // --- The camera the game uses ---
+
+    /// The row of the scene that the selected camera is in, or `size_t.max` when no camera is selected.
+    private size_t selectedCameraScene()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        size_t mount;
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0 ||
+            !entityComponent(composition, entity, sceneMountComponentType, mount) ||
+            !isCameraScene(mountedScene(composition.nodes[mount])))
+        {
+            return size_t.max;
+        }
+        return placedScene(composition, entity);
+    }
+
+    private void showSceneCamera()
+    {
+        size_t scene = selectedCameraScene();
+        cast(void) ui.setVisible(ui.findControl(modelerCameraIdentifier), scene != size_t.max);
+        if (scene == size_t.max)
+        {
+            return;
+        }
+        bool used = composition.nodes[compositionEntity(composition, selectedNode)].gameCamera;
+        string note = "The game does not use this camera. It uses the view of " ~ composition.nodes[scene].name ~ ".";
+        foreach (index, node; composition.nodes)
+        {
+            if (node.gameCamera && placedScene(composition, index) == scene)
+            {
+                note = used ? "The game uses this camera." :
+                    "The game does not use this camera. It uses " ~ node.name ~ ".";
+            }
+        }
+        setField(modelerCameraNoteIdentifier, note);
+        setField(modelerCameraUseIdentifier, used ? "Stop using in game" : "Use in game");
+    }
+
+    /// Makes the selected camera the one the game uses in its scene, or returns to the scene's own view.
+    private void toggleSceneCamera()
+    {
+        size_t scene = selectedCameraScene();
+        if (scene == size_t.max)
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[compositionEntity(composition, selectedNode)];
+        CompositionNode host = composition.nodes[scene];
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!writeSceneCamera(host.prefabPath, host.localId, node.gameCamera ? null : node.localId, error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler((node.gameCamera ? "Stop using " : "Use ") ~ node.name ~ " in game", before);
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+        showStatus(node.gameCamera ? "The game uses the view of " ~ host.name ~ " again." :
+            "The game now uses " ~ node.name ~ " in " ~ host.name ~ ".");
     }
 
     // --- Artwork ---
@@ -7181,6 +7243,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             hierarchyRows[selectedNode].text = item.text;
             cast(void) ui.updateCollectionItem(ui.findControl(modelerHierarchyIdentifier), item);
             setField(modelerSelectionIdentifier, item.text);
+            if (viewport !is null)
+            {
+                viewport.setName(selectedNode, name);
+            }
             if (timelineOpen)
                 showTimeline(false);
         }
@@ -7738,6 +7804,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case modelerArtworkClearIdentifier: clearArtwork(); return true;
             case modelerColorClearIdentifier: clearObjectColor(); return true;
             case modelerSceneViewIdentifier: toggleSceneView(); return true;
+            case modelerCameraUseIdentifier: toggleSceneCamera(); return true;
             case modelerEmptyButtonIdentifier: addMissingScene(); return true;
             case modelerPlaceButtonIdentifier:
                 if (placementScenes.length != 0)
@@ -8480,7 +8547,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return false;
         }
         recordModeler("Add " ~ name, before);
-        showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
+        showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ "." ~
+            (isCameraScene("content://" ~ scene) && host.length != 0 ?
+                " Choose Use in game to see the game through it." : ""));
         if (shown.length != 0)
         {
             refreshComposition();

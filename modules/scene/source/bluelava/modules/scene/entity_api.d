@@ -11,6 +11,13 @@ import bluelava.modules.scene.api;
 /// `SceneMountComponent`, to that entity, which holds the scene instance.
 enum sceneHostRelationship = "bluelava.scene.host";
 
+/// Relationship from an entity that holds a scene instance to the camera the scene starts with: an
+/// entity placed in that scene whose representation has a viewpoint. The scene binds the viewpoint once
+/// the camera is placed, so its views, and cutscenes that name no camera, show what the camera sees and
+/// follow it. The scene can still bind another viewpoint later. Without the relationship, or once the
+/// camera is destroyed, the scene keeps the viewpoint it binds itself.
+enum sceneCameraRelationship = "bluelava.scene.camera";
+
 /// `SceneTransformComponent.authority`: the scene drives the transform, and the component reports it.
 enum sceneAuthority = "scene";
 
@@ -34,7 +41,8 @@ struct SceneInstanceComponent
 }
 
 /// Shows the entity's own scene (`SceneInstanceComponent`) across the whole window while the entity is
-/// active and its domain is running or paused. The scene is seen through the viewpoint it binds, so
+/// active and its domain is running or paused. The scene is seen through the viewpoint it binds,
+/// which `sceneCameraRelationship` can choose, so
 /// no script or cutscene is needed. Views are drawn lowest `stackingOrder` first and the UI is at 0,
 /// so a negative order keeps the scene behind the menus and the HUD. The active
 /// `bluelava.scene.presentation` provider draws the view; without a window there is none.
