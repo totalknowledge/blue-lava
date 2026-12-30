@@ -177,6 +177,12 @@ enum modelerArtworkPreviewIdentifier = "designer.modeler.artwork.preview";
 enum modelerArtworkImageIdentifier = "designer.modeler.artwork.image";
 enum modelerArtworkChooseIdentifier = "designer.modeler.artwork.choose";
 enum modelerArtworkClearIdentifier = "designer.modeler.artwork.clear";
+/// The selected object's own color, which replaces its shared material's for that placement only.
+enum modelerColorIdentifier = "designer.modeler.color";
+enum modelerColorFieldIdentifier = "designer.modeler.color.value";
+enum modelerColorSampleIdentifier = "designer.modeler.color.sample";
+enum modelerColorClearIdentifier = "designer.modeler.color.clear";
+enum modelerColorNoteIdentifier = "designer.modeler.color.note";
 enum modelerInspectorSpacerIdentifier = "designer.modeler.inspector.spacer";
 enum modelerPropertiesIdentifier = "designer.modeler.properties";
 /// Prefix of the property editors' identifiers: `<prefix><index>`, or `<prefix><index>.<element>`.
@@ -1130,6 +1136,35 @@ private UiControlDescription modelerPage()
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [inspectorRow("Artwork", [artworkName]), artworkPreview, artworkButtons],
     };
+    UiControlDescription colorField = {
+        kind: UiControlKind.textField,
+        identifier: modelerColorFieldIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Color of this object only",
+        accessibilityDescription: "#RRGGBB. Empty uses the shared material's color.",
+        minWidth: 64,
+    };
+    colorField.textField.placeholder = "#RRGGBB";
+    compactField(colorField);
+    UiControlDescription colorSample = {
+        kind: UiControlKind.button,
+        identifier: modelerColorSampleIdentifier,
+        accessibilityName: "Sample of the saved color",
+        visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fixed, 22), UiSize(UiSizeMode.fixed, 22)),
+    };
+    compactField(colorSample);
+    UiControlDescription colorNote = inspectorMessage(modelerColorNoteIdentifier, "What this color changes", 36);
+    UiControlDescription color = {
+        kind: UiControlKind.column,
+        identifier: modelerColorIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inspectorRow("Color", [colorField, colorSample]), colorNote,
+            modelerButton(modelerColorClearIdentifier, "Use shared color",
+                "Remove this object's own color and show the shared material again")],
+    };
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: modelerPropertiesIdentifier,
@@ -1218,6 +1253,7 @@ private UiControlDescription modelerPage()
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
         place,
         artwork,
+        color,
         sceneView,
         audioSource,
         staticBody,

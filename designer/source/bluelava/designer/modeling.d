@@ -306,6 +306,16 @@ bool isBuiltinScene(string resource)
     return file.length != 0 && [EnumMembers!NewEntity].canFind!(kind => builtinSceneFile(kind) == file);
 }
 
+/// Whether `resource` is a scene that Designer writes itself and that draws no surface: a starting scene, a
+/// light or a camera.
+bool isSurfacelessScene(string resource)
+{
+    import std.algorithm.searching : canFind, endsWith;
+
+    return isBuiltinScene(resource) && [NewEntity.world2D, NewEntity.world3D, NewEntity.directionalLight,
+        NewEntity.pointLight, NewEntity.camera].canFind!(kind => resource.endsWith("/" ~ builtinSceneFile(kind)));
+}
+
 /// The X3D scene `builtinSceneFile(kind)` holds: a 2D or 3D starting scene, a 2D quad, a unit primitive, a
 /// light or a viewpoint.
 string builtinSceneText(NewEntity kind)
