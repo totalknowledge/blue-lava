@@ -615,8 +615,9 @@ function on_init(domainId) {
     visible("initials", false);
     api.event_on("ui_event", event => {
         if (Number(event.interface) !== Number(menu)) return;
-        // Follows every control, because hiding the initials for the pause menu may not report a lost focus.
-        if (event.kind === "focusLost" && focusedControl === event.control_id) focusedControl = "";
+        // This domain gets no events while paused. After resuming, only the pause menu's lost focus arrives,
+        // so any lost focus clears the control.
+        if (event.kind === "focusLost") focusedControl = "";
         if (event.kind === "focusGained") focusedControl = event.control_id;
         const slot = initialControls.indexOf(event.control_id);
         if (slot < 0) return;
