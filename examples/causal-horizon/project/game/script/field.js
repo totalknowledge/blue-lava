@@ -91,7 +91,7 @@ let initialPulseHeld = false;
 const shown = {};
 const initialControls = ["initial-0", "initial-1", "initial-2", "initial-save"];
 const saveSlot = 3;
-let initialFocus = "";
+let focusedControl = "";
 const initialEvents = [];
 
 function indexEntities() {
@@ -573,7 +573,7 @@ function updateInitials() {
     }
     // The selected button keeps the keyboard focus, also after the pause menu closes.
     const selected = initialControls[initialSlot];
-    if (initialFocus !== selected && api.session_state() === "active") {
+    if (focusedControl !== selected && api.session_state() === "active") {
         try {
             api.ui_focus(api.ui_interface_find(menu, selected));
         } catch (error) {
@@ -615,10 +615,11 @@ function on_init(domainId) {
     visible("initials", false);
     api.event_on("ui_event", event => {
         if (Number(event.interface) !== Number(menu)) return;
+        // Follows every control, because hiding the initials for the pause menu may not report a lost focus.
+        if (event.kind === "focusLost" && focusedControl === event.control_id) focusedControl = "";
+        if (event.kind === "focusGained") focusedControl = event.control_id;
         const slot = initialControls.indexOf(event.control_id);
         if (slot < 0) return;
-        if (event.kind === "focusLost" && initialFocus === event.control_id) initialFocus = "";
-        if (event.kind === "focusGained") initialFocus = event.control_id;
         if (!enteringInitials || api.session_state() !== "active") return;
         if (event.kind === "focusGained") initialEvents.push({ slot, activated: false });
         if (event.kind === "activated") {
