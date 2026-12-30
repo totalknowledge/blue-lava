@@ -27,6 +27,37 @@ interface TimelinePreview
     void tickCues(ulong delta);
 }
 
+/// The name of a `transformProperties` entry as the timeline shows it, such as `Position → Y`.
+string transformPropertyLabel(string property)
+{
+    enum position = "translation";
+    return property.startsWith(position) ? "Position → " ~ property[position.length .. $] :
+        "Scale → " ~ property["scale".length .. $];
+}
+
+/// What a saved track binds to. Renaming the entity does not change it.
+string trackBinding(string prefab, string localId, string property)
+{
+    return prefab ~ "/" ~ localId ~ "." ~ property;
+}
+
+/// The entity's display name. When another entity in its domain has the same name, its stable ID follows.
+string trackEntityLabel(const ProjectComposition scene, const CompositionNode entity)
+{
+    bool sharedName, sharedId;
+    foreach (other; scene.nodes)
+        if (other.kind == CompositionNodeKind.entity && other.domainIdentifier == entity.domainIdentifier &&
+            other.name == entity.name &&
+            (other.prefabIdentifier != entity.prefabIdentifier || other.localId != entity.localId))
+        {
+            sharedName = true;
+            sharedId = sharedId || other.localId == entity.localId;
+        }
+    if (!sharedName)
+        return entity.name;
+    return entity.name ~ " (" ~ (sharedId ? entity.prefabIdentifier ~ "/" : "") ~ entity.localId ~ ")";
+}
+
 struct SceneTimeline
 {
     string domain;
@@ -48,6 +79,12 @@ struct SceneTimeline
                 cue.localId == node.localId && cue.target == property)
                 return i;
         return size_t.max;
+    }
+
+    bool hasKey(const CompositionNode node, string property, ulong time) const
+    {
+        auto track = find(node, property);
+        return track != size_t.max && cues[track].keys.canFind!(key => key.timeNanoseconds == time);
     }
 
     void put(const CompositionNode node, string property, TransformKey key, ulong from = ulong.max)
@@ -115,7 +152,7 @@ struct SceneTimeline
     size_t resolve(const ProjectComposition scene, const CutsceneCue cue) const
     {
         size_t row = size_t.max;
-        string label = cue.prefab ~ "/" ~ cue.localId ~ "." ~ cue.target ~ " at " ~
+        string label = trackBinding(cue.prefab, cue.localId, cue.target) ~ " at " ~
             (cue.keys[0].timeNanoseconds / ms).to!string ~ " ms";
         foreach (i, node; scene.nodes)
             if (node.kind == CompositionNodeKind.entity && node.domainIdentifier == domain &&
@@ -130,7 +167,8 @@ struct SceneTimeline
         auto props = scene.nodes[component].properties;
         enforce(props.type == JSONType.object && "authority" in props && props["authority"].str == "gameplay" &&
             !entityComponent(scene, row, "bluelava.physics.body", component),
-            "Track requires gameplay authority and no physics body: " ~ label);
+            "Track requires gameplay authority and no physics body: " ~ trackEntityLabel(scene, scene.nodes[row]) ~
+            " → " ~ transformPropertyLabel(cue.target) ~ " (" ~ label ~ ")");
         return row;
     }
 

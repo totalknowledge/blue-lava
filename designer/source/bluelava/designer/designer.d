@@ -3858,7 +3858,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             auto node = composition.nodes[row];
             active = timeline.find(node, property);
             value = channel < 3 ? node.translation[channel] : node.scale[channel-3];
-            summary ~= "   " ~ node.localId ~ "." ~ property;
+            summary ~= "   " ~ trackEntityLabel(composition, node) ~ " → " ~ transformPropertyLabel(property);
+            setField(tl ~ "binding", "Stable ID: " ~ trackBinding(node.prefabIdentifier, node.localId, property));
         }
         foreach (i, cue; timeline.cues)
         {
@@ -3879,14 +3880,48 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(tl ~ "tracks", summary);
         setField(tl ~ "play", timelinePlaying ? "Pause" : "Play");
         cast(void) ui.setValue(ui.findControl(tl ~ "scrub"), 1000.0 * cursor / timeline.duration);
-        setField(tl ~ "time", (cursor/ms).to!string);
+        showKeyTime();
         if (fields)
         {
             setField(tl ~ "value", value.to!string);
-            setField(tl ~ "property", property);
+            foreach (name; transformProperties)
+                cast(void) ui.setSelected(ui.findControl(timelineProperty ~ name), name == property);
             setField(tl ~ "curve", curve.to!string);
             setField(tl ~ "sound", sounds.length ? baseName(sounds[soundIndex]) ~ " ›" : "No audio");
         }
+    }
+
+    private ulong timelineField(string field)
+    {
+        import std.conv : ConvException;
+        try
+            return fieldText(tl ~ field).strip.to!uint * ms;
+        catch (ConvException)
+            throw new Exception("Enter the " ~ field ~ " in whole milliseconds.");
+    }
+
+    private void setKeyTime(ulong time)
+    {
+        setField(tl ~ "time", (time/ms).to!string);
+        showKeyTime();
+    }
+
+    /// Names the time in the time field on the Set key button, and whether a key there will be replaced.
+    private void showKeyTime()
+    {
+        string label = "Set key";
+        auto row = compositionEntity(composition, selectedNode);
+        try
+        {
+            ulong time = timelineField("time");
+            label = (row < composition.nodes.length &&
+                timeline.hasKey(composition.nodes[row], transformProperties[channel], time) ?
+                "Replace key at " : "Set key at ") ~ (time/ms).to!string ~ " ms";
+        }
+        catch (Exception)
+        {
+        }
+        setField(tl ~ "put", label);
     }
 
     private void sampleTimeline(ulong time, bool playing, bool first = false)
@@ -3913,6 +3948,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cursor = time;
         timelinePlaying = playing && time < timeline.duration;
         showTimeline(!timelinePlaying);
+        setKeyTime(cursor);
     }
 
     private void tickTimeline()
@@ -3948,8 +3984,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             if (action == "undo")
             {
+                ulong shownTime = cursor;
                 if (undo() && !timelineOpen)
                     timelineAction("toggle");
+                if (timelineOpen)
+                    sampleTimeline(min(shownTime, timeline.duration), false);
                 return;
             }
             auto row = compositionEntity(composition, selectedNode);
@@ -3966,6 +4005,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 cast(void) ui.setVisible(ui.findControl(timelinePanel), true);
                 setField(tl ~ "length", "1000");
                 showTimeline();
+                setKeyTime(cursor);
                 timeline.pose(composition, 0);
                 return;
             }
@@ -3991,18 +4031,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 preview.stopCues();
             auto property = transformProperties[channel];
             auto track = timeline.find(node, property);
-            ulong timeField(string field)
-            {
-                auto value = fieldText(tl ~ field).strip.to!uint;
-                return value * ms;
-            }
             switch (action)
             {
-                case "reset": resetTimeline(); showTimeline(); return;
+                case "reset": resetTimeline(); showTimeline(); setKeyTime(cursor); return;
                 case "scrub":
                     sampleTimeline(cast(ulong)(slider * timeline.duration / (1000.0 * ms) + 0.5) * ms, false);
                     return;
-                case "go": sampleTimeline(min(timeField("time"), timeline.duration), false); return;
+                case "go":
+                    auto wanted = timelineField("time");
+                    sampleTimeline(min(wanted, timeline.duration), false);
+                    if (wanted > timeline.duration)
+                    {
+                        setKeyTime(wanted);
+                        showStatus("The timeline ends at " ~ (timeline.duration/ms).to!string ~
+                            " ms. Set a key at " ~ (wanted/ms).to!string ~ " ms to extend it.");
+                    }
+                    return;
                 case "track":
                     foreach (step; 1 .. timeline.cues.length + 1)
                     {
@@ -4019,7 +4063,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     showStatus("Set a key to create a track.");
                     return;
                 case "property":
-                    channel = (channel + 1) % transformProperties.length;
                     showTimeline();
                     return;
                 case "curve":
@@ -4052,7 +4095,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             auto edit = exists(path) ? SceneTimeline.decode(readText(path)) : SceneTimeline(timeline.domain);
             enforce(edit.domain == node.domainIdentifier, "Select an entity in domain " ~ edit.domain);
-            ulong at = timeField("time");
+            ulong at = timelineField("time");
             if (action == "put" || action == "move")
                 edit.put(node, property, TransformKey(at, fieldText(tl ~ "value").strip.to!double, curve),
                     action == "move" ? cursor : ulong.max);
@@ -4062,7 +4105,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 enforce(sounds.length, "Add a project sound to audio/ first.");
                 if (action == "add")
-                    edit.sound(at, sounds[soundIndex], timeField("length"));
+                    edit.sound(at, sounds[soundIndex], timelineField("length"));
                 else
                 {
                     auto count = edit.cues.length;
@@ -6648,6 +6691,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             hierarchyRows[selectedNode].text = item.text;
             cast(void) ui.updateCollectionItem(ui.findControl(modelerHierarchyIdentifier), item);
             setField(modelerSelectionIdentifier, item.text);
+            if (timelineOpen)
+                showTimeline(false);
         }
         if (edit.transform)
         {
@@ -7009,11 +7054,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (event.controlIdentifier.startsWith(tl))
         {
-            if (event.kind == UiEventKind.activated)
+            if (event.kind == UiEventKind.activated && event.controlIdentifier.startsWith(timelineProperty))
+            {
+                channel = transformProperties.countUntil(event.controlIdentifier[timelineProperty.length .. $]);
+                timelineAction("property");
+            }
+            else if (event.kind == UiEventKind.activated)
                 timelineAction(event.controlIdentifier[tl.length .. $]);
             else if (!syncingTime && event.controlIdentifier == tl ~ "scrub" &&
                 (event.kind == UiEventKind.sliderPreviewChanged || event.kind == UiEventKind.sliderValueChanged))
                 timelineAction("scrub", event.value);
+            else if (event.controlIdentifier == tl ~ "time" && event.kind == UiEventKind.textChanged)
+                showKeyTime();
             return true;
         }
         if (event.kind == UiEventKind.modalOpened)
