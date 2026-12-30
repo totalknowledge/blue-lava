@@ -27,6 +27,7 @@ Script build hooks run only with `--dev-trust` on a project the user has trusted
 ## Packages and saves
 
 - Packaging formats: `deb`, `rpm`, `tar.gz`, `tar.xz`, and `AppImage` on Linux; `msix`, `msi`, `exe`, and `zip` on Windows.
+- Packaging rebuilds before packaging by default; `--no-build` refuses outdated bundles whose sources or Blue Lava version changed since the build. Windows bundles include the redistributable Visual C++ runtime DLLs when Visual Studio 2026 or its Build Tools are installed.
 - For Microsoft Store `.msix` logos, pick one PNG, JPEG, WebP, or BMP image in Designer (**Build → Package...**) and packaging generates the required logo sizes (or provide a folder containing `StoreLogo.png`, `Square150x150Logo.png`, and `Square44x44Logo.png`).
 - `includeReadme` in `project.json` controls copying a regular, non-symlink `README.md` into the bundle; override per build with `--include-readme` or `--no-readme`.
 - A manifest scope whose provider is `saves` needs a writable store. The Player creates the default store when the user did not pass `--save-store saves=PATH`. Save and preference writes stay off the steady-state simulation path. Schema migrations belong to the participant that owns the data.

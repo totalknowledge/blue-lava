@@ -39,7 +39,7 @@ Do not allocate with the D garbage collector, block on disk or the network, or c
 
 ### 5. Build and verify
 
-Blue Lava 0.26.1227 targets Linux and native Windows x86-64 with Bazel 9.3.3 (or Bazelisk). Linux uses LDC 1.43.0 and glibc 2.43 with Wayland and Vulkan. Windows uses DMD, Git for Windows, Visual Studio 2026 C++ Build Tools (Visual Studio 2022 does not link the official Sulfur SDK), the Windows SDK, LLVM, Python 3, and Rust with the MSVC target. Bazel fetches and verifies the official Sulfur SDK on both platforms and the Wardrobe client SDK (built from source on Windows). WebTransport, remote Server Admin connections, and script sandbox workers are Linux-only.
+Blue Lava 0.26.1230 targets Linux and native Windows x86-64 with Bazel 9.3.3 (or Bazelisk). Linux uses LDC 1.43.0 and glibc 2.43 with Wayland and Vulkan. Windows uses DMD, Git for Windows, Visual Studio 2026 C++ Build Tools (Visual Studio 2022 does not link the official Sulfur SDK), the Windows SDK, LLVM, Python 3, and Rust with the MSVC target. Bazel fetches and verifies the official Sulfur SDK (0.26.1230 or newer) on both platforms and the Wardrobe client SDK (built from source on Windows). WebTransport, remote Server Admin connections, and script sandbox workers are Linux-only.
 
 ```bash
 # Linux (set TMPDIR if /tmp is small)
