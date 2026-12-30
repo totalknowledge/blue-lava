@@ -75,6 +75,8 @@ function updateSession(next) {
     visible("panel", (inMenu && !board) || paused);
     visible("board", board);
     visible("hud", next === "active" || paused);
+    // The pause menu replaces the wave banner and the initials screen.
+    visible("field-overlay", next === "active");
     if (inMenu) visible("initials", false);
     if (!inMenu) page = "menu";
     if (inMenu) {
@@ -192,5 +194,4 @@ function on_update() {
         }
     }
     for (const id of actions.splice(0)) handle(id);
-    if (api.session_state() === "active") api.ui_focus(0);
 }

@@ -1442,6 +1442,25 @@ unittest
         }
     }
     assert(defaultDesignerSettingsPath() == buildPath(root, "blue-lava", "designer.json"));
+    version (Windows)
+    {
+        // Programs started from the Start menu have neither XDG_CONFIG_HOME nor HOME.
+        string previousHome = environment.get("HOME", null);
+        string previousProfile = environment.get("USERPROFILE", null);
+        environment.remove("XDG_CONFIG_HOME");
+        environment.remove("HOME");
+        environment["USERPROFILE"] = root;
+        scope (exit)
+        {
+            if (previousHome !is null)
+                environment["HOME"] = previousHome;
+            if (previousProfile is null)
+                environment.remove("USERPROFILE");
+            else
+                environment["USERPROFILE"] = previousProfile;
+        }
+        assert(defaultDesignerSettingsPath() == buildPath(root, ".config", "blue-lava", "designer.json"));
+    }
     // Settings saved under the Builder's old name carry over once, and never overwrite new ones.
     mkdirRecurse(buildPath(root, "legacy"));
     write(buildPath(root, "legacy", "builder.json"), `{"old": true}`);

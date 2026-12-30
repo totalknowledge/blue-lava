@@ -61,8 +61,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1229/sulfur-windows-x86_64.zip -o sulfur.zip
-          echo 'fc44f6b490e4e5e2a0759d6fa5c893bc96b51e31b702b1fc4a40e0dee82623ad  sulfur.zip' | sha256sum -c
+          curl -fsSL --retry 3 https://github.com/totalknowledge/sulfur/releases/download/v0.26.1230/sulfur-windows-x86_64.zip -o sulfur.zip
+          echo 'e22fdf52ebab5c8d05fe58a74c916b8f446ef140fc1f2a7e29f4309ce6693ec8  sulfur.zip' | sha256sum -c
           python -m zipfile -e sulfur.zip external/notices
       - name: Build release targets
         run: ${{ matrix.bazel }} build --config=release //...

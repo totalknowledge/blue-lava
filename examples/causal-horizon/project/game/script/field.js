@@ -89,7 +89,10 @@ let initialThrustHeld = false;
 let initialFireHeld = false;
 let initialPulseHeld = false;
 const shown = {};
-const initialActions = [];
+const initialControls = ["initial-0", "initial-1", "initial-2", "initial-save"];
+const saveSlot = 3;
+let focusedControl = "";
+const initialEvents = [];
 
 function indexEntities() {
     const count = Number(api.entity_count(domain));
@@ -471,6 +474,7 @@ function beginInitials() {
     initials[1] = 0;
     initials[2] = 0;
     initialSlot = 0;
+    initialEvents.length = 0;
     initialLeftHeld = held("turn_left");
     initialRightHeld = held("turn_right");
     initialThrustHeld = held("thrust");
@@ -527,13 +531,19 @@ function finishInitials() {
 }
 
 function cycleInitial(delta) {
+    if (initialSlot === saveSlot) return;
     initials[initialSlot] = (initials[initialSlot] + delta + initialChars.length) % initialChars.length;
     showInitials();
 }
 
 function moveInitialSlot(delta) {
-    initialSlot = Math.max(0, Math.min(2, initialSlot + delta));
+    initialSlot = Math.max(0, Math.min(saveSlot, initialSlot + delta));
     showInitials();
+}
+
+function confirmInitial() {
+    if (initialSlot < 2) moveInitialSlot(1);
+    else finishInitials();
 }
 
 function updateInitials() {
@@ -546,22 +556,28 @@ function updateInitials() {
     if (left && !initialLeftHeld) cycleInitial(-1);
     if (right && !initialRightHeld) cycleInitial(1);
     if (thrust && !initialThrustHeld) moveInitialSlot(-1);
-    if (fire && !initialFireHeld) {
-        if (initialSlot < 2) moveInitialSlot(1);
-        else finishInitials();
-    }
+    if (fire && !initialFireHeld) confirmInitial();
     if (pulse && !initialPulseHeld) finishInitials();
     initialLeftHeld = left;
     initialRightHeld = right;
     initialThrustHeld = thrust;
     initialFireHeld = fire;
     initialPulseHeld = pulse;
-    for (const id of initialActions.splice(0)) {
-        if (id === "initial-0" || id === "initial-1" || id === "initial-2") {
-            initialSlot = Number(id.slice(-1));
-            cycleInitial(1);
-        } else if (id === "initial-save") {
-            finishInitials();
+    for (const event of initialEvents.splice(0)) {
+        initialSlot = event.slot;
+        if (!event.activated) continue;
+        // A click changes the letter. The keyboard and controller change it with the turn actions.
+        if (event.clicked && event.slot < saveSlot) cycleInitial(1);
+        else confirmInitial();
+        if (initialsSaved) return;
+    }
+    // The selected button keeps the keyboard focus, also after the pause menu closes.
+    const selected = initialControls[initialSlot];
+    if (focusedControl !== selected && api.session_state() === "active") {
+        try {
+            api.ui_focus(api.ui_interface_find(menu, selected));
+        } catch (error) {
+            // game.js shows the screen again just after the pause menu closes.
         }
     }
 }
@@ -599,7 +615,18 @@ function on_init(domainId) {
     visible("initials", false);
     api.event_on("ui_event", event => {
         if (Number(event.interface) !== Number(menu)) return;
-        if (event.kind === "activated") initialActions.push(event.control_id);
+        // This domain gets no events while paused. After resuming, only the pause menu's lost focus arrives,
+        // so any lost focus clears the control.
+        if (event.kind === "focusLost") focusedControl = "";
+        if (event.kind === "focusGained") focusedControl = event.control_id;
+        const slot = initialControls.indexOf(event.control_id);
+        if (slot < 0) return;
+        if (!enteringInitials || api.session_state() !== "active") return;
+        if (event.kind === "focusGained") initialEvents.push({ slot, activated: false });
+        if (event.kind === "activated") {
+            const clicked = event.source === "pointer" || event.source === "touch";
+            initialEvents.push({ slot, activated: true, clicked });
+        }
     });
 }
 

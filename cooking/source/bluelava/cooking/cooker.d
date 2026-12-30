@@ -882,15 +882,9 @@ version (Windows)
 
         enum header = `<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">`;
         enum identity = `<assemblyIdentity type="win32" name="lib" version="1.0.0.0" processorArchitecture="amd64"/>`;
-        // Sulfur windows use physical pixels. Without this, Windows reports a scaled display's window
-        // in physical pixels to some calls and in scaled ones to others, and the interface misaligns.
-        enum dpiAwareness = `<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>` ~
-            `<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>` ~
-            `</windowsSettings></application>`;
         enum application = header ~
             `<assemblyIdentity type="win32" name="BlueLava.Player" version="1.0.0.0" processorArchitecture="amd64"/>` ~
-            "<dependency><dependentAssembly>" ~ identity ~ "</dependentAssembly></dependency>" ~
-            dpiAwareness ~ "</assembly>";
+            "<dependency><dependentAssembly>" ~ identity ~ "</dependentAssembly></dependency></assembly>";
         string assembly = header ~ identity;
         foreach (ref library; libraries)
         {

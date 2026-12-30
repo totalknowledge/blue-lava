@@ -862,8 +862,16 @@ private int runInfo(const CliOptions options, const CliRuntimeLocator locator)
     }
     else
     {
-        writeln("  [missing] Shared libraries not found");
-        ok = false;
+        version (Windows)
+        {
+            // Windows programs contain Sulfur, so building and running games needs no SDK.
+            writeln("  [info] Shared libraries not found (only needed for native development)");
+        }
+        else
+        {
+            writeln("  [missing] Shared libraries not found");
+            ok = false;
+        }
     }
     if (env.sulfur.hasHeaders)
     {

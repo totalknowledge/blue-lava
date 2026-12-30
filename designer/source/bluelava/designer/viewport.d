@@ -2233,7 +2233,10 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             bool found;
             ScenePresentationHit hit;
             ScenePresentationFailure failure;
-            if (picking.pick(presented, x, y, found, hit, failure) != ScenePresentationStatus.success)
+            // Pane input is relative to the pane, and picking uses window coordinates.
+            const double windowX = x - paneX + bounds.x;
+            const double windowY = y - paneY + bounds.y;
+            if (picking.pick(presented, windowX, windowY, found, hit, failure) != ScenePresentationStatus.success)
                 return;
             if (found)
             {
