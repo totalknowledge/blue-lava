@@ -182,7 +182,7 @@ BuiltinResourceRootStatus findBuiltinResourceRoot(const BuiltinResourceSearch se
 
     foreach (runfiles; runfilesDirectories)
     {
-        string candidate = buildPath(runfiles, builtinResourceRunfilesPath);
+        string candidate = buildNormalizedPath(runfiles, builtinResourceRunfilesPath);
         if (directoryExists(candidate))
         {
             root.directory = absolutePath(candidate);
