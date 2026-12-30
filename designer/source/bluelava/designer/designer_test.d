@@ -35,6 +35,22 @@ private string scratchDirectory(string name)
     return directory;
 }
 
+// Resizing the pane horizontally moves its center but leaves vertical FOV and pixel scale intact.
+unittest
+{
+    import bluelava.designer.modeling : ViewportProjection;
+    import std.math : atan;
+
+    foreach (width; [400, 600, 900])
+    {
+        auto camera = ViewportProjection(width, 600, 2 * atan(0.005));
+        auto ship = camera.project([5.0, -6.0, -3000.0]);
+        assert(abs(ship[0] - (width / 2 + 100)) < 1e-8);
+        assert(abs(ship[1] - 420) < 1e-8);
+        assert(abs(camera.unitsPerPixel(3000) * 100 - 5) < 1e-8);
+    }
+}
+
 // Options
 unittest
 {
