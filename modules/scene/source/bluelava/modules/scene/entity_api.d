@@ -108,6 +108,20 @@ struct SceneTransformComponent
     @Editable double scaleZ = 1;
 }
 
+/// Colors this placement's surfaces. While the entity holds the component, the base color of every mesh
+/// in its representation (its node and the nodes beneath it, or its whole instance) is replaced, except
+/// where another entity is placed. The rest of each surface's material, including its textures, is
+/// kept as it was when the color was applied, and textures and vertex colors combine with the color as
+/// they do with the shared one. The scene resource, its shared materials and its other placements stay
+/// unchanged, and removing the component shows the shared material again. Channels are sRGB, from 0 to 1.
+@Component("bluelava.scene.material")
+struct SceneMaterialComponent
+{
+    @Editable double baseColorRed = 1;
+    @Editable double baseColorGreen = 1;
+    @Editable double baseColorBlue = 1;
+}
+
 @Component("bluelava.scene.environment")
 struct SceneEnvironmentComponent
 {

@@ -90,6 +90,14 @@ private enum levelX3d = `<?xml version="1.0" encoding="UTF-8"?>` ~
     `<Transform DEF="Lantern" translation="0 2 0"><PointLight color="1 1 1"/></Transform>` ~
     `</Scene></X3D>`;
 
+/// One sphere with a light gray material, as the Designer writes it.
+private enum pearlX3d = `<X3D profile="Interchange" version="4.0"><Scene><Shape>` ~
+    `<Appearance><Material diffuseColor="0.8 0.8 0.8"/></Appearance><Sphere radius="0.5"/></Shape></Scene></X3D>`;
+
+/// The same sphere with a color that ignores light.
+private enum unlitX3d = `<X3D profile="Immersive" version="4.0"><Scene><Shape>` ~
+    `<Appearance><UnlitMaterial emissiveColor="0.8 0.8 0.8"/></Appearance><Sphere radius="0.5"/></Shape></Scene></X3D>`;
+
 /// A triangle node named `Slider` and an animation `Slide` moving it from x 0 to x 4 over one second.
 private enum animatedGltf = `{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],` ~
     `"nodes":[{"name":"Slider","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],` ~
@@ -173,6 +181,8 @@ private EngineContext sceneContext()
     memory.add("scenes/attached.gltf", triangleGltf);
     memory.add("scenes/broken.x3d", "<X3D><Scene></X3D>");
     memory.add("scenes/level.x3d", levelX3d);
+    memory.add("scenes/unlit.x3d", unlitX3d);
+    memory.add("scenes/pearl.x3d", pearlX3d);
     memory.add("scenes/animated.gltf", animatedGltf);
     memory.add("scenes/triangle.obj", triangleObj);
     memory.add("scenes/triangle.mtl", triangleMtl);
@@ -876,6 +886,117 @@ unittest
     assert(acquiredScenes(context) == 1);
     assert(domain.destroy() == DomainStatus.success);
     assert(acquiredScenes(context) == 0);
+}
+
+/// The base color of the first mesh in the representation of `entity`.
+private sulfur_vec3f baseColor(SceneEntityAssociation association, sulfur_scene_instance* native, EntityReference entity)
+{
+    SceneInstanceHandle instance;
+    SceneNode node;
+    uint root = association.entityNode(entity, instance, node) ? node.value : uint.max;
+    foreach (uint occurrence; 0 .. sulfur_scene_instance_get_asset(native).node_count)
+    {
+        if (sulfur_scene_node_mesh(native, occurrence) is null ||
+            (root != uint.max && !sulfur_scene_instance_within(native, occurrence, root)))
+            continue;
+        uint shared_;
+        sulfur_mesh_material* material;
+        assert(sulfur_scene_instance_resolve_material(native, occurrence, 0, &shared_, &material) ==
+            SULFUR_STATUS_SUCCESS);
+        return material.unlit_emission_base ? material.emissive : material.diffuse;
+    }
+    assert(false, "the entity shows no mesh");
+}
+
+// SceneMaterialComponent colors one placement of a scene. The other placements of the scene, entities
+// placed beneath the colored one and the scene's shared material keep theirs, through changes to the
+// host's hierarchy, and removing the component shows the shared material again.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+    Domain domain = manualDomain(context);
+
+    EntityReference world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    EntityReference[3] pearls;
+    foreach (index, ref pearl; pearls)
+    {
+        pearl = placedEntity(domain, 2 + index, world);
+        assert(domain.components().attach(pearl, SceneMountComponent("memory://scenes/pearl.x3d")) ==
+            ComponentStatus.success);
+    }
+    assert(domain.components().attach(pearls[1], SceneMaterialComponent(0, 1, 1)) == ComponentStatus.success);
+    sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+    const white = sulfur_vec3f(0.8f, 0.8f, 0.8f);
+    const cyan = sulfur_vec3f(0, 1, 1);
+    // Sulfur keeps this material's colors linear.
+    const halfway = sulfur_vec3f(0, 0.21404114f, 1);
+    frame(context);
+    assert(baseColor(association, native, pearls[0]) == white);
+    assert(baseColor(association, native, pearls[1]) == cyan);
+    assert(baseColor(association, native, pearls[2]) == white);
+
+    // Removing one placement and adding another changes the hierarchy, and the color stays with its entity.
+    assert(domain.entities().destroy(pearls[0].entityIdentifier) == EntityStatus.success);
+    EntityReference late = placedEntity(domain, 9, world);
+    assert(domain.components().attach(late, SceneMountComponent("memory://scenes/pearl.x3d")) ==
+        ComponentStatus.success);
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == cyan);
+    assert(baseColor(association, native, pearls[2]) == white);
+    assert(baseColor(association, native, late) == white);
+
+    // The host's own color reaches its own meshes, not the entities placed in it.
+    EntityReference box = createEntity(domain, 10);
+    assert(domain.components().attach(box, SceneInstanceComponent("memory://scenes/pearl.x3d")) ==
+        ComponentStatus.success);
+    assert(domain.components().attach(box, SceneMaterialComponent(1, 0, 0)) == ComponentStatus.success);
+    assert(domain.components().attach(world, SceneMaterialComponent(1, 0, 0)) == ComponentStatus.success);
+    frame(context);
+    assert(baseColor(association, access.nativeInstance(association.entityInstance(box)), box) ==
+        sulfur_vec3f(1, 0, 0));
+    assert(baseColor(association, native, pearls[2]) == white);
+
+    domain.components().get!SceneMaterialComponent(pearls[1]).baseColorGreen = 0.5;
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == halfway);
+
+    EntityReference unlit = placedEntity(domain, 11, world);
+    assert(domain.components().attach(unlit, SceneMountComponent("memory://scenes/unlit.x3d")) ==
+        ComponentStatus.success);
+    frame(context);
+    assert(baseColor(association, native, unlit) == white);
+    assert(domain.components().attach(unlit, SceneMaterialComponent(0, 1, 1)) == ComponentStatus.success);
+    frame(context);
+    assert(baseColor(association, native, unlit) == cyan);
+
+    // A preview may replace the material for a while; asking for it back restores the saved color.
+    foreach (uint occurrence; 0 .. sulfur_scene_instance_get_asset(native).node_count)
+        if (sulfur_scene_node_mesh(native, occurrence) !is null)
+            assert(sulfur_scene_instance_set_occurrence_material(native, occurrence, 0, null) ==
+                SULFUR_STATUS_SUCCESS);
+    assert(baseColor(association, native, pearls[1]) == white);
+    access.restoreMaterials(association.entityInstance(world));
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == halfway);
+
+    domain.components().get!SceneMaterialComponent(pearls[1]).baseColorGreen = 2;
+    frame(context);
+    assert(association.associationFailure(pearls[1]).status == SceneStatus.failed);
+    assert(baseColor(association, native, pearls[1]) == white);
+    domain.components().get!SceneMaterialComponent(pearls[1]).baseColorGreen = 1;
+    frame(context);
+    assert(association.associationFailure(pearls[1]).status == SceneStatus.success);
+    assert(baseColor(association, native, pearls[1]) == cyan);
+
+    assert(domain.components().remove!SceneMaterialComponent(pearls[1]) == ComponentStatus.success);
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == white);
 }
 
 // However many entities are mounted or removed in one frame, the host's hierarchy is committed a small,

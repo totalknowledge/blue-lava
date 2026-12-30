@@ -81,6 +81,7 @@ private immutable string[] presentedComponents = [
     "bluelava.scene.mount",
     "bluelava.scene.transform",
     "bluelava.scene.environment",
+    "bluelava.scene.material",
 ];
 
 /// Serves the open project's source content as the `game` provider, which `content://` references
@@ -745,6 +746,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private double[3] savedTarget;
     private double savedDistance, savedYaw, savedPitch;
     private uint[] surroundingMeshes, previewMeshes;
+    private SceneInstanceHandle previewInstance;
     private AudioCapability audio;
     private SoundHandle voice;
     private float sourceGain;
@@ -784,6 +786,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             return false;
         clips = sceneAccess.animationNames(reference);
         previewVisual = true;
+        previewInstance = owner;
         auto asset = sulfur_scene_instance_get_asset(instance);
         foreach (uint i; 0 .. asset.node_count)
         {
@@ -860,6 +863,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                         material is null ? null : &surface) != SULFUR_STATUS_SUCCESS)
                     failed = true;
         }
+        if (material is null)
+            sceneAccess.restoreMaterials(previewInstance);
         changedMaterial = material !is null || failed;
         applyCamera();
         if (failed)

@@ -26,7 +26,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
     designerSceneDirectory, assignTimeline, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
-    sceneMountComponentType, slugIdentifier,
+    sceneMountComponentType, slugIdentifier, baseColorText, sceneMaterialComponentType, writeBaseColor,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
     compatibleCollider, colliderFromProperties, componentProperties, enableManifestPhysics, entityAudio, newAudioSource,
@@ -3661,6 +3661,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showTransformFields(entity.length != 0, transform);
         showScenePlacement();
         showArtwork();
+        showObjectColor();
         showComponentProperties(details);
     }
 
@@ -3897,6 +3898,118 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshComposition();
         showStatus(names ~ (rows.length == 1 ? " is" : " are") ~ " now in " ~ sceneName ~ (visible ? "." :
             ", which the game does not show. Its domain shows another scene."));
+    }
+
+    // --- One object's own color ---
+
+    /// The selected entity when a color can be saved on it, because it shows a scene that can hold
+    /// surfaces, or `size_t.max`.
+    private size_t colorableEntity()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
+        {
+            return size_t.max;
+        }
+        foreach (node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.component && node.parent == entity &&
+                (node.name == "bluelava.scene.node" || ((node.name == sceneMountComponentType ||
+                    node.name == sceneInstanceComponentType) && !isSurfacelessScene(mountedScene(node)))))
+            {
+                return entity;
+            }
+        }
+        return size_t.max;
+    }
+
+    private void showObjectColor()
+    {
+        size_t entity = colorableEntity();
+        cast(void) ui.setVisible(ui.findControl(modelerColorIdentifier), entity != size_t.max);
+        size_t component;
+        bool own = entity != size_t.max &&
+            entityComponent(composition, entity, sceneMaterialComponentType, component);
+        string text = own ? baseColorText(composition.nodes[component].properties) : "";
+        setField(modelerColorFieldIdentifier, text);
+        setField(modelerColorNoteIdentifier, own ?
+            "Saved on this object only. The shared material is unchanged." :
+            "Uses the shared material. Enter a color to change only this object.");
+        cast(void) ui.setVisible(ui.findControl(modelerColorClearIdentifier), own);
+        cast(void) ui.setVisible(ui.findControl(modelerColorSampleIdentifier), own);
+        float[4] color;
+        if (own && parseColor(text, color))
+        {
+            UiStyleStateOverride sample;
+            sample.fields = UiStyleField.background | UiStyleField.border;
+            sample.background = UiColor(color[0], color[1], color[2], 1);
+            sample.border = UiColor(0.32f, 0.36f, 0.46f, 1);
+            cast(void) ui.setStyle(ui.findControl(modelerColorSampleIdentifier),
+                UiStyle(UiStyleVariant.standard, [sample]));
+        }
+    }
+
+    /// Saves the Color field on the selected entity. An empty field removes the entity's own color.
+    private void saveObjectColor()
+    {
+        size_t entity = colorableEntity();
+        if (entity == size_t.max)
+        {
+            return;
+        }
+        string text = fieldText(modelerColorFieldIdentifier).strip;
+        if (text.length == 0)
+        {
+            clearObjectColor();
+            return;
+        }
+        size_t component;
+        bool own = entityComponent(composition, entity, sceneMaterialComponentType, component);
+        if (own && text == baseColorText(composition.nodes[component].properties))
+        {
+            return;
+        }
+        float[4] color;
+        if (text.length > 7 || !parseColor(text, color))
+        {
+            showStatus("Color must be #RRGGBB, such as #00FFFF for cyan.");
+            showObjectColor();
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!writeBaseColor(node.prefabPath, node.localId,
+                own ? composition.nodes[component].componentIndex : size_t.max, color[0 .. 3], error))
+        {
+            showStatus(error);
+            showObjectColor();
+            return;
+        }
+        recordModeler("Color " ~ node.name, before);
+        refreshComposition();
+        showStatus("Saved the color of " ~ node.name ~ " only. Its shared material is unchanged.");
+    }
+
+    private void clearObjectColor()
+    {
+        size_t entity = colorableEntity();
+        size_t component;
+        if (entity == size_t.max || !entityComponent(composition, entity, sceneMaterialComponentType, component))
+        {
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        FileState[] before = modelerSnapshot();
+        string error;
+        if (!removeComponent(node.prefabPath, node.localId, composition.nodes[component].componentIndex, error))
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Remove the color of " ~ node.name, before);
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+        showStatus(node.name ~ " uses its shared material's color again.");
     }
 
     // --- Artwork ---
@@ -5545,6 +5658,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             string reason = audioSourceProblem(key, value);
             problem = reason.length == 0 ? null : name ~ " " ~ reason ~ ".";
+        }
+        if (problem.length == 0 && node.name == sceneMaterialComponentType && key.startsWith("baseColor") &&
+            !(value.type == JSONType.integer ? value.integer >= 0 && value.integer <= 1 :
+                value.type == JSONType.float_ && value.floating >= 0 && value.floating <= 1))
+        {
+            problem = "A color channel must be from 0 to 1.";
         }
         if (problem.length == 0 && node.name == physicsColliderComponentType)
         {
@@ -7334,6 +7453,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showGameCamera(true);
             return true;
         }
+        if (!applyingFields && (event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+            event.controlIdentifier == modelerColorFieldIdentifier)
+        {
+            saveObjectColor();
+            return true;
+        }
         size_t property = propertyIndex(event.controlIdentifier);
         if (property != size_t.max)
         {
@@ -7382,6 +7507,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case spriteButton: editSprites(); return true;
             case modelerArtworkChooseIdentifier: chooseArtwork(); return true;
             case modelerArtworkClearIdentifier: clearArtwork(); return true;
+            case modelerColorClearIdentifier: clearObjectColor(); return true;
             case modelerSceneViewIdentifier: toggleSceneView(); return true;
             case modelerEmptyButtonIdentifier: addMissingScene(); return true;
             case modelerPlaceButtonIdentifier:

@@ -90,6 +90,8 @@ Pick a named clip, set **Loop** and **Sound**, then press **Play**. Sound uses t
 {"baseColor": [0.95, 0.47, 0.22], "metallic": 0.85, "roughness": 0.32}
 ```
 
+To keep a color on one object, select it and enter `#RRGGBB` in **Color** in the Property Inspector. Only that placement changes. The shared material, the model or built-in shape and its other placements stay as they are. **Use shared color**, or an empty field, removes the override. The color is saved in the prefab as a `bluelava.scene.material` component, which the Player applies too. Textures and vertex colors combine with it as they do with the shared color.
+
 Use the **Edit** menu or **Ctrl+X**, **Ctrl+C** and **Ctrl+V** to move text between Designer and other applications. Build output and status messages are read-only, but you can select and copy them.
 
 At the 2D end of the slider, the Domain Modeler is in 2D mode. The view stays front-on, **Add** starts on **2D Quad** and leaves out cameras, 3D shapes and lights, and the inspector turns off the fields a flat scene does not use. Designer saves the slider position in the project's `project.json`.
