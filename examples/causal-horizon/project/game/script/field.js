@@ -573,7 +573,13 @@ function updateInitials() {
     }
     // The selected button keeps the keyboard focus, also after the pause menu closes.
     const selected = initialControls[initialSlot];
-    if (initialFocus !== selected && api.session_state() === "active") api.ui_focus(api.ui_interface_find(menu, selected));
+    if (initialFocus !== selected && api.session_state() === "active") {
+        try {
+            api.ui_focus(api.ui_interface_find(menu, selected));
+        } catch (error) {
+            // game.js shows the screen again just after the pause menu closes.
+        }
+    }
 }
 
 function startPulse() {
