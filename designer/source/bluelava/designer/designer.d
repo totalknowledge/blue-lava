@@ -1590,6 +1590,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.pointerEnter || event.kind == UiEventKind.focusGained ||
             event.kind == UiEventKind.activated)
         {
+            if (event.kind != UiEventKind.pointerEnter)
+            {
+                resumeTransformField();
+            }
             showEditMenu();
         }
         else if (event.kind == UiEventKind.dropdownAction)
@@ -1630,10 +1634,28 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        resumeTransformField();
         restoreEditField();
         if (editing.editText(editField, edit) != UiStatus.success)
         {
             showStatus("The text could not be edited. Select it again and use the keyboard shortcut.");
+        }
+    }
+
+    /// Leaving a transform field shortens its number. Puts the complete number and its selection back,
+    /// so the Edit menu works on what was selected.
+    private void resumeTransformField()
+    {
+        if (transformField.length != 0 || !isTransformField(editFieldIdentifier))
+        {
+            return;
+        }
+        string text = fieldText(editFieldIdentifier);
+        showTransformFocus(editFieldIdentifier, true);
+        size_t length = fieldText(editFieldIdentifier).length;
+        if (fieldText(editFieldIdentifier) != text)
+        {
+            cast(void) ui.setTextSelection(editField, min(editAnchor, length), min(editCaret, length));
         }
     }
 
@@ -6869,23 +6891,120 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showInterface(keep < loaded.nodes.length ? keep : loaded.nodes.length == 0 ? size_t.max : 0);
     }
 
+    /// The transform field with the keyboard focus, or null.
+    private string transformField;
+
+    /// Shows `transform` in the Property Inspector. The field being edited shows its complete number.
     private void showTransformFields(bool shown, EntityTransform transform)
     {
-        double[3] euler = quaternionToEulerDegrees(transform.rotation);
-        foreach (axis; 0 .. 3)
+        double[3][3] numbers = transformNumbers(transform);
+        foreach (group, fields; transformFields)
         {
-            setField(positionFields[axis], shown ? formatNumber(transform.translation[axis]) : "");
-            setField(rotationFields[axis], shown ? formatNumber(euler[axis]) : "");
-            setField(scaleFields[axis], shown ? formatNumber(transform.scale[axis]) : "");
+            foreach (axis, identifier; fields)
+            {
+                double value = numbers[group][axis];
+                string text = !shown ? "" : identifier == transformField ? completeNumber(value) : fieldNumber(value);
+                if (fieldText(identifier) != text)
+                {
+                    setField(identifier, text);
+                }
+            }
+        }
+        if (shown)
+        {
+            showCompleteNumber();
         }
     }
 
-    private static immutable string[3] positionFields = [modelerXIdentifier, modelerYIdentifier,
-        modelerZIdentifier];
-    private static immutable string[3] rotationFields = [modelerRotationXIdentifier,
-        modelerRotationYIdentifier, modelerRotationZIdentifier];
-    private static immutable string[3] scaleFields = [modelerScaleXIdentifier, modelerScaleYIdentifier,
-        modelerScaleZIdentifier];
+    /// The angles typed for each rotation. A rotation is saved as a quaternion, which gives back other
+    /// angles for the same direction, such as -179.75 for 180.25.
+    private double[3][double[4]] typedRotations;
+
+    /// The numbers of the transform fields, in the order of `transformFields`. Rotations read back
+    /// from a quaternion are rounded to hide the error of the conversion.
+    private double[3][3] transformNumbers(const EntityTransform transform)
+    {
+        import std.math : round;
+        if (auto typed = transform.rotation in typedRotations)
+        {
+            return [transform.translation, *typed, transform.scale];
+        }
+        double[3] euler = quaternionToEulerDegrees(transform.rotation);
+        foreach (ref angle; euler)
+        {
+            angle = round(angle * 1e9) / 1e9;
+        }
+        return [transform.translation, euler, transform.scale];
+    }
+
+    /// Shows a number being edited that is too wide for its field in place of the selection's name,
+    /// above the fields.
+    private void showCompleteNumber()
+    {
+        static immutable string[3] names = ["Position", "Rotation°", "Scale"];
+        string line = compositionLabel(composition.nodes[selectedNode]);
+        foreach (group, fields; transformFields)
+        {
+            foreach (axis, identifier; fields)
+            {
+                if (identifier == transformField && !fitsTransformField(fieldText(identifier)))
+                {
+                    line = names[group] ~ " " ~ ["X", "Y", "Z"][axis] ~ ": " ~ fieldText(identifier);
+                }
+            }
+        }
+        if (fieldText(modelerSelectionIdentifier) != line)
+        {
+            setField(modelerSelectionIdentifier, line);
+        }
+    }
+
+    /// Shows the complete number of a transform field that gained the focus, unless its text was
+    /// already changed, or the short form of one that lost it. Leaves the other fields alone, because
+    /// the next one can already hold new text.
+    private void showTransformFocus(string identifier, bool focused)
+    {
+        transformField = focused ? identifier : null;
+        if (selectedNode >= composition.nodes.length ||
+            composition.nodes[selectedNode].kind != CompositionNodeKind.entity)
+        {
+            return;
+        }
+        double[3][3] numbers = transformNumbers(nodeTransform(composition.nodes[selectedNode]));
+        foreach (group, fields; transformFields)
+        {
+            foreach (axis, field; fields)
+            {
+                double value = numbers[group][axis];
+                string text = focused ? completeNumber(value) : fieldNumber(value);
+                if (field == identifier && fieldText(field) != text &&
+                    (!focused || fieldText(field) == fieldNumber(value)))
+                {
+                    setField(field, text);
+                }
+            }
+        }
+        showCompleteNumber();
+    }
+
+    private static bool isTransformField(string identifier)
+    {
+        foreach (fields; transformFields)
+        {
+            if (fields[].canFind(identifier))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The Property Inspector's position, rotation and scale fields, by axis.
+    private static immutable string[3][3] transformFields = [
+        [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier],
+        [modelerRotationXIdentifier, modelerRotationYIdentifier, modelerRotationZIdentifier],
+        [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier],
+    ];
 
     private static EntityTransform nodeTransform(const CompositionNode node)
     {
@@ -6898,19 +7017,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool isInspectorField(string identifier)
     {
-        if (identifier == modelerEntityIdentifier)
-        {
-            return true;
-        }
-        foreach (axis; 0 .. 3)
-        {
-            if (identifier == positionFields[axis] || identifier == rotationFields[axis] ||
-                identifier == scaleFields[axis])
-            {
-                return true;
-            }
-        }
-        return false;
+        return identifier == modelerEntityIdentifier || isTransformField(identifier);
     }
 
     /// Writes the Property Inspector's entity name and transform to the selected entity's prefab
@@ -6936,29 +7043,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         EntityTransform current = nodeTransform(*node);
         EntityTransform transform = current;
-        double[3] euler = quaternionToEulerDegrees(current.rotation);
-        double[3] newEuler = euler;
-        bool valid = readNumbers(positionFields, transform.translation) &&
-            readNumbers(rotationFields, newEuler) && readNumbers(scaleFields, transform.scale);
-        if (!valid)
+        double[3][3] shown = transformNumbers(current);
+        double[3][3] numbers = shown;
+        if (!readTransformFields(numbers))
         {
             showStatus("Position, rotation and scale must be numbers.");
             showInspector();
             return;
         }
-        // Editing another field must not quantize values to the inspector's display precision.
-        foreach (axis; 0 .. 3)
+        transform.translation = numbers[0];
+        transform.scale = numbers[2];
+        if (numbers[1] != shown[1])
         {
-            if (fieldText(positionFields[axis]) == formatNumber(current.translation[axis]))
-                transform.translation[axis] = current.translation[axis];
-            if (fieldText(rotationFields[axis]) == formatNumber(euler[axis]))
-                newEuler[axis] = euler[axis];
-            if (fieldText(scaleFields[axis]) == formatNumber(current.scale[axis]))
-                transform.scale[axis] = current.scale[axis];
-        }
-        if (newEuler != euler)
-        {
-            transform.rotation = eulerDegreesToQuaternion(newEuler);
+            transform.rotation = eulerDegreesToQuaternion(numbers[1]);
+            typedRotations[transform.rotation] = numbers[1];
         }
         if (transform != current)
         {
@@ -7006,6 +7104,28 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
+    }
+
+    /// Reads the transform fields into `numbers`, which holds the current ones. A field at rest that
+    /// shows its current number leaves it alone, so the short form never replaces the saved precision.
+    private bool readTransformFields(ref double[3][3] numbers)
+    {
+        foreach (group, fields; transformFields)
+        {
+            foreach (axis, identifier; fields)
+            {
+                bool atRest = identifier != transformField;
+                if (atRest && fieldText(identifier).strip == fieldNumber(numbers[group][axis]))
+                {
+                    continue;
+                }
+                if (!readNumber(identifier, numbers[group][axis]))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private bool readNumbers(const string[3] identifiers, ref double[3] values)
@@ -7443,6 +7563,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             isInspectorField(event.controlIdentifier))
         {
             saveInspector();
+            if (event.kind == UiEventKind.focusLost && isTransformField(event.controlIdentifier))
+            {
+                showTransformFocus(event.controlIdentifier, false);
+            }
+            return true;
+        }
+        if (isTransformField(event.controlIdentifier) &&
+            (event.kind == UiEventKind.focusGained || event.kind == UiEventKind.textChanged))
+        {
+            if (event.kind == UiEventKind.focusGained)
+            {
+                showTransformFocus(event.controlIdentifier, true);
+            }
+            else if (selectedNode < composition.nodes.length)
+            {
+                showCompleteNumber();
+            }
             return true;
         }
         if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
