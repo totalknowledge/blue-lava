@@ -1424,9 +1424,9 @@ unittest
     JSONValue saved = JSONValue(["packaging": packagingSettingsJson(project.settings, project)]);
     assert("manufacturer" !in saved["packaging"] && "summary" !in saved["packaging"]);
     PackagingSettings read = parsePackagingSettings(saved);
-    assert(read.formats == ["deb", "msi"] && !read.rebuild && read.outputDirectory == "out");
+    assert(read.formats == ["deb", "msi"] && read.rebuild && read.outputDirectory == "out");
     assert(read.fields["publisher"] == "CN=Reef");
-    assert(parsePackagingSettings(parseJSON(`{}`)).rebuild);
+    assert(parsePackagingSettings(parseJSON(`{"packaging":{"rebuild":false}}`)).rebuild);
     assert(parsePackagingSettings(parseJSON(`{"packaging":{"formats":["deb","floppy",3]}}`)).formats == ["deb"]);
     assert(packageFieldValue(project, "packageName") == "tide-pool");
 

@@ -116,7 +116,7 @@ bluelavacli<span class="w"> </span>package<span class="w"> </span>.<span class="
 - <code>-o, --output PATH</code>: Folder for finished packages (defaults to the saved folder, or <code>&lt;project&gt;/dist</code>).
 - <code>--bundle PATH</code>: Bundle folder to build and package (defaults to the project's bundle folder).
 - <code>--tool-path PATH</code>: Look for packaging tools in this folder before <code>PATH</code>. Repeatable.
-- <code>--no-build</code>: Package the existing bundle without rebuilding it.</p>
+- <code>--no-build</code>: Package the existing bundle without rebuilding it, for example after signing its executable. Stops if the project's sources or Blue Lava changed after the bundle was built. Designer's <strong>Rebuild before packaging</strong> is the same choice, and is on each time the dialog opens.</p>
 <p>The <code>build</code> options work here too, except <code>--executable-name</code>.</p>
 <h3 id="bluelavacli-cook-project-options"><code>bluelavacli cook [project] [options]</code></h3>
 <p>Incrementally cooks editable project sources into Wardrobe databases using <code>ContentCooker</code>.</p>

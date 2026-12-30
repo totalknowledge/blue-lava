@@ -15,11 +15,12 @@ import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : array, join, replace;
 import std.conv : to;
+import std.datetime.systime : SysTime;
 import std.file : dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, readText, rmdirRecurse,
-    SpanMode, write;
+    SpanMode, timeLastModified, write;
 import std.json : JSONValue;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, dirSeparator,
-    pathSplitter;
+    pathSplitter, relativePath;
 import std.process : Config, environment, execute, spawnProcess, wait;
 import std.stdio : stderr, writeln;
 import std.string : indexOf, lineSplitter, strip, toLower;
@@ -1432,6 +1433,33 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     return 0;
 }
 
+/// Explains why a bundle no longer matches the project or the installed Player, or returns null.
+string outdatedBundleReason(string bundle, string sourceRoot, string player)
+{
+    // Written last by every build, and left alone when the developer signs the executable.
+    SysTime built = timeLastModified(buildPath(bundle, "licenses", "THIRD-PARTY-NOTICES.txt"), SysTime.min);
+    foreach (packages; ["game", "expansion", "mod"])
+    {
+        string folder = buildPath(sourceRoot, packages);
+        if (!exists(folder))
+        {
+            continue;
+        }
+        foreach (entry; dirEntries(folder, SpanMode.depth))
+        {
+            if (!entry.isSymlink && entry.isFile && entry.timeLastModified > built)
+            {
+                return "'" ~ relativePath(entry.name, sourceRoot) ~ "' changed after the game was built";
+            }
+        }
+    }
+    if (player.length != 0 && timeLastModified(player) > built)
+    {
+        return "Blue Lava was updated after the game was built";
+    }
+    return null;
+}
+
 /// Builds the bundle unless told not to, then packages it. Problems with the choices are reported before the build.
 private int runPackage(const CliOptions options, const CliRuntimeLocator locator)
 {
@@ -1490,6 +1518,27 @@ private int runPackage(const CliOptions options, const CliRuntimeLocator locator
         if (status != 0)
         {
             return status;
+        }
+    }
+    else if (exists(project.bundleDirectory))
+    {
+        ProjectConfig config;
+        if (!loadProjectConfig(projectRoot, config, err))
+        {
+            stderr.writeln("bluelavacli: ", err);
+            return 1;
+        }
+        string player;
+        string playerError;
+        cast(void) locator.findPlayerExecutable(false, options.headless, options.playerBinaryOverride, player,
+            playerError);
+        string reason = outdatedBundleReason(project.bundleDirectory,
+            resolveProjectPath(projectRoot, config.sourceRoot), player);
+        if (reason.length != 0)
+        {
+            stderr.writeln("bluelavacli: the built game is out of date: ", reason, ". Package without --no-build, ",
+                "or turn on Rebuild before packaging in Designer.");
+            return 1;
         }
     }
     string saved = project.settings.outputDirectory;
