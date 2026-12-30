@@ -1241,6 +1241,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool editFieldFocused;
     /// Whether the viewport is handling a press, which replacing the property editors would interrupt.
     private bool pressingViewport;
+    /// Whether an edit saved by a press still has to be loaded into the viewport, which happens on the
+    /// release because loading replaces the pane that is handling the press. Until then the viewport
+    /// numbers its objects by `pressedRows`.
+    private bool viewportStale;
+    private HierarchyRow[] pressedRows;
     private size_t editAnchor;
     private size_t editCaret;
     private uint shownEdits;
@@ -3277,17 +3282,49 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (viewport !is null)
         {
-            if (domain == size_t.max)
+            if (pressingViewport && !viewportStale)
             {
-                viewport.unload();
+                pressedRows = before;
+                viewportStale = true;
             }
-            else
+            if (!pressingViewport || domain == size_t.max || viewportDomain() != domain)
             {
-                viewport.load(composition, domain);
+                loadViewport(domain);
             }
         }
         selectedNode = size_t.max;
         selectNode(target, false, rows);
+    }
+
+    /// Shows the domain in row `domain` in the viewport, or nothing.
+    private void loadViewport(size_t domain)
+    {
+        viewportStale = false;
+        pressedRows = null;
+        if (domain == size_t.max)
+        {
+            viewport.unload();
+        }
+        else
+        {
+            viewport.load(composition, domain);
+        }
+    }
+
+    /// The row of the composition for row `row` of the viewport, or size_t.max when it is gone.
+    private size_t rowFromViewport(size_t row)
+    {
+        if (!viewportStale)
+        {
+            return row;
+        }
+        return row < pressedRows.length ? hierarchyRow(pressedRows[row].key) : size_t.max;
+    }
+
+    /// The row of the domain that the viewport shows, or size_t.max.
+    private size_t viewportDomain()
+    {
+        return viewport is null ? size_t.max : rowFromViewport(viewport.loadedDomain());
     }
 
     /// Brings the hierarchy to the rows of the composition: removes, renames, adds and moves only the
@@ -3624,7 +3661,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         foreach (row; rows ~ index)
             if (row < hierarchyRows.length && !ui.isCollectionItemSelected(tree, hierarchyRows[row].id))
                 revealRow(row);
-        if (viewport !is null && index >= composition.nodes.length)
+        if (viewport !is null && !viewportStale && index >= composition.nodes.length)
             viewport.select(size_t.max);
         if (index >= composition.nodes.length)
         {
@@ -3642,7 +3679,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (fromViewport)
             revealRow(index);
-        if (viewport !is null)
+        if (viewport !is null && !viewportStale)
         {
             size_t domain = compositionDomain(composition, index);
             if (domain != size_t.max && domain != viewport.loadedDomain())
@@ -3710,7 +3747,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return selected;
         }
-        size_t domain = viewport is null ? size_t.max : viewport.loadedDomain();
+        size_t domain = viewportDomain();
         foreach (index, node; composition.nodes)
         {
             if (domain != size_t.max && node.kind == CompositionNodeKind.prefab && node.parent == domain &&
@@ -3770,7 +3807,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void showScenePlacement()
     {
         string addText = twoDimensionalView(modelerView) ? "Add 2D scene" : "Add 3D scene";
-        size_t domain = viewport is null ? size_t.max : viewport.loadedDomain();
+        size_t domain = viewportDomain();
         size_t prefab = prefabWithoutScene();
         size_t component;
         bool empty = domain != size_t.max && prefab != size_t.max && composition.nodes[prefab].parent == domain;
@@ -7817,7 +7854,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
-            viewport is null ? size_t.max : viewport.loadedDomain();
+            viewportDomain();
         foreach (index, node; composition.nodes)
         {
             if (node.kind == CompositionNodeKind.prefab && node.prefabPath.length != 0 &&
@@ -7859,7 +7896,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private size_t ensureTargetDomain(out string error)
     {
         size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
-            viewport is null ? size_t.max : viewport.loadedDomain();
+            viewportDomain();
         if (domain == size_t.max)
         {
             domain = firstDomain();
@@ -8007,7 +8044,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(modelerAddBrowseIdentifier), asset);
         string hint;
         size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
-            viewport is null ? size_t.max : viewport.loadedDomain();
+            viewportDomain();
         if (domain == size_t.max)
         {
             domain = firstDomain();
@@ -11032,13 +11069,29 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.focusControl(UiControlHandle.init);
     }
 
+    void viewportReleased()
+    {
+        if (!viewportStale)
+        {
+            return;
+        }
+        size_t domain = selectedNode < composition.nodes.length ? compositionDomain(composition, selectedNode) :
+            size_t.max;
+        loadViewport(domain == size_t.max ? viewportDomain() : domain);
+        viewport.select(compositionEntity(composition, selectedNode), selectedEntities);
+    }
+
     void viewportPick(size_t[] hits, bool additive, bool range, bool box = false)
     {
         import std.algorithm.mutation : remove;
         import std.algorithm.searching : countUntil;
         import std.algorithm.comparison : max;
+        hits = hits.dup;
+        foreach (ref row; hits)
+            row = rowFromViewport(row);
         size_t[] rows = additive ? selectedEntities.dup : null;
-        if (range && hits.length == 1 && selectedNode < composition.nodes.length)
+        if (range && hits.length == 1 && hits[0] < composition.nodes.length &&
+            selectedNode < composition.nodes.length)
         {
             auto end = hits[0];
             hits = null;
@@ -11054,6 +11107,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         foreach (row; hits)
         {
+            if (row >= composition.nodes.length)
+                continue;
             auto pos = rows.countUntil(row);
             if (pos < 0)
                 rows ~= row;
@@ -11065,11 +11120,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void viewportSelected(size_t node)
     {
-        selectNode(node, true);
+        selectNode(rowFromViewport(node), true);
     }
 
-    void viewportTransformChanged(size_t index, EntityTransform transform, bool committed)
+    void viewportTransformChanged(size_t viewportRow, EntityTransform transform, bool committed)
     {
+        size_t index = rowFromViewport(viewportRow);
         if (index >= composition.nodes.length || composition.nodes[index].kind != CompositionNodeKind.entity)
         {
             return;
@@ -11086,13 +11142,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             applyingFields = false;
         }
         if (committed)
-            viewportCommit([TransformEdit(index, transform)]);
+            viewportCommit([TransformEdit(viewportRow, transform)]);
     }
 
     void viewportCommit(TransformEdit[] edits)
     {
         if (!edits.length)
             return;
+        edits = edits.dup;
+        foreach (ref change; edits)
+            change.row = rowFromViewport(change.row);
         string[] paths;
         foreach (change; edits)
         {
@@ -11137,6 +11196,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void viewportColliderChanged(size_t index, ColliderEdit edit, bool committed)
     {
+        index = rowFromViewport(index);
         size_t entity = compositionEntity(composition, index);
         size_t collider;
         if (entity == size_t.max || !entityComponent(composition, entity, physicsColliderComponentType, collider))

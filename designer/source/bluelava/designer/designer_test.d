@@ -3441,8 +3441,36 @@ unittest
     assert(ui.texts[statusIdentifier].canFind("must be a number"));
     commit(field(1));
 
-    // Pressing the viewport saves a typed property, or puts back a bad one, and keeps the editors: the
-    // press is lost when they are replaced under it.
+    // Pressing the viewport saves a typed property, or puts back a bad one. The scene loads again only
+    // on the release, because loading replaces the pane that is handling the press.
+    import bluelava.designer.modeling : DomainViewport;
+
+    static final class LoadCounter : BlackHole!DomainViewport
+    {
+        size_t loads;
+        size_t domain = size_t.max;
+        size_t selected;
+
+        override void load(const ProjectComposition composition, size_t row)
+        {
+            ++loads;
+            domain = row;
+        }
+
+        override void select(size_t node, size_t[] rows = null)
+        {
+            selected = node;
+        }
+
+        override size_t loadedDomain()
+        {
+            return domain;
+        }
+    }
+    auto scene = new LoadCounter;
+    controller.attachViewport(scene);
+    selectRow("light.point");
+    size_t lamp = scene.selected;
     ui.fieldEdits[field(1)] = UiTextEdit.selectAll;
     void pressWhileTyping(string text)
     {
@@ -3453,16 +3481,26 @@ unittest
         controller.onUiEvent(entered);
         ui.texts[field(1)] = text;
         size_t destroyed = ui.destroyed;
+        size_t loads = scene.loads;
         controller.viewportPressed();
-        assert(ui.destroyed == destroyed);
+        assert(ui.destroyed == destroyed && scene.loads == loads);
         // The field's own event follows, and records nothing more.
         entered.kind = UiEventKind.focusLost;
         controller.onUiEvent(entered);
     }
+    size_t loaded = scene.loads;
     pressWhileTyping("dim");
-    assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
+    controller.viewportReleased();
+    assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5" && scene.loads == loaded);
     pressWhileTyping("9");
     assert(lightProperties()["intensity"].integer == 9 && ui.texts[field(1)] == "9");
+    controller.viewportPick([lamp], false, false);
+    assert(ui.texts[modelerEntityIdentifier] == "Lamp" && scene.loads == loaded);
+    controller.viewportReleased();
+    assert(scene.loads == loaded + 1 && scene.selected == lamp);
+    controller.viewportReleased();
+    assert(scene.loads == loaded + 1);
+    selectRow("light.point");
     assert(controller.undo() && readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
 
     // Each commit is one undo step, back to the file as it was byte for byte.

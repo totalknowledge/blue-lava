@@ -2145,7 +2145,12 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     {
         try
         {
-            (cast(SulfurDomainViewport) user).handleInput(*event, area, *result);
+            auto self = cast(SulfurDomainViewport) user;
+            self.handleInput(*event, area, *result);
+            // Losing the focus ends a press without a release.
+            if (self.listener !is null && (event.kind == sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED ||
+                (event.kind == sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED && !event.focused)))
+                self.listener.viewportReleased();
         }
         catch (Exception)
         {
