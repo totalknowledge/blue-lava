@@ -27,6 +27,63 @@ enum ViewportCommand
 {
     deleteSelection,
     duplicateSelection,
+    /// The shown scene changed on disk.
+    reloadScene,
+}
+
+/// The shape of the Player window that the viewport previews through the game's camera.
+struct GameFrame
+{
+    string name;
+    uint width, height;
+
+    /// False for the editor view.
+    bool shown() const
+    {
+        return width != 0 && height != 0;
+    }
+}
+
+/// Where a game frame lies in the viewport, in pane pixels.
+struct GameFrameArea
+{
+    int x, y;
+    uint width, height;
+}
+
+/// Height of the caption above the previewed game frame.
+enum uint gameFrameCaptionHeight = 28;
+
+/// The largest area with the proportions of `frame` in a viewport, below the caption and centered.
+GameFrameArea fitGameFrame(const GameFrame frame, uint width, uint height)
+{
+    import std.algorithm.comparison : max, min;
+    import std.math : lround;
+    enum margin = 8;
+    double freeWidth = max(1.0, cast(double) width - 2 * margin);
+    double freeHeight = max(1.0, cast(double) height - gameFrameCaptionHeight - margin);
+    double scale = min(freeWidth / frame.width, freeHeight / frame.height);
+    GameFrameArea area;
+    area.width = cast(uint) max(1, lround(frame.width * scale));
+    area.height = cast(uint) max(1, lround(frame.height * scale));
+    area.x = (cast(int) width - cast(int) area.width) / 2;
+    area.y = gameFrameCaptionHeight +
+        max(0, (cast(int) height - cast(int) gameFrameCaptionHeight - margin - cast(int) area.height) / 2);
+    return area;
+}
+
+/// The window shapes a game can be previewed in, starting with the window the project opens.
+GameFrame[] gameFrames(uint windowWidth, uint windowHeight)
+{
+    import std.conv : to;
+    return [
+        GameFrame("Game " ~ windowWidth.to!string ~ " x " ~ windowHeight.to!string, windowWidth, windowHeight),
+        GameFrame("16:9", 16, 9),
+        GameFrame("16:10", 16, 10),
+        GameFrame("4:3", 4, 3),
+        GameFrame("21:9", 21, 9),
+        GameFrame("9:16", 9, 16),
+    ];
 }
 
 /// Collider size and offset the viewport handles edit.
@@ -139,6 +196,9 @@ interface DomainViewport
     void setNaturalScrolling(bool natural);
     /// How 2D or 3D the view is, from 0 (2D) to 1 (3D).
     void setDimension(double dimension);
+    /// Shows what the Player's window of this shape shows, through the game's own camera, or returns
+    /// to the editor view for `GameFrame.init`. The editor camera stays where it was.
+    void showGameFrame(GameFrame frame);
     /// Draws the SVG file `source` into the PNG file `destination`, `width` by `height` pixels.
     bool drawSvg(string source, string destination, uint width, uint height, out string error);
     /// Reads the project resources `resources` again the next time they are shown.
@@ -306,6 +366,16 @@ bool isBuiltinScene(string resource)
 
     string file = resource.findSplitAfter("@scene:" ~ designerSceneDirectory ~ "/")[1];
     return file.length != 0 && [EnumMembers!NewEntity].canFind!(kind => builtinSceneFile(kind) == file);
+}
+
+/// Whether `resource` is a scene that Designer writes itself and that draws no surface: a starting scene, a
+/// light or a camera.
+bool isSurfacelessScene(string resource)
+{
+    import std.algorithm.searching : canFind, endsWith;
+
+    return isBuiltinScene(resource) && [NewEntity.world2D, NewEntity.world3D, NewEntity.directionalLight,
+        NewEntity.pointLight, NewEntity.camera].canFind!(kind => resource.endsWith("/" ~ builtinSceneFile(kind)));
 }
 
 /// The X3D scene `builtinSceneFile(kind)` holds: a 2D or 3D starting scene, a 2D quad, a unit primitive, a

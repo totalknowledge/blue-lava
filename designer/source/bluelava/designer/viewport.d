@@ -7,7 +7,7 @@ import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
-import core.time : MonoTime;
+import core.time : MonoTime, msecs;
 import bluelava.designer.timeline : TimelinePreview;
 import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface, spriteSurface;
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
@@ -32,13 +32,15 @@ import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputMo
 import bluelava.modules.scene.api : SceneFailure, SceneStatus, SceneInstanceHandle, SceneNode, sceneCapability;
 import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneTransformComponent;
 import bluelava.modules.scene.presentation_api;
-import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess, sulfurSceneModuleIdentifier;
+import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess, SulfurSceneDocumentAccess,
+    sulfurSceneModuleIdentifier;
 import bluelava.modules.ui.api : UiCapability, UiControlGeometry, UiControlHandle, UiStatus;
 import bluelava.sulfur.native;
 import std.algorithm.searching : canFind, startsWith;
 import std.conv : to;
 import std.exception : assumeUnique;
-import std.file : exists, isFile, read, write;
+import std.datetime.systime : SysTime;
+import std.file : exists, isFile, read, timeLastModified, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.math : abs, atan, cos, isFinite, PI, pow, sin, sqrt, tan;
 import std.path : baseName, buildNormalizedPath, buildPath;
@@ -79,6 +81,7 @@ private immutable string[] presentedComponents = [
     "bluelava.scene.mount",
     "bluelava.scene.transform",
     "bluelava.scene.environment",
+    "bluelava.scene.material",
 ];
 
 /// Serves the open project's source content as the `game` provider, which `content://` references
@@ -122,6 +125,14 @@ final class ProjectSourceProvider : ResourceProvider
         {
             return false;
         }
+    }
+
+    /// When the file of `resource`, a `content://` reference, last changed, or `SysTime.init` without one.
+    SysTime modified(string resource)
+    {
+        enum scheme = "content://";
+        string path = resource.startsWith(scheme) ? filePath(ResourceId(resource[scheme.length .. $])) : null;
+        return path is null ? SysTime.init : timeLastModified(path, SysTime.init);
     }
 
     ResourceMetadata metadata(ResourceId identifier)
@@ -289,6 +300,18 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private uint viewpoint = uint.max;
     /// The editor camera is not placed yet: a new viewpoint takes a pose only once the scene is evaluated.
     private bool cameraPending;
+    private SceneInstanceHandle presentedInstance;
+    /// The window shape shown through the game's camera, or none for the editor view.
+    private GameFrame gameFrame;
+    /// The camera occurrence the scene pane is drawn through, and the pane's place in the window.
+    private uint shownCamera = uint.max;
+    private PaneBounds sceneBoundsShown;
+    private string gameCameraName;
+    /// The scene that holds the game's camera, and its file's time when it was loaded and last checked.
+    private string hostScene;
+    private SysTime hostSceneTime;
+    private MonoTime hostSceneChecked;
+    private enum noGameCamera = "none, this scene has no camera";
     private PaneBounds bounds;
     private bool wantVisible;
     private bool panesVisible;
@@ -545,11 +568,13 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                             host = *reference;
                             hasHost = true;
                             hostShown = sceneShown(composition, entityRow);
+                            hostScene = text(component.properties, "scene");
                         }
                     }
                 }
             }
         }
+        hostSceneTime = source.modified(hostScene);
         foreach (index, line; problems)
             problem ~= (index == 0 ? "" : "\n") ~ line;
         if (!hasHost)
@@ -573,6 +598,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         panesVisible = false;
         instance = null;
         viewpoint = uint.max;
+        shownCamera = uint.max;
+        presentedInstance = SceneInstanceHandle.init;
         cameraPending = false;
     }
 
@@ -594,6 +621,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         transforms = null;
         colliders = null;
         hasHost = false;
+        hostScene = null;
         selected = size_t.max;
         selection = null;
         poses = null;
@@ -618,6 +646,87 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         applyTransform(node);
     }
 
+    void showGameFrame(GameFrame frame)
+    {
+        gameFrame = frame;
+        drag = Drag.none;
+        updateGameCamera();
+        updatePanes();
+        redrawOverlay();
+    }
+
+    /// True while the viewport shows what the game's camera sees rather than the editor view.
+    private bool showsGame()
+    {
+        return gameFrame.shown() && !previewing;
+    }
+
+    private PaneBounds gameBounds()
+    {
+        auto area = fitGameFrame(gameFrame, bounds.width, bounds.height);
+        return PaneBounds(bounds.x + area.x, bounds.y + area.y, area.width, area.height);
+    }
+
+    /// Draws the scene through the viewpoint it binds, as the Player does, or through the editor camera.
+    private void updateGameCamera()
+    {
+        if (!presented.isValid() || instance is null)
+            return;
+        uint camera = viewpoint;
+        if (showsGame())
+        {
+            uint bound = sulfur_scene_instance_binding(instance,
+                sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+            if (bound != uint.max)
+                camera = bound;
+            // Viewpoint-dependent content, such as billboards, is evaluated for the game's window shape.
+            if (auto document = cast(SulfurSceneDocumentAccess) sceneAccess)
+                cast(void) document.setDocumentViewport(presentedInstance, gameFrame.width, gameFrame.height);
+        }
+        if (camera == shownCamera)
+            return;
+        ScenePresentationFailure failure;
+        if (presentation.selectCamera(presented, SceneNode(camera), failure) != ScenePresentationStatus.success)
+        {
+            report("Could not show the game camera: " ~ failure.describe());
+            return;
+        }
+        shownCamera = camera;
+        gameCameraName = cameraName(camera);
+        redrawOverlay();
+    }
+
+    /// The game's camera is part of its scene file, which authors edit in other programs. Returns true when
+    /// a changed file was loaded again.
+    private bool reloadChangedScene()
+    {
+        if (!showsGame() || hostScene.length == 0 || listener is null ||
+            MonoTime.currTime - hostSceneChecked < 500.msecs)
+            return false;
+        hostSceneChecked = MonoTime.currTime;
+        if (source.modified(hostScene) == hostSceneTime)
+            return false;
+        refreshResources([hostScene]);
+        listener.viewportCommand(ViewportCommand.reloadScene);
+        return true;
+    }
+
+    /// The name the scene gives a camera. Without one of its own, a scene is seen through a default view.
+    private string cameraName(uint camera)
+    {
+        if (camera == viewpoint)
+            return noGameCamera;
+        uint index = uint.max;
+        const asset = sulfur_scene_instance_get_asset(instance);
+        if (sulfur_scene_instance_get_associations(instance, camera, null, &index, null) != SULFUR_STATUS_SUCCESS ||
+            index >= asset.camera_count)
+            return "unnamed";
+        if (asset.cameras[index].frame_on_bind)
+            return "default view, fits every object";
+        string authored = asset.cameras[index].name is null ? null : asset.cameras[index].name.fromStringz.idup;
+        return authored.length != 0 ? authored : "unnamed";
+    }
+
     void frameSelection()
     {
         if (instance is null)
@@ -637,6 +746,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private double[3] savedTarget;
     private double savedDistance, savedYaw, savedPitch;
     private uint[] surroundingMeshes, previewMeshes;
+    private SceneInstanceHandle previewInstance;
     private AudioCapability audio;
     private SoundHandle voice;
     private float sourceGain;
@@ -676,6 +786,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             return false;
         clips = sceneAccess.animationNames(reference);
         previewVisual = true;
+        previewInstance = owner;
         auto asset = sulfur_scene_instance_get_asset(instance);
         foreach (uint i; 0 .. asset.node_count)
         {
@@ -752,6 +863,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                         material is null ? null : &surface) != SULFUR_STATUS_SUCCESS)
                     failed = true;
         }
+        if (material is null)
+            sceneAccess.restoreMaterials(previewInstance);
         changedMaterial = material !is null || failed;
         applyCamera();
         if (failed)
@@ -1528,6 +1641,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     /// Presents the domain and keeps the panes over the center column.
     private void update()
     {
+        if (reloadChangedScene())
+            return;
         updateSprites();
         if (tiles !is null)
         {
@@ -1558,6 +1673,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             present(association.entityInstance(host));
         if (cameraPending)
             applyCamera();
+        updateGameCamera();
         updatePanes();
     }
 
@@ -1616,6 +1732,10 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             hasHost = false;
             return;
         }
+        presentedInstance = handle;
+        shownCamera = viewpoint;
+        gameCameraName = noGameCamera;
+        sceneBoundsShown = bounds;
         PaneDescription overlayPane = pane;
         overlayPane.stackingOrder = overlayStackingOrder;
         overlayPane.buffered = false;
@@ -1627,6 +1747,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             report("Could not create the viewport's overlay.");
         }
         applyCamera();
+        updateGameCamera();
         report(problem);
         if (selected != size_t.max)
             redrawOverlay();
@@ -1650,9 +1771,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         PaneBounds previous = bounds;
         bool laidOut = refreshBounds();
         bool visible = wantVisible && laidOut && (!previewing || previewVisual);
+        PaneBounds sceneArea = showsGame() ? gameBounds() : bounds;
+        if (laidOut && sceneArea != sceneBoundsShown && graphics.setPaneBounds(sceneSurface, sceneArea))
+            sceneBoundsShown = sceneArea;
         if (laidOut && bounds != previous)
         {
-            cast(void) graphics.setPaneBounds(sceneSurface, bounds);
             if (overlay.isValid())
                 cast(void) graphics.setPaneBounds(overlay, bounds);
             applyCamera();
@@ -2036,6 +2159,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         bool shift = (event.modifiers & SULFUR_INPUT_MOD_SHIFT) != 0;
         bool alt = (event.modifiers & SULFUR_INPUT_MOD_ALT) != 0;
         bool control = (event.modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
+        if (showsGame())
+        {
+            handleGameInput(event, area, control, shift, result);
+            return;
+        }
         switch (event.kind)
         {
             case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_PRESSED:
@@ -2161,6 +2289,45 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         }
     }
 
+    /// The game's camera cannot be moved here. A click still selects the object under the pointer. Keys do
+    /// nothing, because the pane keeps the keyboard after a click while the author types in the inspector.
+    private void handleGameInput(const sulfur_input_event event, sulfur_layout_rect area, bool control, bool shift,
+        ref sulfur_pane_input_result result)
+    {
+        switch (event.kind)
+        {
+            case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_PRESSED:
+                result.consumed = true;
+                result.capture = true;
+                if (event.control_index != leftButton)
+                    return;
+                paneX = area.x;
+                paneY = area.y;
+                pressX = event.x;
+                pressY = event.y;
+                additivePick = control;
+                rangePick = shift;
+                drag = Drag.pick;
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED:
+                if (drag == Drag.none)
+                    return;
+                result.consumed = true;
+                drag = Drag.none;
+                auto frame = fitGameFrame(gameFrame, bounds.width, bounds.height);
+                double x = event.x - paneX - frame.x, y = event.y - paneY - frame.y;
+                if (abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4 && x >= 0 && y >= 0 &&
+                    x < frame.width && y < frame.height)
+                    pickAt(event.x, event.y);
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_SCROLLED:
+                result.consumed = true;
+                return;
+            default:
+                return;
+        }
+    }
+
     private void handleKey(const sulfur_input_event event, bool control, ref sulfur_pane_input_result result)
     {
         if (nativeInput is null)
@@ -2229,7 +2396,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
 
     private void pickAt(double x, double y)
     {
-        size_t row = colliderAt(x - paneX, y - paneY);
+        size_t row = showsGame() ? size_t.max : colliderAt(x - paneX, y - paneY);
         if (row == size_t.max && presented.isValid())
         {
             bool found;
@@ -2478,6 +2645,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         cast(void) sulfur_graphics_set_orthographic(target, 0, cast(float) extent.width, 0, cast(float) extent.height);
         if (previewing && !showPreviewGrid)
             return;
+        if (showsGame())
+        {
+            drawGameFrame(target, extent);
+            return;
+        }
         const status = grid.draw(graphicsAccess.nativeGraphics(), target, extent, frame.scale(),
             GridKey(this.target, distance, yaw, pitch, dimension, bounds, extent, frame.scale()),
             (sulfur_graphics_target* layer) {
@@ -2504,6 +2676,28 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                     cast(void) sulfur_graphics_stroke_line(target, x, b, u, b, 1, color);
             }
         }
+    }
+
+    /// The edge of the game's window, the area outside it, and the camera and window shape shown.
+    private void drawGameFrame(sulfur_graphics_target* target, GraphicsExtent extent)
+    {
+        auto frame = fitGameFrame(gameFrame, bounds.width, bounds.height);
+        float width = extent.width, height = extent.height;
+        float left = frame.x, top = frame.y;
+        float right = left + frame.width, bottom = top + frame.height;
+        auto outside = sulfur_graphics_color(0.09f, 0.1f, 0.12f, 1);
+        auto edge = sulfur_graphics_color(1, 0.62f, 0.15f, 1);
+        cast(void) sulfur_graphics_fill_rect(target, 0, 0, width, top, outside);
+        cast(void) sulfur_graphics_fill_rect(target, 0, bottom, width, height - bottom, outside);
+        cast(void) sulfur_graphics_fill_rect(target, 0, top, left, bottom - top, outside);
+        cast(void) sulfur_graphics_fill_rect(target, right, top, width - right, bottom - top, outside);
+        cast(void) sulfur_graphics_fill_rect(target, left - 2, top - 2, right - left + 4, 2, edge);
+        cast(void) sulfur_graphics_fill_rect(target, left - 2, bottom, right - left + 4, 2, edge);
+        cast(void) sulfur_graphics_fill_rect(target, left - 2, top, 2, bottom - top, edge);
+        cast(void) sulfur_graphics_fill_rect(target, right, top, 2, bottom - top, edge);
+        string caption = "Game camera: " ~ gameCameraName ~ "   |   " ~ gameFrame.name;
+        cast(void) sulfur_graphics_draw_text(target, caption.toStringz, 10, 18, 12, width - 20,
+            sulfur_graphics_color(0.95f, 0.97f, 1, 1));
     }
 
     /// The ground grid (XZ) toward 3D, and the XY plane toward 2D, with the world axes.

@@ -22,9 +22,11 @@ import bluelava.designer.script_languages : FoundScript, ScriptActionRead, Scrip
     usesScriptBuildScript, validHandlerName;
 import bluelava.cooking.packaging : defaultPackageDirectory;
 import bluelava.cooking.project_model : isScriptBuildName, readScriptApiSettings;
-import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
+import bluelava.cooking.source_parser : JavaClass, parseConfigurationLayerJson, readJavaArtifact, resolveJavaEntry;
+import bluelava.core.configuration : settingWindowHeight, settingWindowWidth;
+import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope;
 import bluelava.core.scripting : scriptingApiSettingPrefix;
-import bluelava.core.types : componentIdentifierOf;
+import bluelava.core.types : PropertyValueKind, componentIdentifierOf;
 import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
 import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape,
@@ -1546,6 +1548,8 @@ enum transformComponentType = "bluelava.scene.transform";
 enum sceneInstanceComponentType = "bluelava.scene.instance";
 /// Component type of an entity placed in another entity's scene.
 enum sceneMountComponentType = "bluelava.scene.mount";
+/// Component type of a color that one placement has instead of its shared material's.
+enum sceneMaterialComponentType = "bluelava.scene.material";
 /// Component type that shows its entity's scene in the game window, behind the interfaces.
 enum sceneViewComponentType = "bluelava.scene.view";
 private enum scenePresentationCapabilityName = "bluelava.scene.presentation";
@@ -1725,6 +1729,7 @@ struct ComponentProperty
 
 /// The type of the component that plays a sound.
 enum string audioSourceComponentType = componentIdentifierOf!SoundSourceComponent;
+private immutable string[3] baseColorKeys = ["baseColorRed", "baseColorGreen", "baseColorBlue"];
 /// Rigid body, collider, material and constraint components the Domain Modeler authors.
 enum string physicsBodyComponentType = componentIdentifierOf!RigidBodyComponent;
 enum string physicsColliderComponentType = componentIdentifierOf!ColliderComponent;
@@ -1840,6 +1845,15 @@ ComponentProperty[] componentProperties(string typeIdentifier, JSONValue propert
             setting("trigger", "Trigger", collider.trigger);
         }
     }
+    else if (typeIdentifier == sceneMaterialComponentType)
+    {
+        foreach (index, key; baseColorKeys)
+        {
+            JSONValue value = saved.get(key, propertyNumber(1));
+            result ~= ComponentProperty(key, ["Red", "Green", "Blue"][index] ~ " (0 to 1, this object only)", value,
+                propertyEditor(value));
+        }
+    }
     foreach (key; saved.keys.sort)
     {
         if (!result.canFind!(property => property.key == key))
@@ -1848,6 +1862,48 @@ ComponentProperty[] componentProperties(string typeIdentifier, JSONValue propert
         }
     }
     return result;
+}
+
+/// The color, as `#RRGGBB`, that a material component holding `properties` gives its entity.
+string baseColorText(JSONValue properties)
+{
+    import std.algorithm.comparison : clamp;
+    import std.format : format;
+    import std.math : round;
+
+    string text = "#";
+    foreach (key; baseColorKeys)
+    {
+        double channel = properties.type == JSONType.object ? numberValue(properties, key, 1) : 1;
+        text ~= format!"%02X"(cast(uint) round(clamp(channel, 0.0, 1.0) * 255));
+    }
+    return text;
+}
+
+/// Gives the entity with `localId` in the prefab at `prefabPath` a color of its own, in the component at
+/// `componentIndex` or, for `size_t.max`, a new one. Channels are sRGB, from 0 to 1.
+bool writeBaseColor(string prefabPath, string localId, size_t componentIndex, float[3] color, out string error)
+{
+    import std.math : rint;
+
+    JSONValue[] channels;
+    foreach (channel; color)
+    {
+        channels ~= propertyNumber(rint(channel * 10_000.0) / 10_000);
+    }
+    if (componentIndex != size_t.max)
+    {
+        return writeComponentProperties(prefabPath, localId, componentIndex, baseColorKeys.dup, channels, error);
+    }
+    JSONValue component = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(component, "typeIdentifier", JSONValue(sceneMaterialComponentType));
+    JSONValue properties = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    foreach (index, key; baseColorKeys)
+    {
+        setMember(properties, key, channels[index]);
+    }
+    setMember(component, "properties", properties);
+    return appendComponent(prefabPath, localId, component, componentIndex, error);
 }
 
 /// Why `value` cannot be setting `key` of an audio source, or null. The Player stops at a sound
@@ -4738,6 +4794,53 @@ bool requestScriptApi(string projectRoot, string scriptRelative, string api, boo
     }
     setMember(descriptor, "requiredSurfaces", JSONValue(apis));
     return writeJsonOrdered(path, descriptor, raw, error);
+}
+
+/// The size of the window the Player opens for the project's game, in logical pixels.
+void readGameWindowSize(string projectRoot, out uint width, out uint height)
+{
+    width = 1280;
+    height = 720;
+    string folder = projectRoot.length == 0 ? null : buildPath(dirName(manifestFile(projectRoot)), "configuration");
+    if (folder is null || !exists(folder) || !isDir(folder))
+    {
+        return;
+    }
+    foreach (file; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        ConfigurationLayer layer;
+        string error;
+        try
+        {
+            if (!file.isFile || !parseConfigurationLayerJson(readText(file.name), "game",
+                ConfigurationScope.gameDeveloper, layer, error) || layer.scopeLevel != ConfigurationScope.gameDeveloper)
+            {
+                continue;
+            }
+        }
+        catch (Exception)
+        {
+            continue;
+        }
+        foreach (entry; layer.entries)
+        {
+            ulong value = entry.value.kind == PropertyValueKind.unsignedInteger ? entry.value.unsignedValue :
+                entry.value.kind == PropertyValueKind.signedInteger && entry.value.signedValue > 0 ?
+                    entry.value.signedValue : 0;
+            if (value < 64 || value > 16384)
+            {
+                continue;
+            }
+            if (entry.identifier == settingWindowWidth)
+            {
+                width = cast(uint) value;
+            }
+            else if (entry.identifier == settingWindowHeight)
+            {
+                height = cast(uint) value;
+            }
+        }
+    }
 }
 
 /// The `scripting.api.*` settings that the project's game sets, by API name.
