@@ -271,6 +271,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private SulfurControl[ulong] controls;
     private ScreenBackground[ulong] backgrounds;
     private UiControlHandle[ulong] controlsByNativeIdentifier;
+    /// The native identifier of the text field being typed in, or 0.
+    private ulong textEntryControl;
     private UiControlHandle[ulong] controlsByModalId;
     private UiControlHandle[ulong] controlsByPaneId;
     private UiControlHandle[string] controlsByIdentifier;
@@ -3516,6 +3518,16 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     // Input coordination & event dispatch
     // -------------------------------------------------------------------------
 
+    /// Tells the input module whether a text field takes the keyboard, which holds back shortcuts.
+    private void trackTextEntry(ulong nativeIdentifier)
+    {
+        textEntryControl = nativeIdentifier;
+        if (context is null || context.isDestroyed())
+            return;
+        if (auto input = cast(InputCapability) context.modules().capabilityProvider(inputCapability))
+            input.setTextEntryActive(nativeIdentifier != 0);
+    }
+
     private void updateInputCoordination(bool textActive, bool modalBlocking)
     {
         if (context is null || context.isDestroyed())
@@ -3566,6 +3578,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             auto raw = cast(const(sulfur_ui_event)*) payload;
             if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
+            // The field may be gone by the time this arrives, when leaving it replaced the form it was in.
+            if (raw.kind == SULFUR_UI_FOCUS_LOST && raw.control_id == self.textEntryControl)
+                self.trackTextEntry(0);
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null)
                 return SULFUR_EVENT_CONTINUE;
@@ -3593,18 +3608,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             case SULFUR_UI_FOCUS_GAINED:
                 ev.kind = UiEventKind.focusGained;
                 if (ctrl.kind == UiControlKind.textField)
-                {
-                    if (auto inp = cast(InputCapability) self.context.modules().capabilityProvider(inputCapability))
-                        inp.setTextEntryActive(true);
-                }
+                    self.trackTextEntry(raw.control_id);
                 break;
             case SULFUR_UI_FOCUS_LOST:
                 ev.kind = UiEventKind.focusLost;
-                if (ctrl.kind == UiControlKind.textField)
-                {
-                    if (auto inp = cast(InputCapability) self.context.modules().capabilityProvider(inputCapability))
-                        inp.setTextEntryActive(false);
-                }
                 break;
             case SULFUR_UI_SELECTED_CHANGED:
                 ev.kind = UiEventKind.selectedChanged;
@@ -4781,6 +4788,27 @@ unittest
     scope (exit) sulfur_ui_context_destroy(provider.ui);
     assert(sulfur_pane_create_detached(&provider.defaultPane) == SULFUR_STATUS_SUCCESS);
     scope (exit) sulfur_pane_destroy(provider.defaultPane);
+
+    // Removing the field being typed in ends text entry, though its last event finds no control.
+    {
+        UiControlDescription name;
+        name.identifier = "name";
+        name.kind = UiControlKind.textField;
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(UiControlHandle.init, name, handle, failure) == UiStatus.success,
+            failure.describe());
+        sulfur_ui_event event;
+        event.context_id = sulfurUiContextIdentifier;
+        event.control_id = provider.controls[handle.value].nativeIdentifier;
+        event.kind = SULFUR_UI_FOCUS_GAINED;
+        SulfurUiModule.receiveUiEvent(&event, cast(void*) provider);
+        assert(event.control_id != 0 && provider.textEntryControl == event.control_id);
+        assert(provider.destroyControl(handle));
+        event.kind = SULFUR_UI_FOCUS_LOST;
+        SulfurUiModule.receiveUiEvent(&event, cast(void*) provider);
+        assert(provider.textEntryControl == 0);
+    }
 
     foreach (masked; [false, true])
     {

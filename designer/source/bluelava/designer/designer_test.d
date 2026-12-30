@@ -794,8 +794,11 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
         return UiStatus.success;
     }
 
+    size_t destroyed;
+
     override bool destroyControl(UiControlHandle control)
     {
+        ++destroyed;
         foreach (name; createdNames.get(control.value, null))
         {
             created.remove(name);
@@ -3033,6 +3036,29 @@ unittest
     assert(ui.texts[modelerXIdentifier] == "1");
     assert(ui.texts[statusIdentifier].canFind("must be numbers"));
 
+    // Pressing the viewport saves a typed value while its field still has the focus.
+    ui.fieldEdits[modelerXIdentifier] = UiTextEdit.selectAll;
+    UiEvent entered;
+    entered.kind = UiEventKind.focusGained;
+    entered.control = ui.findControl(modelerXIdentifier);
+    entered.controlIdentifier = modelerXIdentifier;
+    controller.onUiEvent(entered);
+    string beforeTyping = readText(prefabPath);
+    ui.texts[modelerXIdentifier] = "7";
+    ui.focused = modelerXIdentifier;
+    controller.viewportPressed();
+    assert(ui.focused.length == 0);
+    controller.viewportPick([worldRow], false, false);
+    assert(ui.texts[modelerEntityIdentifier] == "World" && ui.texts[modelerXIdentifier] == "0");
+    assert(entities()[1]["components"].array[1]["properties"]["translationX"].integer == 7);
+    string afterTyping = readText(prefabPath);
+    controller.viewportPressed();
+    entered.kind = UiEventKind.focusLost;
+    controller.onUiEvent(entered);
+    assert(readText(prefabPath) == afterTyping);
+    assert(controller.undo() && readText(prefabPath) == beforeTyping);
+    selectRow(rowNamed("Boulder"));
+
     controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
     assert(entities().length == 3);
     assert(entities()[2]["localId"].str == "rock-2" && entities()[2]["name"].str == "Boulder copy");
@@ -3414,6 +3440,68 @@ unittest
     assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
     assert(ui.texts[statusIdentifier].canFind("must be a number"));
     commit(field(1));
+
+    // Pressing the viewport saves a typed property, or puts back a bad one. The scene loads again only
+    // on the release, because loading replaces the pane that is handling the press.
+    import bluelava.designer.modeling : DomainViewport;
+
+    static final class LoadCounter : BlackHole!DomainViewport
+    {
+        size_t loads;
+        size_t domain = size_t.max;
+        size_t selected;
+
+        override void load(const ProjectComposition composition, size_t row)
+        {
+            ++loads;
+            domain = row;
+        }
+
+        override void select(size_t node, size_t[] rows = null)
+        {
+            selected = node;
+        }
+
+        override size_t loadedDomain()
+        {
+            return domain;
+        }
+    }
+    auto scene = new LoadCounter;
+    controller.attachViewport(scene);
+    selectRow("light.point");
+    size_t lamp = scene.selected;
+    ui.fieldEdits[field(1)] = UiTextEdit.selectAll;
+    void pressWhileTyping(string text)
+    {
+        UiEvent entered;
+        entered.kind = UiEventKind.focusGained;
+        entered.control = ui.findControl(field(1));
+        entered.controlIdentifier = field(1);
+        controller.onUiEvent(entered);
+        ui.texts[field(1)] = text;
+        size_t destroyed = ui.destroyed;
+        size_t loads = scene.loads;
+        controller.viewportPressed();
+        assert(ui.destroyed == destroyed && scene.loads == loads);
+        // The field's own event follows, and records nothing more.
+        entered.kind = UiEventKind.focusLost;
+        controller.onUiEvent(entered);
+    }
+    size_t loaded = scene.loads;
+    pressWhileTyping("dim");
+    controller.viewportReleased();
+    assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5" && scene.loads == loaded);
+    pressWhileTyping("9");
+    assert(lightProperties()["intensity"].integer == 9 && ui.texts[field(1)] == "9");
+    controller.viewportPick([lamp], false, false);
+    assert(ui.texts[modelerEntityIdentifier] == "Lamp" && scene.loads == loaded);
+    controller.viewportReleased();
+    assert(scene.loads == loaded + 1 && scene.selected == lamp);
+    controller.viewportReleased();
+    assert(scene.loads == loaded + 1);
+    selectRow("light.point");
+    assert(controller.undo() && readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
 
     // Each commit is one undo step, back to the file as it was byte for byte.
     assert(controller.undo() && lightProperties()["label"].str == "Dock lamp");
