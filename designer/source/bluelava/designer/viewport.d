@@ -2193,12 +2193,12 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 result.capture = true;
                 lastX = pressX = event.x;
                 lastY = pressY = event.y;
+                if (listener !is null && !previewing)
+                    listener.viewportPressed();
                 if (event.control_index == middleButton || (event.control_index == leftButton && (alt || previewing)))
                     drag = shift || flat() ? Drag.pan : Drag.orbit;
                 else if (event.control_index == leftButton)
                 {
-                    if (listener !is null)
-                        listener.viewportPressed();
                     paneX = area.x;
                     paneY = area.y;
                     additivePick = control;
@@ -2301,7 +2301,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 applyCamera();
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_KEY_PRESSED:
-                if (!previewing)
+                // The pane keeps the keyboard after a click, so it also gets keys typed in a text field.
+                if (!previewing && !editingText(ui))
                     handleKey(event, control, result);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_LEFT:

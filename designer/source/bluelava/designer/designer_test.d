@@ -757,6 +757,12 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
         return UiStatus.success;
     }
 
+    override UiStatus focusedControl(out UiControlHandle control)
+    {
+        control = focused.length == 0 ? UiControlHandle.init : findControl(focused);
+        return UiStatus.success;
+    }
+
     /// Controls created at run time, by identifier, with the fields they hold.
     UiControlDescription[string] created;
     private string[][ulong] createdNames;
@@ -2891,7 +2897,7 @@ unittest
         return parseJSON(readText(prefabPath))["entities"].array;
     }
 
-    import bluelava.designer.modeling : EntityTransform, TransformEdit;
+    import bluelava.designer.modeling : editingText, EntityTransform, TransformEdit;
     controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
     auto original = readText(prefabPath);
     size_t worldRow = cast(size_t)(rowNamed("World") - 400_001);
@@ -3046,8 +3052,13 @@ unittest
     string beforeTyping = readText(prefabPath);
     ui.texts[modelerXIdentifier] = "7";
     ui.focused = modelerXIdentifier;
+    // Keys go to the focused field and are viewport shortcuts again after the press.
+    assert(editingText(ui));
     controller.viewportPressed();
-    assert(ui.focused.length == 0);
+    assert(ui.focused.length == 0 && !editingText(ui));
+    ui.focused = modelerDuplicateIdentifier;
+    assert(!editingText(ui));
+    ui.focused = null;
     controller.viewportPick([worldRow], false, false);
     assert(ui.texts[modelerEntityIdentifier] == "World" && ui.texts[modelerXIdentifier] == "0");
     assert(entities()[1]["components"].array[1]["properties"]["translationX"].integer == 7);

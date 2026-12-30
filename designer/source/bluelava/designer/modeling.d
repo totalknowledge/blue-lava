@@ -4,6 +4,7 @@
 module bluelava.designer.modeling;
 
 import bluelava.designer.projects : ProjectComposition;
+import bluelava.modules.ui.api : UiCapability, UiControlHandle, UiControlKind, UiStatus;
 
 /// What a press and drag in the Domain Modeler's viewport does to the selected entity.
 enum GizmoTool
@@ -94,11 +95,20 @@ struct ColliderEdit
     double[3] offset = [0, 0, 0];
 }
 
+/// True while a text field has the keyboard, so keys belong to it and are not viewport shortcuts.
+bool editingText(UiCapability ui)
+{
+    UiControlHandle focused;
+    UiControlKind kind;
+    return ui !is null && ui.focusedControl(focused) == UiStatus.success && focused.isValid() &&
+        ui.controlKind(focused, kind) == UiStatus.success && kind == UiControlKind.textField;
+}
+
 /// What the viewport reports to the Domain Modeler. Node indexes are rows of the composition the
 /// viewport last loaded.
 interface DomainViewportListener
 {
-    /// The left button went down in the viewport, before the press selects or drags anything.
+    /// A button went down in the viewport, before the press selects, drags or turns anything.
     void viewportPressed();
     /// The button came up, after `viewportPick` or `viewportCommit` for it.
     void viewportReleased();
