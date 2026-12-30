@@ -183,6 +183,10 @@ private EngineContext sceneContext()
     memory.add("scenes/level.x3d", levelX3d);
     memory.add("scenes/unlit.x3d", unlitX3d);
     memory.add("scenes/pearl.x3d", pearlX3d);
+    memory.add("scenes/camera.x3d", `<X3D profile="Interchange" version="4.0"><Scene>` ~
+        `<Viewpoint position="0 0 0" description="Camera"/></Scene></X3D>`);
+    memory.add("scenes/viewpoint.x3d", `<X3D profile="Interchange" version="4.0"><Scene>` ~
+        `<Viewpoint position="1 2 5"/><Shape><Box/></Shape></Scene></X3D>`);
     memory.add("scenes/animated.gltf", animatedGltf);
     memory.add("scenes/triangle.obj", triangleObj);
     memory.add("scenes/triangle.mtl", triangleMtl);
@@ -997,6 +1001,120 @@ unittest
     assert(domain.components().remove!SceneMaterialComponent(pearls[1]) == ComponentStatus.success);
     frame(context);
     assert(baseColor(association, native, pearls[1]) == white);
+}
+
+// A scene is seen through the camera entity its host relates to, in a scene with or without a viewpoint
+// of its own, until the choice is changed or withdrawn, the camera is destroyed, or the scene binds another.
+unittest
+{
+    EngineContext context = sceneContext();
+    scope (exit) context.destroy();
+    SceneCapability scene = activeScene(context);
+    SceneEntityAssociation association = cast(SceneEntityAssociation) scene;
+    SulfurSceneAccess access = cast(SulfurSceneAccess) scene;
+
+    foreach (resource; ["memory://scenes/pearl.x3d", "memory://scenes/viewpoint.x3d"])
+    {
+        Domain domain = manualDomain(context);
+        scope (exit) assert(context.domains().destroy(domainIdentifier) == DomainStatus.success);
+        EntityReference world = createEntity(domain, 1);
+        assert(domain.components().attach(world, SceneInstanceComponent(resource)) == ComponentStatus.success);
+        EntityReference[2] cameras;
+        foreach (index, ref camera; cameras)
+        {
+            camera = placedEntity(domain, 2 + index, world);
+            SceneTransformComponent transform;
+            transform.authority = gameplayAuthority;
+            transform.translationX = 10 * (index + 1);
+            assert(domain.components().attach(camera, transform) == ComponentStatus.success);
+            assert(domain.components().attach(camera, SceneMountComponent("memory://scenes/camera.x3d")) ==
+                ComponentStatus.success);
+        }
+        sulfur_scene_instance* native = access.nativeInstance(association.entityInstance(world));
+
+        uint bound()
+        {
+            return sulfur_scene_instance_binding(native,
+                sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+        }
+
+        double viewX()
+        {
+            sulfur_scene_camera_pose pose;
+            assert(sulfur_scene_instance_camera_pose(native, bound(), 1, &pose) == SULFUR_STATUS_SUCCESS);
+            return pose.origin.x;
+        }
+
+        void choose(EntityReference camera)
+        {
+            assert(domain.entities().addRelationship(world.entityIdentifier, sceneCameraRelationship, camera) ==
+                EntityStatus.success);
+        }
+
+        void withdraw(EntityReference camera)
+        {
+            assert(domain.entities().removeRelationship(world.entityIdentifier, sceneCameraRelationship, camera) ==
+                EntityStatus.success);
+        }
+
+        frame(context);
+        const uint own = bound();
+        assert(viewX() < 9);
+
+        choose(cameras[0]);
+        frame(context);
+        assert(viewX() == 10);
+        domain.components().get!SceneTransformComponent(cameras[0]).translationX = 12;
+        frame(context);
+        assert(viewX() == 12);
+
+        // Changes to the scene's hierarchy keep the camera.
+        EntityReference pearl = placedEntity(domain, 9, world);
+        assert(domain.components().attach(pearl, SceneMountComponent("memory://scenes/pearl.x3d")) ==
+            ComponentStatus.success);
+        frame(context);
+        assert(viewX() == 12);
+        assert(domain.entities().destroy(pearl.entityIdentifier) == EntityStatus.success);
+        frame(context);
+        assert(viewX() == 12);
+
+        withdraw(cameras[0]);
+        choose(cameras[1]);
+        frame(context);
+        assert(viewX() == 20);
+        withdraw(cameras[1]);
+        frame(context);
+        assert(bound() == own);
+
+        // A viewpoint the scene binds later stays bound.
+        choose(cameras[0]);
+        frame(context);
+        assert(sulfur_scene_instance_bind(native, sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_VIEWPOINT, own, true,
+            0) == SULFUR_STATUS_SUCCESS);
+        frame(context);
+        assert(bound() == own);
+        withdraw(cameras[0]);
+        choose(cameras[1]);
+        frame(context);
+        assert(viewX() == 20);
+
+        assert(domain.entities().destroy(cameras[1].entityIdentifier) == EntityStatus.success);
+        frame(context);
+        assert(viewX() < 9);
+        assert(association.associationFailure(world).status == SceneStatus.success);
+
+        // An entity without a viewpoint is reported and changes nothing.
+        EntityReference blind = placedEntity(domain, 10, world);
+        assert(domain.components().attach(blind, SceneMountComponent("memory://scenes/pearl.x3d")) ==
+            ComponentStatus.success);
+        choose(blind);
+        frame(context);
+        assert(association.associationFailure(world).status == SceneStatus.invalidNode);
+        assert(viewX() < 9);
+        withdraw(blind);
+        frame(context);
+        assert(association.associationFailure(world).status == SceneStatus.success);
+    }
 }
 
 // However many entities are mounted or removed in one frame, the host's hierarchy is committed a small,

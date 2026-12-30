@@ -162,6 +162,10 @@ enum modelerDynamicBodyIdentifier = "designer.modeler.dynamic-body";
 enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
+/// Which camera the game uses in the selected camera's scene, and the button that chooses the selected one.
+enum modelerCameraIdentifier = "designer.modeler.camera";
+enum modelerCameraNoteIdentifier = "designer.modeler.camera.note";
+enum modelerCameraUseIdentifier = "designer.modeler.camera.use";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
 enum timelinePanel = "designer.modeler.timeline";
 enum tl = timelinePanel ~ ".";
@@ -1168,6 +1172,16 @@ private UiControlDescription modelerPage()
             modelerButton(modelerColorClearIdentifier, "Use shared color",
                 "Remove this object's own color and show the shared material again")],
     };
+    UiControlDescription camera = {
+        kind: UiControlKind.column,
+        identifier: modelerCameraIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inspectorMessage(modelerCameraNoteIdentifier, "Camera the game uses", 36),
+            modelerButton(modelerCameraUseIdentifier, "Use in game",
+                "Show this camera's scene in the game through this camera, or stop using it")],
+    };
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: modelerPropertiesIdentifier,
@@ -1270,6 +1284,7 @@ private UiControlDescription modelerPage()
         place,
         artwork,
         color,
+        camera,
         sceneView,
         audioSource,
         staticBody,

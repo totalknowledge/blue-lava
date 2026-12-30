@@ -613,6 +613,16 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         ulong structureRevision;
     }
 
+    /// The entity a scene is seen through and the placement its viewpoint was bound in.
+    private static struct CameraPlacement
+    {
+        SceneInstanceHandle instance;
+        EntityReference entity;
+        uint mountDefinition = uint.max;
+        string mountScene;
+        string node;
+    }
+
     /// The scene state of one entity, kept from its scene components while it holds any of them.
     private static final class SceneEntity
     {
@@ -653,6 +663,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         bool colored;
         SceneMaterialComponent material;
         SceneFailure materialFailure;
+
+        /// The camera chosen for the entity's instance, as it was last bound, and what the choice was
+        /// last brought up to date with.
+        CameraPlacement camera;
+        SceneFailure cameraFailure;
+        ulong cameraAssociations = ulong.max;
+        ulong cameraRelationships = ulong.max;
 
         bool holdsNode;
         bool holdsMount;
@@ -1309,7 +1326,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (record is null)
             return SceneFailure.init;
         foreach (failure; [record.instanceFailure, record.environmentFailure, record.placementFailure,
-            record.transformFailure, record.materialFailure])
+            record.transformFailure, record.materialFailure, record.cameraFailure])
             if (failure.status != SceneStatus.success)
                 return failure;
         ParticleEmitter* particles = keyOf(entity) in particleEmitters;
@@ -3385,6 +3402,100 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         }
     }
 
+    /// Binds the viewpoint of the camera chosen through `sceneCameraRelationship` in each instance whose
+    /// choice, or its camera's placement, changed.
+    private void bindCameras()
+    {
+        foreach (record; sceneEntityList)
+        {
+            if (!record.holdsInstance || !resolveComponents(record) ||
+                (record.cameraAssociations == associationRevision &&
+                    record.cameraRelationships == record.live.relationshipRevision()))
+                continue;
+            record.cameraAssociations = associationRevision;
+            record.cameraRelationships = record.live.relationshipRevision();
+            bindCamera(record);
+        }
+    }
+
+    private void bindCamera(SceneEntity record)
+    {
+        const SceneFailure previousFailure = record.cameraFailure;
+        record.cameraFailure = SceneFailure.init;
+        Instance target = find(record.instance);
+        CameraPlacement chosen;
+        uint viewpoint = uint.max;
+        EntityReference[] cameras = record.live.related(sceneCameraRelationship);
+        if (cameras.length > 1)
+            fail(record.cameraFailure, SceneStatus.unsupported,
+                "more than one '" ~ sceneCameraRelationship ~ "' relationship");
+        else if (cameras.length == 1 && target !is null)
+        {
+            chosen = cameraPlacement(cameras[0], target);
+            if (chosen.instance.isValid())
+                viewpoint = viewpointBeneath(target, followedEntity(cameras[0]).occurrence);
+            if (viewpoint == uint.max)
+            {
+                fail(record.cameraFailure, SceneStatus.invalidNode, "camera entity " ~
+                    cameras[0].entityIdentifier.to!string ~ (chosen.instance.isValid() ? " has no viewpoint"
+                        : " is not placed in this entity's scene"));
+                chosen = CameraPlacement.init;
+            }
+        }
+        if (chosen != record.camera)
+        {
+            const double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;
+            if (target !is null && record.camera.instance == target.handle &&
+                cameraPlacement(record.camera.entity, target) == record.camera)
+            {
+                const uint previous = viewpointBeneath(target, followedEntity(record.camera.entity).occurrence);
+                if (previous != uint.max)
+                    cast(void) sulfur_scene_instance_bind(target.native,
+                        sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_VIEWPOINT, previous, false, seconds);
+            }
+            if (viewpoint != uint.max)
+            {
+                const status = sulfur_scene_instance_bind(target.native,
+                    sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_VIEWPOINT, viewpoint, true, seconds);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    fail(record.cameraFailure, SceneStatus.failed, "the camera cannot be bound: " ~ statusText(status));
+            }
+            record.camera = chosen;
+        }
+        if (record.cameraFailure.status != SceneStatus.success && record.cameraFailure != previousFailure)
+            reportEntityFailure(record.entity, record.cameraFailure);
+    }
+
+    /// Where `camera` is placed in `target`, or a placement without an instance when it is not in it.
+    private CameraPlacement cameraPlacement(EntityReference camera, Instance target)
+    {
+        SceneEntity placed = followedEntity(camera);
+        return placed is null || !placed.placed() || placed.host != target.handle ? CameraPlacement.init
+            : CameraPlacement(target.handle, camera, placed.mountDefinition, placed.mountScene, placed.node);
+    }
+
+    /// The first viewpoint authored at `root` or beneath it, or `uint.max`. The view that Sulfur gives a scene
+    /// without a viewpoint, which frames all of it, is none.
+    private static uint viewpointBeneath(Instance target, uint root)
+    {
+        auto asset = sulfur_scene_instance_get_asset(target.native);
+        foreach (uint occurrence; 0 .. asset.node_count)
+        {
+            uint index = uint.max;
+            sulfur_scene_camera* camera;
+            if (!sulfur_scene_occurrence_exists(asset, occurrence) ||
+                sulfur_scene_instance_get_associations(target.native, occurrence, null, &index, null) !=
+                    SULFUR_STATUS_SUCCESS || index == uint.max ||
+                sulfur_scene_instance_get_occurrence_camera(target.native, occurrence, &camera) !=
+                    SULFUR_STATUS_SUCCESS || camera.frame_on_bind)
+                continue;
+            for (uint node = occurrence; node != uint.max; node = sulfur_scene_instance_parent(target.native, node))
+                if (node == root)
+                    return occurrence;
+        }
+        return uint.max;
+    }
+
     /// Entities' own instances first, so the placements that depend on them find them.
     private void refreshAssociations(SceneEntity[] records)
     {
@@ -3946,6 +4057,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         {
             SulfurSceneModule self = cast(SulfurSceneModule) user;
             self.refreshAssociations();
+            self.bindCameras();
             sulfur_status colored = self.applyMaterials();
             if (colored != SULFUR_STATUS_SUCCESS)
                 return colored;

@@ -193,6 +193,7 @@ interface DomainViewport
     /// Highlights the selection with `node` active, or clears it for `size_t.max`.
     void select(size_t node, size_t[] rows = null);
     void setTransform(size_t node, EntityTransform transform);
+    void setName(size_t node, string name);
     void setTool(GizmoTool tool);
     void frameSelection();
     void setNaturalScrolling(bool natural);
@@ -427,6 +428,14 @@ bool isSurfacelessScene(string resource)
 
     return isBuiltinScene(resource) && [NewEntity.world2D, NewEntity.world3D, NewEntity.directionalLight,
         NewEntity.pointLight, NewEntity.camera].canFind!(kind => resource.endsWith("/" ~ builtinSceneFile(kind)));
+}
+
+/// Whether `resource` is the camera that Designer adds.
+bool isCameraScene(string resource)
+{
+    import std.algorithm.searching : endsWith;
+
+    return isBuiltinScene(resource) && resource.endsWith("/" ~ builtinSceneFile(NewEntity.camera));
 }
 
 /// The X3D scene `builtinSceneFile(kind)` holds: a 2D or 3D starting scene, a 2D quad, a unit primitive, a
