@@ -41,6 +41,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
     readModelerDimension, writeModelerDimension,
     readIncludeReadme, writeIncludeReadme, writePackagingSettings, interfaceResource, readStartupInterface, writeStartupInterface,
+    startupSkippedByRun,
     findStartupInterfaceReferences, renameStartupInterfaceReferences,
     projectAudioResources, saveProjectSound, soundExtensions, projectButtonActions, projectGameHandlers,
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
@@ -198,6 +199,8 @@ enum ulong buildBuildAndRunItem = 2;
 enum ulong buildBuildItem = 3;
 enum ulong buildCleanItem = 4;
 enum ulong buildPackageItem = 5;
+enum ulong buildRunProjectItem = 6;
+enum ulong buildBuildAndRunProjectItem = 7;
 enum ulong packageLinuxItem = 1;
 enum ulong packageWindowsItem = 2;
 enum ulong settingsAboutItem = 1;
@@ -220,6 +223,44 @@ enum ProjectCommand
     removeProject,
     deleteProject,
     chooseDirectory,
+}
+
+/// What Run starts: one domain, one interface, or the whole project when both are empty.
+struct RunTarget
+{
+    string domain;
+    string screen;
+    /// How the menu, the run bar and the messages name it.
+    string label = "project";
+    /// Why it cannot start, or null.
+    string problem;
+
+    bool isSelection() const
+    {
+        return domain.length != 0 || screen.length != 0;
+    }
+}
+
+/// The Build menu. `target` names what Run starts. A target `selected` in an editor adds the
+/// commands that run the whole project instead.
+UiDropdownItem[] buildMenuItems(string target, bool selected)
+{
+    string suffix = target.length == 0 ? "" : (selected ? " from " : " ") ~ target;
+    UiDropdownItem[] items = [
+        UiDropdownItem(buildRunItem, 0, buildRunItem, "Run" ~ suffix),
+        UiDropdownItem(buildBuildAndRunItem, 0, buildBuildAndRunItem, "Build and Run" ~ suffix),
+    ];
+    if (selected)
+    {
+        items ~= UiDropdownItem(buildRunProjectItem, 0, buildRunProjectItem, "Run project");
+        items ~= UiDropdownItem(buildBuildAndRunProjectItem, 0, buildBuildAndRunProjectItem,
+            "Build and Run project");
+    }
+    return items ~ [
+        UiDropdownItem(buildBuildItem, 0, buildBuildItem, "Build"),
+        UiDropdownItem(buildPackageItem, 0, buildPackageItem, "Package..."),
+        UiDropdownItem(buildCleanItem, 0, buildCleanItem, "Clean"),
+    ];
 }
 
 /// Starts a command and reports its output and exit status back to the window.
@@ -255,13 +296,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
         identifier: buildMenuIdentifier,
         text: "Build",
         dropdownKind: UiDropdownKind.menu,
-        dropdownItems: [
-            UiDropdownItem(buildRunItem, 0, buildRunItem, "Run"),
-            UiDropdownItem(buildBuildAndRunItem, 0, buildBuildAndRunItem, "Build and Run"),
-            UiDropdownItem(buildBuildItem, 0, buildBuildItem, "Build"),
-            UiDropdownItem(buildPackageItem, 0, buildPackageItem, "Package..."),
-            UiDropdownItem(buildCleanItem, 0, buildCleanItem, "Clean"),
-        ],
+        dropdownItems: buildMenuItems(null, false),
         accessibilityName: "Build menu",
     };
     useFlatMenuStyle(buildMenu);
@@ -1188,7 +1223,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string projectViewPath;
     private DesignerCommand activeCommand;
     private bool runAfterBuild;
-    private string runDomain, runInterface, runProject;
+    /// The target and project of the command that runs, kept while the author works elsewhere.
+    private RunTarget activeTarget;
+    private string runProject;
+    private string shownRunMenu;
+    private bool hasRunResult;
+    /// The viewport draws over menus. The Build menu names its target, so it can reach over it.
+    private bool buildMenuOpen;
     private PackageProject packaging;
     private string[] requestedPackages;
     private string packageOutput;
@@ -1303,6 +1344,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 startDesignerCommand(DesignerCommand.build, true);
             }
+            else if (event.itemId == buildRunProjectItem)
+            {
+                startDesignerCommand(DesignerCommand.run, false, true);
+            }
+            else if (event.itemId == buildBuildAndRunProjectItem)
+            {
+                startDesignerCommand(DesignerCommand.build, true, true);
+            }
             else if (event.itemId == buildBuildItem)
             {
                 startDesignerCommand(DesignerCommand.build);
@@ -1315,6 +1364,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 startDesignerCommand(DesignerCommand.clean);
             }
+            return;
+        }
+        if (event.kind == UiEventKind.checkboxChanged && event.controlIdentifier == headlessIdentifier)
+        {
+            showRunTarget();
             return;
         }
         if ((event.kind == UiEventKind.dropdownSelectionChanged &&
@@ -1595,7 +1649,102 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setTextSelection(editField, min(editAnchor, length), min(editCaret, length));
     }
 
-    void startDesignerCommand(DesignerCommand command, bool thenRun = false)
+    /// What Run starts from the page shown. `wholeProject` passes over the editor's selection.
+    private RunTarget currentRunTarget(bool wholeProject = false)
+    {
+        RunTarget target;
+        if (wholeProject)
+        {
+            return target;
+        }
+        if (shownPage == modelerPageIdentifier)
+        {
+            size_t domain = compositionDomain(composition, selectedNode);
+            if (domain != size_t.max)
+            {
+                const node = &composition.nodes[domain];
+                target.domain = node.domainIdentifier;
+                target.label = "domain " ~ node.name;
+                foreach (index, other; composition.nodes)
+                {
+                    if (index != domain && other.kind == CompositionNodeKind.domain && other.name == node.name)
+                    {
+                        target.label = "domain " ~ node.name ~ " (" ~ node.domainIdentifier ~ ")";
+                        break;
+                    }
+                }
+            }
+        }
+        else if (shownPage == designerPageIdentifier && uiDocument !is null)
+        {
+            string file = relativeInterfacePath(uiDocument.path);
+            string resource = interfaceResource(interfaceSourceRoot(), file, target.problem);
+            target.screen = resource.length != 0 ? resource["content://@ui:".length .. $] : file;
+            target.label = "screen " ~ target.screen;
+            if (resource.length != 0 && isChecked(headlessIdentifier))
+            {
+                target.problem = "Turn off Headless to playtest an interface.";
+            }
+        }
+        return target;
+    }
+
+    /// Names what Run starts from this page in the Build menu and the run bar.
+    private void showRunTarget()
+    {
+        string project = projects.openProjectPath();
+        RunTarget target = currentRunTarget();
+        string text = "Open a project to run it.";
+        if (project.length != 0)
+        {
+            text = "Run starts the whole project.";
+            if (target.problem.length != 0)
+            {
+                text = "Run cannot start from " ~ target.label ~ ": " ~ target.problem;
+            }
+            else if (target.isSelection())
+            {
+                string[] skipped = startupSkippedByRun(project, target.domain, target.screen);
+                text = "Run starts from " ~ target.label ~ (skipped.length != 0 ?
+                    " and skips: " ~ skipped.join(", ") ~ "." : ", not the whole project.");
+            }
+        }
+        setField(runTargetIdentifier, text);
+        cast(void) ui.setVisible(ui.findControl(runProjectIdentifier), target.isSelection());
+        if (shownRunMenu != target.label)
+        {
+            shownRunMenu = target.label;
+            cast(void) ui.setDropdownItems(ui.findControl(buildMenuIdentifier),
+                buildMenuItems(target.label, target.isSelection()));
+        }
+    }
+
+    /// Reports a Build menu command on the Projects page and in the run bar of every other page.
+    private void showRunResult(string text)
+    {
+        hasRunResult = text.length != 0;
+        setField(runResultIdentifier, text);
+        showRunResultBar();
+        if (hasRunResult)
+        {
+            showStatus(text);
+        }
+    }
+
+    /// The Projects page has its own status and output.
+    private void showRunResultBar()
+    {
+        cast(void) ui.setVisible(ui.findControl(runLastIdentifier),
+            hasRunResult && shownPage != projectsPageIdentifier);
+    }
+
+    private void setCommandsEnabled(bool enabled)
+    {
+        cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), enabled);
+        cast(void) ui.setEnabled(ui.findControl(runProjectIdentifier), enabled);
+    }
+
+    void startDesignerCommand(DesignerCommand command, bool thenRun = false, bool wholeProject = false)
     {
         if (runner.isRunning())
         {
@@ -1604,12 +1753,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string projectPath = projects.openProjectPath();
         if (projectPath.length == 0)
         {
-            showStatus("Open a project first.");
+            showRunResult("Open a project first.");
             return;
         }
         if (!isProjectDirectory(projectPath))
         {
-            showStatus("The open project is missing: " ~ projectPath);
+            showRunResult("The open project is missing: " ~ projectPath);
             return;
         }
         if (command == DesignerCommand.run || command == DesignerCommand.build)
@@ -1617,7 +1766,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             string[] problems = physicsProblems(readProjectComposition(projectPath));
             if (problems.length != 0)
             {
-                showStatus(commandName(command) ~ " not started: " ~ problems[0]);
+                showRunResult(commandName(command) ~ " not started: " ~ problems[0]);
                 foreach (problem; problems)
                 {
                     log ~= "physics: " ~ problem ~ "\n";
@@ -1629,33 +1778,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         // Capture both the project and the target before an asynchronous build. The user can
         // continue navigating while it runs. Only the development run receives the selection.
         string error;
-        runDomain = runInterface = null;
+        activeTarget = command == DesignerCommand.run || thenRun ? currentRunTarget(wholeProject) : RunTarget.init;
         runProject = projectPath;
-        if (command == DesignerCommand.run || thenRun)
+        if (activeTarget.problem.length != 0)
         {
-            if (shownPage == modelerPageIdentifier)
-            {
-                size_t domain = compositionDomain(composition, selectedNode);
-                if (domain != size_t.max)
-                    runDomain = composition.nodes[domain].domainIdentifier;
-            }
-            else if (shownPage == designerPageIdentifier && uiDocument !is null)
-            {
-                string resource = interfaceResource(interfaceSourceRoot(), relativeInterfacePath(uiDocument.path), error);
-                if (!resource.length || isChecked(headlessIdentifier))
-                {
-                    showStatus(resource.length ? "Turn off Headless to playtest an interface." : error);
-                    return;
-                }
-                runInterface = resource["content://@ui:".length .. $];
-            }
+            showRunResult("Run from " ~ activeTarget.label ~ " not started: " ~ activeTarget.problem);
+            return;
         }
         runAfterBuild = thenRun && command == DesignerCommand.build;
         activeCommand = command;
         if (!launchCommand(command, false, error))
         {
             runAfterBuild = false;
-            showStatus(commandName(command) ~ " not started: " ~ error);
+            showRunResult(resultName(command) ~ " not started: " ~ error);
         }
     }
 
@@ -1679,18 +1814,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 return;
             }
-            cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), true);
-            showStatus("Run not started: " ~ error);
+            setCommandsEnabled(true);
+            showRunResult(resultName(DesignerCommand.run) ~ " not started: " ~ error);
             return;
         }
+        string unstarted = runAfterBuild ? (activeTarget.isSelection() ? " The run from " : " The ") ~ activeTarget.label ~ " was not started." : "";
         runAfterBuild = false;
-        cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), true);
-        string name = commandName(activeCommand);
+        setCommandsEnabled(true);
+        showRunTarget();
+        string name = resultName(activeCommand);
         if (status == 0)
         {
             if (activeCommand == DesignerCommand.build)
             {
-                showStatus("Bundle built.");
+                showRunResult("Bundle built.");
             }
             else if (activeCommand == DesignerCommand.package_)
             {
@@ -1698,21 +1835,28 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             else if (activeCommand == DesignerCommand.clean)
             {
-                showStatus("Clean finished.");
+                showRunResult("Clean finished.");
             }
             else
             {
-                showStatus("Run finished.");
+                showRunResult(name ~ " finished.");
             }
         }
         else if (status < 0)
         {
-            showStatus(name ~ " stopped by signal " ~ (-status).to!string ~ ".");
+            showRunResult(name ~ " stopped by signal " ~ (-status).to!string ~ "." ~ unstarted);
         }
         else
         {
-            showStatus(name ~ " failed with exit status " ~ status.to!string ~ ".");
+            showRunResult(name ~ " failed with exit status " ~ status.to!string ~ "." ~ unstarted);
         }
+    }
+
+    /// Names a command in a message, with the domain or screen of a run that starts one.
+    private string resultName(DesignerCommand command)
+    {
+        return commandName(command) ~ (command == DesignerCommand.run && activeTarget.isSelection() ?
+            " from " ~ activeTarget.label : "");
     }
 
     private bool launchCommand(DesignerCommand command, bool continueLog, out string error,
@@ -1729,8 +1873,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 error = "The open project changed during the build.";
                 return false;
             }
-            request.runDomain = runDomain;
-            request.runInterface = runInterface;
+            request.runDomain = activeTarget.domain;
+            request.runInterface = activeTarget.screen;
         }
         request.outputPath = fieldText(outputFieldIdentifier);
         request.headless = isChecked(headlessIdentifier);
@@ -1773,8 +1917,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         cast(void) ui.setText(ui.findControl(logIdentifier), log);
-        cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), false);
-        showStatus(commandProgress(command) ~ " " ~ projectName(projectPath) ~ target ~ "...");
+        setCommandsEnabled(false);
+        string from = activeTarget.isSelection() ? " from " ~ activeTarget.label : "";
+        string text = commandProgress(command) ~ " " ~ (command == DesignerCommand.run && from.length == 0 ?
+            "project " : "") ~ projectName(projectPath);
+        if (command == DesignerCommand.run)
+        {
+            text ~= from;
+        }
+        else if (runAfterBuild)
+        {
+            text ~= ", then running" ~ (from.length != 0 ? from : " the project");
+        }
+        showRunResult(text ~ "...");
         return true;
     }
 
@@ -1842,6 +1997,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             projectViewReady = true;
             projectViewPath = path is null ? "" : path;
+            if (!runner.isRunning())
+            {
+                showRunResult(null);
+            }
             scriptPolicy = path.length == 0 ? ProjectScriptPolicy.init : readScriptPolicy(path);
             if (path.length != 0)
             {
@@ -2148,7 +2307,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 files ~= packageFileName(format.format, packaging);
             }
         }
-        showStatus("Packaged " ~ files.join(", ") ~ ".");
+        showRunResult("Packaged " ~ files.join(", ") ~ ".");
         setField(packageDoneMessageIdentifier, files.join(", ") ~ " saved in " ~ packageOutput ~ ".");
         openDialog(packageDoneDialogIdentifier);
     }
@@ -2512,6 +2671,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handlePageAction(string identifier)
     {
+        if (identifier == runProjectIdentifier)
+        {
+            startDesignerCommand(DesignerCommand.run, false, true);
+            return true;
+        }
+        if (identifier == runDetailsIdentifier)
+        {
+            openModule(moduleProjectsIdentifier);
+            return true;
+        }
         if (identifier == scriptEmbeddedAllowIdentifier)
         {
             changeEmbeddedOrigin(fieldText(scriptEmbeddedOriginIdentifier), true);
@@ -2632,6 +2801,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
+        showRunTarget();
+        showRunResultBar();
     }
 
     private void updateCanvasInputContext()
@@ -3409,6 +3580,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         selectingFromViewport = true;
         scope (exit) selectingFromViewport = false;
+        scope (exit) showRunTarget();
         auto tree = ui.findControl(modelerHierarchyIdentifier);
         selectedEntities = rows.dup;
         if (!rows.length && index < composition.nodes.length)
@@ -4153,6 +4325,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (preview !is null)
                 preview.clearPose();
             sampleTimeline(min(at, timeline.duration), false);
+            showRunTarget();
             showStatus(action == "startup" ? "Assigned startup cutscene." : "Saved timeline.");
         }
         catch (Exception ex)
@@ -6355,6 +6528,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void pollInput()
     {
         tickTimeline();
+        bool menuOpen = ui.isDropdownOpen(ui.findControl(buildMenuIdentifier));
+        if (menuOpen != buildMenuOpen)
+        {
+            buildMenuOpen = menuOpen;
+            updateViewportVisibility();
+        }
         if (inputListening && editInput !is null)
         {
             auto capture = editInput.bindingCaptureState();
@@ -7276,7 +7455,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             auto preview = cast(SpritePreview)viewport;
             if (preview !is null)
                 preview.showSprites(openModals.length == 1 && spriteDialog in openModals);
-            viewport.setVisible(shownPage == modelerPageIdentifier && (openModals.length == 0 ||
+            viewport.setVisible(shownPage == modelerPageIdentifier && !buildMenuOpen && (openModals.length == 0 ||
                 (previewOpen && openModals.length == 1 && previewDialog in openModals)));
         }
         if (canvas !is null)
@@ -8079,6 +8258,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void refreshStartupInterface()
     {
+        scope (exit) showRunTarget();
         string project = projects.openProjectPath();
         string error;
         string resource = project.length == 0 ? null : readStartupInterface(project, error);

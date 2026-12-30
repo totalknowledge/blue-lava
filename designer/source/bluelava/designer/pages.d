@@ -39,6 +39,12 @@ enum designerIconSettings = "builtin://branding/designer/settings.svg";
 
 enum designerSelectionIdentifier = "designer.ui.selection";
 enum designerCanvasIdentifier = "designer.ui.canvas";
+/// The bar under the module buttons: what Run starts from this page, and how the last command went.
+enum runTargetIdentifier = "designer.run.target";
+enum runLastIdentifier = "designer.run.last";
+enum runResultIdentifier = "designer.run.result";
+enum runProjectIdentifier = "designer.run.project";
+enum runDetailsIdentifier = "designer.run.details";
 enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
 enum designerCanvasImageIdentifier = "designer.ui.canvas.image";
 enum designerTreeIdentifier = "designer.ui.tree";
@@ -464,7 +470,7 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         kind: UiControlKind.column,
         identifier: "designer.workspace",
         placement: fill(),
-        children: [moduleBar(), stack],
+        children: [moduleBar(), runBar(), stack],
     };
     return workspace;
 }
@@ -2567,6 +2573,51 @@ private UiControlDescription moduleBar()
             moduleButton(moduleScriptIdentifier, "Script Editor", designerIconScript),
             moduleButton(moduleInputIdentifier, "Input", designerIconInput),
         ],
+    };
+    return bar;
+}
+
+private UiControlDescription runBar()
+{
+    UiControlDescription target = statusField(runTargetIdentifier, "");
+    target.accessibilityName = "What Run starts";
+    UiControlDescription result = statusField(runResultIdentifier, "");
+    result.accessibilityName = "Result of the last Build menu command";
+    UiControlDescription project = modelerButton(runProjectIdentifier, "Run project",
+        "Run the project from its saved startup and keep this selection");
+    project.visible = false;
+    UiControlDescription details = modelerButton(runDetailsIdentifier, "Show output",
+        "Show the output of the last Build menu command on the Projects page");
+    foreach (button; [&project, &details])
+    {
+        button.placement.width = UiSize(UiSizeMode.content);
+        button.minWidth = 96;
+    }
+    inspectorLabel(target, 22);
+    inspectorLabel(result, 22);
+    UiControlDescription next = {
+        kind: UiControlKind.row,
+        identifier: "designer.run.next",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [target, project],
+    };
+    UiControlDescription last = {
+        kind: UiControlKind.row,
+        identifier: runLastIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [result, details],
+    };
+    UiControlDescription bar = {
+        kind: UiControlKind.column,
+        identifier: "designer.run.bar",
+        gap: 2,
+        hasPaddingInsets: true,
+        paddingInsets: UiInsets(4, 0, 4, 2),
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [next, last],
     };
     return bar;
 }
