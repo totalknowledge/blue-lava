@@ -39,7 +39,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     writeEntityEdit, isProjectDirectory, modFilesystemAccessLabel, modScriptAccessLabel, readProjectComposition,
     readProjectDetails,
     artworkExtensions, artworkSize, importEntityArtwork, plainQuadScene, sceneArtwork,
-    readModelerDimension, writeModelerDimension,
+    readGameWindowSize, readModelerDimension, writeModelerDimension,
     readIncludeReadme, writeIncludeReadme, writePackagingSettings, interfaceResource, readStartupInterface, writeStartupInterface,
     startupSkippedByRun,
     findStartupInterfaceReferences, renameStartupInterfaceReferences,
@@ -1265,6 +1265,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             viewport.setTool(activeTool);
             viewport.setNaturalScrolling(projects.naturalScrolling());
             viewport.setDimension(modelerView);
+            viewport.showGameFrame(gameCameraShown ? selectedGameFrame() : GameFrame.init);
             updateViewportVisibility();
         }
     }
@@ -1391,6 +1392,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 double dimension = event.value / 100;
                 dimension = dimension < 0 ? 0 : dimension > 1 ? 1 : dimension;
+                showGameCamera(false);
                 showModelerDimension(dimension, false);
                 string path = projects.openProjectPath();
                 string error;
@@ -7324,6 +7326,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             saveInspector();
             return true;
         }
+        if (!applyingFields && event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.controlIdentifier == modelerGameFrameIdentifier && event.itemId != 0 &&
+            event.itemId <= windowShapes.length)
+        {
+            windowShape = cast(size_t) event.itemId - 1;
+            showGameCamera(true);
+            return true;
+        }
         size_t property = propertyIndex(event.controlIdentifier);
         if (property != size_t.max)
         {
@@ -7356,7 +7366,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case modelerMoveToolIdentifier: chooseTool(GizmoTool.move); return true;
             case modelerRotateToolIdentifier: chooseTool(GizmoTool.rotate); return true;
             case modelerScaleToolIdentifier: chooseTool(GizmoTool.scale); return true;
+            case modelerGameCameraIdentifier:
+                showGameCamera(!gameCameraShown);
+                showStatus(gameCameraShown ? "Showing the game camera." : "Showing the editor view.");
+                return true;
             case modelerFrameIdentifier:
+                showGameCamera(false);
                 if (viewport !is null)
                 {
                     viewport.frameSelection();
@@ -10838,6 +10853,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             case ViewportCommand.deleteSelection: deleteSelection(); break;
             case ViewportCommand.duplicateSelection: duplicateSelection(); break;
+            case ViewportCommand.reloadScene: refreshComposition(); break;
         }
     }
 
@@ -11934,6 +11950,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             details = readProjectDetails(path);
         }
         showModelerDimension(readModelerDimension(path), true);
+        showGameFrames(path);
         applyingFields = true;
         setChecked(includeReadmeIdentifier, readIncludeReadme(path));
         cast(void) ui.setEnabled(ui.findControl(includeReadmeIdentifier), path.length != 0);
@@ -12203,6 +12220,48 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             showStatus(error);
         }
+    }
+
+    private bool gameCameraShown;
+    private GameFrame[] windowShapes;
+    private size_t windowShape;
+
+    private GameFrame selectedGameFrame()
+    {
+        return windowShape < windowShapes.length ? windowShapes[windowShape] : GameFrame.init;
+    }
+
+    /// Shows the scene through the game's camera, or through the editor camera where it was left.
+    /// Neither is saved.
+    private void showGameCamera(bool shown)
+    {
+        gameCameraShown = shown;
+        setField(modelerGameCameraIdentifier, shown ? "Editor view" : "Game camera");
+        if (viewport !is null)
+        {
+            viewport.showGameFrame(shown ? selectedGameFrame() : GameFrame.init);
+        }
+    }
+
+    /// Offers the window shapes for the project at `path` and starts in the editor view.
+    private void showGameFrames(string path)
+    {
+        uint width, height;
+        readGameWindowSize(path, width, height);
+        windowShapes = gameFrames(width, height);
+        windowShape = 0;
+        UiDropdownItem[] items;
+        foreach (index, shape; windowShapes)
+        {
+            items ~= UiDropdownItem(index + 1, 0, index + 1, shape.name);
+        }
+        bool applying = applyingFields;
+        applyingFields = true;
+        UiControlHandle list = ui.findControl(modelerGameFrameIdentifier);
+        cast(void) ui.setDropdownItems(list, items);
+        cast(void) ui.selectDropdownItem(list, 1);
+        applyingFields = applying;
+        showGameCamera(false);
     }
 
     private bool showingDimension;

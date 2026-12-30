@@ -22,9 +22,11 @@ import bluelava.designer.script_languages : FoundScript, ScriptActionRead, Scrip
     usesScriptBuildScript, validHandlerName;
 import bluelava.cooking.packaging : defaultPackageDirectory;
 import bluelava.cooking.project_model : isScriptBuildName, readScriptApiSettings;
-import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
+import bluelava.cooking.source_parser : JavaClass, parseConfigurationLayerJson, readJavaArtifact, resolveJavaEntry;
+import bluelava.core.configuration : settingWindowHeight, settingWindowWidth;
+import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope;
 import bluelava.core.scripting : scriptingApiSettingPrefix;
-import bluelava.core.types : componentIdentifierOf;
+import bluelava.core.types : PropertyValueKind, componentIdentifierOf;
 import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
 import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape,
@@ -4738,6 +4740,53 @@ bool requestScriptApi(string projectRoot, string scriptRelative, string api, boo
     }
     setMember(descriptor, "requiredSurfaces", JSONValue(apis));
     return writeJsonOrdered(path, descriptor, raw, error);
+}
+
+/// The size of the window the Player opens for the project's game, in logical pixels.
+void readGameWindowSize(string projectRoot, out uint width, out uint height)
+{
+    width = 1280;
+    height = 720;
+    string folder = projectRoot.length == 0 ? null : buildPath(dirName(manifestFile(projectRoot)), "configuration");
+    if (folder is null || !exists(folder) || !isDir(folder))
+    {
+        return;
+    }
+    foreach (file; dirEntries(folder, "*.json", SpanMode.depth))
+    {
+        ConfigurationLayer layer;
+        string error;
+        try
+        {
+            if (!file.isFile || !parseConfigurationLayerJson(readText(file.name), "game",
+                ConfigurationScope.gameDeveloper, layer, error) || layer.scopeLevel != ConfigurationScope.gameDeveloper)
+            {
+                continue;
+            }
+        }
+        catch (Exception)
+        {
+            continue;
+        }
+        foreach (entry; layer.entries)
+        {
+            ulong value = entry.value.kind == PropertyValueKind.unsignedInteger ? entry.value.unsignedValue :
+                entry.value.kind == PropertyValueKind.signedInteger && entry.value.signedValue > 0 ?
+                    entry.value.signedValue : 0;
+            if (value < 64 || value > 16384)
+            {
+                continue;
+            }
+            if (entry.identifier == settingWindowWidth)
+            {
+                width = cast(uint) value;
+            }
+            else if (entry.identifier == settingWindowHeight)
+            {
+                height = cast(uint) value;
+            }
+        }
+    }
 }
 
 /// The `scripting.api.*` settings that the project's game sets, by API name.

@@ -263,6 +263,9 @@ enum modelerFrameIdentifier = "designer.modeler.frame";
 /// The Domain Modeler's view slider, from 0 (2D) to 100 (3D).
 enum modelerDimensionIdentifier = "designer.modeler.dimension";
 enum modelerDimensionLabelIdentifier = "designer.modeler.dimension.label";
+/// Switches the viewport between the editor view and the game's camera, and the window shape it previews.
+enum modelerGameCameraIdentifier = "designer.modeler.game-camera";
+enum modelerGameFrameIdentifier = "designer.modeler.game-frame";
 enum modelerDuplicateIdentifier = "designer.modeler.duplicate";
 enum modelerDeleteIdentifier = "designer.modeler.delete";
 enum ulong modelerAddEmpty = 1;
@@ -1183,6 +1186,19 @@ private UiControlDescription modelerPage()
     dimensionRow.gap = 6;
     UiControlDescription dimensionNameRow = inspectorRow("", [dimensionLabel]);
     dimensionNameRow.identifier = "designer.modeler.dimension.stage";
+    UiControlDescription gameFrame = {
+        kind: UiControlKind.dropdown,
+        identifier: modelerGameFrameIdentifier,
+        dropdownKind: UiDropdownKind.select,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Window shape of the game camera preview",
+    };
+    compactField(gameFrame);
+    UiControlDescription gameCameraRow = inspectorRow("Preview", [modelerButton(modelerGameCameraIdentifier,
+        "Game camera", "Switch between the editor view and what the game's camera shows")]);
+    gameCameraRow.identifier = "designer.modeler.game-camera.row";
+    UiControlDescription gameFrameRow = inspectorRow("Window", [gameFrame]);
+    gameFrameRow.identifier = "designer.modeler.game-frame.row";
     UiControlDescription actions = {
         kind: UiControlKind.row,
         identifier: "designer.modeler.actions",
@@ -1228,6 +1244,8 @@ private UiControlDescription modelerPage()
         inspectorSpacer,
         dimensionRow,
         dimensionNameRow,
+        gameCameraRow,
+        gameFrameRow,
         tools,
         actions,
     ], 252);
