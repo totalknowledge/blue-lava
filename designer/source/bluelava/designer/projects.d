@@ -1139,6 +1139,8 @@ struct CompositionNode
     bool gameCamera;
     /// For a prefab or its entities: the prefab builds on another one, whose entities are not listed.
     bool inherits;
+    /// For a prefab: the rows of its entities that hold a scene of their own.
+    size_t[] scenes;
     bool hasTransform;
     /// For a component: its place in the entity's `components`, and its `properties` object.
     size_t componentIndex = size_t.max;
@@ -1153,6 +1155,8 @@ struct ProjectComposition
 {
     string manifestPath;
     string sourceRoot;
+    /// Each row is followed by the rows inside it. A project can have thousands, so code that runs for
+    /// each entity must not go through all of them.
     CompositionNode[] nodes;
     string[] problems;
 }
@@ -1256,9 +1260,18 @@ private ProjectComposition readSourceComposition(string sourceRoot, string defau
 /// Whether row `entity` has a component of type `typeIdentifier`; `component` is its row.
 bool entityComponent(const ProjectComposition composition, size_t entity, string typeIdentifier, out size_t component)
 {
-    foreach (index, node; composition.nodes)
+    if (entity >= composition.nodes.length)
     {
-        if (node.kind == CompositionNodeKind.component && node.parent == entity && node.name == typeIdentifier)
+        return false;
+    }
+    foreach (index; entity + 1 .. composition.nodes.length)
+    {
+        const CompositionNode* node = &composition.nodes[index];
+        if (node.parent != entity)
+        {
+            break;
+        }
+        if (node.kind == CompositionNodeKind.component && node.name == typeIdentifier)
         {
             component = index;
             return true;
@@ -1309,19 +1322,9 @@ bool domainShowsScene(const ProjectComposition composition, size_t domain)
 }
 
 /// The rows of the entities of the prefab in row `prefab` that hold a scene of their own.
-size_t[] prefabScenes(const ProjectComposition composition, size_t prefab)
+const(size_t)[] prefabScenes(const ProjectComposition composition, size_t prefab)
 {
-    size_t[] scenes;
-    size_t component;
-    foreach (index, node; composition.nodes)
-    {
-        if (node.kind == CompositionNodeKind.entity && node.parent == prefab &&
-            entityComponent(composition, index, sceneInstanceComponentType, component))
-        {
-            scenes ~= index;
-        }
-    }
-    return scenes;
+    return prefab < composition.nodes.length ? composition.nodes[prefab].scenes : null;
 }
 
 /// Whether row `entity` is an entity to be drawn in a scene that is in none, so nothing shows it.
@@ -1346,6 +1349,23 @@ private void reportHiddenScenes(ref ProjectComposition composition, const string
 {
     bool cutscenes = showsScenesInCutscenes(composition.sourceRoot);
     bool viewed;
+    // The scenes that entities are placed in, and the domains whose game shows a scene.
+    bool[size_t] hosts, showing;
+    foreach (index, ref node; composition.nodes)
+    {
+        if (node.kind == CompositionNodeKind.entity)
+        {
+            size_t scene = placedScene(composition, index);
+            if (scene != size_t.max)
+            {
+                hosts[scene] = true;
+            }
+            if (sceneShown(composition, index))
+            {
+                showing[compositionDomain(composition, index)] = true;
+            }
+        }
+    }
     foreach (index, ref node; composition.nodes)
     {
         if (node.kind != CompositionNodeKind.entity)
@@ -1360,11 +1380,9 @@ private void reportHiddenScenes(ref ProjectComposition composition, const string
         }
         else if (entityComponent(composition, index, sceneInstanceComponentType, component))
         {
-            bool host = composition.nodes.canFind!(other => other.kind == CompositionNodeKind.entity &&
-                other.parent == node.parent && other.sceneHost == node.localId);
-            if (host && !cutscenes)
+            if (index in hosts && !cutscenes)
             {
-                problem = domainShowsScene(composition, compositionDomain(composition, index)) ?
+                problem = compositionDomain(composition, index) in showing ?
                     "The game does not show the scene '" ~ node.name ~ "', because its domain already shows " ~
                         "another one. Place its entities in that scene's prefab." :
                     "The game does not show the scene '" ~ node.name ~
@@ -1554,6 +1572,11 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
                         }
                     }
                 }
+            }
+            if (component.name == sceneInstanceComponentType &&
+                !composition.nodes[prefabIndex].scenes.canFind(entityIndex))
+            {
+                composition.nodes[prefabIndex].scenes ~= entityIndex;
             }
             composition.nodes ~= component;
         }

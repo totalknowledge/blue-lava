@@ -15,8 +15,9 @@ import bluelava.designer.script_languages;
 import bluelava.modules.input.api : InputActionPhase, InputActionState;
 import bluelava.modules.ui.api;
 import bluelava.sulfur.native;
-import std.algorithm.searching : canFind, countUntil, startsWith;
-import std.array : join, replace;
+import std.algorithm.iteration : filter;
+import std.algorithm.searching : canFind, count, countUntil, startsWith;
+import std.array : appender, array, join, replace;
 import std.conv : to;
 import std.math : abs;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, SpanMode,
@@ -3972,6 +3973,51 @@ unittest
     assert(!hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
     controller.startDesignerCommand(DesignerCommand.run);
     assert(ui.texts[statusIdentifier].canFind("collider without a physics body"), ui.texts[statusIdentifier]);
+}
+
+// Reading a project with many entities takes time in proportion to its size, and still finds the game
+// camera and the entities that are in no scene.
+unittest
+{
+    import core.time : MonoTime, seconds;
+
+    string root = scratchDirectory("large-project");
+    scope (exit) rmdirRecurse(root);
+    string game = buildPath(root, "large", "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier": "large", "title": "Large",
+        "startupDomains": [{"identifier": "field", "name": "Field"}],
+        "startupInstances": [{"domainIdentifier": "field", "prefabIdentifier": "field"}]}`);
+    enum placed = 2000;
+    auto entities = appender!string;
+    entities.put(`{"localId": "world", "name": "World", "components": [
+        {"typeIdentifier": "bluelava.scene.instance", "properties": {"scene": "content://@scene:world.x3d"}},
+        {"typeIdentifier": "bluelava.scene.view"}],
+        "relationships": [{"name": "bluelava.scene.camera", "targetLocalId": "item-7"}]}`);
+    foreach (index; 0 .. placed)
+    {
+        entities.put(`, {"localId": "item-` ~ index.to!string ~ `", "name": "Item ` ~ index.to!string ~
+            `", "components": [{"typeIdentifier": "bluelava.scene.transform", "properties": {}},
+            {"typeIdentifier": "bluelava.scene.mount", "properties": {}},
+            {"typeIdentifier": "bluelava.physics.body", "properties": {}},
+            {"typeIdentifier": "bluelava.physics.collider", "properties": {}}]`);
+        // The last one is in no scene.
+        if (index != placed - 1)
+            entities.put(`, "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]`);
+        entities.put("}");
+    }
+    write(buildPath(game, "prefab", "field.json"),
+        `{"identifier": "field", "displayName": "Field", "entities": [` ~ entities[] ~ `]}`);
+
+    immutable started = MonoTime.currTime;
+    ProjectComposition composition = readProjectComposition(buildPath(root, "large"));
+    immutable elapsed = MonoTime.currTime - started;
+    assert(composition.nodes.count!(node => node.kind == CompositionNodeKind.entity) == placed + 1);
+    auto cameras = composition.nodes.filter!(node => node.gameCamera).array;
+    assert(cameras.length == 1 && cameras[0].localId == "item-7");
+    assert(composition.problems.count!(problem => problem.canFind("in no scene")) == 1);
+    // This takes well under a second. Searching the project again for each entity takes about a minute.
+    assert(elapsed < 10.seconds, elapsed.toString());
 }
 
 // An added camera is used by the game once the author chooses it. One camera at a time is used in a scene,

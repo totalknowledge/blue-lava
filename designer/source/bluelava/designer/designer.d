@@ -3836,7 +3836,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         prefab = composition.nodes[entity].parent;
         string name = composition.nodes[entity].name;
-        size_t[] scenes = prefabScenes(composition, prefab);
+        const scenes = prefabScenes(composition, prefab);
         UiDropdownItem[] items;
         ulong shown = 1;
         foreach (index, scene; scenes)
@@ -7937,7 +7937,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// new entities are placed in: the one the game shows, otherwise the first.
     private string sceneHost(size_t prefab)
     {
-        size_t[] scenes = prefabScenes(composition, prefab);
+        const scenes = prefabScenes(composition, prefab);
         foreach (scene; scenes)
         {
             if (sceneShown(composition, scene))
