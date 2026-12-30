@@ -10823,8 +10823,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     // --- DomainViewportListener ---
 
-    /// Pressing the viewport leaves the focused field where it is, so save what was typed there before
-    /// the press selects something else and fills the fields again.
+    /// Pressing the viewport does not leave the focused field by itself. Save what was typed there before
+    /// the press selects something else and fills the fields again, and give up the keyboard so that
+    /// shortcuts such as Undo work on the project.
     void viewportPressed()
     {
         if (!editFieldFocused || applyingFields)
@@ -10836,7 +10837,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         left.control = editField;
         left.controlIdentifier = editFieldIdentifier;
         onUiEvent(left);
-        editFieldFocused = true;
+        cast(void) ui.focusControl(UiControlHandle.init);
     }
 
     void viewportPick(size_t[] hits, bool additive, bool range, bool box = false)

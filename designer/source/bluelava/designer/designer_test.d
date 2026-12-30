@@ -2925,7 +2925,9 @@ unittest
     controller.onUiEvent(entered);
     string beforeTyping = readText(prefabPath);
     ui.texts[modelerXIdentifier] = "7";
+    ui.focused = modelerXIdentifier;
     controller.viewportPressed();
+    assert(ui.focused.length == 0);
     controller.viewportPick([worldRow], false, false);
     assert(ui.texts[modelerEntityIdentifier] == "World" && ui.texts[modelerXIdentifier] == "0");
     assert(entities()[1]["components"].array[1]["properties"]["translationX"].integer == 7);
