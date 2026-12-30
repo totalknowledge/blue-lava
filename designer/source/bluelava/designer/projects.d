@@ -16,8 +16,9 @@ import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, 
     readText, rename, rmdirRecurse, write, SpanMode;
 version (Posix) import std.file : readLink, symlink;
 import bluelava.designer.json_text : JsonLayout, compactJson, member, prettyJson, removeMember, setMember;
-import bluelava.designer.script_languages : ScriptFunctionInfo, ScriptSyntax, discoverScriptFunctions,
-    languageForPath, validHandlerName;
+import bluelava.designer.script_languages : FoundScript, ScriptActionRead, ScriptFunctionInfo, ScriptInputUse,
+    ScriptSource, ScriptSyntax, discoverScriptFunctions, findProjectScripts, findScriptInputUse, languageForPath,
+    usesScriptBuildScript, validHandlerName;
 import bluelava.cooking.packaging : defaultPackageDirectory;
 import bluelava.cooking.project_model : isScriptBuildName, readScriptApiSettings;
 import bluelava.cooking.source_parser : JavaClass, readJavaArtifact, resolveJavaEntry;
@@ -5033,6 +5034,350 @@ ScriptAttachmentTarget[] listScriptAttachments(string projectRoot, string script
         }
     }
     return attached;
+}
+
+/// Something in the project that can react to input actions: a script, a cutscene or a native module.
+struct InputConsumerSource
+{
+    string label;
+    /// The project-relative script to open, or null when there is none to open.
+    string scriptRelative;
+    ScriptAttachmentTarget[] targets;
+    ScriptInputUse use;
+    /// Why Designer cannot see every action this reads, or null when it can.
+    string hidden;
+    /// Why this does not receive input yet, or null when it does.
+    string blocked;
+    /// For a cutscene: what each action does.
+    string[string] effects;
+}
+
+/// One consumer of an input action, or something that may be one.
+struct InputActionConsumer
+{
+    /// False when Designer cannot tell from the project's files whether this uses the action.
+    bool known;
+    string label;
+    string detail;
+    string blocked;
+    string scriptRelative;
+    size_t line;
+    ScriptAttachmentTarget[] targets;
+}
+
+/// Reads everything in the project that can react to an input action, without running any of it.
+InputConsumerSource[] readInputConsumers(string projectRoot)
+{
+    InputConsumerSource[] found;
+    if (projectRoot.length == 0)
+    {
+        return found;
+    }
+    string sourceRoot = dirName(manifestFile(projectRoot));
+    FoundScript[] scripts;
+    foreach (script; findProjectScripts(projectRoot))
+    {
+        script.relative = script.relative.replace("\\", "/");
+        if (!script.buildScript && !script.embeddedDocument)
+        {
+            scripts ~= script;
+        }
+    }
+    bool[string] described;
+    bool compiledReadsInput;
+    string folder = buildPath(sourceRoot, "script");
+    bool allowed;
+    try
+    {
+        allowed = readScriptApiSettings(sourceRoot).get("input", false);
+    }
+    catch (Exception)
+    {
+    }
+
+    bool readSource(string relative, ref InputConsumerSource consumer, ref ScriptSource[] sources)
+    {
+        string path = buildPath(projectRoot, relative);
+        ScriptSyntax language;
+        if (!languageForPath(path, language) || language.id == "webassembly")
+        {
+            return false;
+        }
+        try
+        {
+            sources ~= ScriptSource(relative, language, readText(path));
+            described[relative] = true;
+            return true;
+        }
+        catch (Exception)
+        {
+            consumer.hidden = "Designer could not read " ~ baseName(relative) ~ ".";
+            return false;
+        }
+    }
+
+    string[] descriptors;
+    if (exists(folder) && isDir(folder))
+    {
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth))
+        {
+            if (entry.isFile && !relativePath(entry.name, folder).replace("\\", "/").startsWith("src/"))
+            {
+                descriptors ~= entry.name;
+            }
+        }
+    }
+    descriptors.sort();
+    foreach (path; descriptors)
+    {
+        JSONValue script;
+        string error;
+        InputConsumerSource consumer;
+        if (!readJsonObject(path, script, error))
+        {
+            consumer.label = baseName(path);
+            consumer.hidden = "Designer could not read this script definition.";
+            found ~= consumer;
+            continue;
+        }
+        string resource = scriptSubPath(jsonText(script, "resource", ""));
+        string edited = scriptSubPath(jsonText(script, "source", resource));
+        if (edited.length == 0)
+        {
+            continue;
+        }
+        string stem = stripExtension(baseName(resource));
+        ScriptSource[] sources;
+        consumer.label = baseName(edited);
+        consumer.scriptRelative = "project/game/script/" ~ edited;
+        cast(void) readSource(consumer.scriptRelative, consumer, sources);
+        foreach (other; jsonTexts(script, "resources"))
+        {
+            if (other.canFind("@script:"))
+            {
+                cast(void) readSource("project/game/script/" ~ scriptSubPath(other), consumer, sources);
+            }
+        }
+        ScriptSyntax language;
+        bool compiled = !languageForPath(resource, language) || language.id == "webassembly";
+        if (compiled && sources.length == 0)
+        {
+            foreach (candidate; scripts)
+            {
+                ScriptSyntax written;
+                if (languageForPath(candidate.path, written) && usesScriptBuildScript(written) &&
+                    stripExtension(baseName(candidate.path)) == stem &&
+                    readSource(candidate.relative, consumer, sources))
+                {
+                    consumer.scriptRelative = candidate.relative;
+                    consumer.label = baseName(candidate.path);
+                    break;
+                }
+            }
+        }
+        if (compiled)
+        {
+            consumer.hidden = "It runs from the compiled file " ~ baseName(resource) ~ ", which Designer cannot read.";
+        }
+        consumer.use = findScriptInputUse(sources);
+        consumer.targets = listScriptAttachments(projectRoot, "project/game/script/" ~ edited);
+        bool requested = jsonTexts(script, "requiredSurfaces").canFind("input");
+        if (!requested)
+        {
+            consumer.blocked = "It does not request the input API, so it cannot read actions. " ~
+                "Request it on the Script page.";
+        }
+        else if (!allowed)
+        {
+            consumer.blocked = "The project does not allow the input API, so this script does not start. " ~
+                "Choose Allow in project on the Script page.";
+        }
+        else if (consumer.targets.length == 0)
+        {
+            consumer.blocked = "It is not attached to an entity, a domain or the game, so it does not run.";
+        }
+        compiledReadsInput = compiledReadsInput || (compiled && requested);
+        found ~= consumer;
+    }
+
+    foreach (script; scripts)
+    {
+        InputConsumerSource consumer;
+        ScriptSource[] sources;
+        if (script.relative in described || !readSource(script.relative, consumer, sources))
+        {
+            continue;
+        }
+        consumer.label = baseName(script.relative);
+        consumer.scriptRelative = script.relative;
+        consumer.use = findScriptInputUse(sources);
+        bool needsBuild = sources[0].language.embedAdapter.length == 0 || sources[0].language.compilesToBytecode;
+        consumer.blocked = needsBuild && compiledReadsInput ? "Designer cannot tell which compiled script contains this file." :
+            "It is not attached to an entity, a domain or the game, so it does not run.";
+        found ~= consumer;
+    }
+
+    string cutscenes = buildPath(sourceRoot, "cutscene");
+    if (exists(cutscenes) && isDir(cutscenes))
+    {
+        foreach (entry; dirEntries(cutscenes, "*.json", SpanMode.depth))
+        {
+            if (!entry.isFile)
+            {
+                continue;
+            }
+            JSONValue cutscene;
+            string error;
+            InputConsumerSource consumer;
+            consumer.label = "Cutscene " ~ stripExtension(relativePath(entry.name, cutscenes)).replace("\\", "/");
+            if (!readJsonObject(entry.name, cutscene, error))
+            {
+                consumer.hidden = "Designer could not read this cutscene.";
+                found ~= consumer;
+                continue;
+            }
+            static immutable string[2][4] members = [["skipAction", "Skips the cutscene"],
+                ["pauseAction", "Pauses the cutscene"], ["resumeAction", "Resumes the cutscene"],
+                ["nextAction", "Goes to the next part of the cutscene"]];
+            foreach (member; members)
+            {
+                string action = jsonText(cutscene, member[0], "");
+                if (action.length != 0)
+                {
+                    consumer.effects[action] = action in consumer.effects ?
+                        consumer.effects[action] ~ ". " ~ member[1] : member[1];
+                }
+            }
+            if (consumer.effects.length != 0)
+            {
+                found ~= consumer;
+            }
+        }
+    }
+
+    string modules = buildPath(sourceRoot, "module");
+    if (exists(modules) && isDir(modules))
+    {
+        foreach (entry; dirEntries(modules, SpanMode.depth))
+        {
+            if (entry.isFile)
+            {
+                InputConsumerSource consumer;
+                consumer.label = "Native module " ~ baseName(entry.name);
+                consumer.hidden = "Designer cannot read which actions a native module uses.";
+                found ~= consumer;
+            }
+        }
+    }
+    return found;
+}
+
+/// The consumers of `action` in the input context `context` among `sources`: those that name it first,
+/// then those that read actions in a way that Designer cannot follow. None means that nothing in the
+/// project uses the action.
+InputActionConsumer[] inputActionConsumers(const InputConsumerSource[] sources, string action, string context)
+{
+    InputActionConsumer[] known;
+    InputActionConsumer[] working;
+    InputActionConsumer[] possible;
+    foreach (source; sources)
+    {
+        InputActionConsumer consumer;
+        consumer.label = source.label;
+        consumer.blocked = source.blocked;
+        consumer.scriptRelative = source.scriptRelative;
+        foreach (target; source.targets)
+        {
+            consumer.targets ~= target;
+        }
+        if (auto effect = action in source.effects)
+        {
+            consumer.known = true;
+            consumer.detail = *effect ~ ".";
+            working ~= consumer;
+            continue;
+        }
+        string scriptLine(const ScriptActionRead read)
+        {
+            return (source.scriptRelative == read.relative ? "line " : baseName(read.relative) ~ ", line ") ~
+                read.line.to!string;
+        }
+        ScriptActionRead[] reads;
+        size_t events;
+        foreach (read; source.use.named)
+        {
+            if (read.action != action)
+            {
+                continue;
+            }
+            if (!reads.canFind(read))
+            {
+                reads ~= read;
+            }
+            events += source.use.events.canFind(read);
+        }
+        if (reads.length != 0)
+        {
+            reads.sort!((a, b) => a.relative == b.relative ? a.line < b.line : a.relative == source.scriptRelative ||
+                (b.relative != source.scriptRelative && a.relative < b.relative));
+            consumer.line = reads[0].relative == source.scriptRelative ? reads[0].line : 0;
+            string shown;
+            foreach (index, read; reads)
+            {
+                if (index == 3)
+                {
+                    shown ~= " and " ~ (reads.length - 3).to!string ~ " more";
+                    break;
+                }
+                shown ~= (index == 0 ? "" : index + 1 == reads.length ? " and " : ", ") ~ scriptLine(read);
+            }
+            consumer.known = events == 0 || source.use.contexts.length == 0 || source.use.contexts.canFind(context);
+            consumer.detail = consumer.known ? "Reads this action on " ~ shown ~ "." :
+                "Names this action on " ~ shown ~ ", but checks for the context " ~
+                source.use.contexts.join(" or ") ~ ".";
+            if (!consumer.known)
+            {
+                possible ~= consumer;
+            }
+            else if (consumer.blocked.length != 0)
+            {
+                known ~= consumer;
+            }
+            else
+            {
+                working ~= consumer;
+            }
+            continue;
+        }
+        // A source that does not receive input matters only when it names the action.
+        if (source.blocked.length != 0 || (source.use.computed.length == 0 && source.hidden.length == 0))
+        {
+            continue;
+        }
+        if (source.use.computed.length != 0)
+        {
+            consumer.detail = "Reads an action whose name it works out while running, on " ~
+                scriptLine(source.use.computed[0]) ~ ".";
+            if (source.use.computed[0].relative == source.scriptRelative)
+            {
+                consumer.line = source.use.computed[0].line;
+            }
+            foreach (text; source.use.texts)
+            {
+                if (text.action == action)
+                {
+                    consumer.detail ~= " It has the text \"" ~ action ~ "\" on " ~ scriptLine(text) ~ ".";
+                    break;
+                }
+            }
+        }
+        if (source.hidden.length != 0)
+        {
+            consumer.detail ~= (consumer.detail.length == 0 ? "" : " ") ~ source.hidden;
+        }
+        possible ~= consumer;
+    }
+    return working ~ known ~ possible;
 }
 
 /// Creates or updates the script descriptor for `scriptRelative` (merging `entryPoints` and

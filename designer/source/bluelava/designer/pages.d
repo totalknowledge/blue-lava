@@ -196,6 +196,13 @@ enum inputSelectionIdentifier = "designer.input.selection";
 enum inputSettingsIdentifier = "designer.input.settings";
 enum inputSettingPrefix = "designer.input.setting.";
 enum inputNotePrefix = "designer.input.note.";
+enum inputConsumersIdentifier = "designer.input.consumers";
+enum inputConsumerListIdentifier = "designer.input.consumers.list";
+enum inputConsumerPrefix = "designer.input.consumer.";
+enum inputConnectTargetIdentifier = "designer.input.connect.target";
+enum inputConnectShowIdentifier = "designer.input.connect.show";
+enum inputConnectScriptIdentifier = "designer.input.connect.script";
+enum inputConnectOpenIdentifier = "designer.input.connect.open";
 enum modelerEntityIdentifier = "designer.modeler.entity";
 enum modelerXIdentifier = "designer.modeler.x";
 enum modelerYIdentifier = "designer.modeler.y";
@@ -2472,19 +2479,61 @@ private UiControlDescription inputPage()
     };
     UiControlDescription selection = wrappedLabel(inputSelectionIdentifier, "");
     inspectorLabel(selection, 22);
+    UiControlDescription consumers = {
+        kind: UiControlKind.column,
+        identifier: inputConsumersIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
     UiControlDescription settings = {
         kind: UiControlKind.column,
         identifier: inputSettingsIdentifier,
         gap: 4,
         overflow: UiOverflow.scroll,
         placement: fill(),
-        children: [verticalScrollbar(inputSettingsIdentifier ~ ".scrollbar")],
+        children: [verticalScrollbar(inputSettingsIdentifier ~ ".scrollbar"), consumers],
     };
     UiControlDescription inspector = sideColumn("designer.input.inspector", "Property Inspector",
         [selection, settings], 320);
     inspector.padding = 8;
     inspector.gap = 4;
     return page(inputPageIdentifier, "Input", [list, inspector]);
+}
+
+/// Width of the text in the Input page's inspector.
+private enum double inputTextWidth = 280;
+
+/// A titled group of lines and controls in the Input page's inspector.
+UiControlDescription inputInspectorGroup(string identifier, string title, string text,
+    UiControlDescription[] children = null)
+{
+    UiControlDescription heading = {
+        kind: UiControlKind.label,
+        text: title,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 20)),
+    };
+    designerLabel(heading);
+    UiControlDescription group = {
+        kind: UiControlKind.column,
+        identifier: identifier,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [heading, inspectorLines(identifier ~ ".text", text, inputTextWidth)] ~ children,
+    };
+    return group;
+}
+
+/// A button in the Input page's inspector.
+UiControlDescription inputInspectorButton(string identifier, string text, string description)
+{
+    return designerButton(identifier, text, description);
+}
+
+/// A dropdown in the Input page's inspector.
+UiControlDescription inputInspectorChoice(string identifier, string name, UiDropdownItem[] items)
+{
+    UiControlDescription choice = inlineSelect(identifier, name);
+    choice.dropdownItems = items;
+    return choice;
 }
 
 private UiControlDescription moduleBar()
