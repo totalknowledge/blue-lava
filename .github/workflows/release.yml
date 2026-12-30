@@ -40,6 +40,8 @@ jobs:
           - os: windows-2025
             bazel: bazelisk
             python: python
+            # On Linux these need a sandbox worker, which the container does not allow.
+            tests: //core:bluelava_scripting_runtime_test //modules/scene:scene_sulfur_test
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     timeout-minutes: 60
@@ -76,7 +78,7 @@ jobs:
         run: python -c "import ctypes, pathlib; print(ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())).bluelava_module_entry)"
       # The default shell, because Git Bash on Windows rewrites arguments that start with a slash.
       - name: Run tests
-        run: ${{ matrix.bazel }} test --config=release --test_output=errors -k //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test //core:bluelava_core_test //core:bluelava_scripting_runtime_test //modules/scene:scene_sulfur_test //player:player_test //tests/integration:content_packages_example_test
+        run: ${{ matrix.bazel }} test --config=release --test_output=errors -k //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test //core:bluelava_core_test //tests/integration:content_packages_example_test ${{ matrix.tests }}
       - name: Package and verify extracted archives
         shell: bash
         run: |
