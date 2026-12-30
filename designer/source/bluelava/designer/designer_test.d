@@ -35,6 +35,27 @@ private string scratchDirectory(string name)
     return directory;
 }
 
+/// The path of one of the test's data files. Bazel links them into the working directory, except on
+/// Windows PCs without symbolic links, where a manifest lists them.
+private string runfilePath(string relative)
+{
+    import std.string : lineSplitter;
+
+    string manifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (!exists(relative) && manifest.length != 0)
+    {
+        string entry = "_main/" ~ relative ~ " ";
+        foreach (line; readText(manifest).lineSplitter)
+        {
+            if (line.startsWith(entry))
+            {
+                return line[entry.length .. $];
+            }
+        }
+    }
+    return relative;
+}
+
 // Resizing the pane horizontally moves its center but leaves vertical FOV and pixel scale intact.
 unittest
 {
@@ -4033,7 +4054,7 @@ unittest
         override bool drawSvg(string source, string destination, uint width, uint height, out string error)
         {
             drawn ~= [width, height];
-            copy("resources/branding/icon.png", destination);
+            copy(runfilePath("resources/branding/icon.png"), destination);
             return true;
         }
 
@@ -4050,7 +4071,7 @@ unittest
     string game = buildPath(project, "project", "game");
     mkdirRecurse(buildPath(game, "prefab"));
     mkdirRecurse(buildPath(game, "asset", "sea life"));
-    copy("resources/branding/icon.png", buildPath(game, "asset", "sea life", "lantern & fish.png"));
+    copy(runfilePath("resources/branding/icon.png"), buildPath(game, "asset", "sea life", "lantern & fish.png"));
     write(buildPath(root, "fish.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">` ~
         `<rect width="200" height="100" fill="red"/></svg>`);
     write(buildPath(game, "manifest.json"), `{"identifier": "reef", "title": "Reef",
@@ -5561,8 +5582,8 @@ unittest
     assert(ui.modals[typographyDialog] && readText(menu.path) == original);
     assert(!exists(buildPath(game, "asset", "fonts", "invalid.ttf")));
     string regular = buildPath(root, "Test-Regular.ttf");
-    copy("resources/fonts/LiberationSans-Regular.ttf", regular);
-    copy("resources/fonts/LiberationSans-Bold.ttf", buildPath(root, "Test-Bold.ttf"));
+    copy(runfilePath("resources/fonts/LiberationSans-Regular.ttf"), regular);
+    copy(runfilePath("resources/fonts/LiberationSans-Bold.ttf"), buildPath(root, "Test-Bold.ttf"));
     controller.onUiEvent(buttonEvent(typographyBrowse));
     closeSelector(ui, controller, regular);
     assert(ui.dropdownLabels[typographyWeight] == ["Regular", "Bold"]);
@@ -5648,7 +5669,7 @@ unittest
 
     import std.file : copy;
     string png = buildPath(assets, "fish.png");
-    copy("resources/branding/icon.png", png);
+    copy(runfilePath("resources/branding/icon.png"), png);
     choose(png);
     assert(controller.openInterface().background() == "content://@asset:fish.png");
     assert(!exists(buildPath(assets, "backgrounds", "fish.png")));
@@ -5672,14 +5693,14 @@ unittest
     string assets = buildPath(game, "asset");
     mkdirRecurse(assets);
     string bgPath = buildPath(assets, "backdrop.png");
-    copy("resources/branding/icon.png", bgPath);
+    copy(runfilePath("resources/branding/icon.png"), bgPath);
     string originalPng = buildPath(assets, "hero.png");
-    copy("resources/branding/icon.png", originalPng);
+    copy(runfilePath("resources/branding/icon.png"), originalPng);
     string replacementSvg = buildPath(root, "hero next.svg");
     string svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24"/></svg>`;
     write(replacementSvg, svgMarkup);
     string replacementPng = buildPath(root, "hero-v2.png");
-    copy("resources/branding/icon.png", replacementPng);
+    copy(runfilePath("resources/branding/icon.png"), replacementPng);
 
     string error;
     auto menu = InterfaceDocument.create(game, "menu", error);
@@ -7605,7 +7626,7 @@ unittest
     write(buildPath(game, "manifest.json"), `{"identifier":"garden","title":"Garden","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"]}`);
     auto atlas = buildPath(root, "garden.png");
-    copy("resources/branding/icon.png", atlas);
+    copy(runfilePath("resources/branding/icon.png"), atlas);
     auto ui = new FakeUi();
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
         new ProjectCatalog(buildPath(root, "settings.json"), root));
@@ -7704,7 +7725,7 @@ unittest
     mkdirRecurse(buildPath(game, "scene"));
     mkdirRecurse(buildPath(game, "asset"));
     auto sheet = buildPath(game, "asset", "sheet.png");
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     write(buildPath(game, "scene", "world.x3d"), builtinSceneText(NewEntity.world2D));
     write(buildPath(game, "manifest.json"), `{"identifier":"sample","title":"Sample","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"],
@@ -7762,7 +7783,7 @@ unittest
     remove(sheet);
     controller.onUiEvent(buttonEvent(spriteButton));
     assert(ui.texts[spriteStatus].canFind("Missing frame"), ui.texts[spriteStatus]);
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     string folder = buildPath(root, "sequence");
     mkdirRecurse(folder);
     copy(sheet, buildPath(folder,"02.png"));
