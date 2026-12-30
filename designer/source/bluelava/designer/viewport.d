@@ -13,7 +13,7 @@ import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface, sprit
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition,
-    physicsColliderComponentType;
+    physicsColliderComponentType, sceneShown;
 import bluelava.cooking.desktop : pngFile;
 import bluelava.core.component_pool : ComponentStatus;
 import bluelava.core.context : EngineContext;
@@ -287,6 +287,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private RecordedLayer!GridKey grid;
     private sulfur_scene_instance* instance;
     private uint viewpoint = uint.max;
+    /// The editor camera is not placed yet: a new viewpoint takes a pose only once the scene is evaluated.
+    private bool cameraPending;
     private PaneBounds bounds;
     private bool wantVisible;
     private bool panesVisible;
@@ -488,6 +490,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         }
         cast(void) domain.start();
         string[] problems;
+        bool hostShown;
         foreach (prefabRow, node; composition.nodes)
         {
             if (node.kind != CompositionNodeKind.prefab || node.parent != row || node.prefabPath.length == 0)
@@ -531,7 +534,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                         colliders[entityRow] = readViewportCollider(component.properties);
                     }
                 }
-                if (!hasHost)
+                // The scene the game shows comes first, so both show the same one.
+                if (!hasHost || (!hostShown && sceneShown(composition, entityRow)))
                 {
                     foreach (component; composition.nodes)
                     {
@@ -540,6 +544,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                         {
                             host = *reference;
                             hasHost = true;
+                            hostShown = sceneShown(composition, entityRow);
                         }
                     }
                 }
@@ -549,7 +554,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             problem ~= (index == 0 ? "" : "\n") ~ line;
         if (!hasHost)
             report(problem.length != 0 ? problem :
-                composition.nodes[row].name ~ " has no entity holding a scene to show.");
+                composition.nodes[row].name ~ " has no scene to show.");
         else
             report("Loading " ~ composition.nodes[row].name ~ "…" ~ (problem.length != 0 ? "\n" ~ problem : ""));
     }
@@ -568,6 +573,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         panesVisible = false;
         instance = null;
         viewpoint = uint.max;
+        cameraPending = false;
     }
 
     void unload()
@@ -1550,6 +1556,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         }
         if (domain !is null && hasHost && !presented.isValid())
             present(association.entityInstance(host));
+        if (cameraPending)
+            applyCamera();
         updatePanes();
     }
 
@@ -1737,6 +1745,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     {
         if (instance is null || viewpoint == uint.max)
             return;
+        cameraPending = true;
         sulfur_scene_camera_pose pose;
         float ratio = cast(float) aspect();
         // Resolve the angle after updating the definition. Only some cameras use the smaller axis.
@@ -1760,7 +1769,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         double away = cameraDistance();
         pose.near_plane = cast(float)(away * 0.002 > 0.01 ? away * 0.002 : 0.01);
         pose.far_plane = cast(float)(away * 20 + sceneRadius * 20);
-        cast(void) sulfur_scene_instance_set_camera_pose(instance, viewpoint, ratio, &pose);
+        cameraPending = sulfur_scene_instance_set_camera_pose(instance, viewpoint, ratio, &pose) != SULFUR_STATUS_SUCCESS;
         if (sceneSurface.isValid())
             cast(void) graphics.invalidate(sceneSurface);
         redrawOverlay();

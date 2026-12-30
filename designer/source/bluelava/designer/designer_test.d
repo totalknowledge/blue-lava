@@ -3407,7 +3407,7 @@ unittest
     string[] problems = readProjectComposition(project).problems;
     assert(problems.length == 2, problems.join("\n"));
     assert(problems[0].canFind("'World 2D'") && problems[0].canFind("Show in game"));
-    assert(problems[1].canFind("'Crab'") && problems[1].canFind("Add a 2D Scene"));
+    assert(problems[1].canFind("'Crab'") && problems[1].canFind("in no scene"));
 
     string error;
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
@@ -3494,6 +3494,193 @@ unittest
     assert(problems.length == 1 && problems[0].canFind("bluelava.scene.presentation"), problems.join("\n"));
 }
 
+// The first object of a prefab without a scene: the Domain Modeler offers a scene for it by name, keeps the
+// object, the view and the selection, and reuses the prefab's own scenes instead of adding another (issue #222).
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport, NewEntity, builtinSceneText;
+
+    static final class DomainShown : BlackHole!DomainViewport
+    {
+        size_t domain = size_t.max;
+
+        override void load(const ProjectComposition composition, size_t row)
+        {
+            domain = row;
+        }
+
+        override void unload()
+        {
+            domain = size_t.max;
+        }
+
+        override size_t loadedDomain()
+        {
+            return domain;
+        }
+    }
+
+    string root = scratchDirectory("modeler-first-object");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench");
+    writeBareProject(project, "trench", "Trench");
+    string game = buildPath(project, "project", "game");
+    string manifestPath = buildPath(game, "manifest.json");
+    string prefabPath = buildPath(game, "prefab", "trench.json");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(manifestPath, `{"identifier": "trench", "title": "Trench",
+        "startupDomains": [{"identifier": "deep", "name": "Deep"}],
+        "startupInstances": [{"domainIdentifier": "deep", "prefabIdentifier": "trench"}],
+        "session": {"gameplayDomains": ["deep"]}}`);
+    write(prefabPath, `{"identifier": "trench", "displayName": "Trench", "entities": []}`);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    FakeUi ui;
+    DesignerController controller;
+    void open()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+        controller.attachViewport(new DomainShown);
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = modelerHierarchyIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no hierarchy row " ~ text);
+    }
+    void view(double value)
+    {
+        UiEvent slide;
+        slide.kind = UiEventKind.sliderValueChanged;
+        slide.controlIdentifier = modelerDimensionIdentifier;
+        slide.value = value;
+        controller.onUiEvent(slide);
+    }
+    JSONValue[] entities()
+    {
+        return parseJSON(readText(prefabPath))["entities"].array;
+    }
+    string hostOf(JSONValue entity)
+    {
+        auto relationships = "relationships" in entity;
+        if (relationships is null)
+        {
+            return null;
+        }
+        assert(relationships.array.length == 1);
+        return relationships.array[0]["targetLocalId"].str;
+    }
+
+    // An empty prefab has nothing to show, so nothing is offered until it holds the sphere.
+    open();
+    assert(!ui.visible[modelerEmptyIdentifier] && !ui.visible[modelerPlaceIdentifier]);
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent pick;
+    pick.kind = UiEventKind.collectionSelectionChanged;
+    pick.controlIdentifier = modelerAddKindsIdentifier;
+    pick.itemId = 900_000 + modelerAddSphere;
+    controller.onUiEvent(pick);
+    ui.texts[modelerAddYIdentifier] = "2";
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
+    assert(ui.visible[modelerEmptyIdentifier] && ui.visible[modelerPlaceIdentifier]);
+    assert(!ui.visible[modelerPlaceChoiceIdentifier]);
+    assert(ui.texts[modelerEmptyButtonIdentifier] == "Add 3D scene" &&
+        ui.texts[modelerPlaceButtonIdentifier] == "Add 3D scene");
+    assert(ui.texts[modelerPlaceTextIdentifier].canFind("Sphere needs a scene") &&
+        ui.texts[modelerPlaceTextIdentifier].canFind("World 3D to the prefab Trench"));
+    view(0);
+    assert(ui.texts[modelerEmptyButtonIdentifier] == "Add 2D scene");
+    view(100);
+    string alone = readText(prefabPath);
+    string sphere = entities()[0]["components"].toString;
+
+    controller.onUiEvent(buttonEvent(modelerEmptyButtonIdentifier));
+    auto placed = entities();
+    assert(placed.length == 2 && placed[0]["components"].toString == sphere, ui.texts[statusIdentifier]);
+    assert(hostOf(placed[0]) == placed[1]["localId"].str && placed[1]["name"].str == "World 3D");
+    assert(placed[1]["components"][0]["typeIdentifier"].str == "bluelava.scene.instance");
+    assert(placed[1]["components"][0]["properties"]["scene"].str == "content://@scene:designer/world-3d.x3d");
+    assert(placed[1]["components"][1]["typeIdentifier"].str == "bluelava.scene.view");
+    string world = readText(buildPath(game, "scene", "designer", "world-3d.x3d"));
+    assert(world == builtinSceneText(NewEntity.world3D) && world.canFind("<Viewpoint ") && !world.canFind("Ortho"));
+    assert(readText(manifestPath).canFind("bluelava.scene.presentation"));
+    assert(ui.texts[modelerSelectionIdentifier] == "Sphere" && ui.texts[modelerYIdentifier] == "2");
+    assert(ui.values[modelerDimensionIdentifier] == 100 && ui.texts[modelerDimensionLabelIdentifier] == "3D");
+    assert(!ui.visible[modelerEmptyIdentifier] && !ui.visible[modelerPlaceIdentifier]);
+    assert(readProjectComposition(project).problems.length == 0);
+    controller.onUiEvent(buttonEvent(modelerEmptyButtonIdentifier));
+    assert(entities().length == 2, "a second press adds nothing");
+
+    open();
+    selectRow("Sphere");
+    assert(!ui.visible[modelerEmptyIdentifier] && !ui.visible[modelerPlaceIdentifier] && entities().length == 2);
+
+    // An object that names a scene which is gone joins the one the prefab has.
+    string whole = readText(prefabPath);
+    write(prefabPath, whole.replace(`"targetLocalId":"world-3d"`, `"targetLocalId":"gone"`));
+    assert(readText(prefabPath) != whole);
+    open();
+    selectRow("Sphere");
+    assert(!ui.visible[modelerEmptyIdentifier] && ui.visible[modelerPlaceIdentifier]);
+    assert(ui.texts[modelerPlaceButtonIdentifier] == "Show in World 3D");
+    controller.onUiEvent(buttonEvent(modelerPlaceButtonIdentifier));
+    assert(readText(prefabPath) == whole && ui.texts[modelerSelectionIdentifier] == "Sphere");
+    assert(controller.undo() && readText(prefabPath) != whole);
+
+    // With several scenes the author chooses, and the one the game shows is offered first.
+    enum scene = `"components": [{"typeIdentifier": "bluelava.scene.instance",
+        "properties": {"scene": "content://@scene:designer/world-3d.x3d"}}`;
+    string several = alone.replace(`"entities": [`, `"entities": [{"localId": "hall", "name": "Hall", ` ~ scene ~ `]},
+        {"localId": "cave", "name": "Cave", ` ~ scene ~ `, {"typeIdentifier": "bluelava.scene.view"}]},`);
+    assert(several != alone);
+    write(prefabPath, several);
+    open();
+    selectRow("Sphere");
+    assert(ui.visible[modelerPlaceChoiceIdentifier] && !ui.visible[modelerEmptyIdentifier]);
+    assert(ui.dropdownLabels[modelerPlaceChoiceIdentifier] == ["Hall", "Cave (shown in game)"]);
+    assert(ui.dropdownChoice[modelerPlaceChoiceIdentifier] == 2);
+    controller.onUiEvent(buttonEvent(modelerPlaceButtonIdentifier));
+    assert(entities().length == 3 && hostOf(entities()[2]) == "cave", ui.texts[statusIdentifier]);
+    assert(controller.undo() && readText(prefabPath) == several);
+    ui.dropdownChoice[modelerPlaceChoiceIdentifier] = 1;
+    controller.onUiEvent(buttonEvent(modelerPlaceButtonIdentifier));
+    assert(hostOf(entities()[2]) == "hall" && ui.texts[statusIdentifier].canFind("the game does not show"));
+
+    // A scene the game does not show yet is shown once an object is put in it.
+    write(prefabPath, several.replace(`, {"typeIdentifier": "bluelava.scene.view"}`, ""));
+    open();
+    selectRow("Sphere");
+    ui.dropdownChoice[modelerPlaceChoiceIdentifier] = 1;
+    controller.onUiEvent(buttonEvent(modelerPlaceButtonIdentifier));
+    assert(hostOf(entities()[2]) == "hall" &&
+        entities()[0]["components"][1]["typeIdentifier"].str == "bluelava.scene.view");
+
+    // A second scene in the domain would stay hidden, so another prefab's scene is named instead.
+    write(prefabPath, alone);
+    write(buildPath(game, "prefab", "cave.json"), `{"identifier": "cave", "entities": [{"localId": "cave",
+        "name": "Cave", ` ~ scene ~ `, {"typeIdentifier": "bluelava.scene.view"}]}]}`);
+    assert(appendStartupInstance(manifestPath, "deep", "cave", error), error);
+    open();
+    selectRow("Sphere");
+    assert(ui.visible[modelerPlaceIdentifier] && !ui.visible[modelerPlaceButtonIdentifier]);
+    assert(ui.texts[modelerPlaceTextIdentifier].canFind("another prefab") && !ui.visible[modelerEmptyIdentifier]);
+}
+
 // The Domain Modeler's view is saved in each project, and its 2D end is a mode of its own.
 unittest
 {
@@ -3539,6 +3726,7 @@ unittest
     assert(readText(buildPath(flat, "project.json")).startsWith(untouched[0 .. untouched.indexOf("\n}")]));
 
     assert(!offers(modelerAddBox) && !offers(modelerAddPointLight) && !offers(modelerAddCamera));
+    assert(!offers(modelerAddWorld3D));
     assert(offers(modelerAddQuad2D) && offers(modelerAddWorld2D) && offers(modelerAddAssetFile));
     assert(!ui.enabled[modelerRotationXIdentifier] && !ui.enabled[modelerRotationYIdentifier]);
     assert(!ui.enabled[modelerScaleZIdentifier]);
@@ -4052,7 +4240,7 @@ unittest
         groups.to!string);
     assert(children[modelerAddDomainGroup] == ["Gameplay Domain", "Menu Domain"]);
     assert(children[modelerAddPrefabGroup] == ["Prefab from Selection", "New Prefab", "crate", "tree"]);
-    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "2D Scene", "2D Tile Map", "2D Quad",
+    assert(children[modelerAddBasicGroup] == ["Empty Entity", "Camera", "3D Scene", "2D Scene", "2D Tile Map", "2D Quad",
         "Audio Source"]);
     assert(children[modelerAddShapeGroup] == ["Box", "Sphere", "Cylinder", "Plane"]);
     assert(children[modelerAddLightGroup] == ["Directional Light", "Point Light"]);
@@ -4071,6 +4259,7 @@ unittest
     assert(modelerAddDefaultName(modelerAddMenuDomain) == "Menu");
     assert(modelerAddDefaultName(modelerAddNewPrefab) == "Scene");
     assert(modelerAddDefaultName(modelerAddWorld2D) == "World 2D");
+    assert(modelerAddDefaultName(modelerAddWorld3D) == "World 3D");
     assert(modelerAddDefaultName(modelerAddQuad2D) == "Quad");
     assert(modelerAddDefaultName(modelerAddPointLight) == "Point Light");
     assert(modelerAddDefaultName(modelerAddStaticFloor) == "Floor");

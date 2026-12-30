@@ -171,6 +171,15 @@ enum modelerArtworkClearIdentifier = "designer.modeler.artwork.clear";
 enum modelerInspectorSpacerIdentifier = "designer.modeler.inspector.spacer";
 enum modelerPropertiesIdentifier = "designer.modeler.properties";
 /// Prefix of the property editors' identifiers: `<prefix><index>`, or `<prefix><index>.<element>`.
+/// Offers to put the selected entity, which no scene shows, into a scene: a new one or one the prefab has.
+enum modelerPlaceIdentifier = "designer.modeler.place";
+enum modelerPlaceTextIdentifier = "designer.modeler.place.text";
+enum modelerPlaceChoiceIdentifier = "designer.modeler.place.scene";
+enum modelerPlaceButtonIdentifier = "designer.modeler.place.apply";
+/// Offers a new scene in the viewport while the domain has entities to show and no scene.
+enum modelerEmptyIdentifier = "designer.modeler.empty";
+enum modelerEmptyTextIdentifier = "designer.modeler.empty.text";
+enum modelerEmptyButtonIdentifier = "designer.modeler.empty.add";
 enum modelerNoticeIdentifier = "designer.modeler.notice";
 enum modelerPropertyPrefix = "designer.modeler.property.";
 enum inputFileIdentifier = "designer.input.file";
@@ -270,6 +279,7 @@ enum ulong modelerAddStaticFloor = 26;
 enum ulong modelerAddFallingCrate = 27;
 enum ulong modelerAddTiles = 29;
 enum ulong modelerAddSelection = 28;
+enum ulong modelerAddWorld3D = 30;
 enum ulong modelerAddPrefabBase = 1_000;
 /// Model files the "Mesh / 3D Asset…" browser offers and the Domain Modeler can mount.
 immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".fbx"];
@@ -740,12 +750,12 @@ private void inspectorLabel(ref UiControlDescription label, double height)
 }
 
 /// Small read-only text over several lines. A label draws its text on one line and cuts off the rest.
-private UiControlDescription inspectorMessage(string identifier, string accessibilityName)
+private UiControlDescription inspectorMessage(string identifier, string accessibilityName, double height = 112)
 {
     UiControlDescription message = {
         kind: UiControlKind.textField,
         identifier: identifier,
-        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 112)),
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, height)),
         accessibilityName: accessibilityName,
     };
     message.textField.multiline = true;
@@ -1002,12 +1012,27 @@ private UiControlDescription modelerPage()
     };
     UiControlDescription hierarchyColumn = sideColumn("designer.modeler.hierarchy-column", "",
         [hierarchyHeader, hierarchy], 320);
+    UiControlDescription emptyButton = {
+        kind: UiControlKind.button,
+        identifier: modelerEmptyButtonIdentifier,
+        text: "Add 3D scene",
+        accessibilityName: "Add a scene that shows the objects of this prefab",
+    };
+    UiControlDescription empty = {
+        kind: UiControlKind.column,
+        identifier: modelerEmptyIdentifier,
+        visible: false,
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inspectorMessage(modelerEmptyTextIdentifier, "Why nothing is shown", 40), emptyButton],
+    };
     UiControlDescription surface = {
         kind: UiControlKind.column,
         identifier: modelerSurfaceIdentifier,
         placement: fill(),
         children: [
             wrappedLabel(modelerViewportIdentifier, "Open a project to model its domains."),
+            empty,
         ],
     };
     UiControlDescription viewport = {
@@ -1043,6 +1068,25 @@ private UiControlDescription modelerPage()
     UiControlDescription sceneView = modelerButton(modelerSceneViewIdentifier, "Show in game",
         "Show this scene in the game behind its screens, or stop showing it");
     sceneView.visible = false;
+    UiControlDescription placeText = inspectorMessage(modelerPlaceTextIdentifier, "Why nothing shows this object", 92);
+    UiControlDescription placeChoice = {
+        kind: UiControlKind.dropdown,
+        identifier: modelerPlaceChoiceIdentifier,
+        dropdownKind: UiDropdownKind.select,
+        visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Scene that shows this object",
+    };
+    compactField(placeChoice);
+    UiControlDescription place = {
+        kind: UiControlKind.column,
+        identifier: modelerPlaceIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [placeText, placeChoice, modelerButton(modelerPlaceButtonIdentifier, "Add 3D scene",
+            "Put this object in a scene, so the Designer and the game show it")],
+    };
     UiControlDescription artworkName = wrappedLabel(modelerArtworkNameIdentifier, "");
     inspectorLabel(artworkName, 22);
     UiControlDescription artworkPreview = {
@@ -1150,6 +1194,7 @@ private UiControlDescription modelerPage()
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
             modelerRotationZIdentifier]),
         vectorRow("Scale", [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier]),
+        place,
         artwork,
         sceneView,
         audioSource,
@@ -1425,7 +1470,7 @@ string modelerDimensionName(double dimension)
 
 /// The kinds the Domain Modeler's Add dialog offers, as a tree: basics, shapes, lights, physics,
 /// a model file, and the project's prefabs, whose item ids run from `modelerAddPrefabBase`. Group
-/// rows have value 0. In 2D mode the 3D shapes, lights and camera are left out.
+/// rows have value 0. In 2D mode the 3D scene, shapes, lights and camera are left out.
 UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional = false)
 {
     UiCollectionItem item(ulong id, ulong parent, string text, uint flags = 0)
@@ -1456,7 +1501,10 @@ UiCollectionItem[] modelerAddKinds(const(string)[] prefabs, bool twoDimensional 
     ];
     if (!twoDimensional)
     {
-        items ~= item(modelerAddCamera, modelerAddBasicGroup, "Camera");
+        items ~= [
+            item(modelerAddCamera, modelerAddBasicGroup, "Camera"),
+            item(modelerAddWorld3D, modelerAddBasicGroup, "3D Scene"),
+        ];
     }
     items ~= [
         item(modelerAddWorld2D, modelerAddBasicGroup, "2D Scene"),
@@ -1500,6 +1548,7 @@ string modelerAddDefaultName(ulong kind)
         case modelerAddNewPrefab: return "Scene";
         case modelerAddEmpty: return "Entity";
         case modelerAddWorld2D: return "World 2D";
+        case modelerAddWorld3D: return "World 3D";
         case modelerAddTiles: return "Level";
         case modelerAddQuad2D: return "Quad";
         case modelerAddCamera: return "Camera";

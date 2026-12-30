@@ -33,8 +33,8 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     newCollider, newRigidBody, physicsBodyComponentType, physicsColliderComponentType, physicsColliderProblem,
     physicsProblems, physicsTransformAuthority, gameplayTransformAuthority, propertyNumber,
     registerInputDefinition, syncBodyPose, writeTransformAuthority,
-    domainShowsScene, entityComponent, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
-    sceneInstanceComponentType, sceneShown, sceneViewComponentType,
+    domainShowsScene, entityComponent, entityWithoutScene, gameStartGuidance, isMenuDomain, newSceneView, placeEntitiesInScene,
+    prefabScenes, sceneInstanceComponentType, sceneShown, sceneViewComponentType, showsScenesInCutscenes,
     removeComponent, transformComponentType, writeComponentProperty, writeComponentProperties,
     writeEntityEdit, isProjectDirectory, modFilesystemAccessLabel, modScriptAccessLabel, readProjectComposition,
     readProjectDetails,
@@ -3265,8 +3265,269 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
         showTransformFields(entity.length != 0, transform);
+        showScenePlacement();
         showArtwork();
         showComponentProperties(details);
+    }
+
+    // --- Scenes for entities that nothing shows ---
+
+    /// The scenes of the Property Inspector's choice, as local identifiers.
+    private string[] placementScenes;
+
+    /// The prefab whose entities a new scene would show: the selection's, or the first of the domain
+    /// in the viewport that has entities in no scene.
+    private size_t prefabWithoutScene()
+    {
+        size_t selected = selectedNode;
+        while (selected < composition.nodes.length && composition.nodes[selected].kind != CompositionNodeKind.prefab)
+        {
+            selected = composition.nodes[selected].parent;
+        }
+        if (selected < composition.nodes.length && entitiesWithoutScene(selected).length != 0)
+        {
+            return selected;
+        }
+        size_t domain = viewport is null ? size_t.max : viewport.loadedDomain();
+        foreach (index, node; composition.nodes)
+        {
+            if (domain != size_t.max && node.kind == CompositionNodeKind.prefab && node.parent == domain &&
+                entitiesWithoutScene(index).length != 0)
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    /// The entities of prefab row `prefab` that are in no scene, the selected ones first.
+    private size_t[] entitiesWithoutScene(size_t prefab)
+    {
+        size_t[] chosen, others;
+        foreach (index, node; composition.nodes)
+        {
+            if (node.parent == prefab && node.prefabPath.length != 0 && entityWithoutScene(composition, index))
+            {
+                if (selectedEntities.canFind(index))
+                {
+                    chosen ~= index;
+                }
+                else
+                {
+                    others ~= index;
+                }
+            }
+        }
+        return chosen ~ others;
+    }
+
+    private string entityNames(const(size_t)[] rows)
+    {
+        string first = composition.nodes[rows[0]].name;
+        return rows.length == 1 ? first : rows.length == 2 ? first ~ " and " ~ composition.nodes[rows[1]].name :
+            first ~ " and " ~ (rows.length - 1).to!string ~ " more objects";
+    }
+
+    /// Explains what `addMissingScene` adds to prefab row `prefab`.
+    private string newSceneText(size_t prefab)
+    {
+        size_t[] rows = entitiesWithoutScene(prefab);
+        return entityNames(rows) ~ (rows.length == 1 ? " needs" : " need") ~ " a scene to be visible. This adds " ~
+            modelerAddDefaultName(missingSceneKind()) ~ " to the prefab " ~ composition.nodes[prefab].name ~
+            ", with a camera, a light and a background, and shows " ~ (rows.length == 1 ? "the object" : "the objects") ~
+            " in it.";
+    }
+
+    private ulong missingSceneKind()
+    {
+        return twoDimensionalView(modelerView) ? modelerAddWorld2D : modelerAddWorld3D;
+    }
+
+    /// Offers a scene for the selected entity in the Property Inspector, and in the viewport while the
+    /// domain there has no scene, when nothing shows them.
+    private void showScenePlacement()
+    {
+        string addText = twoDimensionalView(modelerView) ? "Add 2D scene" : "Add 3D scene";
+        size_t domain = viewport is null ? size_t.max : viewport.loadedDomain();
+        size_t prefab = prefabWithoutScene();
+        size_t component;
+        bool empty = domain != size_t.max && prefab != size_t.max && composition.nodes[prefab].parent == domain;
+        foreach (index, node; composition.nodes)
+        {
+            empty = empty && !(node.kind == CompositionNodeKind.entity &&
+                compositionDomain(composition, index) == domain &&
+                entityComponent(composition, index, sceneInstanceComponentType, component));
+        }
+        cast(void) ui.setVisible(ui.findControl(modelerEmptyIdentifier), empty);
+        if (empty)
+        {
+            setField(modelerEmptyTextIdentifier, newSceneText(prefab));
+            setField(modelerEmptyButtonIdentifier, addText);
+        }
+
+        size_t entity = compositionEntity(composition, selectedNode);
+        bool offered = entity != size_t.max && composition.nodes[entity].prefabPath.length != 0 &&
+            entityWithoutScene(composition, entity);
+        cast(void) ui.setVisible(ui.findControl(modelerPlaceIdentifier), offered);
+        placementScenes = null;
+        if (!offered)
+        {
+            return;
+        }
+        prefab = composition.nodes[entity].parent;
+        string name = composition.nodes[entity].name;
+        size_t[] scenes = prefabScenes(composition, prefab);
+        UiDropdownItem[] items;
+        ulong shown = 1;
+        foreach (index, scene; scenes)
+        {
+            CompositionNode node = composition.nodes[scene];
+            bool visible = sceneShown(composition, scene);
+            placementScenes ~= node.localId;
+            items ~= UiDropdownItem(index + 1, 0, index + 1, node.name ~ (visible ? " (shown in game)" : ""));
+            shown = visible ? index + 1 : shown;
+        }
+        string text, action;
+        if (scenes.length == 1)
+        {
+            text = name ~ " is in no scene. This shows it in " ~ composition.nodes[scenes[0]].name ~
+                ", the scene this prefab already has.";
+            action = "Show in " ~ composition.nodes[scenes[0]].name;
+        }
+        else if (scenes.length != 0)
+        {
+            text = name ~ " is in no scene. Choose which of this prefab's scenes shows it.";
+            action = "Show in this scene";
+            cast(void) ui.setDropdownItems(ui.findControl(modelerPlaceChoiceIdentifier), items);
+            cast(void) ui.selectDropdownItem(ui.findControl(modelerPlaceChoiceIdentifier), shown);
+        }
+        else if (domainShowsScene(composition, compositionDomain(composition, prefab)))
+        {
+            text = name ~ " is in no scene. Its domain already shows a scene from another prefab, and a domain shows " ~
+                "one scene. Add the object to that prefab instead.";
+        }
+        else
+        {
+            text = newSceneText(prefab);
+            action = addText;
+        }
+        setField(modelerPlaceTextIdentifier, text);
+        setField(modelerPlaceButtonIdentifier, action);
+        cast(void) ui.setVisible(ui.findControl(modelerPlaceChoiceIdentifier), scenes.length > 1);
+        cast(void) ui.setVisible(ui.findControl(modelerPlaceButtonIdentifier), action.length != 0);
+    }
+
+    /// Adds a scene to the prefab whose entities nothing shows and puts them in it, keeping them, the
+    /// view and the selection as they are.
+    private void addMissingScene()
+    {
+        size_t prefab = prefabWithoutScene();
+        if (prefab == size_t.max)
+        {
+            return;
+        }
+        size_t[] rows = entitiesWithoutScene(prefab);
+        string[] localIds;
+        foreach (row; rows)
+        {
+            localIds ~= composition.nodes[row].localId;
+        }
+        string names = entityNames(rows);
+        string name = modelerAddDefaultName(missingSceneKind());
+        string scene, error;
+        if (!ensureBuiltinScene(newEntityKind(missingSceneKind()), scene, error) ||
+            !addEntity(name, scene, [0, 0, 0], error, true, false, prefab, localIds))
+        {
+            showStatus(error);
+            return;
+        }
+        showStatus("Added " ~ name ~ ", which shows " ~ names ~ ".");
+    }
+
+    /// Shows the selected entities that are in no scene in one their prefab already has.
+    private void showInExistingScene()
+    {
+        size_t entity = compositionEntity(composition, selectedNode);
+        ulong choice = placementScenes.length == 1 ? 1 : layoutChoice(modelerPlaceChoiceIdentifier);
+        if (entity == size_t.max || choice == 0 || choice > placementScenes.length)
+        {
+            showStatus("Choose a scene first.");
+            return;
+        }
+        CompositionNode node = composition.nodes[entity];
+        string host = placementScenes[choice - 1];
+        size_t scene = size_t.max;
+        foreach (row; prefabScenes(composition, node.parent))
+        {
+            scene = composition.nodes[row].localId == host ? row : scene;
+        }
+        if (scene == size_t.max)
+        {
+            return;
+        }
+        size_t[] rows;
+        string[] localIds;
+        foreach (row; entitiesWithoutScene(node.parent))
+        {
+            if (row == entity || selectedEntities.canFind(row))
+            {
+                rows ~= row;
+                localIds ~= composition.nodes[row].localId;
+            }
+        }
+        string names = entityNames(rows);
+        string sceneName = composition.nodes[scene].name;
+        size_t domain = compositionDomain(composition, entity);
+        bool cutscenes = showsScenesInCutscenes(composition.sourceRoot);
+        bool view = !domainShowsScene(composition, domain) && !cutscenes;
+        bool visible = view || cutscenes || sceneShown(composition, scene);
+        FileState[] before = modelerSnapshot();
+        size_t existing, index;
+        string error;
+        bool written = placeEntitiesInScene(node.prefabPath, host, error, localIds) &&
+            ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error);
+        if (written && view)
+        {
+            written = entityComponent(composition, scene, sceneViewComponentType, existing) ?
+                writeComponentProperty(node.prefabPath, host, composition.nodes[existing].componentIndex, "enabled",
+                    JSONValue(true), error) :
+                appendComponent(node.prefabPath, host,
+                    newSceneView(isMenuDomain(composition.manifestPath, node.domainIdentifier)), index, error);
+        }
+        if (!written)
+        {
+            showStatus(error);
+            return;
+        }
+        recordModeler("Show " ~ names ~ " in " ~ sceneName, before);
+        reloadKeepingSelection();
+        showStatus(names ~ (rows.length == 1 ? " is" : " are") ~ " now in " ~ sceneName ~ (visible ? "." :
+            ", which the game does not show. Its domain shows another scene."));
+    }
+
+    /// Reads the composition again and selects the same rows, also when several entities are selected.
+    private void reloadKeepingSelection()
+    {
+        const(CompositionNode)[] chosen;
+        foreach (row; selectedEntities)
+        {
+            chosen ~= composition.nodes[row];
+        }
+        reloadComposition(null, null, CompositionNodeKind.manifest);
+        size_t[] rows;
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind == CompositionNodeKind.entity && chosen.canFind!(other =>
+                other.prefabPath == node.prefabPath && other.localId == node.localId &&
+                other.domainIdentifier == node.domainIdentifier))
+            {
+                rows ~= index;
+            }
+        }
+        if (rows.length > 1)
+        {
+            selectNode(selectedNode, true, rows);
+        }
     }
 
     // --- Artwork ---
@@ -6177,6 +6438,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case modelerArtworkChooseIdentifier: chooseArtwork(); return true;
             case modelerArtworkClearIdentifier: clearArtwork(); return true;
             case modelerSceneViewIdentifier: toggleSceneView(); return true;
+            case modelerEmptyButtonIdentifier: addMissingScene(); return true;
+            case modelerPlaceButtonIdentifier:
+                if (placementScenes.length != 0)
+                {
+                    showInExistingScene();
+                }
+                else
+                {
+                    addMissingScene();
+                }
+                return true;
             case modelerAudioSourceIdentifier:
                 if (selectedAudioSource())
                 {
@@ -6292,18 +6564,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// The local identifier of the entity in prefab row `prefab` that holds a scene instance, which
-    /// new entities are placed in.
+    /// new entities are placed in: the one the game shows, otherwise the first.
     private string sceneHost(size_t prefab)
     {
-        foreach (index, node; composition.nodes)
+        size_t[] scenes = prefabScenes(composition, prefab);
+        foreach (scene; scenes)
         {
-            if (node.kind == CompositionNodeKind.component && node.name == "bluelava.scene.instance" &&
-                composition.nodes[node.parent].parent == prefab)
+            if (sceneShown(composition, scene))
             {
-                return node.localId;
+                return composition.nodes[scene].localId;
             }
         }
-        return null;
+        return scenes.length == 0 ? null : composition.nodes[scenes[0]].localId;
     }
 
     private size_t firstDomain()
@@ -6814,21 +7086,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         else
         {
             NewEntity kind = newEntityKind(addKind);
-            asSceneInstance = kind == NewEntity.world2D;
-            string file = builtinSceneFile(kind);
-            if (file.length != 0)
+            asSceneInstance = kind == NewEntity.world2D || kind == NewEntity.world3D;
+            if (!ensureBuiltinScene(kind, scene, error))
             {
-                if (ensureSourceFile(composition, buildPath("scene", designerSceneDirectory, file),
-                    builtinSceneText(kind), error) is null)
-                {
-                    failDialog(modelerAddErrorIdentifier, error);
-                    return;
-                }
-                if (asSceneInstance)
-                {
-                    lightWorldScene();
-                }
-                scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
+                failDialog(modelerAddErrorIdentifier, error);
+                return;
             }
         }
         if (addEntity(name, scene, position, error, asSceneInstance, addKind == modelerAddAudioSource))
@@ -6841,14 +7103,41 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    /// Appends an entity named `name` at `position` to the target prefab (creating the first domain
-    /// and prefab if needed), mounting `scene` or instantiating it as the prefab's scene host, or
-    /// giving it an audio source.
+    /// Writes the project's copy of the built-in scene for `kind` unless it has one, and gives its
+    /// resource, or null for a kind without a scene.
+    private bool ensureBuiltinScene(NewEntity kind, out string scene, out string error)
+    {
+        string file = builtinSceneFile(kind);
+        if (file.length == 0)
+        {
+            return true;
+        }
+        if (ensureSourceFile(composition, buildPath("scene", designerSceneDirectory, file), builtinSceneText(kind),
+            error) is null)
+        {
+            return false;
+        }
+        if (kind == NewEntity.world2D)
+        {
+            lightWorldScene();
+        }
+        scene = "@scene:" ~ designerSceneDirectory ~ "/" ~ file;
+        return true;
+    }
+
+    /// Appends an entity named `name` at `position` to prefab row `prefab`, or to the target prefab
+    /// (creating the first domain and prefab if needed), mounting `scene` or instantiating it as the
+    /// prefab's scene host, or giving it an audio source. A scene host added to show the entities
+    /// `shown` leaves the selection as it is; otherwise the new entity is selected.
     private bool addEntity(string name, string scene, double[3] position, out string error,
-        bool asSceneInstance = false, bool asAudioSource = false)
+        bool asSceneInstance = false, bool asAudioSource = false, size_t prefab = size_t.max,
+        const(string)[] shown = null)
     {
         FileState[] before = modelerSnapshot();
-        size_t prefab = ensureTargetPrefab(name, error);
+        if (prefab == size_t.max)
+        {
+            prefab = ensureTargetPrefab(name, error);
+        }
         if (prefab == size_t.max)
         {
             return false;
@@ -6883,13 +7172,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string base = name.toLower.replace(" ", "-");
         if (!appendEntity(composition.nodes[prefab].prefabPath, newEntity(name, components, position, host), base,
             localId, error) ||
-            (asSceneInstance && !placeEntitiesInScene(composition.nodes[prefab].prefabPath, localId, error)))
+            (asSceneInstance && !placeEntitiesInScene(composition.nodes[prefab].prefabPath, localId, error, shown)))
         {
             return false;
         }
         recordModeler("Add " ~ name, before);
         showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
-        if (asAudioSource)
+        if (shown.length != 0)
+        {
+            reloadKeepingSelection();
+        }
+        else if (asAudioSource)
         {
             propertyNotice = addedAudioSourceStatus(name);
             showStatus(propertyNotice);
@@ -10990,6 +11283,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             viewport.setDimension(dimension);
         }
+        showScenePlacement();
     }
 
     private void setChecked(string identifier, bool enabled)

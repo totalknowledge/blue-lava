@@ -244,6 +244,7 @@ enum NewEntity
     none,
     empty,
     world2D,
+    world3D,
     quad2D,
     box,
     sphere,
@@ -261,6 +262,7 @@ NewEntity newEntityKind(ulong item)
     {
         case modelerAddEmpty: return NewEntity.empty;
         case modelerAddWorld2D: return NewEntity.world2D;
+        case modelerAddWorld3D: return NewEntity.world3D;
         case modelerAddQuad2D: return NewEntity.quad2D;
         case modelerAddBox: return NewEntity.box;
         case modelerAddSphere: return NewEntity.sphere;
@@ -281,6 +283,7 @@ string builtinSceneFile(NewEntity kind)
     {
         case NewEntity.none, NewEntity.empty: return null;
         case NewEntity.world2D: return "world-2d.x3d";
+        case NewEntity.world3D: return "world-3d.x3d";
         case NewEntity.quad2D: return "quad-2d.x3d";
         case NewEntity.box: return "box.x3d";
         case NewEntity.sphere: return "sphere.x3d";
@@ -292,7 +295,7 @@ string builtinSceneFile(NewEntity kind)
     }
 }
 
-/// The X3D scene `builtinSceneFile(kind)` holds: a 2D starting scene/quad, a unit primitive, a
+/// The X3D scene `builtinSceneFile(kind)` holds: a 2D or 3D starting scene, a 2D quad, a unit primitive, a
 /// light or a viewpoint.
 string builtinSceneText(NewEntity kind)
 {
@@ -305,6 +308,12 @@ string builtinSceneText(NewEntity kind)
             content = `<NavigationInfo headlight="true"/>` ~
                 `<Background skyColor="0.04 0.06 0.1"/>` ~
                 `<Transform translation="0 0 40"><OrthoViewpoint position="0 0 0" fieldOfView="-16 -9 16 9"/></Transform>`;
+            break;
+        case NewEntity.world3D:
+            // Looks at the origin, where new entities are placed, from a little above.
+            content = `<NavigationInfo headlight="true"/>` ~
+                `<Background skyColor="0.04 0.06 0.1"/>` ~
+                `<Viewpoint position="0 3 10" orientation="-1 0 0 0.2914568" description="Camera"/>`;
             break;
         case NewEntity.quad2D:
             content = `<Shape>` ~ material ~
