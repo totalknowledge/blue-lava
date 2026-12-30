@@ -10,9 +10,10 @@ import bluelava.core.manifest : ContentPackageKind, GameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion;
 import bluelava.core.scripting : scriptWorkerPathEnvironment;
 import bluelava.core.types : validIdentifier;
+import std.algorithm.iteration : map;
 import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
-import std.array : join, replace;
+import std.array : array, join, replace;
 import std.conv : to;
 import std.file : dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, readText, rmdirRecurse,
     SpanMode, write;
@@ -1330,6 +1331,30 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
         return 1;
     }
 
+    BundleAssetEntry[] visualCRuntime;
+    version (Windows)
+    {
+        string[] missingRuntime;
+        if (!collectVisualCRuntime([prodPlayerExe] ~ runtimeLibs.map!(entry => entry.sourcePath).array,
+            findVisualCRedist(), visualCRuntime, missingRuntime, err))
+        {
+            stderr.writeln("bluelavacli: ", err);
+            return 1;
+        }
+        if (visualCRuntime.length != 0)
+        {
+            notices ~= "\nMicrosoft Visual C++ Runtime (" ~ visualCRuntime.map!(entry => entry.relativeDestination)
+                .join(", ") ~ "): Copyright (c) Microsoft Corporation. Distributed unmodified under the Microsoft " ~
+                "Visual Studio license terms.\n";
+        }
+        if (missingRuntime.length != 0)
+        {
+            stderr.writeln("bluelavacli: warning: the bundle does not include ", missingRuntime.join(", "),
+                ". Install Visual Studio 2026 or its C++ Build Tools and build again, or have players install ",
+                "https://aka.ms/vc14/vc_redist.x64.exe");
+        }
+    }
+
     BundleAssetEntry[] scriptRuntimeFiles;
     foreach (language, home; options.scriptRuntimes)
     {
@@ -1365,6 +1390,7 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     bundleOpts.executableName = exeName;
     bundleOpts.builtinResourcesDir = hasBuiltinRes ? builtinResDir : null;
     bundleOpts.runtimeLibraries = runtimeLibs;
+    bundleOpts.programLibraries = visualCRuntime;
     bundleOpts.workerExecutables = workers ~ scriptRuntimeFiles;
     bundleOpts.licenseFiles = licenseFiles;
     bundleOpts.generatedNoticeText = notices;
@@ -1386,7 +1412,7 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     writeln("  Executable: ", buildPath(bundleOutputDir, exeName),
         options.headless ? " (headless)" : " (windowed)");
     writeln("  Packages:   ", cookRep.packages.length);
-    writeln("  Libraries:  ", runtimeLibs.length, " shared library file(s), ",
+    writeln("  Libraries:  ", runtimeLibs.length + visualCRuntime.length, " shared library file(s), ",
         workers.length, " sandbox worker(s)");
     if (scriptLanguages.length != 0)
     {

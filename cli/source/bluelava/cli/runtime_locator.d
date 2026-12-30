@@ -311,6 +311,103 @@ bool readNeededLibraries(string binaryPath, out string[] needed, out string erro
     }
 }
 
+/// Collects the Visual C++ runtime DLLs that the given PE files import, directly or through each other,
+/// from a Visual Studio redistributable folder. DLLs that the folder does not have go to `missing`.
+bool collectVisualCRuntime(const string[] binaries, string redistDir, out BundleAssetEntry[] libraries,
+    out string[] missing, out string error)
+{
+    string[string] available;
+    if (redistDir.length != 0)
+    {
+        foreach (entry; dirEntries(redistDir, "*.dll", SpanMode.shallow))
+        {
+            available[baseName(entry.name).toLower] = entry.name;
+        }
+    }
+
+    bool[string] visited;
+    string[] queue = binaries.dup;
+    while (queue.length != 0)
+    {
+        string[] imports;
+        if (!readPeImportedLibraries(queue[0], imports, error))
+        {
+            return false;
+        }
+        queue = queue[1 .. $];
+        foreach (name; imports)
+        {
+            string key = name.toLower;
+            if (key in visited || !["vcruntime140", "msvcp140", "concrt140"].canFind!(p => key.startsWith(p)))
+            {
+                continue;
+            }
+            visited[key] = true;
+            if (auto path = key in available)
+            {
+                libraries ~= BundleAssetEntry(*path, name);
+                queue ~= *path;
+            }
+            else
+            {
+                missing ~= name;
+            }
+        }
+    }
+    return true;
+}
+
+/// Picks the newest x64 runtime folder from `vswhere -find` output. The Sulfur SDK needs Visual Studio 2026,
+/// and a game loads an older DLL beside it even when Windows has a newer one, so older runtimes are skipped.
+string newestVisualCRedist(string vswhereOutput)
+{
+    int[] newest = [14, 50];
+    string found;
+    foreach (line; vswhereOutput.replace("\\", "/").lineSplitter)
+    {
+        // .../VC/Redist/MSVC/<version>/x64/Microsoft.VC145.CRT/vcruntime140.dll
+        string folder = dirName(line.strip);
+        int[] candidate;
+        try
+        {
+            candidate = baseName(dirName(dirName(folder))).split(".").to!(int[]);
+        }
+        catch (Exception)
+        {
+            continue;
+        }
+        if (candidate >= newest)
+        {
+            newest = candidate;
+            found = folder;
+        }
+    }
+    return found;
+}
+
+version (Windows)
+{
+    /// Finds the redistributable Visual C++ runtime of the developer's own Visual Studio or Build Tools.
+    string findVisualCRedist()
+    {
+        import std.process : Config, execute;
+
+        string vswhere = buildPath(environment.get("ProgramFiles(x86)", `C:\Program Files (x86)`),
+            "Microsoft Visual Studio", "Installer", "vswhere.exe");
+        try
+        {
+            // Without -prerelease, vswhere leaves out previews, which may not be redistributed.
+            auto result = execute([vswhere, "-products", "*", "-utf8", "-find",
+                `VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll`], null, Config.suppressConsole);
+            return result.status == 0 ? newestVisualCRedist(result.output) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+}
+
 /// Locates Blue Lava Player executables, redistributable shared libraries, embed workers,
 /// built-in resources, shader tools, and license notices from Bazel runfiles or installed layouts.
 struct CliRuntimeLocator
