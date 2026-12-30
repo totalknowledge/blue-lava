@@ -8611,7 +8611,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         commitInterfaceFields();
         string error;
-        InterfaceDocument loaded = InterfaceDocument.load(buildPath(interfaceSourceRoot(), uiFiles[index]), error);
+        InterfaceDocument loaded = InterfaceDocument.load(
+            buildNormalizedPath(interfaceSourceRoot(), uiFiles[index]), error);
         uiDocument = loaded;
         uiDirty = false;
         selectInterfaceFileItem(index);

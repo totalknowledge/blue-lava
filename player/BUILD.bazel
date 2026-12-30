@@ -158,7 +158,10 @@ d_binary(
 DEV_COOKING_TOOLS = [
     "//tools:glslc",
     "//tools:spirv-val",
-]
+] + select({
+    "@platforms//os:windows": ["@sulfur//tools/dependencies/vulkan:shader_runtime"],
+    "//conditions:default": [],
+})
 
 d_library(
     name = "player_dev_cooking",

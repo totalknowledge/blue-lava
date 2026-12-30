@@ -22,7 +22,7 @@ import std.math : abs;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, SpanMode,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
+import std.path : absolutePath, buildNormalizedPath, buildPath, dirName, rootName;
 import std.string : indexOf;
 import std.process : environment;
 import std.typecons : BlackHole;
@@ -30,9 +30,30 @@ import std.typecons : BlackHole;
 private string scratchDirectory(string name)
 {
     string root = environment.get("TEST_TMPDIR", tempDir());
-    string directory = buildPath(root, "designer-test-" ~ name);
+    string directory = buildNormalizedPath(root, "designer-test-" ~ name);
     mkdirRecurse(directory);
     return directory;
+}
+
+/// The path of one of the test's data files. Bazel links them into the working directory, except on
+/// Windows PCs without symbolic links, where a manifest lists them.
+private string runfilePath(string relative)
+{
+    import std.string : lineSplitter;
+
+    string manifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (!exists(relative) && manifest.length != 0)
+    {
+        string entry = "_main/" ~ relative ~ " ";
+        foreach (line; readText(manifest).lineSplitter)
+        {
+            if (line.startsWith(entry))
+            {
+                return line[entry.length .. $];
+            }
+        }
+    }
+    return relative;
 }
 
 // Resizing the pane horizontally moves its center but leaves vertical FOV and pixel scale intact.
@@ -94,8 +115,14 @@ unittest
 // Locating the CLI
 unittest
 {
+    import std.file : chdir, getcwd;
+
     string directory = scratchDirectory("locate");
     scope (exit) rmdirRecurse(directory);
+    // The search also walks up from the working directory, which on Windows is inside Bazel's build folder.
+    string started = getcwd();
+    chdir(directory);
+    scope (exit) chdir(started);
     string runfiles = buildPath(directory, "bluelava-designer.runfiles");
     mkdirRecurse(buildPath(runfiles, "_main", "cli"));
     string runfilesCli = buildPath(runfiles, "_main", "cli", cliExecutableName);
@@ -1508,10 +1535,23 @@ unittest
     auto process = new BuildProcess(loop, (const(char)[] text) { output ~= text; },
         (int status) { finishedStatus = status; });
 
+    version (Windows)
+    {
+        string[] printing = ["cmd.exe", "/c", "echo one& echo two 1>&2& exit 3"];
+        string[] waiting = ["ping.exe", "-n", "30", "127.0.0.1"];
+        enum newline = "\r\n";
+    }
+    else
+    {
+        string[] printing = ["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"];
+        string[] waiting = ["/bin/sh", "-c", "sleep 30"];
+        enum newline = "\n";
+    }
+
     string error;
-    assert(process.start(["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"], error), error);
+    assert(process.start(printing, error), error);
     assert(process.isRunning());
-    assert(!process.start(["/bin/true"], error));
+    assert(!process.start(waiting, error));
     assert(error.canFind("already running"));
     for (int attempt = 0; attempt < 500 && finishedStatus == int.min; ++attempt)
     {
@@ -1519,20 +1559,20 @@ unittest
     }
     assert(finishedStatus == 3);
     assert(!process.isRunning());
-    assert(output.canFind("one\n") && output.canFind("two\n"));
+    assert(output.canFind("one") && output.canFind("two") && output.canFind(newline));
 
     finishedStatus = int.min;
     assert(!process.start(["/nonexistent/bluelavacli"], error));
     assert(error.canFind("unable to start"));
     assert(!process.isRunning());
 
-    assert(process.start(["/bin/sh", "-c", "sleep 30"], error), error);
+    assert(process.start(waiting, error), error);
     process.cancel();
     assert(!process.isRunning());
     assert(finishedStatus == int.min);
 
     auto unattached = new BuildProcess(null, (const(char)[] text) {}, (int status) {});
-    assert(!unattached.start(["/bin/true"], error));
+    assert(!unattached.start(waiting, error));
 }
 
 private void writeBareProject(string path, string identifier, string displayName, string buildRoot = "build")
@@ -1589,7 +1629,7 @@ unittest
     write(buildPath(sdk, "cli", "BUILD.bazel"), "");
     write(buildPath(sdk, "MODULE.bazel"), "module(\n    name = \"blue-lava\",\n)\n");
     assert(findBlueLavaRoot([buildPath(sdk, "nested", "down")]) == sdk);
-    assert(findBlueLavaRoot([buildPath(root, "missing")]) is null);
+    assert(findBlueLavaRoot([buildPath(rootName(root), "missing")]) is null);
     string installed = buildPath(root, "installed");
     mkdirRecurse(buildPath(installed, "share", "bluelava"));
     write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1229");
@@ -4224,7 +4264,7 @@ unittest
         override bool drawSvg(string source, string destination, uint width, uint height, out string error)
         {
             drawn ~= [width, height];
-            copy("resources/branding/icon.png", destination);
+            copy(runfilePath("resources/branding/icon.png"), destination);
             return true;
         }
 
@@ -4241,7 +4281,7 @@ unittest
     string game = buildPath(project, "project", "game");
     mkdirRecurse(buildPath(game, "prefab"));
     mkdirRecurse(buildPath(game, "asset", "sea life"));
-    copy("resources/branding/icon.png", buildPath(game, "asset", "sea life", "lantern & fish.png"));
+    copy(runfilePath("resources/branding/icon.png"), buildPath(game, "asset", "sea life", "lantern & fish.png"));
     write(buildPath(root, "fish.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">` ~
         `<rect width="200" height="100" fill="red"/></svg>`);
     write(buildPath(game, "manifest.json"), `{"identifier": "reef", "title": "Reef",
@@ -5035,8 +5075,8 @@ unittest
     assert(boxes[hidden.findIdentifier("margin")].shown && !boxes[hidden.findIdentifier("margin")].revealed);
 
     // Skins, fonts and images resolve the way the game's content references do.
-    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == "/p/game/asset/ui-skins.svg");
-    assert(contentPath("/p/game", "content://@font:a.ttf") == "/p/game/font/a.ttf");
+    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == buildNormalizedPath("/p/game/asset/ui-skins.svg"));
+    assert(contentPath("/p/game", "content://@font:a.ttf") == buildNormalizedPath("/p/game/font/a.ttf"));
     assert(contentPath("/p/game", "content://@asset:../secret") is null);
     assert(contentPath("/p/game", "https://example.com/a.svg") is null);
     string skinned = buildPath(root, "ui", "skinned.json");
@@ -5789,8 +5829,8 @@ unittest
     assert(ui.modals[typographyDialog] && readText(menu.path) == original);
     assert(!exists(buildPath(game, "asset", "fonts", "invalid.ttf")));
     string regular = buildPath(root, "Test-Regular.ttf");
-    copy("resources/fonts/LiberationSans-Regular.ttf", regular);
-    copy("resources/fonts/LiberationSans-Bold.ttf", buildPath(root, "Test-Bold.ttf"));
+    copy(runfilePath("resources/fonts/LiberationSans-Regular.ttf"), regular);
+    copy(runfilePath("resources/fonts/LiberationSans-Bold.ttf"), buildPath(root, "Test-Bold.ttf"));
     controller.onUiEvent(buttonEvent(typographyBrowse));
     closeSelector(ui, controller, regular);
     assert(ui.dropdownLabels[typographyWeight] == ["Regular", "Bold"]);
@@ -5876,7 +5916,7 @@ unittest
 
     import std.file : copy;
     string png = buildPath(assets, "fish.png");
-    copy("resources/branding/icon.png", png);
+    copy(runfilePath("resources/branding/icon.png"), png);
     choose(png);
     assert(controller.openInterface().background() == "content://@asset:fish.png");
     assert(!exists(buildPath(assets, "backgrounds", "fish.png")));
@@ -5900,14 +5940,14 @@ unittest
     string assets = buildPath(game, "asset");
     mkdirRecurse(assets);
     string bgPath = buildPath(assets, "backdrop.png");
-    copy("resources/branding/icon.png", bgPath);
+    copy(runfilePath("resources/branding/icon.png"), bgPath);
     string originalPng = buildPath(assets, "hero.png");
-    copy("resources/branding/icon.png", originalPng);
+    copy(runfilePath("resources/branding/icon.png"), originalPng);
     string replacementSvg = buildPath(root, "hero next.svg");
     string svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24"/></svg>`;
     write(replacementSvg, svgMarkup);
     string replacementPng = buildPath(root, "hero-v2.png");
-    copy("resources/branding/icon.png", replacementPng);
+    copy(runfilePath("resources/branding/icon.png"), replacementPng);
 
     string error;
     auto menu = InterfaceDocument.create(game, "menu", error);
@@ -7833,7 +7873,7 @@ unittest
     write(buildPath(game, "manifest.json"), `{"identifier":"garden","title":"Garden","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"]}`);
     auto atlas = buildPath(root, "garden.png");
-    copy("resources/branding/icon.png", atlas);
+    copy(runfilePath("resources/branding/icon.png"), atlas);
     auto ui = new FakeUi();
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
         new ProjectCatalog(buildPath(root, "settings.json"), root));
@@ -7932,7 +7972,7 @@ unittest
     mkdirRecurse(buildPath(game, "scene"));
     mkdirRecurse(buildPath(game, "asset"));
     auto sheet = buildPath(game, "asset", "sheet.png");
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     write(buildPath(game, "scene", "world.x3d"), builtinSceneText(NewEntity.world2D));
     write(buildPath(game, "manifest.json"), `{"identifier":"sample","title":"Sample","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"],
@@ -7990,7 +8030,7 @@ unittest
     remove(sheet);
     controller.onUiEvent(buttonEvent(spriteButton));
     assert(ui.texts[spriteStatus].canFind("Missing frame"), ui.texts[spriteStatus]);
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     string folder = buildPath(root, "sequence");
     mkdirRecurse(folder);
     copy(sheet, buildPath(folder,"02.png"));

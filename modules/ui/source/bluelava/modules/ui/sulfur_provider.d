@@ -3818,6 +3818,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     auto path = sulfur_ui_file_selector_path(ctrl.modal);
                     if (path !is null)
                         ev.text = path.fromStringz.idup;
+                    version (Windows)
+                    {
+                        // Sulfur separates folders with forward slashes.
+                        import std.array : replace;
+                        ev.text = ev.text.replace("/", "\\");
+                    }
                 }
                 break;
             case SULFUR_UI_MODAL_DISMISSED: ev.kind = UiEventKind.modalDismissed; break;
@@ -4547,7 +4553,7 @@ unittest
 unittest
 {
     import std.file : mkdir, rmdirRecurse, tempDir, write;
-    import std.path : buildPath;
+    import std.path : buildNormalizedPath, buildPath;
     import std.process : environment;
     import std.uuid : randomUUID;
 
@@ -4615,7 +4621,7 @@ unittest
     // Activation queues the modal close for the following dispatch.
     assert(!provider.isModalOpen(file));
     assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
-    assert(listener.results == [buildPath(folder, "b.PNG")]);
+    assert(listener.results == [buildNormalizedPath(folder, "b.PNG")]);
     assert(provider.openBlockingModals == 1 && !provider.findControl("pick").isValid());
 
     auto directory = open("pick", UiFileSelectorMode.directory);
@@ -4664,7 +4670,7 @@ unittest
             assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
         }
         assert(sulfur_event_dispatch(events, 0, null) == SULFUR_STATUS_SUCCESS);
-        assert(listener.results[$ - 1] == buildPath(folder, natural ? "b.PNG" : "c10.png"),
+        assert(listener.results[$ - 1] == buildNormalizedPath(folder, natural ? "b.PNG" : "c10.png"),
             listener.results.to!string);
     }
     assert(provider.destroyControl(parent));
