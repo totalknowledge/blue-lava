@@ -2047,6 +2047,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                     drag = shift || flat() ? Drag.pan : Drag.orbit;
                 else if (event.control_index == leftButton)
                 {
+                    if (listener !is null)
+                        listener.viewportPressed();
                     paneX = area.x;
                     paneY = area.y;
                     additivePick = control;

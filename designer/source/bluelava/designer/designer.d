@@ -1238,6 +1238,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The text field the Edit menu works on, and its selection when it lost focus.
     private UiControlHandle editField;
     private string editFieldIdentifier;
+    private bool editFieldFocused;
     private size_t editAnchor;
     private size_t editCaret;
     private uint shownEdits;
@@ -1578,10 +1579,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     kind == UiControlKind.textField;
                 editField = isText ? event.control : UiControlHandle.init;
                 editFieldIdentifier = isText ? event.controlIdentifier : null;
+                editFieldFocused = isText;
             }
             else if (event.kind == UiEventKind.focusLost && event.control == editField)
             {
                 cast(void) ui.getTextSelection(editField, editAnchor, editCaret);
+                editFieldFocused = false;
             }
             return false;
         }
@@ -10678,6 +10681,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     // --- DomainViewportListener ---
+
+    /// Pressing the viewport leaves the focused field where it is, so save what was typed there before
+    /// the press selects something else and fills the fields again.
+    void viewportPressed()
+    {
+        if (!editFieldFocused || applyingFields)
+        {
+            return;
+        }
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.control = editField;
+        left.controlIdentifier = editFieldIdentifier;
+        onUiEvent(left);
+        editFieldFocused = true;
+    }
 
     void viewportPick(size_t[] hits, bool additive, bool range, bool box = false)
     {

@@ -2783,6 +2783,27 @@ unittest
     assert(ui.texts[modelerXIdentifier] == "1");
     assert(ui.texts[statusIdentifier].canFind("must be numbers"));
 
+    // Pressing the viewport saves a typed value while its field still has the focus.
+    ui.fieldEdits[modelerXIdentifier] = UiTextEdit.selectAll;
+    UiEvent entered;
+    entered.kind = UiEventKind.focusGained;
+    entered.control = ui.findControl(modelerXIdentifier);
+    entered.controlIdentifier = modelerXIdentifier;
+    controller.onUiEvent(entered);
+    string beforeTyping = readText(prefabPath);
+    ui.texts[modelerXIdentifier] = "7";
+    controller.viewportPressed();
+    controller.viewportPick([worldRow], false, false);
+    assert(ui.texts[modelerEntityIdentifier] == "World" && ui.texts[modelerXIdentifier] == "0");
+    assert(entities()[1]["components"].array[1]["properties"]["translationX"].integer == 7);
+    string afterTyping = readText(prefabPath);
+    controller.viewportPressed();
+    entered.kind = UiEventKind.focusLost;
+    controller.onUiEvent(entered);
+    assert(readText(prefabPath) == afterTyping);
+    assert(controller.undo() && readText(prefabPath) == beforeTyping);
+    selectRow(rowNamed("Boulder"));
+
     controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
     assert(entities().length == 3);
     assert(entities()[2]["localId"].str == "rock-2" && entities()[2]["name"].str == "Boulder copy");

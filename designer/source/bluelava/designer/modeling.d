@@ -41,6 +41,8 @@ struct ColliderEdit
 /// viewport last loaded.
 interface DomainViewportListener
 {
+    /// The left button went down in the viewport, before the press selects or drags anything.
+    void viewportPressed();
     void viewportPick(size_t[] rows, bool additive, bool range, bool box = false);
     /// All changes from a single completed gesture, in parent coordinates.
     void viewportCommit(TransformEdit[] edits);
