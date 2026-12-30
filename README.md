@@ -151,7 +151,7 @@ Select an action to see what triggers it and what uses it. **Triggered by** list
 
 ### Playtest a level or screen
 
-**Run** and **Build and Run** use the active editor selection. In **Domain Modeler**, select a domain or anything under it to play that level or menu. In **UI Designer**, open the screen to try. Switch to **Projects** or select the manifest to run the normal startup sequence. Build and Run remembers your choice while the build runs. The bundle always uses the saved startup settings.
+**Run** and **Build and Run** use the active editor selection. In **Domain Modeler**, select a domain or anything under it to play that level or menu. In **UI Designer**, open the screen to try. Switch to **Projects** or select the manifest to run the normal startup sequence. The Build menu and the bar under the page buttons name what Run starts, and the bar lists the startup screens and timeline that a selected level or screen skips. **Run project** runs the normal startup sequence without changing the selection. The bar also shows whether the last command failed, and **Show output** opens its log. Build and Run remembers your choice while the build runs. The bundle always uses the saved startup settings.
 
 The development CLI accepts one domain ID or UI definition ID per run. For example, try the platformer level, its menu screen, then its normal startup.
 

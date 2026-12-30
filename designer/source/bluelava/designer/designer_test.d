@@ -838,6 +838,13 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
 
     string[][string] dropdownLabels;
     string[][string] dropdownEnabled;
+    string openDropdownIdentifier;
+
+    override bool isDropdownOpen(UiControlHandle control)
+    {
+        return openDropdownIdentifier.length != 0 && nameOf(control) == openDropdownIdentifier;
+    }
+
     ulong[string] dropdownChoice;
 
     override UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] entries)
@@ -1143,6 +1150,158 @@ unittest
     controller.onUiEvent(buttonEvent(moduleProjectsIdentifier));
     controller.onUiEvent(menuEvent(buildRunItem));
     assert(!runner.started.canFind("--interface") && !runner.started.canFind("--domain"));
+    assert(readText(buildPath(game, "manifest.json")) == manifest);
+}
+
+// The menu and the run bar name what Run starts and what it leaves out, a project run keeps the
+// selection, and failures show in the editor that started the run.
+unittest
+{
+    string root = scratchDirectory("run-target");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "harbor");
+    writeBareProject(project, "harbor", "Harbor");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    string manifest = `{"identifier":"harbor","startupDomains":[{"identifier":"trench","name":"Trench"},
+        {"identifier":"reef"},{"identifier":"cave","name":"Cave"},{"identifier":"cave-2","name":"Cave"}],
+        "startupInterfaces":[
+        {"interfaceIdentifier":"content://@ui:hud","instanceIdentifier":"bluelava.designer.startup"},
+        {"interfaceIdentifier":"content://@ui:score","domainIdentifier":"trench"},
+        {"interfaceIdentifier":"content://@ui:hidden","domainIdentifier":"reef","visible":false}],
+        "startupCutscene":{"resource":"game://@cutscene:designer.timeline","domain":"trench"}}`;
+    write(buildPath(game, "manifest.json"), manifest);
+    write(buildPath(game, "ui", "hud.json"),
+        `{"identifier":"hud","root":{"kind":"column","identifier":"root"}}`);
+    assert(startupSkippedByRun(project, null, null).length == 0);
+    assert(startupSkippedByRun(project, "trench", null) == ["startup timeline", "startup screen hud"]);
+    assert(startupSkippedByRun(project, "reef", null) ==
+        ["startup timeline", "startup screen hud", "startup screen score"]);
+    assert(startupSkippedByRun(project, null, "hud") == ["startup timeline", "startup screen score"]);
+
+    auto ui = new FakeUi();
+    auto runner = new FakeRunner();
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    string[] labels()
+    {
+        return ui.dropdownLabels[buildMenuIdentifier];
+    }
+    void finish(int status)
+    {
+        runner.running = false;
+        controller.buildFinished(status);
+    }
+    void selectRow(string text)
+    {
+        UiEvent select;
+        select.kind = UiEventKind.collectionSelectionChanged;
+        select.controlIdentifier = modelerHierarchyIdentifier;
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+            if (ui.items[id].text == text)
+                select.itemId = id;
+        assert(select.itemId != 0, text);
+        controller.onUiEvent(select);
+    }
+    bool runsProject()
+    {
+        return runner.started[1] == "run" && !runner.started.canFind("--domain") &&
+            !runner.started.canFind("--interface");
+    }
+
+    assert(labels() == ["Run project", "Build and Run project", "Build", "Package...", "Clean"]);
+    assert(ui.texts[runTargetIdentifier] == "Run starts the whole project.");
+    assert(!ui.visible[runProjectIdentifier] && !ui.visible[runLastIdentifier]);
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runsProject());
+    finish(0);
+
+    import bluelava.designer.modeling : DomainViewport;
+    static final class ShownViewport : BlackHole!DomainViewport
+    {
+        bool shown;
+        override void setVisible(bool visible) { shown = visible; }
+    }
+    auto viewport = new ShownViewport();
+    controller.attachViewport(viewport);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    assert(viewport.shown);
+    ui.openDropdownIdentifier = buildMenuIdentifier;
+    controller.pollInput();
+    assert(!viewport.shown);
+    ui.openDropdownIdentifier = null;
+    controller.pollInput();
+    assert(viewport.shown);
+    selectRow("Domain: Cave");
+    assert(labels()[0].startsWith("Run from domain Cave (cave"));
+    selectRow("Domain: Trench");
+    assert(labels() == ["Run from domain Trench", "Build and Run from domain Trench", "Run project",
+        "Build and Run project", "Build", "Package...", "Clean"], labels().to!string);
+    assert(ui.texts[runTargetIdentifier] == "Run starts from domain Trench and skips: " ~
+        "startup timeline, startup screen hud.", ui.texts[runTargetIdentifier]);
+    assert(ui.visible[runProjectIdentifier]);
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runner.started.canFind(["--domain", "trench"]));
+    assert(ui.texts[runResultIdentifier] == "Running Harbor from domain Trench...");
+    assert(ui.visible[runLastIdentifier]);
+    assert(!ui.enabled[runProjectIdentifier]);
+    finish(1);
+    assert(ui.enabled[runProjectIdentifier]);
+    assert(ui.texts[runResultIdentifier] == "Run from domain Trench failed with exit status 1.");
+    assert(ui.texts[statusIdentifier] == ui.texts[runResultIdentifier]);
+
+    // A project run from the editor keeps the selection for the next run.
+    controller.onUiEvent(buttonEvent(runProjectIdentifier));
+    assert(runsProject());
+    assert(ui.texts[runResultIdentifier] == "Running project Harbor...");
+    finish(0);
+    controller.onUiEvent(menuEvent(buildBuildAndRunProjectItem));
+    assert(runner.started[1] == "build");
+    finish(0);
+    assert(runsProject());
+    finish(0);
+    assert(ui.texts[runTargetIdentifier].canFind("Run starts from domain Trench"));
+    controller.onUiEvent(menuEvent(buildBuildAndRunItem));
+    assert(ui.texts[runResultIdentifier] == "Building Harbor, then running from domain Trench...");
+    finish(2);
+    assert(ui.texts[runResultIdentifier] ==
+        "Build failed with exit status 2. The run from domain Trench was not started.");
+
+    // Show output opens the log on the Projects page, where Run starts the project.
+    controller.onUiEvent(buttonEvent(runDetailsIdentifier));
+    assert(ui.visible[projectsPageIdentifier] && !ui.visible[runLastIdentifier]);
+    assert(labels()[0] == "Run project");
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runsProject());
+    finish(0);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    assert(labels()[0] == "Run from domain Trench");
+
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    assert(labels()[0] == "Run from screen hud");
+    assert(ui.texts[runTargetIdentifier].canFind("screen hud and skips: startup timeline, startup screen score."));
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runner.started.canFind(["--interface", "hud"]));
+    finish(0);
+    assert(ui.texts[runResultIdentifier] == "Run from screen hud finished.");
+    ui.values[headlessIdentifier] = 1;
+    UiEvent headless;
+    headless.kind = UiEventKind.checkboxChanged;
+    headless.controlIdentifier = headlessIdentifier;
+    controller.onUiEvent(headless);
+    assert(ui.texts[runTargetIdentifier].canFind("Run cannot start from screen hud: Turn off Headless"));
+    runner.started = null;
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(runner.started.length == 0 && ui.texts[runResultIdentifier].canFind("not started: Turn off Headless"));
+    controller.onUiEvent(menuEvent(buildRunProjectItem));
+    assert(runsProject());
+    finish(0);
+
+    runner.refuse = true;
+    ui.values[headlessIdentifier] = 0;
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(ui.texts[runResultIdentifier] == "Run from screen hud not started: no such program");
     assert(readText(buildPath(game, "manifest.json")) == manifest);
 }
 

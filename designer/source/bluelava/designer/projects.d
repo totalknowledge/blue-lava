@@ -6,6 +6,7 @@ module bluelava.designer.projects;
 import bluelava.designer.tiles : TileMap;
 
 import bluelava.designer.modeling : PreviewAudio;
+import bluelava.designer.timeline : timelineId;
 
 import std.algorithm.iteration : filter;
 import std.algorithm.searching : canFind, count, endsWith, startsWith;
@@ -5825,6 +5826,56 @@ string readStartupInterface(string projectRoot, out string error)
         return null;
     }
     return jsonText(member(manifest, "startupInterfaces").array[selected], "interfaceIdentifier", "");
+}
+
+/// What a project launch shows that a run of only `domain` or only the interface `screen` leaves out:
+/// the startup timeline or cutscene, then the startup screens. The Player's playtest selection
+/// (`bluelava.player.dev_selection`) applies the same rules.
+string[] startupSkippedByRun(string projectRoot, string domain, string screen)
+{
+    string[] skipped;
+    JSONValue manifest;
+    string error;
+    if ((domain.length == 0 && screen.length == 0) || !readJsonObject(manifestFile(projectRoot), manifest, error))
+    {
+        return skipped;
+    }
+    auto cutscene = "startupCutscene" in manifest;
+    if (cutscene !is null && cutscene.type == JSONType.object && jsonText(*cutscene, "resource", "").length != 0)
+    {
+        skipped ~= jsonText(*cutscene, "resource", "").endsWith("@cutscene:" ~ timelineId)
+            ? "startup timeline" : "startup cutscene";
+    }
+    string[] menus;
+    string[] gameplay;
+    bool startsInMenu;
+    auto session = "session" in manifest;
+    if (session !is null && session.type == JSONType.object)
+    {
+        menus = jsonTexts(*session, "menuDomains");
+        gameplay = jsonTexts(*session, "gameplayDomains");
+        startsInMenu = jsonFlag(*session, "startInMainMenu", false) && menus.length != 0;
+    }
+    bool playsDomain = gameplay.length != 0 ? gameplay.canFind(domain) : !menus.canFind(domain);
+    foreach (entry; jsonObjects(manifest, "startupInterfaces"))
+    {
+        string resource = jsonText(entry, "interfaceIdentifier", "");
+        ptrdiff_t prefix = resource.indexOf("@ui:");
+        string name = prefix < 0 ? resource : resource[prefix + "@ui:".length .. $];
+        string owner = jsonText(entry, "domainIdentifier", "");
+        if (!jsonFlag(entry, "visible", true) || (startsInMenu && owner.length != 0 && !menus.canFind(owner)))
+        {
+            continue;
+        }
+        bool opens = screen.length != 0 ? name == screen : owner.length != 0 ? owner == domain :
+            !(playsDomain && jsonText(entry, "instanceIdentifier", "") == startupInstance);
+        string label = "startup screen " ~ name;
+        if (!opens && !skipped.canFind(label))
+        {
+            skipped ~= label;
+        }
+    }
+    return skipped;
 }
 
 /// Replaces or clears only the Designer's startup instance in the current manifest.
