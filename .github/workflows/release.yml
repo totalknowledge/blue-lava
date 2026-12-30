@@ -10,6 +10,10 @@ on:
       - 'designer/**'
       - 'modules/ui/**'
       - 'cooking/**'
+      - 'core/**'
+      - 'modules/scene/**'
+      - 'player/**'
+      - 'tests/**'
       - 'tools/acquire-*.sh'
       - 'tools/sdks.bzl'
       - 'tools/sulfur_release.bzl'
@@ -33,7 +37,6 @@ jobs:
             container: ubuntu:26.04
             bazel: bazel
             python: python3
-            tests: //core:bluelava_core_test
           - os: windows-2025
             bazel: bazelisk
             python: python
@@ -73,7 +76,7 @@ jobs:
         run: python -c "import ctypes, pathlib; print(ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())).bluelava_module_entry)"
       # The default shell, because Git Bash on Windows rewrites arguments that start with a slash.
       - name: Run tests
-        run: ${{ matrix.bazel }} test --config=release --test_output=errors //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test ${{ matrix.tests }}
+        run: ${{ matrix.bazel }} test --config=release --test_output=errors -k //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test //core:bluelava_core_test //core:bluelava_scripting_runtime_test //modules/scene:scene_sulfur_test //player:player_test //tests/integration:content_packages_example_test
       - name: Package and verify extracted archives
         shell: bash
         run: |

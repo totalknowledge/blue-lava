@@ -1239,7 +1239,18 @@ unittest
         assert(context.domains().lookup(manifest.startupDomains[0].identifier, domain));
         assert(started, error);
         DomainStatus domainStarted = domain.start();
-        if (authorized)
+        // Sulfur has no sandbox worker for Windows yet, so an authorized mod is refused there too.
+        version (Windows)
+            enum canSandbox = false;
+        else
+            enum canSandbox = true;
+        if (authorized && !canSandbox)
+        {
+            assert(domainStarted == DomainStatus.initializationFailed && scripting.error().indexOf("worker") >= 0,
+                scripting.error());
+            assert(domain.entities().count() == 0);
+        }
+        else if (authorized)
         {
             assert(domainStarted == DomainStatus.success, scripting.error());
             assert(domain.advanceRealTime(16_666_667) == 1);
@@ -1255,6 +1266,12 @@ unittest
         }
     }
 }
+
+/// Whether to sandbox the background scripts: also when Sulfur has a sandbox worker for the platform.
+version (Windows)
+    private enum backgroundScriptModes = [false];
+else
+    private enum backgroundScriptModes = [false, true];
 
 /// A context that runs the script `thinker` of the database, from the installed game or from a public mod,
 /// for the whole game or in the startup domain.
@@ -1380,7 +1397,7 @@ unittest
     });
     scope (exit) rmdirRecurse(location);
 
-    foreach (sandboxed; [false, true])
+    foreach (sandboxed; backgroundScriptModes)
     {
         ScriptFixtureProvider fixture;
         GameplayScripting scripting;
@@ -1457,7 +1474,7 @@ unittest
     }
 
     // A domain's script: pausing the domain does not wait for the update, and stopping it ends the update.
-    foreach (sandboxed; [false, true])
+    foreach (sandboxed; backgroundScriptModes)
     {
         ScriptFixtureProvider fixture;
         GameplayScripting scripting;

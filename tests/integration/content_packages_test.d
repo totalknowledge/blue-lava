@@ -6,10 +6,12 @@ module bluelava.examples.content_packages_test;
 version (Windows)
 {
     private enum nativeFixtureName = "native_module_test.dll";
+    private enum executableSuffix = ".exe";
 }
 else
 {
     private enum nativeFixtureName = "native_module_test.so";
+    private enum executableSuffix = "";
 }
 
 import bluelava.cooking;
@@ -139,8 +141,8 @@ version (BlueLavaWebTransportLoopback) {} else unittest
         }]
     }`);
 
-    string devPlayer = "player/bluelava-player-dev-headless";
-    string prodPlayer = "player/bluelava-player-headless";
+    string devPlayer = "player/bluelava-player-dev-headless" ~ executableSuffix;
+    string prodPlayer = "player/bluelava-player-headless" ~ executableSuffix;
     assert(exists(devPlayer));
     assert(exists(prodPlayer));
 
@@ -237,7 +239,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     assert(prodRun.status == 0, "prodPlayer bundled run failed:\n" ~ prodRun.output);
 
     auto serverRun = execute([
-        "server/bluelava-server",
+        "server/bluelava-server" ~ executableSuffix,
         "--content-root", buildPath(bundleDir, "content"),
         "--publisher-key", pubKeyHex,
         "--module", absolutePath(nativeFixtureName),
@@ -460,7 +462,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
         assert(writer.closeChecked(error), error);
     }
 
-    string[] command = ["server/bluelava-server", "--game", gamePath, "--tick-rate", "250",
+    string[] command = ["server/bluelava-server" ~ executableSuffix, "--game", gamePath, "--tick-rate", "250",
         "--frames", "3", "--deployment-config", deploymentPath, "--save-store", "saves=" ~ savePath];
     auto initial = execute(command);
     assert(initial.status == 0, initial.output);
@@ -735,9 +737,9 @@ unittest
 
     string[] logs = [buildPath(work, "server.log"), buildPath(work, "player-1.log"),
         buildPath(work, "player-2.log"), buildPath(work, "untrusted.log")];
-    string[] serverCommand = ["server/bluelava-server", "--game", gamePath, "--network-listen", "127.0.0.1:" ~ port,
+    string[] serverCommand = ["server/bluelava-server" ~ executableSuffix, "--game", gamePath, "--network-listen", "127.0.0.1:" ~ port,
         "--network-certificate", certificate, "--network-private-key", key, "--frames", "1500"];
-    string[] playerCommand = ["player/bluelava-player-headless", "--game", gamePath, "--network-connect",
+    string[] playerCommand = ["player/bluelava-player-headless" ~ executableSuffix, "--game", gamePath, "--network-connect",
         "localhost:" ~ port, "--frames", "1500"];
     string[][] commands = [serverCommand, playerCommand ~ ["--network-ca", certificate],
         playerCommand ~ ["--network-ca", certificate], playerCommand];

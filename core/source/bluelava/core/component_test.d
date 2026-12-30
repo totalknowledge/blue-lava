@@ -12,8 +12,6 @@ import bluelava.core.native_modules : NativeLibrary;
 import bluelava.core.type_registry;
 import bluelava.core.types;
 import bluelava.sulfur.native;
-import core.stdc.stdlib : getenv;
-import core.stdc.string : strlen;
 
 @Component("bluelava.test.comp.position")
 private struct Position
@@ -414,15 +412,9 @@ unittest
     assert(totalY == 31.0 * 3.0);
 
     // Native C module component integration via bluelava_module_host.
-    string soPath = "./native_module_test.so";
-    const(char)* srcDir = getenv("TEST_SRCDIR");
-    const(char)* wsName = getenv("TEST_WORKSPACE");
-    if (srcDir !is null && wsName !is null)
-    {
-        soPath = srcDir[0 .. strlen(srcDir)].idup ~ "/" ~
-            wsName[0 .. strlen(wsName)].idup ~ "/native_module_test.so";
-    }
-    NativeLibrary lib = new NativeLibrary(soPath);
+    import bluelava.core.native_modules_test : locateNativeTestSharedObject;
+
+    NativeLibrary lib = new NativeLibrary(locateNativeTestSharedObject());
     string loadErr;
     assert(lib.load(loadErr), loadErr);
     assert(lib.registerWith(context.modules(), context.types(), true) ==

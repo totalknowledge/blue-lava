@@ -320,7 +320,11 @@ unittest
             break;
         assert(sulfur_event_loop_wait_timeout(context.eventLoop(), 10_000_000) == SULFUR_STATUS_SUCCESS);
     }
-    assert(world.m[3] == 7);
+    // Sulfur has no sandbox worker for Windows yet, so document scripts do not run there.
+    version (Windows)
+        assert(world.m[3] == 0);
+    else
+        assert(world.m[3] == 7);
 
     policy.disableDocumentScripts();
     trust.setPolicy(policy);
