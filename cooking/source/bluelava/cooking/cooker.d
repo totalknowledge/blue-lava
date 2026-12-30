@@ -23,7 +23,7 @@ import bluelava.core.domain : DomainConfig, validateDomainConfig;
 import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ContentPackageKind,
     GameManifest, ManifestStatus, validateGameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
-import bluelava.core.prefab_model : Prefab, PrefabStatus, validatePrefabStructure;
+import bluelava.core.prefab_model : Prefab, PrefabComponentTemplate, PrefabStatus, validatePrefabStructure;
 import bluelava.core.resource : OwnedResource, ResourceId, ResourceMetadata, ResourceProvider,
     ResourceProviderRegistry;
 import bluelava.core.scripting : ScriptDefinition, scriptingApiSettingPrefix, scriptingLanguageSettingPrefix,
@@ -212,6 +212,14 @@ private final class SourceSceneProvider : ResourceProvider
     }
 }
 
+/// An entity whose scene is the imported resource. `prefab` may inherit the entity from its base.
+struct ModelPlacement
+{
+    string prefab;
+    string localId;
+    string name;
+}
+
 /// A scene import is prepared from a snapshot. Only apply writes to the project.
 final class ModelImport
 {
@@ -305,6 +313,12 @@ final class ModelImport
                 return model;
             }
         }
+    }
+
+    /// Whether the project records an external source for `target`.
+    static bool linked(string root, string target)
+    {
+        return exists(buildPath(root, ".bluelava", "imports", target[target.indexOf("@scene:") + 7 .. $] ~ ".json"));
     }
 
     private static ModelImport[] savedImports(string root)
@@ -459,20 +473,66 @@ final class ModelImport
         }
     }
 
-    private void checkBindings()
+    private static string propertyText(ref const PrefabComponentTemplate component, string key)
     {
-        import bluelava.core.prefab_model : PrefabComponentTemplate;
-        string property(ref const PrefabComponentTemplate component, string key)
+        foreach (ref value; component.properties)
         {
-            foreach (ref value; component.properties)
+            if (value.identifier == key)
             {
-                if (value.identifier == key)
-                {
-                    return value.value.stringValue;
-                }
+                return value.value.stringValue;
             }
+        }
+        return null;
+    }
+
+    private bool placedBy(ref const PrefabComponentTemplate component)
+    {
+        string scene = propertyText(component, "scene");
+        return scene == resource() || scene == "content://" ~ resource() || scene == "game://" ~ resource();
+    }
+
+    /// The prefab entities that show this resource, including the ones a prefab inherits.
+    ModelPlacement[] placements()
+    {
+        import bluelava.core.prefab : PrefabRegistry;
+        string folder = buildPath(game, "prefab");
+        if (!exists(folder))
+        {
             return null;
         }
+        Prefab[] prefabs;
+        auto registry = new PrefabRegistry(null);
+        foreach (entry; dirEntries(folder, "*.json", SpanMode.depth, false))
+        {
+            Prefab prefab;
+            string error;
+            if (parsePrefabJson(readText(entry.name), baseName(entry.name).stripExtension, prefab, error))
+            {
+                prefabs ~= prefab;
+                cast(void) registry.register(prefab);
+            }
+        }
+        prefabs.sort!((a, b) => a.identifier < b.identifier);
+        ModelPlacement[] result;
+        foreach (ref prefab; prefabs)
+        {
+            Prefab merged;
+            string failedSubject;
+            bool resolved = prefab.basePrefabIdentifier.length != 0 &&
+                registry.resolveMerged(prefab.identifier, merged, failedSubject) == PrefabStatus.success;
+            foreach (ref entity; resolved ? merged.entities : prefab.entities)
+            {
+                if (entity.components.canFind!(component => placedBy(component)))
+                {
+                    result ~= ModelPlacement(prefab.identifier, entity.localId, entity.name);
+                }
+            }
+        }
+        return result;
+    }
+
+    private void checkBindings()
+    {
         string folder = buildPath(game, "prefab");
         if (!exists(folder))
         {
@@ -492,13 +552,12 @@ final class ModelImport
             {
                 foreach (ref component; entity.components)
                 {
-                    string scene = property(component, "scene");
-                    if (scene != resource() && scene != "content://" ~ resource() && scene != "game://" ~ resource())
+                    if (!placedBy(component))
                     {
                         continue;
                     }
                     hosts[entity.localId] = true;
-                    string clip = property(component, "defaultAnimation");
+                    string clip = propertyText(component, "defaultAnimation");
                     if (clip.length && !inventory.clips.canFind(clip))
                     {
                         warnings ~= prefab.identifier ~ "/" ~ entity.localId ~ " missing clip " ~ clip;
@@ -516,7 +575,7 @@ final class ModelImport
                 {
                     string key = component.typeIdentifier == "bluelava.scene.node" ? "node" :
                         component.typeIdentifier == "bluelava.scene.mount" ? "parent" : null;
-                    string node = key.length ? property(component, key) : null;
+                    string node = key.length ? propertyText(component, key) : null;
                     if (node.length && !inventory.nodes.canFind(node))
                     {
                         warnings ~= prefab.identifier ~ "/" ~ entity.localId ~ " missing node " ~ node;

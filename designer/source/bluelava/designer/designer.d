@@ -1909,9 +1909,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case spriteDialog:
                 spriteAction("save");
                 return;
-            case modelImportDialog:
-                applyModelImport();
-                return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
                 return;
@@ -3467,7 +3464,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) ui.setEnabled(ui.findControl(previewEntity),
             compositionEntity(composition, selectedNode) != size_t.max);
-        cast(void) ui.setEnabled(ui.findControl(reimportModel), selectedModelResource().length != 0);
+        string model = selectedModelResource();
+        bool builtin = isBuiltinScene(model) && !ModelImport.linked(composition.sourceRoot, model);
+        cast(void) ui.setEnabled(ui.findControl(reimportModel), model.length != 0 && !builtin);
+        cast(void) ui.setVisible(ui.findControl(reimportNote), builtin);
         setField(modelerSelectionIdentifier, selection);
         setField(modelerDetailsIdentifier, details);
         setField(modelerEntityIdentifier, entity);
@@ -6281,18 +6281,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             cast(void) ui.removeCollectionItem(list, modelRows--);
         }
-        setField(id ~ ".source", model.source.length ? model.source : "No source linked");
-        setField(id ~ ".target", model.resource() ~ "   ·   Updates all placements");
-        try
-        {
-            model.refreshDependencies = isChecked(id ~ ".refresh");
-            model.prepare();
-        }
-        catch (Exception ex)
-        {
-            setField(id ~ ".status", ex.msg);
-            return;
-        }
         ulong add(string text, ulong parent = 0)
         {
             UiCollectionItem row;
@@ -6313,6 +6301,31 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 cast(void) ui.expandCollectionItem(list, parent, true);
             }
+        }
+        auto apply = ui.findControl(id ~ ".apply");
+        cast(void) ui.setEnabled(apply, false);
+        setField(id ~ ".source", !model.source.length ? "No source linked" :
+            (exists(model.source) ? "" : "Source missing: ") ~ model.source);
+        try
+        {
+            string[] placements;
+            foreach (placement; model.placements())
+            {
+                placements ~= placement.name ~ " (" ~ placement.localId ~ ") in prefab " ~ placement.prefab;
+            }
+            setField(id ~ ".target", model.resource() ~ "   ·   " ~ (placements.length == 0 ? "No placements yet" :
+                "Updates " ~ placements.length.to!string ~ (placements.length == 1 ? " placement" : " placements")));
+            if (placements.length)
+            {
+                group("Placements to update", placements, true);
+            }
+            model.refreshDependencies = isChecked(id ~ ".refresh");
+            model.prepare();
+        }
+        catch (Exception ex)
+        {
+            setField(id ~ ".status", ex.msg);
+            return;
         }
         if (model.warnings.length)
         {
@@ -6344,6 +6357,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         group("Dependencies", model.dependencies);
         setField(id ~ ".status", model.warnings.length ? "Review unresolved references before applying." :
             "Ready to import. Placement settings stay unchanged.");
+        cast(void) ui.setEnabled(apply, true);
     }
 
     private void applyModelImport()
@@ -6360,6 +6374,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         catch (Exception ex)
         {
             setField(modelImportDialog ~ ".status", ex.msg);
+            cast(void) ui.setEnabled(ui.findControl(modelImportDialog ~ ".apply"), false);
             return;
         }
         if (viewport !is null)
@@ -6676,6 +6691,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                         pendingModel.source = path;
                         previewModelImport();
                     });
+                return true;
+            case modelImportDialog ~ ".apply":
+                applyModelImport();
                 return true;
             case modelImportDialog ~ ".reload":
                 previewModelImport();
