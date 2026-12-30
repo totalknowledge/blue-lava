@@ -19,7 +19,7 @@ import std.algorithm.searching : canFind, countUntil, startsWith;
 import std.array : join, replace;
 import std.conv : to;
 import std.math : abs;
-import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rmdirRecurse, SpanMode,
+import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, SpanMode,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
@@ -2713,7 +2713,7 @@ unittest
     assert(ui.modals[modelImportDialog] && !exists(placed));
     assert(ui.texts[modelImportDialog ~ ".status"].canFind("Ready"), ui.texts[modelImportDialog ~ ".status"]);
     assert(ui.itemsByControl[modelImportDialog ~ ".tree"].canFind!(id => ui.items[id].text == "Crate"));
-    controller.onUiEvent(dialogEvent(modelImportDialog));
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".apply"));
     assert(!ui.modals[modelImportDialog] && readText(placed) == triangle);
     assert(read(buildPath(game, "scene", "models", "crate.bin")) == cast(void[])vertices[]);
     auto beforeReimport = readText(prefabPath);
@@ -2722,8 +2722,76 @@ unittest
     write(crate, triangle.replace("Crate", "Updated"));
     controller.onUiEvent(buttonEvent(reimportModel));
     assert(ui.modals[modelImportDialog] && readText(placed) == triangle);
-    controller.onUiEvent(dialogEvent(modelImportDialog));
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".apply"));
     assert(readText(placed).canFind("Updated") && readText(prefabPath) == beforeReimport);
+
+    // A built-in shape has no source, so Reimport is off and the inspector says why, unless one was linked.
+    selectRow(rowNamed("Box"));
+    assert(!ui.enabled[reimportModel] && ui.visible[reimportNote]);
+    string linkedBox = buildPath(game, ".bluelava", "imports", "designer", "box.x3d.json");
+    mkdirRecurse(dirName(linkedBox));
+    write(linkedBox, `{"source":"../../box.x3d","refreshDependencies":true,"dependencies":[]}`);
+    selectRow(rowNamed("Crate"));
+    selectRow(rowNamed("Box"));
+    assert(ui.enabled[reimportModel] && !ui.visible[reimportNote]);
+    remove(linkedBox);
+
+    // The dialog lists every placement. Cancel changes nothing, and an import keeps each override.
+    selectRow(rowNamed("Crate"));
+    assert(ui.enabled[reimportModel] && !ui.visible[reimportNote]);
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    ui.texts[modelerXIdentifier] = "7";
+    UiEvent moved;
+    moved.kind = UiEventKind.focusLost;
+    moved.controlIdentifier = modelerXIdentifier;
+    controller.onUiEvent(moved);
+    assert(entities()[$ - 1]["components"].array[1]["properties"]["translationX"].integer == 7);
+    string twoPlacements = readText(prefabPath);
+    string lastGood = readText(placed);
+    string record = readText(buildPath(game, ".bluelava", "imports", "models", "crate.gltf.json"));
+    bool listed(string text)
+    {
+        return ui.itemsByControl[modelImportDialog ~ ".tree"].canFind!(id => ui.items[id].text == text);
+    }
+    void cancelImport()
+    {
+        cancelled.controlIdentifier = modelImportDialog;
+        ui.modals[modelImportDialog] = false;
+        controller.onUiEvent(cancelled);
+        assert(readText(placed) == lastGood && readText(prefabPath) == twoPlacements);
+        assert(readText(buildPath(game, ".bluelava", "imports", "models", "crate.gltf.json")) == record);
+    }
+    write(crate, triangle.replace("Crate", "Third"));
+    controller.onUiEvent(buttonEvent(reimportModel));
+    assert(ui.enabled[modelImportDialog ~ ".apply"]);
+    assert(ui.texts[modelImportDialog ~ ".target"].canFind("Updates 2 placements"));
+    assert(listed("Placements to update (2)") && listed("Crate (crate) in prefab meadow") &&
+        listed("Crate copy (crate-2) in prefab meadow"));
+    cancelImport();
+
+    // A missing source keeps Apply off until the author picks a file that loads.
+    string found = buildPath(outside, "moved", "crate.gltf");
+    mkdirRecurse(dirName(found));
+    rename(crate, found);
+    controller.onUiEvent(buttonEvent(reimportModel));
+    assert(ui.modals[modelImportDialog] && !ui.enabled[modelImportDialog ~ ".apply"]);
+    assert(ui.texts[modelImportDialog ~ ".source"] == "Source missing: " ~ crate);
+    assert(listed("Placements to update (2)"));
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".apply"));
+    assert(ui.modals[modelImportDialog]);
+    cancelImport();
+    controller.onUiEvent(buttonEvent(reimportModel));
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".choose"));
+    closeSelector(ui, controller, found);
+    assert(!ui.enabled[modelImportDialog ~ ".apply"] && ui.texts[modelImportDialog ~ ".source"] == found);
+    write(buildPath(dirName(found), "crate.bin"), vertices[]);
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".reload"));
+    assert(ui.enabled[modelImportDialog ~ ".apply"], ui.texts[modelImportDialog ~ ".status"]);
+    controller.onUiEvent(buttonEvent(modelImportDialog ~ ".apply"));
+    assert(!ui.modals[modelImportDialog] && readText(placed).canFind("Third"));
+    assert(readText(prefabPath) == twoPlacements);
+    rename(found, crate);
+    write(buildPath(game, ".bluelava", "imports", "models", "crate.gltf.json"), record);
     assert(importSceneAsset(composition, crate, error) == "@scene:models/crate.gltf", error);
     assert(importSceneAsset(composition, buildPath(outside, "rock.gltf"), error) == "@scene:models/rock-2.gltf", error);
     assert(readText(buildPath(game, "scene", "models", "rock.gltf")) == "another rock");
@@ -6589,7 +6657,7 @@ unittest
     assert(!exists(buildPath(modelGame, "scene", "models", "sub.obj")));
     write(modelFile, "o Hull\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
     modelController.onUiEvent(buttonEvent(modelImportDialog ~ ".reload"));
-    modelController.onUiEvent(dialogEvent(modelImportDialog));
+    modelController.onUiEvent(buttonEvent(modelImportDialog ~ ".apply"));
     assert(!modelUi.modals[modelerAddDialogIdentifier], modelUi.texts[modelImportDialog ~ ".status"]);
     assert(exists(buildPath(modelGame, "scene", "models", "sub.obj")));
     auto modelPrefab = parseJSON(readText(buildPath(modelGame, "prefab", "world.json")));

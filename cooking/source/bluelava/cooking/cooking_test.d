@@ -1690,6 +1690,19 @@ unittest
             assertThrown!Exception(collision.prepare());
             assert(read(copied) == png && !exists(buildPath(dirName(target), "alien.glb")));
         }
+        if (folder.length)
+        {
+            // A prefab that inherits a placement shows the model too, unless it changes the scene.
+            string heir = buildPath(game, "prefab", "heir.json");
+            write(heir, `{"identifier":"heir","basePrefabIdentifier":"pair","entities":[{"localId":"second",` ~
+                `"components":[{"typeIdentifier":"bluelava.scene.mount",` ~
+                `"properties":{"scene":"content://@scene:other.glb"}}]}]}`);
+            auto placed = model.placements();
+            remove(heir);
+            assert(placed.length == 3 && placed[0].prefab == "heir" && placed[0].localId == "first" &&
+                placed[1].prefab == "pair" && placed[1].localId == "first" && placed[2].localId == "second");
+        }
+        assert(ModelImport.linked(game, id) && !ModelImport.linked(game, "@scene:designer/sphere.x3d"));
         auto again = ModelImport.forResource(game, id);
         assert(again.source == source && again.refreshDependencies);
         again.prepare();

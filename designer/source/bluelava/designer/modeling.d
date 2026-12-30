@@ -295,6 +295,17 @@ string builtinSceneFile(NewEntity kind)
     }
 }
 
+/// Whether `resource` is a scene that Designer writes itself, such as a sphere, rather than an imported model.
+bool isBuiltinScene(string resource)
+{
+    import bluelava.designer.projects : designerSceneDirectory;
+    import std.algorithm.searching : canFind, findSplitAfter;
+    import std.traits : EnumMembers;
+
+    string file = resource.findSplitAfter("@scene:" ~ designerSceneDirectory ~ "/")[1];
+    return file.length != 0 && [EnumMembers!NewEntity].canFind!(kind => builtinSceneFile(kind) == file);
+}
+
 /// The X3D scene `builtinSceneFile(kind)` holds: a 2D or 3D starting scene, a 2D quad, a unit primitive, a
 /// light or a viewpoint.
 string builtinSceneText(NewEntity kind)

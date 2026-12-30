@@ -207,6 +207,7 @@ enum modelerScaleXIdentifier = "designer.modeler.scale-x";
 enum modelerScaleYIdentifier = "designer.modeler.scale-y";
 enum modelerScaleZIdentifier = "designer.modeler.scale-z";
 enum reimportModel = "designer.modeler.reimport";
+enum reimportNote = "designer.modeler.reimport-note";
 enum modelImportDialog = "designer.dialog.model-import";
 enum previewEntity = "designer.modeler.preview";
 enum previewDialog = "designer.dialog.entity-preview";
@@ -1184,11 +1185,16 @@ private UiControlDescription modelerPage()
         identifier: modelerInspectorSpacerIdentifier,
         placement: fill(),
     };
+    UiControlDescription builtinNote = wrappedLabel(reimportNote,
+        "Built-in shape with no source file.");
+    inspectorLabel(builtinNote, 22);
+    builtinNote.visible = false;
     UiControlDescription inspector = sideColumn("designer.modeler.inspector", "Property Inspector", [
         selection,
         inspectorRow("", [modelerButton(previewEntity, "Preview entity", "Inspect the selected entity and try its animation and sound"),
             modelerButton(tl ~ "toggle", "Timeline", "Edit animation tracks and sound cues")]),
         inspectorRow("", [modelerButton(reimportModel, "Reimport model…", "Review and refresh the selected scene resource")]),
+        builtinNote,
         inspectorRow("Entity", [entityName]),
         vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
@@ -1669,10 +1675,10 @@ UiControlDescription modelImportWindow()
     dialog.modal.dimBackground = true;
     dialog.modal.acquireFocus = true;
     dialog.modal.contentSized = true;
-    dialog.modalActions = [
-        UiModalActionDescription(1, "Apply import", true, false, false),
-        UiModalActionDescription(2, "Cancel", false, true, true),
-    ];
+    // Modal actions cannot be disabled, and this one waits for a source that loads.
+    UiControlDescription apply = {kind: UiControlKind.button, identifier: id ~ ".apply", text: "Apply import"};
+    dialog.modalFooter = [apply];
+    dialog.modalActions = [UiModalActionDescription(2, "Cancel", false, true, true)];
     dialog.modalBody = [
         wrappedLabel(id ~ ".target", ""),
         wrappedLabel(id ~ ".source", ""),
