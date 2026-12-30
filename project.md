@@ -1,17 +1,17 @@
-# Blue Lava 0.26.1229
+# Blue Lava 0.26.1230
 
-Built against [Sulfur 0.26.1229](https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1229).
+Built against [Sulfur 0.26.1230](https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1230).
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- **3D models.** Preview meshes, animations and dependencies before importing. Reimport a model from Designer or with `bluelavacli reimport` to update every placement while keeping the resource ID and prefab transforms.
-- **Domain Modeler.** Preview one entity, transform several together or turn a selection into a prefab. Add physics bodies and edit collision shapes in the viewport.
-- **2D levels and animation.** Paint layered tile maps, mark solid tiles for collision and create named animation clips from sprite sheets or image sequences.
-- **Cutscenes and input.** Key scene transforms on the timeline and synchronize sound cues. Capture mouse and controller bindings on the Input page.
-- **Playtesting.** Start Run or Build and Run at the selected level or interface without changing the packaged game’s startup sequence. The development CLI accepts `--domain` and `--interface`.
-- **Runtime and tooling.** The Player applies window size and decoration settings before the first frame and keeps physics running during bursts of contact events. Windows builds locate shader tools and SDK libraries more reliably. Linux save dialogs keep warnings out of diagnostics file paths.
+- **Updated to Sulfur 0.26.1230.** Fixes Win32 window sizing on scaled displays and after fullscreen or maximize, letting Blue Lava drop its DPI manifest workaround.
+- **Domain Modeler.** Preview the game camera's framing and let an added camera become the one the game uses. Save a color on one object without altering its shared material, offer a 3D scene for the first object the viewport cannot show, align selection and picking in portrait panes, keep the hierarchy expanded and the inspector in sync after edits, keep transform axes and leading digits readable, save typed values when clicking the viewport, stop viewport shortcuts while a text field has focus, and stop offering reimport for built-in shapes while listing the placements a reimport updates.
+- **Designer workflow.** Name what Run will start and show its result in every editor. Name timeline tracks by entity and property and show which time Set key uses. Show which scripts and entities use an input action and how to connect one.
+- **Packaging and Windows.** Rebuild before packaging by default (`bluelavacli package --no-build` refuses outdated bundles). Bundle the redistributable Visual C++ runtime DLLs with Windows games when Visual Studio 2026 or its Build Tools are installed.
+- **Examples.** Fix Causal Horizon's menus in wide, narrow and paused windows and keep its initials buttons focused properly. Move one button per arrow key in Classic Chess's menus.
+- **Tests and CI.** Fix the remaining test suites on Windows and run them in CI.
 
 ## Try the release
 
@@ -23,7 +23,7 @@ Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a
 ./bin/bluelavacli build examples/causal-horizon
 ```
 
-**Run** and **Build and Run** playtest the current Domain Modeler domain or open UI Designer screen. Use **Projects** to run the saved startup sequence. Only the development run receives the selection. The [CLI examples](https://github.com/totalknowledge/blue-lava/blob/v0.26.1229/README.md#playtest-a-level-or-screen) use `--domain` or `--interface`.
+**Run** and **Build and Run** playtest the current Domain Modeler domain or open UI Designer screen. Use **Projects** to run the saved startup sequence. Only the development run receives the selection. The [CLI examples](https://github.com/totalknowledge/blue-lava/blob/v0.26.1230/README.md#playtest-a-level-or-screen) use `--domain` or `--interface`.
 
 Open the Domain Modeler to inspect a scene, change a component property and undo the edit. The 2D–3D slider changes the view, and its 2D end is a 2D editing mode. Each project keeps its slider position. **Game camera** shows the framing the Player will use at a chosen window shape. Choose PNG or SVG artwork for a 2D entity in the Property Inspector. The interface canvas edits UI layouts. The Build menu calls the CLI for run, build and clean operations.
 

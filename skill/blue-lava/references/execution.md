@@ -24,15 +24,20 @@ bluelavacli info my-game
 bluelavacli validate my-game
 bluelavacli run my-game
 bluelavacli run my-game --no-script-build
+bluelavacli run my-game --domain level
+bluelavacli run my-game --interface main-menu
 bluelavacli build my-game
 bluelavacli package my-game --format deb --format tar.gz
+bluelavacli reimport my-game @scene:models/hero.glb ../art/hero.glb
 bluelavacli clean my-game
 ```
 
 - `info` inspects the project and local tools (D compiler, Sulfur/Wardrobe SDKs, Vulkan driver, packaging toolchains).
 - `validate` checks the project tree without writing files.
-- `run` cooks and launches a development Player. Pass `--no-script-build` when scripts are already built (Designer uses this after a successful build to avoid building scripts twice). Pass `--headless --frames N` for headless smoke checks when the game supports headless startup.
-- `build` assembles a production bundle: the MIT Player, shared libraries, cooked Wardrobe databases, built-in resources, and license notices. The bundle must not contain the CLI, the cooking library, or a shader compiler.
+- `run` cooks and launches a development Player. Pass `--no-script-build` when scripts are already built (Designer uses this after a successful build to avoid building scripts twice). Pass `--domain ID` or `--interface ID` to playtest a single domain or UI screen without modifying the saved startup sequence. Pass `--headless --frames N` for headless smoke checks when the game supports headless startup.
+- `build` assembles a production bundle: the MIT Player, shared libraries, cooked Wardrobe databases, built-in resources, and license notices. On Windows, builds also bundle the redistributable Visual C++ runtime DLLs when Visual Studio 2026 or its Build Tools are installed. The bundle must not contain the CLI, the cooking library, or a shader compiler.
+- `package` rebuilds by default; `--no-build` refuses outdated bundles whose project sources or Blue Lava version changed since the build.
+- `reimport` updates an imported 3D model in place while keeping its resource ID and prefab transforms.
 - `clean` removes generated `build` and `bundle` output only.
 
 ## Sessions
@@ -45,7 +50,7 @@ Use `GameSessionManager.setGameplayDomainEnabled(domain, enabled)` (or the `sess
 
 - Player owns presentation, window identity, and development integration. It uses capability providers for graphics, audio, input, and UI. It must still run headless.
 - Server owns deployment, connections, and authoritative simulation. It must not initialize windows or UI. Simulation timing is independent of any client frame rate.
-- Designer is GPL authoring tooling. Keep project edits, undo/redo, clipboard (Edit menu), component properties, the 2D–3D viewport, the interface canvas, and **Build → Package...** in the editor. Run, build, and clean through the CLI. Designer is never part of a packaged game. Authored resources must load in the runtime through the same content model.
+- Designer is GPL authoring tooling. Keep project edits, undo/redo, clipboard (Edit menu), component properties, multi-entity transforms, prefab creation, 2D tile maps, sprite clips, cutscene timelines, mouse/controller input capture, the 2D–3D viewport with game camera preview, model preview/reimport, the interface canvas, and **Build → Package...** in the editor. Run, build, and clean through the CLI. Designer is never part of a packaged game. Authored resources must load in the runtime through the same content model.
 
 ## Default locations
 

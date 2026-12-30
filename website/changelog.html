@@ -20,6 +20,17 @@
 </header>
 <main id="content"><div class="wrap document"><article class="prose"><p class="section-label">Project</p><h1 id="changelog">Changelog</h1>
 <p>Download published releases from <a href="downloads.html">Downloads</a> or <a href="https://github.com/totalknowledge/blue-lava/releases">GitHub Releases</a>.</p>
+<h2 id="0261230">0.26.1230</h2>
+<p>Linux and native Windows x86-64 · <time datetime="2026-12-30">December 30, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
+<p>Built against <a href="https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1230">Sulfur 0.26.1230</a>.</p>
+<ul>
+<li><strong>Updated to Sulfur 0.26.1230.</strong> Fixes Win32 window sizing on scaled displays and after fullscreen or maximize, letting Blue Lava drop its DPI manifest workaround.</li>
+<li><strong>Domain Modeler.</strong> Preview the game camera’s framing and let an added camera become the one the game uses. Save a color on one object without altering its shared material, offer a 3D scene for the first object the viewport cannot show, align selection and picking in portrait panes, keep the hierarchy expanded and the inspector in sync after edits, keep transform axes and leading digits readable, save typed values when clicking the viewport, stop viewport shortcuts while a text field has focus, and stop offering reimport for built-in shapes while listing the placements a reimport updates.</li>
+<li><strong>Designer workflow.</strong> Name what Run will start and show its result in every editor. Name timeline tracks by entity and property and show which time Set key uses. Show which scripts and entities use an input action and how to connect one.</li>
+<li><strong>Packaging and Windows.</strong> Rebuild before packaging by default (<code>bluelavacli package --no-build</code> refuses outdated bundles). Bundle the redistributable Visual C++ runtime DLLs with Windows games when Visual Studio 2026 or its Build Tools are installed.</li>
+<li><strong>Examples.</strong> Fix Causal Horizon’s menus in wide, narrow and paused windows and keep its initials buttons focused properly. Move one button per arrow key in Classic Chess’s menus.</li>
+<li><strong>Tests and CI.</strong> Fix the remaining test suites on Windows and run them in CI.</li>
+</ul>
 <h2 id="0261229">0.26.1229</h2>
 <p>Linux and native Windows x86-64 · <time datetime="2026-12-29">December 29, 2026</time> · <a href="downloads.html">Download packages and checksums</a></p>
 <p>Built against <a href="https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1229">Sulfur 0.26.1229</a>.</p>
