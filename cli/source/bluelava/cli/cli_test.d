@@ -7,6 +7,7 @@ import bluelava.cli.commands : isSafeCleanTarget, parseVulkanInfo, scaffoldNewPr
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, collectVisualCRuntime, newestVisualCRedist,
     readElfNeededLibraries, RuntimeNotices;
+import bluelava.cooking.cooker : BundleAssetEntry;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : any, canFind, endsWith, startsWith;
 import std.array : array, replace, split;
@@ -872,7 +873,6 @@ cp bootstrap.input ../bootstrap.js
 
 unittest
 {
-    import bluelava.cooking.cooker : BundleAssetEntry;
     import std.digest : LetterCase, toHexString;
     import std.digest.sha : sha256Of;
     import std.string : lastIndexOf;
