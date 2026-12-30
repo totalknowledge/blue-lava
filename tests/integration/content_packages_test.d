@@ -23,6 +23,7 @@ import bluelava.wardrobe : WARDROBE_READ_ONLY, WardrobeResourceProvider;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, remove,
     rmdirRecurse, SpanMode, tempDir, write;
+import std.json : JSONValue;
 import std.path : absolutePath, buildPath, dirName, relativePath;
 import std.process : execute;
 import std.string : indexOf;
@@ -303,7 +304,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     write(buildPath(standaloneModProj, "project.json"), `{
         "projectIdentifier": "custom-clouds",
         "displayName": "Custom Clouds Mod",
-        "externalBaseGamePath": "` ~ buildPath(bundleDir, "content", "game", "frontier") ~ `"
+        "externalBaseGamePath": ` ~ JSONValue(buildPath(bundleDir, "content", "game", "frontier")).toString() ~ `
     }`);
     write(buildPath(standaloneModProj, "project", "manifest.json"), `{
         "identifier": "custom-clouds",
