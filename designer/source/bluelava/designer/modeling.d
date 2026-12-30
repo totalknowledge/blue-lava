@@ -150,6 +150,24 @@ bool twoDimensionalView(double dimension)
     return dimension < 1.0 / 6;
 }
 
+/// Perspective projection in pane pixels, using the camera's resolved vertical field of view.
+struct ViewportProjection
+{
+    double width, height, verticalFov;
+
+    double unitsPerPixel(double depth) const
+    {
+        import std.math : tan;
+        return 2 * depth * tan(verticalFov / 2) / (height == 0 ? 1 : height);
+    }
+
+    double[2] project(const double[3] view) const
+    {
+        double scale = unitsPerPixel(-view[2]);
+        return [width / 2 + view[0] / scale, height / 2 - view[1] / scale];
+    }
+}
+
 /// The tool a toolbar button or shortcut letter stands for.
 string gizmoToolName(GizmoTool tool)
 {

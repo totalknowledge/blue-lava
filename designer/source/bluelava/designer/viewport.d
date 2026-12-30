@@ -1674,12 +1674,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         return bounds.height == 0 ? 1 : cast(double) bounds.width / bounds.height;
     }
 
-    /// Tangent of half the vertical field of view. Like X3D, Sulfur applies the camera's field of
-    /// view to the smaller side of the viewport.
-    private double tanHalfVertical()
+    private double verticalFov = PI / 4;
+
+    private ViewportProjection projection()
     {
-        double tangent = tan(viewAngle() / 2);
-        return aspect() < 1 ? tangent / aspect() : tangent;
+        return ViewportProjection(bounds.width, bounds.height, verticalFov);
     }
 
     /// The camera's vertical field of view: the editor's at 3D, narrowing to nearly parallel at 2D.
@@ -1740,7 +1739,14 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             return;
         sulfur_scene_camera_pose pose;
         float ratio = cast(float) aspect();
-        cast(void) sulfur_scene_instance_camera_pose(instance, viewpoint, ratio, &pose);
+        // Resolve the angle after updating the definition. Only some cameras use the smaller axis.
+        uint definition;
+        if (sulfur_scene_get_occurrence_definition(sulfur_scene_instance_get_asset(instance), viewpoint, &definition) ==
+            SULFUR_STATUS_SUCCESS)
+            cast(void) sulfur_scene_instance_set_definition_camera_fov(instance, definition, cast(float) viewAngle());
+        if (sulfur_scene_instance_camera_pose(instance, viewpoint, ratio, &pose) != SULFUR_STATUS_SUCCESS)
+            return;
+        verticalFov = pose.vertical_fov;
         double[3] origin, right, up, back;
         cameraBasis(origin, right, up, back);
         pose.origin = sulfur_vec3d(origin[0], origin[1], origin[2]);
@@ -1749,12 +1755,6 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         double[4] pitchTurn = [sin(pitch / 2), 0, 0, cos(pitch / 2)];
         double[4] orientation = multiply(yawTurn, pitchTurn);
         pose.orientation = sulfur_quatd(orientation[0], orientation[1], orientation[2], orientation[3]);
-        // The field of view belongs to the camera's definition; a pose cannot change it.
-        uint definition;
-        if (sulfur_scene_get_occurrence_definition(sulfur_scene_instance_get_asset(instance), viewpoint, &definition) ==
-            SULFUR_STATUS_SUCCESS)
-            cast(void) sulfur_scene_instance_set_definition_camera_fov(instance, definition, cast(float) viewAngle());
-        pose.vertical_fov = cast(float) viewAngle();
         pose.orthographic = false;
         pose.aspect = ratio;
         double away = cameraDistance();
@@ -2081,8 +2081,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 {
                     double[3] origin, right, up, back;
                     cameraBasis(origin, right, up, back);
-                    double perPixel = 2 * cameraDistance() * tanHalfVertical() /
-                        (bounds.height == 0 ? 1 : bounds.height);
+                    double perPixel = projection().unitsPerPixel(cameraDistance());
                     foreach (axis; 0 .. 3)
                         target[axis] += (-dx * right[axis] + dy * up[axis]) * perPixel;
                     applyCamera();
@@ -2427,10 +2426,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
 
     private double[2] viewToScreen(const double[3] view)
     {
-        double focal = 1 / tanHalfVertical();
-        double ndcX = focal / aspect() * view[0] / -view[2];
-        double ndcY = focal * view[1] / -view[2];
-        return [(ndcX + 1) / 2 * bounds.width, (1 - ndcY) / 2 * bounds.height];
+        return projection().project(view);
     }
 
     private void line(sulfur_graphics_target* target, const double[3] from, const double[3] to, float thickness,
