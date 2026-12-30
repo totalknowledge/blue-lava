@@ -53,6 +53,9 @@ interface SulfurSceneAccess
         out sulfur_scene_document_diagnostic diagnostic);
     bool usesAuthoredConvention(SceneInstanceHandle instance);
     void applyGameplayTransform(EntityReference entity);
+    /// Applies the instance's `SceneMaterialComponent` colors again when it is next evaluated, after a
+    /// caller replaced its occurrence materials.
+    void restoreMaterials(SceneInstanceHandle instance);
     /// Names accepted by SceneEntityAssociation.playAnimation for this representation.
     string[] animationNames(EntityReference entity);
     sulfur_status evaluateDocument(sulfur_scene_instance* instance, double seconds);
@@ -490,6 +493,18 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         /// keeps the batch for as long as a mount group still refers to any of its mounts.
         uint mountStaging = uint.max;
         MountGroup[] mountGroups;
+        /// The mesh sections that hold an entity's `SceneMaterialComponent` color, and the hierarchy and
+        /// associations they were found in.
+        OccurrenceSection[] coloredSections;
+        bool materialsStale;
+        ulong materialStructure;
+        ulong materialAssociations;
+    }
+
+    private static struct OccurrenceSection
+    {
+        uint occurrence;
+        uint section;
     }
 
     /// A node of a host instance that holds the scenes mounted beneath one parent, so that a frame's
@@ -614,6 +629,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneTransformComponent* transformComponent;
         SceneEnvironmentComponent* environmentComponent;
         SceneParticlesComponent* particlesComponent;
+        SceneMaterialComponent* materialComponent;
 
         /// What the entity's associations were last brought up to date with; see `upToDate`.
         bool refreshed;
@@ -632,6 +648,11 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneInstanceHandle instance;
         SceneFailure instanceFailure;
         SceneFailure environmentFailure;
+
+        /// The entity's `SceneMaterialComponent` as last applied, while it holds one.
+        bool colored;
+        SceneMaterialComponent material;
+        SceneFailure materialFailure;
 
         bool holdsNode;
         bool holdsMount;
@@ -725,9 +746,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private SceneEntity[EntityKey] sceneEntities;
     /// `sceneEntities` as an array, which every frame visits.
     private SceneEntity[] sceneEntityList;
-    /// This frame's entities whose associations were refreshed, that play a mounted clip, and that hold
-    /// a particle component.
-    private SceneEntity[] refreshedEntities, animatedEntities, particleEntities;
+    /// This frame's entities whose associations were refreshed, that play a mounted clip, that hold a
+    /// particle component, and that hold or held a material component.
+    private SceneEntity[] refreshedEntities, animatedEntities, particleEntities, materialEntities;
     /// Entities that gained a scene component since their placements were last settled.
     private SceneEntity[] followedEntities;
     /// The entities a pass over the placements found without one, and the mounts it attaches together.
@@ -765,7 +786,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
             !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent() ||
             !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent() ||
-            !registerComponentType!SceneViewComponent())
+            !registerComponentType!SceneViewComponent() || !registerComponentType!SceneMaterialComponent())
             return false;
         events = context.eventContext();
         if (context.registerEvent(&domainDestroyedEventType, 0, &releaseDestroyedDomain,
@@ -1108,6 +1129,12 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             pushTransform(record);
     }
 
+    void restoreMaterials(SceneInstanceHandle instance)
+    {
+        if (auto found = find(instance))
+            found.materialsStale = true;
+    }
+
     bool usesAuthoredConvention(SceneInstanceHandle instance)
     {
         auto found = find(instance);
@@ -1281,7 +1308,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneEntity record = sceneEntity(entity);
         if (record is null)
             return SceneFailure.init;
-        foreach (failure; [record.instanceFailure, record.environmentFailure, record.placementFailure, record.transformFailure])
+        foreach (failure; [record.instanceFailure, record.environmentFailure, record.placementFailure,
+            record.transformFailure, record.materialFailure])
             if (failure.status != SceneStatus.success)
                 return failure;
         ParticleEmitter* particles = keyOf(entity) in particleEmitters;
@@ -2277,6 +2305,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             record.transformComponent = components.get!SceneTransformComponent(record.entity);
             record.environmentComponent = components.get!SceneEnvironmentComponent(record.entity);
             record.particlesComponent = components.get!SceneParticlesComponent(record.entity);
+            record.materialComponent = components.get!SceneMaterialComponent(record.entity);
             record.componentLayout = layout;
         }
         return true;
@@ -3298,6 +3327,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         refreshedEntities = refreshedEntities[0 .. 0].assumeSafeAppend();
         animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
         particleEntities = particleEntities[0 .. 0].assumeSafeAppend();
+        materialEntities = materialEntities[0 .. 0].assumeSafeAppend();
         cast(void) takeFollowedEntities();
         detachMounts();
         foreach (record; sceneEntityList)
@@ -3308,6 +3338,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 animatedEntities ~= record;
             if (componentOf!"particlesComponent"(record) !is null)
                 particleEntities ~= record;
+            if (record.colored || componentOf!"materialComponent"(record) !is null)
+                materialEntities ~= record;
         }
         if (refreshedEntities.length == 0)
             return;
@@ -3552,6 +3584,140 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         record.environmentFailure = SceneFailure.init;
     }
 
+    /// Colors the surfaces of the entities that hold a `SceneMaterialComponent`, and shows the shared
+    /// materials again where one was removed. An instance is visited only when one of its colors, its
+    /// hierarchy or its associations changed.
+    private sulfur_status applyMaterials()
+    {
+        foreach (record; materialEntities)
+        {
+            SceneMaterialComponent* component = componentOf!"materialComponent"(record);
+            if (component is null ? !record.colored : record.colored && *component is record.material)
+                continue;
+            record.colored = component !is null;
+            record.material = component is null ? SceneMaterialComponent.init : *component;
+            record.materialFailure = SceneFailure.init;
+            if (record.colored && !validColor(record.material))
+            {
+                fail(record.materialFailure, SceneStatus.failed, "base color channels must be from 0 to 1");
+                reportEntityFailure(record.entity, record.materialFailure);
+            }
+            uint occurrence;
+            if (Instance target = representation(record, occurrence))
+                target.materialsStale = true;
+        }
+        foreach (record; domains)
+        {
+            foreach (instance; record.instances)
+            {
+                if (!instance.materialsStale && instance.coloredSections.length == 0 && materialEntities.length == 0)
+                    continue;
+                const ulong structure = sulfur_scene_instance_structure_revision(instance.native);
+                if (!instance.materialsStale && structure == instance.materialStructure &&
+                    associationRevision == instance.materialAssociations)
+                    continue;
+                sulfur_status status = colorSections(instance);
+                if (status != SULFUR_STATUS_SUCCESS)
+                    return status;
+                instance.materialsStale = false;
+                instance.materialStructure = structure;
+                instance.materialAssociations = associationRevision;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private static bool validColor(const SceneMaterialComponent material)
+    {
+        foreach (channel; [material.baseColorRed, material.baseColorGreen, material.baseColorBlue])
+            if (!(channel >= 0 && channel <= 1))
+                return false;
+        return true;
+    }
+
+    private sulfur_status colorSections(Instance instance)
+    {
+        foreach (entry; instance.coloredSections)
+        {
+            // The section is gone when the hierarchy changed.
+            sulfur_status status = sulfur_scene_instance_set_occurrence_material(instance.native, entry.occurrence,
+                entry.section, null);
+            if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_INVALID_ARGUMENT)
+                return status;
+        }
+        instance.coloredSections = null;
+        if (materialEntities.length == 0)
+            return SULFUR_STATUS_SUCCESS;
+        SceneEntity owner;
+        foreach (record; materialEntities)
+            if (!record.placed() && record.instance == instance.handle)
+                owner = record;
+        sulfur_scene_asset* asset = sulfur_scene_instance_get_asset(instance.native);
+        foreach (uint occurrence; 0 .. asset.node_count)
+        {
+            if (!sulfur_scene_occurrence_exists(asset, occurrence))
+                continue;
+            sulfur_scene_mesh* mesh = sulfur_scene_node_mesh(instance.native, occurrence);
+            if (mesh is null)
+                continue;
+            SceneEntity record = owner;
+            for (uint node = occurrence; node != uint.max; node = sulfur_scene_instance_parent(instance.native, node))
+            {
+                if (auto placed = NodeKey(instance.handle.value, node) in placedNodes)
+                {
+                    record = followedEntity(*placed);
+                    break;
+                }
+            }
+            if (record is null || !record.colored || !validColor(record.material))
+                continue;
+            record.materialFailure = SceneFailure.init;
+            foreach (uint section; 0 .. mesh.geometry.section_count)
+            {
+                sulfur_status status = colorSection(instance, occurrence, section, record.material);
+                if (status != SULFUR_STATUS_SUCCESS)
+                {
+                    fail(record.materialFailure, SceneStatus.failed, "a surface cannot be colored: " ~ statusText(status));
+                    reportEntityFailure(record.entity, record.materialFailure);
+                    break;
+                }
+                instance.coloredSections ~= OccurrenceSection(occurrence, section);
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    private static sulfur_status colorSection(Instance instance, uint occurrence, uint section,
+        const SceneMaterialComponent color)
+    {
+        import std.math : pow;
+
+        uint shared_;
+        sulfur_mesh_material* current;
+        sulfur_status status = sulfur_scene_instance_resolve_material(instance.native, occurrence, section, &shared_,
+            &current);
+        if (status != SULFUR_STATUS_SUCCESS)
+            return status;
+        sulfur_mesh_material material = current is null ?
+            sulfur_mesh_material_default(sulfur_shading_model.SULFUR_SHADING_PBR) : *current;
+        float channel(double value)
+        {
+            if (material.color_encoding == SULFUR_COLOR_LINEAR)
+                value = value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+            return cast(float) value;
+        }
+        const base = sulfur_vec3f(channel(color.baseColorRed), channel(color.baseColorGreen),
+            channel(color.baseColorBlue));
+        if (material.unlit_emission_base)
+            material.emissive = base;
+        else
+            material.diffuse = base;
+        if (material.ambient_uses_diffuse)
+            material.ambient = sulfur_vec3f(base.x * material.ambient_intensity, base.y * material.ambient_intensity,
+                base.z * material.ambient_intensity);
+        return sulfur_scene_instance_set_occurrence_material(instance.native, occurrence, section, &material);
+    }
+
     /// Drops every association with an instance that is being destroyed. Placements wait for their
     /// host to have an instance again; an entity's own instance is not recreated until its component
     /// names another scene.
@@ -3780,6 +3946,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         {
             SulfurSceneModule self = cast(SulfurSceneModule) user;
             self.refreshAssociations();
+            sulfur_status colored = self.applyMaterials();
+            if (colored != SULFUR_STATUS_SUCCESS)
+                return colored;
             foreach (record; self.domains)
             {
                 double seconds = record.domain.elapsedSimulationNanoseconds() / 1e9;

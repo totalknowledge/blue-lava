@@ -2657,6 +2657,139 @@ unittest
     assert(selectionRoot(1, nodes, &parent) && !selectionRoot(3, nodes, &parent));
 }
 
+// Color in the Property Inspector gives one of several identical objects a color of its own. It is a
+// component of that entity alone, survives reopening, can be undone, and is removed again to show the
+// shared material.
+unittest
+{
+    import std.json : parseJSON;
+
+    string root = scratchDirectory("object-color");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench");
+    writeBareProject(project, "trench", "Trench");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "scene", "designer"));
+    write(buildPath(game, "manifest.json"), `{"identifier": "trench",
+        "startupDomains": [{"identifier": "sea"}],
+        "startupInstances": [{"domainIdentifier": "sea", "prefabIdentifier": "trench"}]}`);
+    string spherePath = buildPath(game, "scene", "designer", "sphere.x3d");
+    write(spherePath, "shared sphere");
+    string prefabPath = buildPath(game, "prefab", "trench.json");
+    string entity(string id, string name, string type, string scene)
+    {
+        return `{"localId": "` ~ id ~ `", "name": "` ~ name ~ `", "components": [{"typeIdentifier": "` ~ type ~
+            `", "properties": {"scene": "content://@scene:designer/` ~ scene ~ `"}}]}`;
+    }
+    write(prefabPath, `{"identifier": "trench", "entities": [` ~
+        entity("world", "World", "bluelava.scene.instance", "world-3d.x3d") ~ "," ~
+        entity("pearl", "Pearl", "bluelava.scene.mount", "sphere.x3d") ~ "," ~
+        entity("glow", "Glow Pearl", "bluelava.scene.mount", "sphere.x3d") ~ "," ~
+        entity("other", "Other Pearl", "bluelava.scene.mount", "sphere.x3d") ~ "," ~
+        entity("sun", "Sun", "bluelava.scene.mount", "directional-light.x3d") ~ `]}`);
+    string original = readText(prefabPath);
+
+    FakeUi ui;
+    DesignerController controller;
+    void openProject()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+            new ProjectCatalog(buildPath(root, "settings.json"), root));
+        controller.startup(project);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void selectRow(string text)
+    {
+        UiEvent selection;
+        selection.kind = UiEventKind.collectionSelectionChanged;
+        selection.controlIdentifier = modelerHierarchyIdentifier;
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                selection.itemId = id;
+            }
+        }
+        assert(selection.itemId != 0, text);
+        controller.onUiEvent(selection);
+    }
+    void enterColor(string text)
+    {
+        ui.texts[modelerColorFieldIdentifier] = text;
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.controlIdentifier = modelerColorFieldIdentifier;
+        controller.onUiEvent(left);
+    }
+
+    openProject();
+    foreach (name; ["World", "Sun"])
+    {
+        selectRow(name);
+        assert(!ui.visible[modelerColorIdentifier], name ~ " has no surface to color");
+    }
+    selectRow("Glow Pearl");
+    assert(ui.visible[modelerColorIdentifier] && !ui.visible[modelerColorClearIdentifier]);
+    assert(ui.texts[modelerColorFieldIdentifier].length == 0);
+    assert(ui.texts[modelerColorNoteIdentifier].canFind("shared material"));
+    enterColor("");
+    enterColor("cyan");
+    assert(ui.texts[statusIdentifier].canFind("#RRGGBB") && ui.texts[modelerColorFieldIdentifier].length == 0);
+    enterColor("#00ffff80");
+    assert(readText(prefabPath) == original);
+
+    enterColor("#00ffff");
+    assert(ui.texts[statusIdentifier].canFind("Glow Pearl only"), ui.texts[statusIdentifier]);
+    auto saved = parseJSON(readText(prefabPath))["entities"].array;
+    auto before = parseJSON(original)["entities"].array;
+    foreach (index; [0, 1, 3, 4])
+    {
+        assert(saved[index] == before[index]);
+    }
+    auto color = saved[2]["components"].array[1];
+    assert(color["typeIdentifier"].str == "bluelava.scene.material");
+    assert(color["properties"].toString() == `{"baseColorBlue":1,"baseColorGreen":1,"baseColorRed":0}`,
+        color["properties"].toString());
+    assert(readText(spherePath) == "shared sphere");
+    assert(ui.texts[modelerEntityIdentifier] == "Glow Pearl");
+    string cyan = readText(prefabPath);
+    enterColor(ui.texts[modelerColorFieldIdentifier]);
+    assert(readText(prefabPath) == cyan);
+
+    openProject();
+    selectRow("Pearl");
+    assert(ui.visible[modelerColorIdentifier] && ui.texts[modelerColorFieldIdentifier].length == 0);
+    selectRow("Glow Pearl");
+    assert(ui.texts[modelerColorFieldIdentifier] == "#00FFFF" && ui.visible[modelerColorClearIdentifier]);
+    auto sample = ui.styles[modelerColorSampleIdentifier].states[0].background;
+    assert(sample.r == 0 && sample.g == 1 && sample.b == 1);
+    enterColor("#1E90FF");
+    assert(ui.texts[modelerColorFieldIdentifier] == "#1E90FF");
+    assert(parseJSON(readText(prefabPath))["entities"].array[2]["components"].array.length == 2);
+    assert(controller.undo() && readText(prefabPath) == cyan);
+
+    // The component's own editors refuse a channel that no surface can show.
+    selectRow("scene.material");
+    assert(ui.texts[modelerPropertyPrefix ~ "0"] == "0");
+    ui.texts[modelerPropertyPrefix ~ "0"] = "2";
+    UiEvent left;
+    left.kind = UiEventKind.focusLost;
+    left.controlIdentifier = modelerPropertyPrefix ~ "0";
+    controller.onUiEvent(left);
+    assert(ui.texts[statusIdentifier].canFind("0 to 1") && readText(prefabPath) == cyan);
+
+    selectRow("Glow Pearl");
+    controller.onUiEvent(buttonEvent(modelerColorClearIdentifier));
+    assert(parseJSON(readText(prefabPath)) == parseJSON(original));
+    assert(ui.texts[modelerColorFieldIdentifier].length == 0 && !ui.visible[modelerColorClearIdentifier]);
+    assert(controller.undo() && readText(prefabPath) == cyan);
+    selectRow("Glow Pearl");
+    enterColor("");
+    assert(parseJSON(readText(prefabPath)) == parseJSON(original));
+}
+
 // The Domain Modeler writes Property Inspector edits, duplicates, deletions and additions back to
 // the prefab file the entity comes from, keeping the file's other content and order.
 unittest
