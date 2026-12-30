@@ -2301,6 +2301,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 result.capture = true;
                 if (event.control_index != leftButton)
                     return;
+                if (listener !is null)
+                    listener.viewportPressed();
                 paneX = area.x;
                 paneY = area.y;
                 pressX = event.x;

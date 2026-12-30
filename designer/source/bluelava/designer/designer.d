@@ -1239,6 +1239,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private UiControlHandle editField;
     private string editFieldIdentifier;
     private bool editFieldFocused;
+    /// Whether the viewport is handling a press, which replacing the property editors would interrupt.
+    private bool pressingViewport;
     private size_t editAnchor;
     private size_t editCaret;
     private uint shownEdits;
@@ -4880,6 +4882,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// anything larger. The transform is edited with Position, Rotation and Scale instead.
     private void showComponentProperties(string details)
     {
+        if (pressingViewport && refreshPropertyFields())
+        {
+            propertyNotice = null;
+            return;
+        }
         foreach (row; propertyRows)
         {
             cast(void) ui.destroyControl(row);
@@ -4970,6 +4977,51 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showPropertyList(propertyKeys.length != 0);
         // The editors stand in for the details; an empty details label would leave a blank box.
         cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), propertyKeys.length == 0);
+    }
+
+    /// Shows the saved values in the property editors without replacing them. False when the editors
+    /// are not those of the selected component.
+    private bool refreshPropertyFields()
+    {
+        if (propertyKeys.length == 0 || selectedNode >= composition.nodes.length)
+        {
+            return false;
+        }
+        CompositionNode node = composition.nodes[selectedNode];
+        if (node.kind != CompositionNodeKind.component)
+        {
+            return false;
+        }
+        ComponentProperty[] properties = componentProperties(node.name, node.properties, entityShowsScene(node.parent));
+        if (properties.length != propertyKeys.length)
+        {
+            return false;
+        }
+        foreach (index, property; properties)
+        {
+            if (property.key != propertyKeys[index] || property.kind != propertyKinds[index] ||
+                (property.kind == PropertyEditor.vector && property.value.array.length != propertyWidths[index]))
+            {
+                return false;
+            }
+        }
+        void show(const UiControlDescription control)
+        {
+            if (control.kind == UiControlKind.textField)
+            {
+                setField(control.identifier, control.text);
+            }
+            foreach (child; control.children)
+            {
+                show(child);
+            }
+        }
+        foreach (index, property; properties)
+        {
+            show(componentPropertyEditor(index, property.key, property.value, property.kind, property.label));
+            propertyValues[index] = property.value;
+        }
+        return true;
     }
 
     /// Gives the free height of the column to the property editors, which scroll in it, or to the
@@ -10974,6 +11026,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         left.kind = UiEventKind.focusLost;
         left.control = editField;
         left.controlIdentifier = editFieldIdentifier;
+        pressingViewport = true;
+        scope (exit) pressingViewport = false;
         onUiEvent(left);
         cast(void) ui.focusControl(UiControlHandle.init);
     }

@@ -794,8 +794,11 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
         return UiStatus.success;
     }
 
+    size_t destroyed;
+
     override bool destroyControl(UiControlHandle control)
     {
+        ++destroyed;
         foreach (name; createdNames.get(control.value, null))
         {
             created.remove(name);
@@ -3437,6 +3440,30 @@ unittest
     assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
     assert(ui.texts[statusIdentifier].canFind("must be a number"));
     commit(field(1));
+
+    // Pressing the viewport saves a typed property, or puts back a bad one, and keeps the editors: the
+    // press is lost when they are replaced under it.
+    ui.fieldEdits[field(1)] = UiTextEdit.selectAll;
+    void pressWhileTyping(string text)
+    {
+        UiEvent entered;
+        entered.kind = UiEventKind.focusGained;
+        entered.control = ui.findControl(field(1));
+        entered.controlIdentifier = field(1);
+        controller.onUiEvent(entered);
+        ui.texts[field(1)] = text;
+        size_t destroyed = ui.destroyed;
+        controller.viewportPressed();
+        assert(ui.destroyed == destroyed);
+        // The field's own event follows, and records nothing more.
+        entered.kind = UiEventKind.focusLost;
+        controller.onUiEvent(entered);
+    }
+    pressWhileTyping("dim");
+    assert(readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
+    pressWhileTyping("9");
+    assert(lightProperties()["intensity"].integer == 9 && ui.texts[field(1)] == "9");
+    assert(controller.undo() && readText(prefabPath) == saved && ui.texts[field(1)] == "4.5");
 
     // Each commit is one undo step, back to the file as it was byte for byte.
     assert(controller.undo() && lightProperties()["label"].str == "Dock lamp");
