@@ -35,8 +35,9 @@ The leaderboard is kept in the Player’s default save store for this game. On L
 | Pulse | Left Shift or E | X (west button) |
 | Pause menu | Escape | Start |
 | Change the current initial | A and D, or Left and Right | Left stick |
-| Previous initial | W or Up | Right trigger |
-| Next initial, or save the last one | Space | A (south button) |
+| Previous initial | W or Up | Right trigger or D-pad up |
+| Next initial, or save the last one | Space or Enter | A (south button) |
+| Move between the initials and **Save** | Up and Down, or Tab | D-pad up and down |
 | Save initials | Left Shift or E | X (west button) |
 
 Click a letter to cycle it, or click **Save**. The menus work with the mouse, the keyboard and the controller. **Leaderboard** on the main menu opens a separate screen that lists the saved initials and scores.

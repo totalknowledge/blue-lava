@@ -1428,6 +1428,7 @@ private extern(C) sulfur_status convertUiEvent(const(void)* payload, void*,
         string textStr = ev.text();
         string queryStr = ev.query();
         string reasonStr = to!string(ev.closeReason);
+        string sourceStr = to!string(ev.source);
 
         static sulfur_embed_pair strP(string k, string v)
         {
@@ -1458,11 +1459,12 @@ private extern(C) sulfur_status convertUiEvent(const(void)* payload, void*,
             return p;
         }
 
-        sulfur_embed_pair[16] pairs = [
+        sulfur_embed_pair[17] pairs = [
             strP("kind", kindStr),
             intP("control", cast(long) ev.control),
             intP("interface", cast(long) ev.interfaceHandle),
             strP("control_id", ctrlIdStr),
+            strP("source", sourceStr),
             fltP("value", ev.value),
             fltP("previous_value", ev.previousValue),
             intP("flag", ev.flag ? 1 : 0),

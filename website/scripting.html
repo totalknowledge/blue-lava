@@ -463,7 +463,7 @@ cannot be re-entered (WebAssembly) is running, are delivered after that call ret
 Sulfur event loop.</p>
 <p>Active providers advertise <code>physics_collision</code>, <code>physics_contact</code>, <code>physics_trigger</code>, <code>audio_playback</code>,
 <code>input_action</code>, <code>input_device</code>, and <code>ui_event</code>. Enable the <code>event</code> surface and the corresponding
-provider surface.</p>
+provider surface. The <code>source</code> of a <code>ui_event</code> is <code>pointer</code>, <code>touch</code>, <code>keyboard</code>, <code>controller</code> or <code>programmatic</code>.</p>
 <h2 id="networking">Networking scripts</h2>
 <p>Enable <code>scripting.api.network</code> and request the <code>network</code> surface in the script definition. The host chooses the TLS identity, listener, and permitted peer. See <a href="engine-internals.html#webtransport">WebTransport setup</a>.</p>
 <ul>

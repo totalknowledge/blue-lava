@@ -5906,6 +5906,12 @@ string defaultDesignerSettingsPath()
     if (configHome.length == 0)
     {
         string home = environment.get("HOME", null);
+        version (Windows)
+        {
+            // Git Bash sets HOME to the user profile, but the Start menu and Explorer do not set it.
+            if (home.length == 0)
+                home = environment.get("USERPROFILE", null);
+        }
         if (home.length == 0)
         {
             return null;

@@ -192,5 +192,4 @@ function on_update() {
         }
     }
     for (const id of actions.splice(0)) handle(id);
-    if (api.session_state() === "active") api.ui_focus(0);
 }

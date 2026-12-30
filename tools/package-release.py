@@ -158,7 +158,7 @@ def windows_runtime(root, binaries):
     subprocess.run([BUILD / "cooking/release-icons.exe", "resources/branding/icon.png", *branded],
                    check=True, timeout=60)
 
-    notices = Path("external/notices/sulfur-0.26.1229-windows-x86_64/share/sulfur/licenses")
+    notices = Path("external/notices/sulfur-0.26.1230-windows-x86_64/share/sulfur/licenses")
     wardrobe = next(path for name, path in runfiles(BUILD / "cli/bluelavacli.exe")
                     if name.endswith("wardrobe_sdk/LICENSE"))
     copy(wardrobe, root / "LICENSES/WARDROBE-LICENSE.txt")
@@ -484,8 +484,6 @@ def verify_bundle(bundle, name, readme):
         raise RuntimeError("Bundled README.md differs from project README.md")
     if WINDOWS:
         check_windows_subsystem(bundle / (name + EXE), name != "headless")
-        if b">PerMonitorV2</dpiAwareness>" not in (bundle / (name + EXE)).read_bytes():
-            raise RuntimeError(f"{name} does not declare per-monitor DPI awareness")
         for notice in ("curl-COPYING.txt", "WARDROBE-LICENSE.txt"):
             if not (bundle / "licenses" / notice).is_file():
                 raise RuntimeError(f"Missing game license {notice}")

@@ -1173,6 +1173,7 @@ unittest
     auto infoNoTools = execute([cliExe, "info", cliProject], emptyPathEnv, Config.none, size_t.max, work);
     assert(infoNoTools.status == 0, "info with empty PATH failed:\n" ~ infoNoTools.output);
     assert(infoNoTools.output.canFind("Neither ldc2 nor dmd found"), infoNoTools.output);
+    assert(!infoNoTools.output.canFind("[missing]"), infoNoTools.output);
 
     // Explicitly passed invalid project path must exit non-zero.
     auto infoBadProj = execute([cliExe, "info", buildPath(work, "does-not-exist")]);
