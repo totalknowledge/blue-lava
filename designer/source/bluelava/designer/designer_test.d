@@ -7656,3 +7656,295 @@ unittest
     press("undo");
     assert(!("startupCutscene" in parseJSON(readText(buildPath(game, "manifest.json")))));
 }
+
+/// Keeps the Domain Modeler hierarchy the way Sulfur's tree does: removing an item forgets its
+/// expansion and selection, and selecting or scrolling to an item in view does not scroll.
+private class HierarchyUi : FakeUi
+{
+    enum size_t viewRows = 8;
+    ulong[] order;
+    ulong[] chosen;
+    bool[ulong] expanded;
+    size_t scroll;
+
+    private bool isHierarchy(UiControlHandle control)
+    {
+        return control == findControl(modelerHierarchyIdentifier);
+    }
+
+    ulong[] visibleRows()
+    {
+        ulong[] rows;
+        void add(ulong parent)
+        {
+            foreach (id; order)
+            {
+                if (items[id].parentId == parent)
+                {
+                    rows ~= id;
+                    if (expanded.get(id, false))
+                    {
+                        add(id);
+                    }
+                }
+            }
+        }
+        add(0);
+        return rows;
+    }
+
+    string[] visibleTexts()
+    {
+        string[] texts;
+        foreach (id; visibleRows())
+        {
+            texts ~= items[id].text;
+        }
+        return texts;
+    }
+
+    bool inView(string text)
+    {
+        auto at = visibleTexts().countUntil(text);
+        return at >= 0 && at >= scroll && at < scroll + viewRows;
+    }
+
+    string[] chosenTexts()
+    {
+        string[] texts;
+        foreach (id; chosen)
+        {
+            texts ~= items[id].text;
+        }
+        return texts;
+    }
+
+    override UiStatus insertCollectionItem(UiControlHandle control, const UiCollectionItem item)
+    {
+        if (isHierarchy(control))
+        {
+            assert(item.id !in items && (item.parentId == 0 || order.canFind(item.parentId)));
+            order ~= item.id;
+        }
+        return super.insertCollectionItem(control, item);
+    }
+
+    override UiStatus removeCollectionItem(UiControlHandle control, ulong itemId)
+    {
+        import std.algorithm.iteration : filter;
+        import std.array : array;
+
+        if (isHierarchy(control))
+        {
+            order = order.filter!(id => id != itemId).array;
+            chosen = chosen.filter!(id => id != itemId).array;
+            expanded.remove(itemId);
+            size_t rows = visibleRows().length;
+            scroll = rows <= viewRows ? 0 : scroll > rows - viewRows ? rows - viewRows : scroll;
+        }
+        return super.removeCollectionItem(control, itemId);
+    }
+
+    override UiStatus moveCollectionItem(UiControlHandle control, ulong itemId, ulong parentId, ulong beforeId)
+    {
+        import std.algorithm.iteration : filter;
+        import std.array : array;
+
+        assert(isHierarchy(control) && items[itemId].parentId == parentId && beforeId == 0);
+        order = order.filter!(id => id != itemId).array ~ itemId;
+        return UiStatus.success;
+    }
+
+    override UiStatus expandCollectionItem(UiControlHandle control, ulong itemId, bool expand)
+    {
+        if (isHierarchy(control))
+        {
+            expanded[itemId] = expand;
+        }
+        return UiStatus.success;
+    }
+
+    override UiStatus scrollCollectionToItem(UiControlHandle control, ulong itemId)
+    {
+        auto at = isHierarchy(control) ? visibleRows().countUntil(itemId) : -1;
+        if (at >= 0)
+        {
+            scroll = at < scroll ? at : at >= scroll + viewRows ? at + 1 - viewRows : scroll;
+        }
+        return UiStatus.success;
+    }
+
+    override UiStatus selectCollectionItem(UiControlHandle control, ulong itemId, bool isSelected)
+    {
+        import std.algorithm.iteration : filter;
+        import std.array : array;
+
+        if (isHierarchy(control))
+        {
+            chosen = chosen.filter!(id => id != itemId).array;
+            if (isSelected)
+            {
+                chosen ~= itemId;
+                return scrollCollectionToItem(control, itemId);
+            }
+        }
+        return super.selectCollectionItem(control, itemId, isSelected);
+    }
+
+    override bool isCollectionItemSelected(UiControlHandle control, ulong itemId)
+    {
+        return isHierarchy(control) && chosen.canFind(itemId);
+    }
+
+    override ulong[] collectionSelectedItems(UiControlHandle control)
+    {
+        return isHierarchy(control) ? chosen.dup : super.collectionSelectedItems(control);
+    }
+}
+
+// Edits keep the hierarchy's expanded branches, scroll position and selection, and new objects come
+// into view with the least scrolling.
+unittest
+{
+    string root = scratchDirectory("hierarchy");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench"), game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(project, "project.json"), `{"projectIdentifier":"trench","sourceRoot":"project"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"trench","version":"1","title":"Trench",
+        "startupDomains":[{"identifier":"deep","name":"Deep"}],"startupInstances":[
+        {"domainIdentifier":"deep","prefabIdentifier":"cave"},{"domainIdentifier":"deep","prefabIdentifier":"reef"},
+        {"domainIdentifier":"deep","prefabIdentifier":"cave"}]}`);
+    foreach (prefab; ["cave", "reef"])
+    {
+        string entities;
+        foreach (index; 1 .. 7)
+        {
+            entities ~= (index == 1 ? "" : ",") ~ `{"localId":"e` ~ index.to!string ~ `","name":"` ~ prefab ~ " " ~
+                index.to!string ~ `","components":[{"typeIdentifier":"bluelava.scene.transform","properties":{}}]}`;
+        }
+        write(buildPath(game, "prefab", prefab ~ ".json"),
+            `{"identifier":"` ~ prefab ~ `","entities":[` ~ entities ~ `]}`);
+    }
+    auto ui = new HierarchyUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+
+    ulong row(string text, size_t occurrence = 0)
+    {
+        foreach (id; ui.visibleRows())
+        {
+            if (ui.items[id].text == text && occurrence-- == 0)
+            {
+                return id;
+            }
+        }
+        assert(false, "No visible row " ~ text ~ " in " ~ ui.visibleTexts().to!string);
+    }
+    void send(UiEventKind kind, ulong id, bool selected = false)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.control = ui.findControl(modelerHierarchyIdentifier);
+        event.controlIdentifier = modelerHierarchyIdentifier;
+        event.itemId = id;
+        event.flag = selected;
+        controller.onUiEvent(event);
+    }
+    void toggle(ulong id)
+    {
+        bool expand = !ui.expanded.get(id, false);
+        ui.expanded[id] = expand;
+        send(expand ? UiEventKind.collectionExpanded : UiEventKind.collectionCollapsed, id);
+    }
+    // As in Sulfur's tree with multiple selection, a click toggles the row.
+    void click(ulong id)
+    {
+        bool select = !ui.chosen.canFind(id);
+        cast(void) ui.selectCollectionItem(ui.findControl(modelerHierarchyIdentifier), id, select);
+        send(UiEventKind.collectionSelectionChanged, id, select);
+    }
+    void assertActive(string text)
+    {
+        assert(ui.chosenTexts() == [text], ui.chosenTexts().to!string);
+        assert(ui.texts[modelerSelectionIdentifier] == text, ui.texts[modelerSelectionIdentifier]);
+    }
+
+    assertActive("Manifest: Trench");
+    toggle(row("Manifest: Trench"));
+    toggle(row("Domain: Deep"));
+    toggle(row("Prefab: cave", 1));
+    toggle(row("Prefab: reef"));
+    assertActive("Manifest: Trench");
+    assert(ui.visibleTexts() == ["Manifest: Trench", "Domain: Deep", "Prefab: cave", "Prefab: reef", "reef 1",
+        "reef 2", "reef 3", "reef 4", "reef 5", "reef 6", "Prefab: cave", "cave 1", "cave 2", "cave 3", "cave 4",
+        "cave 5", "cave 6"]);
+
+    // The copy comes after its original, in view already.
+    ui.scroll = 3;
+    click(row("reef 5"));
+    ulong secondCave = row("Prefab: cave", 1);
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assertActive("reef 5 copy");
+    assert(ui.visibleTexts()[9 .. 12] == ["reef 5 copy", "reef 6", "Prefab: cave"], ui.visibleTexts().to!string);
+    assert(row("Prefab: cave", 1) == secondCave && ui.scroll == 3 && ui.inView("reef 5 copy"));
+
+    // An edit in a prefab placed twice stays in the placement it was made in.
+    ui.scroll = 10;
+    click(row("cave 6"));
+    assert(ui.chosenTexts() == ["reef 5 copy", "cave 6"]);
+    ui.chosen = [row("cave 6")];
+    send(UiEventKind.collectionSelectionChanged, row("cave 6"), true);
+    assertActive("cave 6");
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assertActive("cave 6 copy");
+    assert(ui.items[ui.chosen[0]].parentId == secondCave && ui.scroll == 11);
+    assert(ui.visibleTexts().canFind("reef 1") && ui.visibleTexts()[2 .. 4] == ["Prefab: cave", "Prefab: reef"]);
+
+    // A new component is selected under its entity, and both are in view.
+    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assertActive("audio.source");
+    assert(ui.inView("audio.source") && ui.inView("cave 6 copy"));
+
+    // Undo selects the entity that lost the component, then the neighbor of the entity that is gone.
+    assert(controller.undo());
+    assertActive("cave 6 copy");
+    assert(controller.undo());
+    assertActive("cave 6");
+    assert(ui.items[ui.chosen[0]].parentId == secondCave);
+
+    // An edit while the selection is scrolled out of view does not scroll.
+    ui.scroll = 2;
+    ui.texts[modelerEntityIdentifier] = "Glow Pearl";
+    controller.onUiEvent(buttonEvent(modelerEntityIdentifier));
+    assertActive("Glow Pearl");
+    assert(controller.undo() && ui.scroll == 2);
+    assertActive("cave 6");
+
+    // Delete selects the entity next to the deleted one, and a click keeps the only selected row.
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assertActive("cave 5");
+    assert(controller.undo());
+    assert(ui.visibleTexts()[$ - 2 .. $] == ["cave 5", "cave 6"]);
+    click(row("cave 5"));
+    assertActive("cave 5");
+
+    // Expanding keeps the selection. Collapsing over the selection takes it.
+    toggle(row("cave 5"));
+    assertActive("cave 5");
+    toggle(row("cave 4"));
+    assertActive("cave 5");
+    toggle(row("Prefab: reef"));
+    assertActive("cave 5");
+    toggle(row("Prefab: cave", 1));
+    assertActive("Prefab: cave");
+    assert(ui.chosen == [row("Prefab: cave", 1)]);
+
+    // With nothing selected, the expanded row fills the inspector.
+    controller.viewportSelected(size_t.max);
+    assert(ui.chosen.length == 0);
+    toggle(row("Prefab: reef"));
+    assertActive("Prefab: reef");
+}

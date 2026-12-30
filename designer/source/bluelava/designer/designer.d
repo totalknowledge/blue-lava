@@ -57,7 +57,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
 import std.algorithm.comparison : min;
-import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.algorithm.searching : canFind, countUntil, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
 import std.conv : to;
@@ -1075,9 +1075,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong nextItemId = 1;
     private FoundScript[ulong] scriptsById;
     private ulong[] scriptListIds;
-    private enum ulong compositionIdBase = 400_000;
     private ProjectComposition composition;
-    private ulong[] compositionIds;
+    /// One row of the hierarchy. `key` names the same object in every reading of the project, so an
+    /// edit keeps the item, and with it the expansion, selection and scroll position of the tree.
+    private struct HierarchyRow
+    {
+        ulong id;
+        size_t parent;
+        string key;
+        string text;
+        CompositionNodeKind kind;
+    }
+
+    private HierarchyRow[] hierarchyRows;
+    private ulong nextHierarchyId = 400_001;
     private size_t[] selectedEntities;
     private size_t selectedNode = size_t.max;
     private bool selectingFromViewport;
@@ -3011,42 +3022,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// Reads the project's composition again and selects the row of `kind` with `prefabPath` and
-    /// `localId`, or the row selected before when that is gone.
+    /// `localId`. Without them the selection stays, or moves to what is nearest when its row is gone.
     private void reloadComposition(string prefabPath, string localId, CompositionNodeKind kind,
         size_t componentIndex = size_t.max)
     {
         if (timelineOpen)
             resetTimeline(true);
-        CompositionNode previous;
-        bool hadSelection = selectedNode < composition.nodes.length;
-        if (hadSelection)
-        {
-            previous = composition.nodes[selectedNode];
-        }
-        if (prefabPath.length == 0 && hadSelection)
-        {
-            prefabPath = previous.prefabPath;
-            localId = previous.localId;
-            kind = previous.kind;
-            componentIndex = previous.componentIndex;
-        }
         string projectPath = projects.openProjectPath();
-        UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
-        foreach (id; compositionIds)
-        {
-            cast(void) ui.removeCollectionItem(hierarchy, id);
-        }
-        compositionIds = null;
         composition = projectPath.length == 0 ? ProjectComposition.init : readProjectComposition(projectPath);
-        foreach (index, node; composition.nodes)
-        {
-            UiCollectionItem item;
-            item.id = compositionIdBase + index + 1;
-            item.parentId = node.parent == size_t.max ? 0 : compositionIdBase + node.parent + 1;
-            item.text = compositionLabel(node);
-            cast(void) ui.insertCollectionItem(hierarchy, item);
-            compositionIds ~= item.id;
-        }
+        HierarchyRow[] before = hierarchyRows;
+        updateHierarchy();
         string status = "Open a project to model its domains.";
         if (projectPath.length != 0)
         {
@@ -3060,19 +3045,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         setField(modelerViewportIdentifier, status);
 
-        size_t target = size_t.max;
-        if (prefabPath.length != 0 || kind != CompositionNodeKind.manifest)
+        size_t target = prefabPath.length == 0 ? remainingRow(before, selectedNode) :
+            requestedRow(before, prefabPath, localId, kind, componentIndex);
+        size_t[] rows;
+        if (target != size_t.max && selectedNode < before.length &&
+            hierarchyRows[target].key == before[selectedNode].key && selectedEntities.length > 1)
         {
-            foreach (index, node; composition.nodes)
+            foreach (row; selectedEntities)
             {
-                if (node.kind == kind && node.prefabPath == prefabPath && node.localId == localId &&
-                    (kind != CompositionNodeKind.component || componentIndex == size_t.max ||
-                        node.componentIndex == componentIndex) &&
-                    (!hadSelection || kind != CompositionNodeKind.domain ||
-                        node.domainIdentifier == previous.domainIdentifier))
+                size_t kept = row < before.length ? hierarchyRow(before[row].key) : size_t.max;
+                if (kept != size_t.max)
                 {
-                    target = index;
-                    break;
+                    rows ~= kept;
                 }
             }
         }
@@ -3093,7 +3077,243 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         selectedNode = size_t.max;
-        selectNode(target == size_t.max ? 0 : target, false);
+        selectNode(target, false, rows);
+    }
+
+    /// Brings the hierarchy to the rows of the composition: removes, renames, adds and moves only the
+    /// items that differ.
+    private void updateHierarchy()
+    {
+        UiControlHandle hierarchy = ui.findControl(modelerHierarchyIdentifier);
+        HierarchyRow[string] shown;
+        foreach (row; hierarchyRows)
+        {
+            shown[row.key] = row;
+        }
+        HierarchyRow[] next;
+        bool[string] used;
+        foreach (node; composition.nodes)
+        {
+            HierarchyRow row = {parent: node.parent, text: compositionLabel(node), kind: node.kind};
+            string name;
+            final switch (node.kind)
+            {
+                case CompositionNodeKind.manifest: name = composition.manifestPath; break;
+                case CompositionNodeKind.domain: name = node.domainIdentifier; break;
+                case CompositionNodeKind.prefab: name = node.prefabIdentifier; break;
+                case CompositionNodeKind.entity: name = node.localId; break;
+                case CompositionNodeKind.component: case CompositionNodeKind.script: name = node.name; break;
+            }
+            string key = (node.parent == size_t.max ? "" : next[node.parent].key) ~ "\n" ~ node.kind.to!string ~
+                " " ~ name;
+            row.key = key;
+            for (size_t copy = 2; row.key in used; ++copy)
+            {
+                row.key = key ~ "\t" ~ copy.to!string;
+            }
+            used[row.key] = true;
+            if (auto old = row.key in shown)
+            {
+                row.id = old.id;
+            }
+            else
+            {
+                row.id = nextHierarchyId++;
+            }
+            next ~= row;
+        }
+        ulong[][ulong] children;
+        foreach_reverse (row; hierarchyRows)
+        {
+            if (row.key !in used)
+            {
+                cast(void) ui.removeCollectionItem(hierarchy, row.id);
+            }
+        }
+        foreach (row; hierarchyRows)
+        {
+            if (row.key in used)
+            {
+                children[row.parent == size_t.max ? 0 : hierarchyRows[row.parent].id] ~= row.id;
+            }
+        }
+        ulong[][ulong] wanted;
+        foreach (row; next)
+        {
+            UiCollectionItem item;
+            item.id = row.id;
+            item.parentId = row.parent == size_t.max ? 0 : next[row.parent].id;
+            item.text = row.text;
+            wanted[item.parentId] ~= item.id;
+            auto old = row.key in shown;
+            if (old is null)
+            {
+                cast(void) ui.insertCollectionItem(hierarchy, item);
+                children[item.parentId] ~= item.id;
+            }
+            else if (old.text != row.text)
+            {
+                cast(void) ui.updateCollectionItem(hierarchy, item);
+            }
+        }
+        foreach (parent, ids; wanted)
+        {
+            if (children[parent] != ids)
+            {
+                foreach (id; ids)
+                {
+                    cast(void) ui.moveCollectionItem(hierarchy, id, parent, 0);
+                }
+            }
+        }
+        hierarchyRows = next;
+    }
+
+    private size_t hierarchyRow(string key)
+    {
+        return hierarchyRows.countUntil!(row => row.key == key);
+    }
+
+    private size_t hierarchyRow(ulong id)
+    {
+        return hierarchyRows.countUntil!(row => row.id == id);
+    }
+
+    /// The row that stands for row `row` of `before`: the same object, else for an entity the one next
+    /// to it in its prefab, else the closest parent that is left. Another project starts at its manifest.
+    private size_t remainingRow(const HierarchyRow[] before, size_t row)
+    {
+        if (row >= before.length)
+        {
+            bool sameProject = before.length != 0 && hierarchyRow(before[0].key) != size_t.max;
+            return sameProject || hierarchyRows.length == 0 ? size_t.max : 0;
+        }
+        for (; row != size_t.max; row = before[row].parent)
+        {
+            size_t found = hierarchyRow(before[row].key);
+            if (found != size_t.max)
+            {
+                return found;
+            }
+            if (before[row].kind != CompositionNodeKind.entity)
+            {
+                continue;
+            }
+            size_t previous = size_t.max;
+            foreach (index, other; before)
+            {
+                if (other.parent != before[row].parent || other.kind != CompositionNodeKind.entity)
+                {
+                    continue;
+                }
+                size_t neighbor = hierarchyRow(other.key);
+                if (neighbor != size_t.max && index > row)
+                {
+                    return neighbor;
+                }
+                if (neighbor != size_t.max)
+                {
+                    previous = neighbor;
+                }
+            }
+            if (previous != size_t.max)
+            {
+                return previous;
+            }
+        }
+        return hierarchyRows.length == 0 ? size_t.max : 0;
+    }
+
+    /// The row of an object an edit names. A prefab can be placed several times: a placement that is new
+    /// comes first, then the one that held the selection, then one in the same domain.
+    private size_t requestedRow(const HierarchyRow[] before, string prefabPath, string localId,
+        CompositionNodeKind kind, size_t componentIndex)
+    {
+        string placement, domain;
+        for (size_t row = selectedNode; row < before.length; row = before[row].parent)
+        {
+            if (before[row].kind == CompositionNodeKind.prefab)
+            {
+                placement = before[row].key;
+            }
+            else if (before[row].kind == CompositionNodeKind.domain)
+            {
+                domain = before[row].key;
+            }
+        }
+        size_t best = size_t.max;
+        int bestRank = -1;
+        foreach (index, node; composition.nodes)
+        {
+            if (node.kind != kind || node.prefabPath != prefabPath || node.localId != localId ||
+                (kind == CompositionNodeKind.component && componentIndex != size_t.max &&
+                    node.componentIndex != componentIndex))
+            {
+                continue;
+            }
+            int rank;
+            for (size_t row = index; row != size_t.max; row = hierarchyRows[row].parent)
+            {
+                string key = hierarchyRows[row].key;
+                if (hierarchyRows[row].kind == CompositionNodeKind.prefab)
+                {
+                    rank += !before.canFind!(other => other.key == key) ? 4 : key == placement ? 2 : 0;
+                }
+                else if (hierarchyRows[row].kind == CompositionNodeKind.domain)
+                {
+                    rank += key == domain;
+                }
+            }
+            if (rank > bestRank)
+            {
+                best = index;
+                bestRank = rank;
+            }
+        }
+        return best == size_t.max ? remainingRow(before, selectedNode) : best;
+    }
+
+    /// Selects row `row` in the tree and shows it with the least scrolling. The entity of a component
+    /// stays in view too.
+    private void revealRow(size_t row)
+    {
+        auto tree = ui.findControl(modelerHierarchyIdentifier);
+        for (size_t parent = hierarchyRows[row].parent; parent != size_t.max; parent = hierarchyRows[parent].parent)
+        {
+            cast(void) ui.expandCollectionItem(tree, hierarchyRows[parent].id, true);
+        }
+        cast(void) ui.selectCollectionItem(tree, hierarchyRows[row].id, true);
+        if (hierarchyRows[row].kind == CompositionNodeKind.component ||
+            hierarchyRows[row].kind == CompositionNodeKind.script)
+        {
+            cast(void) ui.scrollCollectionToItem(tree, hierarchyRows[hierarchyRows[row].parent].id);
+        }
+    }
+
+    /// Expanding or collapsing a row keeps the selection. A row that hides the selection by collapsing
+    /// takes it over, and so does any row while nothing is selected.
+    private void hierarchyRowToggled(ulong itemId, bool expanded)
+    {
+        size_t toggled = hierarchyRow(itemId);
+        if (toggled == size_t.max)
+        {
+            return;
+        }
+        bool hidesSelection;
+        if (!expanded)
+        {
+            foreach (chosen; selectedEntities ~ selectedNode)
+            {
+                for (size_t row = chosen; row < hierarchyRows.length && !hidesSelection; row = hierarchyRows[row].parent)
+                {
+                    hidesSelection = hierarchyRows[row].parent == toggled;
+                }
+            }
+        }
+        if (selectedNode >= composition.nodes.length || hidesSelection)
+        {
+            selectNode(toggled, false);
+        }
     }
 
     /// The domain row with the most entities, which the viewport shows when nothing in a domain is selected.
@@ -3150,24 +3370,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void showCompositionNode(ulong itemId, bool deselected)
+    private void showCompositionNode(ulong itemId)
     {
-        if (itemId > compositionIdBase && itemId - compositionIdBase <= composition.nodes.length)
+        size_t row = hierarchyRow(itemId);
+        if (row < composition.nodes.length)
         {
-            size_t row = cast(size_t)(itemId - compositionIdBase - 1);
+            // A click on the only selected row deselects it in the tree. Selecting the row again keeps
+            // the highlighted row and the Property Inspector on the same object.
             auto ids = ui.collectionSelectedItems(ui.findControl(modelerHierarchyIdentifier));
-            if (deselected && !ids.length && row == selectedNode)
-            {
-                selectNode(size_t.max, false);
-                return;
-            }
             if (ids.length && !ids.canFind(itemId))
-                row = cast(size_t)(ids[$-1] - compositionIdBase - 1);
+                row = hierarchyRow(ids[$-1]);
             size_t[] rows;
             if (row < composition.nodes.length && composition.nodes[row].kind == CompositionNodeKind.entity)
                 foreach (id; ids)
                 {
-                    size_t other = cast(size_t)(id - compositionIdBase - 1);
+                    size_t other = hierarchyRow(id);
                     if (other < composition.nodes.length && composition.nodes[other].kind == CompositionNodeKind.entity &&
                         compositionDomain(composition, other) == compositionDomain(composition, row))
                         rows ~= other;
@@ -3191,18 +3408,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 selectedEntities ~= entity;
         }
         foreach (id; ui.collectionSelectedItems(tree))
-            if (id != compositionIdBase + index + 1 && !rows.canFind(cast(size_t)(id - compositionIdBase - 1)))
+            if (hierarchyRow(id) != index && !rows.canFind(hierarchyRow(id)))
                 cast(void) ui.selectCollectionItem(tree, id, false);
-        if (fromViewport)
-        {
-            foreach (row; rows)
-            {
-                for (auto parent = composition.nodes[row].parent; parent < composition.nodes.length;
-                    parent = composition.nodes[parent].parent)
-                    cast(void) ui.expandCollectionItem(tree, compositionIdBase + parent + 1, true);
-                cast(void) ui.selectCollectionItem(tree, compositionIdBase + row + 1, true);
-            }
-        }
+        foreach (row; rows ~ index)
+            if (row < hierarchyRows.length && !ui.isCollectionItemSelected(tree, hierarchyRows[row].id))
+                revealRow(row);
         if (viewport !is null && index >= composition.nodes.length)
             viewport.select(size_t.max);
         if (index >= composition.nodes.length)
@@ -3220,10 +3430,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 showTimeline();
         }
         if (fromViewport)
-        {
-            cast(void) ui.selectCollectionItem(tree, compositionIdBase + index + 1, true);
-            cast(void) ui.scrollCollectionToItem(tree, compositionIdBase + index + 1);
-        }
+            revealRow(index);
         if (viewport !is null)
         {
             size_t domain = compositionDomain(composition, index);
@@ -3500,34 +3707,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         recordModeler("Show " ~ names ~ " in " ~ sceneName, before);
-        reloadKeepingSelection();
+        refreshComposition();
         showStatus(names ~ (rows.length == 1 ? " is" : " are") ~ " now in " ~ sceneName ~ (visible ? "." :
             ", which the game does not show. Its domain shows another scene."));
-    }
-
-    /// Reads the composition again and selects the same rows, also when several entities are selected.
-    private void reloadKeepingSelection()
-    {
-        const(CompositionNode)[] chosen;
-        foreach (row; selectedEntities)
-        {
-            chosen ~= composition.nodes[row];
-        }
-        reloadComposition(null, null, CompositionNodeKind.manifest);
-        size_t[] rows;
-        foreach (index, node; composition.nodes)
-        {
-            if (node.kind == CompositionNodeKind.entity && chosen.canFind!(other =>
-                other.prefabPath == node.prefabPath && other.localId == node.localId &&
-                other.domainIdentifier == node.domainIdentifier))
-            {
-                rows ~= index;
-            }
-        }
-        if (rows.length > 1)
-        {
-            selectNode(selectedNode, true, rows);
-        }
     }
 
     // --- Artwork ---
@@ -5967,9 +6149,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             node.name = name;
             UiCollectionItem item;
-            item.id = compositionIdBase + selectedNode + 1;
-            item.parentId = node.parent == size_t.max ? 0 : compositionIdBase + node.parent + 1;
+            item.id = hierarchyRows[selectedNode].id;
+            item.parentId = node.parent == size_t.max ? 0 : hierarchyRows[node.parent].id;
             item.text = compositionLabel(*node);
+            hierarchyRows[selectedNode].text = item.text;
             cast(void) ui.updateCollectionItem(ui.findControl(modelerHierarchyIdentifier), item);
             setField(modelerSelectionIdentifier, item.text);
         }
@@ -6369,12 +6552,20 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             if (!selectingFromViewport && event.source != UiActivationSource.programmatic)
             {
-                showCompositionNode(event.itemId, event.control.isValid() &&
-                    event.kind == UiEventKind.collectionSelectionChanged && !event.flag);
+                showCompositionNode(event.itemId);
                 if (event.kind == UiEventKind.collectionActivated && selectedNode < composition.nodes.length &&
-                    event.itemId == compositionIdBase + selectedNode + 1 &&
+                    event.itemId == hierarchyRows[selectedNode].id &&
                     composition.nodes[selectedNode].kind == CompositionNodeKind.entity)
                     beginEntityPreview();
+            }
+            return true;
+        }
+        if ((event.kind == UiEventKind.collectionExpanded || event.kind == UiEventKind.collectionCollapsed) &&
+            event.controlIdentifier == modelerHierarchyIdentifier)
+        {
+            if (event.source != UiActivationSource.programmatic)
+            {
+                hierarchyRowToggled(event.itemId, event.kind == UiEventKind.collectionExpanded);
             }
             return true;
         }
@@ -7180,7 +7371,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus("Added " ~ name ~ " to " ~ baseName(composition.nodes[prefab].prefabPath) ~ ".");
         if (shown.length != 0)
         {
-            reloadKeepingSelection();
+            refreshComposition();
         }
         else if (asAudioSource)
         {
@@ -7235,8 +7426,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         recordModeler("Delete " ~ node.name, before);
         showStatus("Deleted " ~ node.name ~ ".");
-        selectedNode = size_t.max;
-        reloadComposition(node.prefabPath, null, CompositionNodeKind.prefab);
+        refreshComposition();
     }
 
     // --- UI Designer ---
