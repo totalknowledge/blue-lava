@@ -928,6 +928,888 @@ ScriptFunctionInfo[] discoverScriptFunctions(const ScriptSyntax language, string
     return result;
 }
 
+/// One source file of a script, as `findScriptInputUse` reads it.
+struct ScriptSource
+{
+    /// Project-relative path.
+    string relative;
+    ScriptSyntax language;
+    string text;
+}
+
+/// One place where a script reads an input action. `action` is null when the script computes the name.
+struct ScriptActionRead
+{
+    string action;
+    string relative;
+    size_t line;
+}
+
+/// How a script uses the input API, as far as its source tells without running it.
+struct ScriptInputUse
+{
+    ScriptActionRead[] named;
+    ScriptActionRead[] computed;
+    /// Reads of `named` that come from the `input_action` event instead of a query.
+    ScriptActionRead[] events;
+    /// The input contexts that an `input_action` handler compares the event's context with.
+    string[] contexts;
+    /// Every string of the script, where an action that is read by a computed name can come from.
+    ScriptActionRead[] texts;
+}
+
+/// The script functions that read an action given by its identifier.
+private enum string[7] actionQueries = ["input_action_active", "input_action_pressed", "input_action_released",
+    "input_action_value", "input_action_x", "input_action_y", "input_action_state"];
+
+/// Finds the input actions that the `sources` of one script read, without running them. Follows
+/// constants and functions of the script that pass their parameter on to the input API. Anything else
+/// that is not a plain string counts as computed.
+ScriptInputUse findScriptInputUse(const ScriptSource[] sources)
+{
+    auto reader = new ScriptInputReader(sources);
+    return reader.read();
+}
+
+private final class ScriptInputReader
+{
+    private struct Lexeme
+    {
+        ScriptToken.Kind kind;
+        string text;
+        size_t source;
+        size_t line;
+        size_t column;
+        bool startsLine;
+    }
+
+    /// A function of the script: the lexemes of its body are `first` up to `last`.
+    private struct Declaration
+    {
+        string name;
+        string[] parameters;
+        size_t nameIndex;
+        size_t first;
+        size_t last;
+        bool exported;
+    }
+
+    private struct Callee
+    {
+        string name;
+        size_t argument;
+    }
+
+    private const ScriptSource[] sources;
+    private Lexeme[] lexemes;
+    private Declaration[] declarations;
+    private size_t[size_t] closing;
+
+    this(const ScriptSource[] sources)
+    {
+        this.sources = sources;
+        foreach (index, source; sources)
+        {
+            split(index, source);
+        }
+        matchBrackets();
+        findDeclarations();
+    }
+
+    ScriptInputUse read()
+    {
+        ScriptInputUse use;
+        foreach (index, lexeme; lexemes)
+        {
+            string text = literal(index);
+            if (text.length != 0)
+            {
+                use.texts ~= place(index, text);
+            }
+        }
+        findCalls(actionQueries[], use.named, use.computed);
+        ScriptActionRead[] subscriptions;
+        ScriptActionRead[] unknownEvents;
+        findCalls(["event_on", "event_on_handle"], subscriptions, unknownEvents);
+        use.computed ~= unknownEvents;
+        ScriptActionRead[] listens;
+        foreach (subscription; subscriptions)
+        {
+            if (subscription.action == "input_action")
+            {
+                listens ~= subscription;
+            }
+        }
+        if (listens.length != 0)
+        {
+            readEvents(use, listens);
+        }
+        return use;
+    }
+
+    // --- Lexemes ---
+
+    private void split(size_t index, const ScriptSource source)
+    {
+        size_t line = 1;
+        size_t column;
+        bool startsLine = true;
+        foreach (token; tokenize(source.language, source.text))
+        {
+            bool space = token.kind == ScriptToken.Kind.other &&
+                (token.text == " " || token.text == "\t" || token.text == "\r" || token.text == "\n");
+            if (!space && token.kind != ScriptToken.Kind.comment)
+            {
+                lexemes ~= Lexeme(token.kind, token.text, index, line, column, startsLine);
+                startsLine = false;
+            }
+            foreach (char character; token.text)
+            {
+                ++column;
+                if (character == '\n')
+                {
+                    ++line;
+                    column = 0;
+                    startsLine = true;
+                }
+            }
+        }
+    }
+
+    private void matchBrackets()
+    {
+        size_t[] open;
+        foreach (index, lexeme; lexemes)
+        {
+            if (index != 0 && lexemes[index - 1].source != lexeme.source)
+            {
+                open = null;
+            }
+            if (isOpen(lexeme.text))
+            {
+                open ~= index;
+            }
+            else if (isClose(lexeme.text) && open.length != 0)
+            {
+                closing[open[$ - 1]] = index;
+                open = open[0 .. $ - 1];
+            }
+        }
+    }
+
+    private static bool isOpen(string text)
+    {
+        return text == "(" || text == "[" || text == "{";
+    }
+
+    private static bool isClose(string text)
+    {
+        return text == ")" || text == "]" || text == "}";
+    }
+
+    private string at(size_t index) const
+    {
+        return index < lexemes.length ? lexemes[index].text : null;
+    }
+
+    private bool isWordAt(size_t index) const
+    {
+        return index < lexemes.length && lexemes[index].kind != ScriptToken.Kind.stringLiteral &&
+            isWord(lexemes[index].text[0]);
+    }
+
+    private string languageAt(size_t index) const
+    {
+        return sources[lexemes[index].source].language.id;
+    }
+
+    /// The text of the string at `index`, or null when it is no string or holds an escape.
+    private string literal(size_t index) const
+    {
+        if (index >= lexemes.length || lexemes[index].kind != ScriptToken.Kind.stringLiteral)
+        {
+            return null;
+        }
+        string text = lexemes[index].text;
+        if (text.length < 3 || text[$ - 1] != text[0] || text.indexOf('\\') >= 0)
+        {
+            return null;
+        }
+        return text[1 .. $ - 1];
+    }
+
+    private ScriptActionRead place(size_t index, string action = null) const
+    {
+        return ScriptActionRead(action, sources[lexemes[index].source].relative, lexemes[index].line);
+    }
+
+    // --- Declarations ---
+
+    private void findDeclarations()
+    {
+        foreach (index, lexeme; lexemes)
+        {
+            string language = languageAt(index);
+            if (language == "python")
+            {
+                if (lexeme.text == "def" && at(index + 2) == "(" && index + 2 in closing)
+                {
+                    addPythonFunction(index);
+                }
+                continue;
+            }
+            if (lexeme.text == "(" && index in closing)
+            {
+                addBraceFunction(index, language);
+            }
+            else if (lexeme.text == "=" && at(index + 1) == ">" && index >= 3 && isWordAt(index - 1) &&
+                at(index - 2) == "=" && isWordAt(index - 3))
+            {
+                Declaration declaration = Declaration(at(index - 3), [at(index - 1)], index - 3);
+                addArrow(declaration, index + 2);
+            }
+        }
+    }
+
+    private void addPythonFunction(size_t index)
+    {
+        Declaration declaration = Declaration(at(index + 1), parametersOf(index + 2), index + 1);
+        size_t end = closing[index + 2] + 1;
+        while (end < lexemes.length && lexemes[end].source == lexemes[index].source &&
+            !(lexemes[end].startsLine && lexemes[end].column <= lexemes[index].column))
+        {
+            ++end;
+        }
+        declaration.first = closing[index + 2] + 1;
+        declaration.last = end;
+        declarations ~= declaration;
+    }
+
+    private void addBraceFunction(size_t open, string language)
+    {
+        size_t after = closing[open] + 1;
+        if (language == "typescript" && at(after) == ":")
+        {
+            size_t end = after;
+            while (end < lexemes.length && end < after + 12 && at(end) != "{" && at(end) != "=" &&
+                at(end) != ";" && at(end) != ")" && at(end) != ",")
+            {
+                ++end;
+            }
+            after = end;
+        }
+        bool arrow = at(after) == "=" && at(after + 1) == ">";
+        if (open == 0 || (!arrow && at(after) != "{"))
+        {
+            return;
+        }
+        Declaration declaration;
+        declaration.parameters = parametersOf(open);
+        size_t name = open - 1;
+        if (arrow || at(name) == "function")
+        {
+            if (!arrow)
+            {
+                --name;
+            }
+            if (name < lexemes.length && at(name) == "async")
+            {
+                --name;
+            }
+            if (name < lexemes.length && name != 0 && (at(name) == "=" || at(name) == ":") && isWordAt(name - 1))
+            {
+                declaration.nameIndex = name - 1;
+                declaration.name = at(name - 1);
+            }
+        }
+        else if (isWordAt(name))
+        {
+            foreach (control; ["if", "for", "foreach", "while", "switch", "catch", "with", "synchronized", "scope"])
+            {
+                if (at(name) == control)
+                {
+                    return;
+                }
+            }
+            declaration.nameIndex = name;
+            declaration.name = at(name);
+        }
+        else
+        {
+            return;
+        }
+        if (arrow)
+        {
+            addArrow(declaration, after + 2);
+            return;
+        }
+        declaration.first = after;
+        declaration.last = after in closing ? closing[after] : lexemes.length;
+        add(declaration);
+    }
+
+    private void addArrow(Declaration declaration, size_t start)
+    {
+        declaration.first = start;
+        size_t end = start;
+        if (at(start) == "{" && start in closing)
+        {
+            end = closing[start];
+        }
+        else
+        {
+            while (end < lexemes.length && lexemes[end].source == lexemes[start].source && at(end) != ";" &&
+                at(end) != "," && !isClose(at(end)) && !(end > start && lexemes[end].startsLine && isWordAt(end)))
+            {
+                end = end in closing ? closing[end] + 1 : end + 1;
+            }
+        }
+        declaration.last = end;
+        add(declaration);
+    }
+
+    private void add(Declaration declaration)
+    {
+        if (declaration.name.length != 0)
+        {
+            for (size_t index = declaration.nameIndex; index != 0 && index + 4 > declaration.nameIndex; --index)
+            {
+                declaration.exported = declaration.exported || at(index - 1) == "export";
+            }
+        }
+        declarations ~= declaration;
+    }
+
+    private string[] parametersOf(size_t open)
+    {
+        string[] names;
+        bool typeFirst = languageAt(open) == "java" || languageAt(open) == "d";
+        foreach (range; arguments(open))
+        {
+            string name;
+            foreach (index; range[0] .. range[1])
+            {
+                if (at(index) == "=" || at(index) == ":")
+                {
+                    break;
+                }
+                if (isWordAt(index) && (typeFirst || name.length == 0))
+                {
+                    name = at(index);
+                }
+            }
+            names ~= name;
+        }
+        return names;
+    }
+
+    /// The lexemes of each argument of the call or parameter list that opens at `open`.
+    private size_t[2][] arguments(size_t open)
+    {
+        size_t[2][] result;
+        size_t end = open in closing ? closing[open] : lexemes.length;
+        size_t start = open + 1;
+        for (size_t index = start; index < end; ++index)
+        {
+            if (at(index) == ",")
+            {
+                result ~= [start, index];
+                start = index + 1;
+            }
+            else if (index in closing)
+            {
+                index = closing[index];
+            }
+        }
+        if (start < end)
+        {
+            result ~= [start, end];
+        }
+        return result;
+    }
+
+    // --- Calls ---
+
+    /// Finds the first arguments of calls to `functions`, and of calls to the script's own functions
+    /// that pass a parameter on to them.
+    private void findCalls(const string[] functions, ref ScriptActionRead[] named, ref ScriptActionRead[] computed)
+    {
+        Callee[] pending;
+        foreach (name; functions)
+        {
+            pending ~= Callee(name, 0);
+        }
+        for (size_t next; next < pending.length; ++next)
+        {
+            Callee callee = pending[next];
+            bool own = next >= functions.length;
+            foreach (index; 0 .. lexemes.length)
+            {
+                if (!own && lexemes[index].kind == ScriptToken.Kind.stringLiteral)
+                {
+                    // A call through the function's name, or code inside a longer string.
+                    if (literal(index) == callee.name && at(index + 1) == ",")
+                    {
+                        size_t end = index + 2;
+                        while (end < lexemes.length && at(end) != "," && !isClose(at(end)))
+                        {
+                            end = end in closing ? closing[end] + 1 : end + 1;
+                        }
+                        resolve([index + 2, end], index, pending, named, computed);
+                    }
+                    else if (lexemes[index].text.indexOf(callee.name) >= 0)
+                    {
+                        computed ~= place(index);
+                    }
+                    continue;
+                }
+                if (at(index) != callee.name || !isWordAt(index) || isDeclaration(index) || isImport(index))
+                {
+                    continue;
+                }
+                if (at(index + 1) != "(")
+                {
+                    // Used as a value: it can be called from anywhere with any action.
+                    if (!own || !isParameterOrMember(index))
+                    {
+                        computed ~= place(index);
+                    }
+                    continue;
+                }
+                size_t[2][] given = arguments(index + 1);
+                if (callee.argument < given.length)
+                {
+                    resolve(given[callee.argument], index, pending, named, computed);
+                }
+                else
+                {
+                    computed ~= place(index);
+                }
+            }
+        }
+        if (functions.length != 0)
+        {
+            findComputedMembers(computed);
+        }
+    }
+
+    /// Records what the argument in `range` of the call at `call` names.
+    private void resolve(size_t[2] range, size_t call, ref Callee[] pending, ref ScriptActionRead[] named,
+        ref ScriptActionRead[] computed)
+    {
+        string text = argumentText(range);
+        if (text.length != 0)
+        {
+            named ~= place(call, text);
+            return;
+        }
+        if (range[1] == range[0] + 1 && isWordAt(range[0]))
+        {
+            string name = at(range[0]);
+            size_t inner = size_t.max;
+            size_t position;
+            foreach (candidate, declaration; declarations)
+            {
+                if (call < declaration.first || call >= declaration.last || (inner != size_t.max &&
+                    declaration.first < declarations[inner].first))
+                {
+                    continue;
+                }
+                foreach (index, parameter; declaration.parameters)
+                {
+                    if (parameter == name)
+                    {
+                        inner = candidate;
+                        position = index;
+                    }
+                }
+            }
+            if (inner != size_t.max)
+            {
+                Declaration declaration = declarations[inner];
+                if (passesOn(declaration, name))
+                {
+                    Callee callee = Callee(declaration.name, position);
+                    foreach (known; pending)
+                    {
+                        if (known == callee)
+                        {
+                            return;
+                        }
+                    }
+                    pending ~= callee;
+                    return;
+                }
+            }
+        }
+        computed ~= place(call);
+    }
+
+    /// Whether every value of the parameter `name` of `declaration` comes from a call in this script.
+    private bool passesOn(const Declaration declaration, string name)
+    {
+        if (declaration.name.length == 0 || declaration.exported)
+        {
+            return false;
+        }
+        foreach (index; declaration.first .. declaration.last)
+        {
+            if (at(index) == name && isAssignment(index + 1) && at(index - 1) != ".")
+            {
+                return false;
+            }
+        }
+        size_t same;
+        foreach (other; declarations)
+        {
+            same += other.name == declaration.name;
+        }
+        return same == 1;
+    }
+
+    /// The string an argument names: a plain string, a string's `.ptr`, or a constant.
+    private string argumentText(size_t[2] range)
+    {
+        size_t length = range[1] - range[0];
+        if (length == 1)
+        {
+            string text = literal(range[0]);
+            return text.length != 0 ? text : constantText(range[0]);
+        }
+        return length == 3 && at(range[0] + 1) == "." && at(range[0] + 2) == "ptr" ? literal(range[0]) : null;
+    }
+
+    /// The string that the name at `index` always holds, or null. It must be set once, to a string.
+    private string constantText(size_t index)
+    {
+        if (!isWordAt(index))
+        {
+            return null;
+        }
+        string name = at(index);
+        string text;
+        size_t assignments;
+        foreach (position; 0 .. lexemes.length)
+        {
+            if (at(position) != name || !isWordAt(position))
+            {
+                continue;
+            }
+            if (isAssignment(position + 1))
+            {
+                ++assignments;
+                string after = at(position + 3);
+                bool ends = position + 3 >= lexemes.length || after == ";" || after == "," ||
+                    (lexemes[position + 3].startsLine && after != "+" && after != "." && after != "?");
+                text = at(position + 1) == "=" && ends ? literal(position + 2) : null;
+            }
+        }
+        foreach (declaration; declarations)
+        {
+            foreach (parameter; declaration.parameters)
+            {
+                if (parameter == name)
+                {
+                    return null;
+                }
+            }
+        }
+        return assignments == 1 ? text : null;
+    }
+
+    private bool isAssignment(size_t index) const
+    {
+        if (at(index) == "=")
+        {
+            return at(index + 1) != "=" && at(index + 1) != ">";
+        }
+        return (at(index) == "+" || at(index) == "?" || at(index) == "|" || at(index) == "~") && at(index + 1) == "=";
+    }
+
+    /// Whether the name at `index` is where a function is declared rather than called.
+    private bool isDeclaration(size_t index) const
+    {
+        foreach (declaration; declarations)
+        {
+            if (declaration.name.length != 0 && declaration.nameIndex == index)
+            {
+                return true;
+            }
+        }
+        if (index == 0)
+        {
+            return false;
+        }
+        string language = languageAt(index);
+        // A prototype of an imported function, such as `extern(C) long input_action_active(...);`.
+        return at(index - 1) == "function" || ((language == "d" || language == "java" || language == "typescript") &&
+            at(index + 1) == "(" && isWordAt(index - 1) && lexemes[index - 1].kind != ScriptToken.Kind.keyword);
+    }
+
+    /// Whether the name at `index` is only brought into scope under its own name.
+    private bool isImport(size_t index) const
+    {
+        if (at(index + 1) == "(" || at(index + 1) == "as" || at(index + 1) == ":")
+        {
+            return false;
+        }
+        for (size_t before = index; before-- != 0 && lexemes[before].line == lexemes[index].line &&
+            lexemes[before].source == lexemes[index].source;)
+        {
+            if (at(before) == "import")
+            {
+                return true;
+            }
+        }
+        size_t end = index + 1;
+        while (isWordAt(end) || at(end) == ",")
+        {
+            ++end;
+        }
+        return at(end) == "}" && at(end + 1) == "=" && at(end + 2) != "=";
+    }
+
+    /// Whether the name of one of the script's functions at `index` means something else there: a
+    /// parameter, or a member or key of another object.
+    private bool isParameterOrMember(size_t index) const
+    {
+        if (index != 0 && at(index - 1) == "." && (index < 2 || at(index - 2) != "this"))
+        {
+            return true;
+        }
+        if (at(index + 1) == ":")
+        {
+            return true;
+        }
+        foreach (declaration; declarations)
+        {
+            bool inside = index + 64 > declaration.first && index < declaration.last;
+            foreach (parameter; declaration.parameters)
+            {
+                if (inside && parameter == at(index) && index > declaration.nameIndex)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// Records functions of the scripting API that the script looks up by a computed name.
+    private void findComputedMembers(ref ScriptActionRead[] computed)
+    {
+        string[] names = ["bluelava"];
+        foreach (index; 0 .. lexemes.length)
+        {
+            if (index != 0 && at(index) == "=" && at(index + 1) == "bluelava" && at(index + 2) != "." &&
+                isWordAt(index - 1))
+            {
+                names ~= at(index - 1);
+            }
+        }
+        foreach (index; 0 .. lexemes.length)
+        {
+            if (at(index + 1) != "[" || !isWordAt(index) || (index != 0 && at(index - 1) == "."))
+            {
+                continue;
+            }
+            foreach (name; names)
+            {
+                if (at(index) == name && literal(index + 2).length == 0)
+                {
+                    ScriptActionRead found = place(index);
+                    bool known;
+                    foreach (other; computed)
+                    {
+                        known = known || other == found;
+                    }
+                    if (!known)
+                    {
+                        computed ~= found;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // --- Events ---
+
+    /// Reads how the script's `input_action` handlers use the event's action and context.
+    private void readEvents(ref ScriptInputUse use, const ScriptActionRead[] listens)
+    {
+        size_t uses;
+        foreach (index; 0 .. lexemes.length)
+        {
+            size_t first;
+            size_t last;
+            if (eventMember(index, "context", first, last))
+            {
+                foreach (compared; comparedTexts(first, last))
+                {
+                    use.contexts ~= compared;
+                }
+                continue;
+            }
+            if (!eventMember(index, "action", first, last))
+            {
+                if (isDestructured(index))
+                {
+                    ++uses;
+                    use.computed ~= place(index);
+                }
+                continue;
+            }
+            ++uses;
+            string[] compared = comparedTexts(first, last);
+            foreach (text; compared)
+            {
+                use.named ~= place(index, text);
+                use.events ~= place(index, text);
+            }
+            if (compared.length == 0)
+            {
+                use.computed ~= place(index);
+            }
+        }
+        if (uses == 0)
+        {
+            // The handler runs for every action.
+            foreach (listen; listens)
+            {
+                use.computed ~= ScriptActionRead(null, listen.relative, listen.line);
+            }
+        }
+    }
+
+    /// Whether the lexeme at `index` names `member` of an event: `event.action`, `event["action"]`,
+    /// `event.get("action")` or `event_text(event, "action")`. The expression is `first` through `last`.
+    private bool eventMember(size_t index, string member, out size_t first, out size_t last)
+    {
+        if (index < 2)
+        {
+            return false;
+        }
+        if (at(index) == member && isWordAt(index) && at(index - 1) == "." && at(index + 1) != "(")
+        {
+            first = index - 2;
+            last = index;
+            if (first != 0 && at(first) == "?")
+            {
+                --first;
+            }
+            return true;
+        }
+        if (literal(index) != member)
+        {
+            return false;
+        }
+        if (at(index - 1) == "[" && at(index + 1) == "]")
+        {
+            first = index - 2;
+            last = index + 1;
+            return true;
+        }
+        if (at(index - 1) == "(" && at(index - 2) == "get" && index >= 4 && index - 1 in closing)
+        {
+            first = index - 4;
+            last = closing[index - 1];
+            return true;
+        }
+        if (at(index - 1) == "," && at(index + 1) == ")")
+        {
+            size_t open = index - 1;
+            while (open != 0 && !(open in closing && closing[open] == index + 1))
+            {
+                --open;
+            }
+            if (open != 0 && at(open - 1) == "event_text")
+            {
+                first = open - 1;
+                while (first >= 2 && at(first - 1) == ".")
+                {
+                    first -= 2;
+                }
+                last = index + 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Whether `action` at `index` is taken out of an object, as in `({ action }) =>`.
+    private bool isDestructured(size_t index) const
+    {
+        if (at(index) != "action" || index == 0 || (at(index - 1) != "{" && at(index - 1) != ","))
+        {
+            return false;
+        }
+        size_t end = index + 1;
+        while (isWordAt(end) || at(end) == "," || at(end) == ":")
+        {
+            ++end;
+        }
+        return at(end) == "}" && (at(end + 1) == "=" || at(end + 1) == ")" || at(end + 1) == ",");
+    }
+
+    /// The strings that the expression from `first` through `last` is compared with, or null when it is
+    /// used in any other way.
+    private string[] comparedTexts(size_t first, size_t last)
+    {
+        size_t next = last + 1;
+        if ((at(next) == "=" || at(next) == "!") && at(next + 1) == "=")
+        {
+            next += at(next + 2) == "=" ? 3 : 2;
+            string text = argumentText([next, next + 1]);
+            return text.length != 0 ? [text] : null;
+        }
+        if (at(next) == "." && at(next + 1) == "equals" && at(next + 2) == "(")
+        {
+            string text = argumentText([next + 3, next + 4]);
+            return text.length != 0 ? [text] : null;
+        }
+        if (first >= 3 && at(first - 1) == "=" && (at(first - 2) == "=" || at(first - 2) == "!"))
+        {
+            size_t before = first - 3;
+            if (at(before) == "=" || at(before) == "!")
+            {
+                if (before == 0)
+                {
+                    return null;
+                }
+                --before;
+            }
+            string text = argumentText([before, before + 1]);
+            return text.length != 0 ? [text] : null;
+        }
+        if (first >= 4 && at(first - 1) == "(" && at(first - 2) == "equals" && at(first - 3) == ".")
+        {
+            string text = argumentText([first - 4, first - 3]);
+            return text.length != 0 ? [text] : null;
+        }
+        if (first >= 2 && at(first - 1) == "(" && at(first - 2) == "switch" && at(next) == ")" &&
+            at(next + 1) == "{" && next + 1 in closing)
+        {
+            string[] texts;
+            foreach (index; next + 2 .. closing[next + 1])
+            {
+                if (at(index) != "case")
+                {
+                    continue;
+                }
+                string text = argumentText([index + 1, index + 2]);
+                if (text.length == 0)
+                {
+                    return null;
+                }
+                texts ~= text;
+            }
+            return texts;
+        }
+        return null;
+    }
+}
+
 /// Classifies comments, strings, numbers, keywords, and type names for `language`. The keyword and
 /// type lists are the extension point.
 ScriptToken[] tokenize(const ScriptSyntax language, string source)

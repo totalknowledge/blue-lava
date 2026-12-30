@@ -7,6 +7,7 @@ import bluelava.designer.designer;
 import bluelava.designer.input_mapping;
 import bluelava.designer.pages;
 import bluelava.designer.projects;
+import bluelava.designer.script_languages;
 import bluelava.modules.input.api;
 import bluelava.modules.ui.api;
 import std.algorithm.searching : canFind;
@@ -91,6 +92,7 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
     ulong[] selected;
     UiControlDescription[string] created;
     ulong[string] dropdownChoice;
+    string[][string] dropdownLabels;
     ulong[string] chosenItem;
 
     private ulong nextHandle = 1;
@@ -197,6 +199,24 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
             itemOrder ~= item.id;
             itemsByControl[nameOf(control)] ~= item.id;
         }
+        return UiStatus.success;
+    }
+
+    override UiStatus setDropdownItems(UiControlHandle control, const UiDropdownItem[] items)
+    {
+        string[] labels;
+        foreach (item; items)
+        {
+            labels ~= item.label;
+        }
+        dropdownLabels[nameOf(control)] = labels;
+        dropdownChoice.remove(nameOf(control));
+        return UiStatus.success;
+    }
+
+    override UiStatus dropdownSelection(UiControlHandle control, out UiDropdownChoice choice)
+    {
+        choice.itemId = dropdownChoice.get(nameOf(control), 0);
         return UiStatus.success;
     }
 
@@ -614,4 +634,365 @@ unittest
     string test = ui.texts[inputControllerTestIdentifier];
     assert(test.canFind("Test Pad") && test.canFind("controller.east") && test.canFind("1.00") &&
         test.canFind("controller.left_x") && test.canFind("-0.75"), test);
+}
+
+// Reads of input actions are found through constants, helper functions and events. A name that the
+// source does not fix counts as computed.
+unittest
+{
+    static ScriptInputUse use(string language, string text)
+    {
+        ScriptSyntax syntax;
+        assert(languageById(language, syntax));
+        return findScriptInputUse([ScriptSource("script", syntax, text)]);
+    }
+    static string[] names(const ScriptInputUse found)
+    {
+        string[] result;
+        foreach (read; found.named)
+        {
+            result ~= read.action ~ ":" ~ read.line.to!string;
+        }
+        return result;
+    }
+
+    auto direct = use("javascript", "// input_action_active(\"old\")\nconst jump = \"jump\";\n" ~
+        "const down = api.input_action_active(\"dive\");\napi.input_action_pressed(jump, 0);\n");
+    assert(names(direct) == ["dive:3", "jump:4"] && direct.computed.length == 0, names(direct).to!string);
+
+    // Helpers pass their parameter on, also through each other, and a parameter hides a constant.
+    string helpers = "function value(action) {\n    return Number(api.input_action_value(action));\n}\n" ~
+        "const axis = (less, more) => value(more) - value(less);\n" ~
+        "function on_update() {\n    move(axis(\"left\", \"right\"), value(\"thrust\"));\n}\n";
+    auto helped = use("javascript", helpers);
+    assert(helped.computed.length == 0, helped.computed.to!string);
+    assert(names(helped).canFind("left:6") && names(helped).canFind("right:6") && names(helped).canFind("thrust:6") &&
+        helped.named.length == 3, names(helped).to!string);
+
+    foreach (source; [
+        "api.input_action_active(\"swim_\" + side);",
+        "for (const name of names) api.input_action_active(name);",
+        "names.some(name => api.input_action_active(name));",
+        "const read = api.input_action_active; read(\"jump\");",
+        "api[\"input_action_active\"](\"jump\");",
+        "const api = bluelava; api[query](\"jump\");",
+        "api.input_action_active(`jump`);",
+        "let name = \"jump\"; name = other; api.input_action_active(name);",
+        "export function held(name) { return api.input_action_active(name); }",
+        "function held(name) { return api.input_action_active(name); }\nnames.filter(held);",
+        "api.event_on(\"input_action\", event => run(event));",
+        "api.event_on(\"input_action\", event => handlers[event.action]());",
+        "api.event_on(\"input_action\", ({ action }) => run(action));",
+        "api.event_on(kind, event => run(event));",
+    ])
+    {
+        assert(use("javascript", source).computed.length != 0, source);
+    }
+
+    auto events = use("javascript", "api.event_on(\"input_action\", event => {\n" ~
+        "    if (event.context !== \"menus\") return;\n    if (event.action === \"confirm\") start();\n" ~
+        "    if (\"back\" == event[\"action\"]) stop();\n" ~
+        "    switch (event.action) {\n        case \"up\": case \"down\": move();\n    }\n});\n");
+    assert(names(events) == ["confirm:3", "back:4", "up:5", "down:5"] && events.contexts == ["menus"] &&
+        events.computed.length == 0, names(events).to!string ~ events.computed.to!string);
+    // Another event's action is not an input action.
+    auto other = use("javascript", "api.event_on(\"ui\", event => run(event.action));");
+    assert(other.named.length == 0 && other.computed.length == 0);
+
+    auto python = use("python", "from bluelava import input_action_active\n" ~
+        "def held(name):\n    return input_action_active(name)\n\n" ~
+        "def on_update(domain, entity, delta):\n    if held(\"dive\"):\n        pass\n");
+    assert(names(python) == ["dive:6"] && python.computed.length == 0, python.computed.to!string);
+    auto compiled = use("d", "extern(C) long input_action_active(const(char)* text, size_t length);\n" ~
+        "void on_update(long domain, long entity, long delta)\n{\n" ~
+        "    if (input_action_active(\"dive\".ptr, 4)) {}\n}\n");
+    assert(names(compiled) == ["dive:4"] && compiled.computed.length == 0, compiled.computed.to!string);
+    auto java = use("java", "public class Fish {\n    static void on_input(long event) {\n" ~
+        "        if (host.event_text(event, \"action\").equals(\"dive\")) {}\n    }\n" ~
+        "    static void on_init(long a, long b, long c) { host.event_on_handle(\"input_action\", \"on_input\"); }\n}\n");
+    assert(names(java) == ["dive:3"] && java.computed.length == 0, java.computed.to!string);
+}
+
+// The Input page shows what reacts to the selected action, links to it, and tells an unused action
+// from one whose use depends on what a script computes.
+unittest
+{
+    string root = scratchDirectory("consumers");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    writeBareProject(project, "reef", "Reef");
+    string game = buildPath(project, "project", "game");
+    foreach (folder; ["input", "script", "prefab", "configuration", "cutscene"])
+    {
+        mkdirRecurse(buildPath(game, folder));
+    }
+    string manifest = `{"identifier":"reef","title":"Reef","startupDomains":[{"identifier":"sea"}],` ~
+        `"startupInstances":[{"domainIdentifier":"sea","prefabIdentifier":"reef"}],"scripts":["@script:menu"]}`;
+    write(buildPath(game, "manifest.json"), manifest);
+    write(buildPath(game, "configuration", "game-defaults.json"),
+        `{"scopeLevel":"gameDeveloper","entries":{"scripting.api.input":true,"scripting.api.event":true}}`);
+    write(buildPath(game, "prefab", "reef.json"), `{"identifier":"reef","entities":[` ~
+        `{"localId":"rock","name":"Rock"},{"localId":"fish","name":"Fish","scripts":["@script:swim"]},` ~
+        `{"localId":"minnow","name":"Minnow","scripts":["@script:swim"]}]}`);
+    void script(string name, string source, string surfaces = `"event","input"`)
+    {
+        write(buildPath(game, "script", name ~ ".js"), source);
+        write(buildPath(game, "script", name ~ ".json"), `{"identifier":"` ~ name ~ `","resource":"game://@script:` ~
+            name ~ `.js","language":"javascript","requiredSurfaces":[` ~ surfaces ~ `]}`);
+    }
+    script("swim", "const api = bluelava;\nfunction held(action) {\n    return api.input_action_active(action);\n}\n" ~
+        "function on_update() {\n    if (held(\"swim_right\")) go();\n    if (held(\"confirm\")) dash();\n}\n");
+    script("menu", "bluelava.event_on(\"input_action\", event => {\n    if (event.context !== \"menus\") return;\n" ~
+        "    if (event.action === \"confirm\") start();\n});\n" ~
+        "function on_update() { bluelava.input_action_active(\"swim_right\"); }\n");
+    write(buildPath(game, "cutscene", "intro.json"), `{"identifier":"intro","skipAction":"skip"}`);
+    string controls = buildPath(game, "input", "controls.json");
+    string menus = buildPath(game, "input", "menus.json");
+    static string binding(string action, string context, string key)
+    {
+        return `{"identifier":"` ~ action ~ `-key","action":"` ~ action ~ `","context":"` ~ context ~
+            `","kind":"control","primary":{"deviceClass":"keyboard","controlKind":"key","control":"` ~ key ~ `"}}`;
+    }
+    static string action(string name, string context)
+    {
+        return `{"identifier":"` ~ name ~ `","valueKind":"digital","contextIdentifier":"` ~ context ~ `"}`;
+    }
+    write(controls, `{"identifier":"controls","contexts":[{"identifier":"gameplay"}],"actions":[` ~
+        action("swim_left", "gameplay") ~ "," ~ action("swim_right", "gameplay") ~ "," ~
+        action("confirm", "gameplay") ~ "," ~ action("skip", "gameplay") ~ `],"bindings":[` ~
+        binding("swim_left", "gameplay", "key.left") ~ "," ~ binding("swim_right", "gameplay", "key.right") ~ "," ~
+        binding("confirm", "gameplay", "key.space") ~ `]}`);
+    write(menus, `{"identifier":"menus","contexts":[{"identifier":"menus"}],"actions":[` ~
+        action("confirm", "menus") ~ `],"bindings":[{"identifier":"menu-confirm","action":"confirm","context":"menus",` ~
+        `"kind":"control","primary":{"deviceClass":"keyboard","controlKind":"key","control":"key.enter"}}]}`);
+    string savedControls = readText(controls);
+    string savedMenus = readText(menus);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    assert(projects.open(project, error), error);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    void press(string identifier)
+    {
+        assert(identifier in ui.created || !identifier.canFind("consumer") && !identifier.canFind("connect"), identifier);
+        controller.onUiEvent(buttonEvent(identifier));
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[inputTreeIdentifier])
+        {
+            if (ui.items[id].text == text)
+            {
+                UiEvent selection;
+                selection.kind = UiEventKind.collectionSelectionChanged;
+                selection.controlIdentifier = inputTreeIdentifier;
+                selection.itemId = id;
+                controller.onUiEvent(selection);
+                return;
+            }
+        }
+        assert(false, "no row " ~ text);
+    }
+    void openFile(string file)
+    {
+        foreach (index, label; ui.dropdownLabels[inputFileIdentifier])
+        {
+            if (label == file)
+            {
+                UiEvent chosen;
+                chosen.kind = UiEventKind.dropdownSelectionChanged;
+                chosen.controlIdentifier = inputFileIdentifier;
+                chosen.itemId = index + 1;
+                controller.onUiEvent(chosen);
+            }
+        }
+    }
+    string group(string name)
+    {
+        string text;
+        void read(const UiControlDescription item)
+        {
+            text ~= item.text ~ " ";
+            foreach (child; item.children)
+            {
+                read(child);
+            }
+        }
+        if (auto found = "designer.input." ~ name in ui.created)
+        {
+            read(*found);
+        }
+        return text;
+    }
+    string rowOf(string label)
+    {
+        foreach (index; 0 .. 10)
+        {
+            string identifier = inputConsumerPrefix ~ index.to!string;
+            if (auto card = identifier in ui.created)
+            {
+                if (card.children[0].text == label)
+                {
+                    return identifier;
+                }
+            }
+        }
+        assert(false, "no consumer " ~ label);
+    }
+    void choose(string identifier, string label)
+    {
+        foreach (item; ui.created[identifier].dropdownItems)
+        {
+            if (item.label.canFind(label))
+            {
+                ui.dropdownChoice[identifier] = item.id;
+                return;
+            }
+        }
+        assert(false, "no choice " ~ label);
+    }
+    string selectedEntity()
+    {
+        return ui.texts[modelerSelectionIdentifier];
+    }
+
+    // An action that nothing reads has its key, and says that nothing happens.
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    assert(group("triggers").canFind("Key: Left"), group("triggers"));
+    assert(group("unused").canFind("Not used") && group("used").length == 0 && group("unclear").length == 0);
+    assert(group("connect").canFind(`input_action_active("swim_left")`), group("connect"));
+
+    // Its key leads to the same answer.
+    selectRow("Key: Left");
+    assert(group("unused").canFind("Not used"));
+
+    // The target opens in the Domain Modeler. An existing script opens with it chosen for Attach.
+    choose(inputConnectTargetIdentifier, "Fish");
+    press(inputConnectShowIdentifier);
+    assert(ui.visible[modelerPageIdentifier] && !ui.visible[inputPageIdentifier]);
+    assert(selectedEntity().canFind("Fish"), selectedEntity());
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    choose(inputConnectTargetIdentifier, "Rock");
+    choose(inputConnectScriptIdentifier, "swim.js");
+    press(inputConnectOpenIdentifier);
+    assert(ui.visible[scriptPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("swim_right"));
+    assert(ui.dropdownLabels[scriptAttachTargetIdentifier][ui.dropdownChoice[scriptAttachTargetIdentifier] - 1] ==
+        "Entity: reef / Rock");
+    // A new script keeps the target too.
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    choose(inputConnectTargetIdentifier, "Minnow");
+    choose(inputConnectScriptIdentifier, "New script");
+    press(inputConnectOpenIdentifier);
+    assert(ui.isModalOpen(ui.findControl(scriptNewDialogIdentifier)));
+    ui.texts[scriptNewNameIdentifier] = "left";
+    UiEvent accepted;
+    accepted.kind = UiEventKind.modalResult;
+    accepted.controlIdentifier = scriptNewDialogIdentifier;
+    accepted.actionId = dialogAcceptAction;
+    controller.onUiEvent(accepted);
+    assert(ui.texts[scriptEditorIdentifier].canFind("// left"));
+    assert(ui.dropdownLabels[scriptAttachTargetIdentifier][ui.dropdownChoice[scriptAttachTargetIdentifier] - 1] ==
+        "Entity: reef / Minnow");
+    assert(ui.texts[scriptAttachStatusIdentifier].canFind(`input_action_active("swim_left")`));
+    // A script that names the action and is attached to nothing is known, and does not count as working.
+    write(buildPath(game, "script", "left.js"), "bluelava.input_action_active(\"swim_left\");\n");
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    assert(group("used").canFind("nothing receives it yet") && group("used").canFind("not attached") &&
+        group("connect").length != 0, group("used"));
+    write(buildPath(game, "script", "left.js"), "\n");
+
+    // Two scripts read one action, one of them on two entities. Each link leads to its own place.
+    press(moduleInputIdentifier);
+    selectRow("swim_right");
+    assert(group("used").canFind("swim.js") && group("used").canFind("Reads this action on line 6.") &&
+        group("used").canFind("menu.js") && group("used").canFind("line 5"), group("used"));
+    assert(group("connect").length == 0 && group("unused").length == 0 && group("unclear").length == 0);
+    press(rowOf("swim.js") ~ ".target.1");
+    assert(ui.visible[modelerPageIdentifier] && selectedEntity().canFind("Minnow"), selectedEntity());
+    press(moduleInputIdentifier);
+    assert(group("used").canFind("swim.js"), "the action stays selected");
+    press(rowOf("menu.js") ~ ".open");
+    assert(ui.visible[scriptPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("event_on"));
+    size_t[2] selection = ui.textSelections[scriptEditorIdentifier];
+    assert(ui.texts[scriptEditorIdentifier][selection[0] .. selection[1]].canFind("swim_right"));
+
+    // A link never drops edits of another script. Text that only came from the file is no edit.
+    UiEvent edited;
+    edited.kind = UiEventKind.textChanged;
+    edited.controlIdentifier = scriptEditorIdentifier;
+    controller.onUiEvent(edited);
+    press(moduleInputIdentifier);
+    press(rowOf("swim.js") ~ ".open");
+    assert(ui.texts[scriptEditorIdentifier].canFind("held"));
+    ui.texts[scriptEditorIdentifier] ~= "// mine\n";
+    controller.onUiEvent(edited);
+    press(moduleInputIdentifier);
+    press(rowOf("menu.js") ~ ".open");
+    assert(ui.visible[inputPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("// mine") &&
+        ui.texts[inputStatusIdentifier].canFind("unsaved changes"));
+    press(rowOf("swim.js") ~ ".open");
+    assert(ui.visible[scriptPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("// mine"));
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+
+    // The cutscene that an action skips is a consumer without a script.
+    press(moduleInputIdentifier);
+    selectRow("skip");
+    assert(group("used").canFind("Cutscene intro") && group("used").canFind("Skips the cutscene"), group("used"));
+    assert(group("triggers").canFind("No key"));
+
+    // One name in two contexts: a query reads both, a handler that checks the context only its own.
+    selectRow("confirm");
+    assert(group("triggers").canFind("Key: Space") && !group("triggers").canFind("Enter"));
+    assert(group("used").canFind("swim.js") && !group("used").canFind("menu.js"), group("used"));
+    assert(group("unclear").canFind("checks for the context menus"), group("unclear"));
+    assert(group("same-name").canFind("the context menus (input/menus.json)"), group("same-name"));
+    openFile("input/menus.json");
+    selectRow("confirm");
+    assert(group("triggers").canFind("Key: Enter") && !group("triggers").canFind("Space"));
+    assert(group("used").canFind("swim.js") && group("used").canFind("menu.js"), group("used"));
+    assert(group("same-name").canFind("the context gameplay (input/controls.json)"));
+    press(rowOf("menu.js") ~ ".open");
+    selection = ui.textSelections[scriptEditorIdentifier];
+    assert(ui.texts[scriptEditorIdentifier][selection[0] .. selection[1]].canFind(`"confirm"`));
+    press(moduleInputIdentifier);
+    assert(group("triggers").canFind("Key: Enter"), "the menus context stays open");
+    assert(ui.dropdownLabels[inputFileIdentifier][ui.dropdownChoice[inputFileIdentifier] - 1] == "input/menus.json");
+
+    // A script that works out the name leaves the use open, also for an action that another script reads.
+    script("remote", "const side = \"swim_left\";\nbluelava.input_action_active(names[turn]);\n");
+    write(buildPath(game, "manifest.json"), `{"identifier":"reef","title":"Reef","startupDomains":[{"identifier":"sea"}],` ~
+        `"startupInstances":[{"domainIdentifier":"sea","prefabIdentifier":"reef"}],` ~
+        `"scripts":["@script:menu","@script:remote"]}`);
+    press(moduleInputIdentifier);
+    openFile("input/controls.json");
+    selectRow("swim_left");
+    assert(group("unused").length == 0 && group("used").length == 0);
+    assert(group("unclear").canFind("Use cannot be determined") && group("unclear").canFind("on line 2") &&
+        group("unclear").canFind(`"swim_left" on line 1`), group("unclear"));
+    assert(group("connect").length != 0);
+    selectRow("swim_right");
+    assert(group("used").canFind("swim.js") && group("unclear").canFind("remote.js"));
+
+    // Without the input API a script cannot read actions, so its computed names do not matter.
+    script("remote", "bluelava.input_action_active(names[turn]);\n", `"event"`);
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    assert(group("unused").canFind("Not used"));
+
+    // A compiled script and a native module cannot be read.
+    write(buildPath(game, "script", "remote.json"), `{"identifier":"remote","resource":"game://@script:remote.wasm",` ~
+        `"language":"webassembly","requiredSurfaces":["input"]}`);
+    write(buildPath(game, "script", "remote.wasm"), "wasm");
+    press(moduleInputIdentifier);
+    selectRow("swim_left");
+    assert(group("unclear").canFind("remote.wasm"), group("unclear"));
+
+    // Looking, following links and coming back changed no binding.
+    assert(readText(controls) == savedControls && readText(menus) == savedMenus);
 }

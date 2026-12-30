@@ -46,6 +46,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     projectSceneDomains, projectStateTargets, sessionActionPrerequisite,
     findScriptDescriptor, registerScriptHandler, unregisterScriptHandler,
     ScriptAttachmentKind, ScriptAttachmentTarget, listScriptAttachmentTargets, listScriptAttachments,
+    InputActionConsumer, InputConsumerSource, inputActionConsumers, readInputConsumers,
     allowScriptApi, attachGameplayScript, callbackFunction, detachGameplayScript, listScriptArtifacts,
     projectScriptApis, requestScriptApi, savedScriptArtifact, ScriptArtifact, scriptRequestedApis,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
@@ -1140,6 +1141,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private UiControlHandle[] inputSettingRows;
     private string[] inputNotes;
     private UiControlHandle[] inputNoteRows;
+    /// What can react to input actions in the project, and what the inspector shows of it.
+    private InputConsumerSource[] inputConsumerSources;
+    private InputActionConsumer[] inputConsumers;
+    private string inputConsumersShown;
+    private UiControlHandle inputConsumerList;
+    private ScriptAttachmentTarget[] inputConnectTargets;
+    private FoundScript[] inputConnectScripts;
     private enum ulong inputIdBase = 600_000;
     private bool inputListening;
     private string inputControllerTest;
@@ -1158,6 +1166,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ulong nextScriptId = 100_000;
     private ScriptAttachmentTarget[] scriptTargets;
     private ScriptAttachmentTarget[] openScriptAttachments;
+    /// The target chosen on the Input page for the next script to attach and what to do there, or null.
+    private string requestedScriptTarget;
+    private string requestedScriptStep;
     private ScriptArtifact[] scriptArtifacts;
     /// The engine APIs listed for the open script, and those it requests that the project does not allow.
     private string[] scriptApiNames;
@@ -1481,6 +1492,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.collectionActivated && event.controlIdentifier == scriptListIdentifier)
         {
+            requestedScriptTarget = null;
+            requestedScriptStep = null;
             openListedScript(event.itemId);
             return;
         }
@@ -5392,6 +5405,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         bool open = projects.openProjectPath().length != 0;
         inputFiles = open ? projectInputFiles(composition.sourceRoot) : null;
+        inputConsumerSources = open ? readInputConsumers(projects.openProjectPath()) : null;
         UiDropdownItem[] items;
         foreach (index, file; inputFiles)
         {
@@ -5492,6 +5506,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(inputCancelListenIdentifier), inputListening);
         cast(void) ui.setEnabled(ui.findControl(inputDeleteIdentifier), inputSelected != size_t.max);
         showInputSettings(problem);
+        showInputConsumers();
         refreshControllerTest();
     }
 
@@ -5581,6 +5596,470 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     formatPropertyNumber(setting.value.floating) : setting.value.toString());
             }
         }
+    }
+
+    /// Shows what triggers the selected action and what in the game reacts to it. Without a consumer
+    /// that works, offers the way to connect one.
+    private void showInputConsumers()
+    {
+        size_t row = inputActionRow();
+        UiControlDescription[] groups;
+        inputConsumers = null;
+        inputConnectTargets = null;
+        inputConnectScripts = null;
+        if (row != size_t.max)
+        {
+            string action = inputDocument.identifierOf(row);
+            size_t contextRow = inputDocument.contextOf(row);
+            string context = contextRow == size_t.max ? null : inputDocument.identifierOf(contextRow);
+            inputConsumers = inputActionConsumers(inputConsumerSources, action, context);
+            string[] controls;
+            foreach (node; inputDocument.nodes)
+            {
+                if (node.kind == InputNodeKind.binding && node.parent == row)
+                {
+                    controls ~= node.label.replace("  (conflict)", "");
+                }
+            }
+            groups ~= inputInspectorGroup("designer.input.triggers", "Triggered by", controls.length == 0 ?
+                "No key, button or stick yet. Choose Add binding." : controls.join(", "));
+            groups ~= inputConsumerGroups(action, context);
+        }
+        string shown;
+        void describe(const UiControlDescription item)
+        {
+            shown ~= item.identifier ~ "\n" ~ item.text ~ "\n";
+            foreach (choice; item.dropdownItems)
+            {
+                shown ~= choice.label ~ "\n";
+            }
+            foreach (child; item.children)
+            {
+                describe(child);
+            }
+        }
+        foreach (group; groups)
+        {
+            describe(group);
+        }
+        if (shown == inputConsumersShown)
+        {
+            return;
+        }
+        inputConsumersShown = shown;
+        if (inputConsumerList.isValid())
+        {
+            cast(void) ui.destroyControl(inputConsumerList);
+            inputConsumerList = UiControlHandle.init;
+        }
+        if (groups.length == 0)
+        {
+            return;
+        }
+        UiControlDescription list = {
+            kind: UiControlKind.column,
+            identifier: inputConsumerListIdentifier,
+            gap: 8,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: groups,
+        };
+        UiFailure failure;
+        if (ui.createControl(ui.findControl(inputConsumersIdentifier), list, inputConsumerList, failure) !=
+            UiStatus.success)
+        {
+            inputConsumerList = UiControlHandle.init;
+            inputConsumersShown = null;
+            showStatus(failure.describe());
+            return;
+        }
+        if (inputConnectTargets.length != 0)
+        {
+            cast(void) ui.selectDropdownItem(ui.findControl(inputConnectTargetIdentifier), suggestedInputTarget() + 1);
+            cast(void) ui.selectDropdownItem(ui.findControl(inputConnectScriptIdentifier), suggestedInputScript());
+        }
+    }
+
+    private UiControlDescription[] inputConsumerGroups(string action, string context)
+    {
+        size_t working;
+        size_t known;
+        UiControlDescription[] confirmed;
+        UiControlDescription[] possible;
+        foreach (index, consumer; inputConsumers)
+        {
+            known += consumer.known;
+            working += consumer.known && consumer.blocked.length == 0;
+            if (consumer.known)
+            {
+                confirmed ~= inputConsumerCard(index, consumer);
+            }
+            else
+            {
+                possible ~= inputConsumerCard(index, consumer);
+            }
+        }
+        UiControlDescription[] groups;
+        if (known != 0)
+        {
+            groups ~= inputInspectorGroup("designer.input.used", "Used by", working != 0 ?
+                "These react to the action in the game." :
+                "The action is named here, but nothing receives it yet.", confirmed);
+        }
+        if (possible.length != 0)
+        {
+            groups ~= inputInspectorGroup("designer.input.unclear", known != 0 ? "May also be used by" :
+                "Use cannot be determined", known != 0 ? "Designer cannot tell without running the game." :
+                "Nothing names this action where Designer can follow it, but these may read it.", possible);
+        }
+        if (inputConsumers.length == 0)
+        {
+            groups ~= inputInspectorGroup("designer.input.unused", "Not used",
+                "No script, cutscene or native module in this project reads this action. Its keys and buttons are " ~
+                "saved, but nothing happens in the game when they are pressed.");
+        }
+        string elsewhere = sameInputAction(action, context);
+        if (elsewhere.length != 0)
+        {
+            groups ~= inputInspectorGroup("designer.input.same-name", "Same name elsewhere", elsewhere);
+        }
+        if (working == 0)
+        {
+            groups ~= inputConnectGroup(action);
+        }
+        return groups;
+    }
+
+    private UiControlDescription inputConsumerCard(size_t index, const InputActionConsumer consumer)
+    {
+        enum size_t shownTargets = 3;
+        string identifier = inputConsumerPrefix ~ index.to!string;
+        UiControlDescription[] buttons;
+        if (consumer.scriptRelative.length != 0)
+        {
+            buttons ~= inputInspectorButton(identifier ~ ".open", "Open " ~ consumer.label,
+                "Open " ~ consumer.scriptRelative ~ " on the Script page");
+        }
+        foreach (position, target; consumer.targets)
+        {
+            if (position < shownTargets)
+            {
+                string name = target.kind == ScriptAttachmentKind.entity ? target.label["Entity: ".length .. $] :
+                    target.label;
+                buttons ~= inputInspectorButton(identifier ~ ".target." ~ position.to!string, "Show " ~ name,
+                    "Select " ~ target.label ~ " in the Domain Modeler");
+            }
+        }
+        string text = consumer.detail;
+        if (consumer.targets.length > shownTargets)
+        {
+            text ~= " Attached to " ~ consumer.targets.length.to!string ~ " targets. The first " ~
+                shownTargets.to!string ~ " are listed.";
+        }
+        if (consumer.blocked.length != 0)
+        {
+            text ~= " " ~ consumer.blocked;
+        }
+        return inputInspectorGroup(identifier, consumer.label, text, buttons);
+    }
+
+    /// Says where else the project defines `action`, or null. The game keeps one action per name.
+    private string sameInputAction(string action, string context)
+    {
+        string[] places;
+        foreach (file; inputFiles)
+        {
+            string path = buildPath(composition.sourceRoot, file);
+            string error;
+            if (path == inputDocument.path)
+            {
+                continue;
+            }
+            InputDocument other = InputDocument.load(path, error);
+            if (other is null)
+            {
+                continue;
+            }
+            foreach (row, node; other.nodes)
+            {
+                if (node.kind == InputNodeKind.action && other.identifierOf(row) == action)
+                {
+                    size_t owner = other.contextOf(row);
+                    places ~= (owner == size_t.max ? "no context" : "the context " ~ other.identifierOf(owner)) ~
+                        " (" ~ file ~ ")";
+                }
+            }
+        }
+        return places.length == 0 ? null : "The action " ~ action ~ " is also in " ~ places.join(" and ") ~
+            ". The game treats actions with one name as the same action, so a script that reads it reacts in " ~
+            "each of these contexts unless it checks the event's context.";
+    }
+
+    /// The way from an action without a consumer to a target and a script for it.
+    private UiControlDescription inputConnectGroup(string action)
+    {
+        string projectPath = projects.openProjectPath();
+        inputConnectTargets = listScriptAttachmentTargets(projectPath);
+        UiDropdownItem[] targets;
+        foreach (index, target; inputConnectTargets)
+        {
+            targets ~= UiDropdownItem(index + 1, 0, index + 1, target.label);
+        }
+        UiDropdownItem[] scripts = [UiDropdownItem(1, 0, 1, "New script...")];
+        foreach (script; findProjectScripts(projectPath))
+        {
+            if (!script.buildScript && !script.embeddedDocument)
+            {
+                inputConnectScripts ~= script;
+                ulong id = inputConnectScripts.length + 1;
+                scripts ~= UiDropdownItem(id, 0, id, script.label);
+            }
+        }
+        if (targets.length == 0)
+        {
+            return inputInspectorGroup("designer.input.connect", "Connect it",
+                "Add an entity in the Domain Modeler first, then attach a script to it that reads this action.");
+        }
+        return inputInspectorGroup("designer.input.connect", "Connect it",
+            "Choose what should react and the script that makes it. In the script, read the action with " ~
+            inputActionCall(action) ~ ". Save it, then choose Attach.", [
+            inputInspectorChoice(inputConnectTargetIdentifier, "What reacts", targets),
+            inputInspectorButton(inputConnectShowIdentifier, "Show target", "Select it in the Domain Modeler"),
+            inputInspectorChoice(inputConnectScriptIdentifier, "Script", scripts),
+            inputInspectorButton(inputConnectOpenIdentifier, "Continue on Script page",
+                "Open or create the script with this target chosen under Attach target"),
+        ]);
+    }
+
+    private string inputActionCall(string action)
+    {
+        string kind;
+        foreach (setting; inputDocument.settings(inputActionRow()))
+        {
+            if (setting.key == "valueKind")
+            {
+                kind = setting.value.str;
+            }
+        }
+        string argument = "(\"" ~ action ~ "\")";
+        return kind == "scalar" ? "input_action_value" ~ argument : kind == "digital" ? "input_action_active" ~ argument :
+            "input_action_x" ~ argument ~ " and input_action_y" ~ argument;
+    }
+
+    /// The entity selected in the Domain Modeler, or else the first entity.
+    private size_t suggestedInputTarget()
+    {
+        size_t first = size_t.max;
+        size_t entity = compositionEntity(composition, selectedNode);
+        foreach (index, target; inputConnectTargets)
+        {
+            if (target.kind != ScriptAttachmentKind.entity)
+            {
+                continue;
+            }
+            first = first == size_t.max ? index : first;
+            if (entity != size_t.max && composition.nodes[entity].prefabPath == target.prefabPath &&
+                composition.nodes[entity].localId == target.localId)
+            {
+                return index;
+            }
+        }
+        return first == size_t.max ? 0 : first;
+    }
+
+    /// The script that already names the action but does not receive it, or a new one.
+    private ulong suggestedInputScript()
+    {
+        foreach (consumer; inputConsumers)
+        {
+            foreach (index, script; inputConnectScripts)
+            {
+                if (consumer.known && script.relative.replace("\\", "/") == consumer.scriptRelative)
+                {
+                    return index + 2;
+                }
+            }
+        }
+        return 1;
+    }
+
+    private void connectInputAction()
+    {
+        ulong target = layoutChoice(inputConnectTargetIdentifier);
+        ulong script = layoutChoice(inputConnectScriptIdentifier);
+        if (target == 0 || target > inputConnectTargets.length)
+        {
+            showStatus("Choose what should react to the action.");
+            return;
+        }
+        requestedScriptStep = "Read the action with " ~ inputActionCall(inputDocument.identifierOf(inputActionRow())) ~
+            ", save the script, then choose Attach.";
+        requestedScriptTarget = inputConnectTargets[target - 1].label;
+        if (script >= 2 && script - 2 < inputConnectScripts.length)
+        {
+            cast(void) openScriptAt(inputConnectScripts[script - 2].relative, 0);
+            return;
+        }
+        if (unsavedScript(null))
+        {
+            return;
+        }
+        openModule(moduleScriptIdentifier);
+        beginNewScript();
+    }
+
+    /// Whether the Script Editor holds text that its file does not. Showing a file in the editor also
+    /// reports a change, so the text itself is compared.
+    private bool scriptEdited()
+    {
+        if (!hasOpenScript || !scriptDirty || scriptReadOnly)
+        {
+            return false;
+        }
+        try
+        {
+            return readText(openScript.path) != fieldText(scriptEditorIdentifier);
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    /// Whether opening `relative` would lose edits in the Script Editor. Says so when it would.
+    private bool unsavedScript(string relative)
+    {
+        if (!scriptEdited() || openScript.relative.replace("\\", "/") == relative)
+        {
+            return false;
+        }
+        showStatus("Save " ~ openScript.relative ~ " on the Script page first. It has unsaved changes.");
+        return true;
+    }
+
+    /// Shows a module's page and its button as chosen.
+    private void openModule(string identifier)
+    {
+        if (moduleGroup.isValid())
+        {
+            cast(void) ui.selectInGroup(moduleGroup, ui.findControl(identifier));
+        }
+        cast(void) showModule(identifier);
+    }
+
+    /// Opens the project-relative script `relative` in the Script Editor and selects `line`, unless it is 0.
+    private bool openScriptAt(string relative, size_t line)
+    {
+        relative = relative.replace("\\", "/");
+        if (unsavedScript(relative))
+        {
+            return false;
+        }
+        ulong found;
+        foreach (pass; 0 .. 2)
+        {
+            foreach (id, script; scriptsById)
+            {
+                if (script.relative.replace("\\", "/") == relative)
+                {
+                    found = id;
+                }
+            }
+            if (found != 0)
+            {
+                break;
+            }
+            refreshScripts();
+        }
+        if (found == 0)
+        {
+            showStatus("Missing script: " ~ relative);
+            return false;
+        }
+        if (!scriptEdited())
+        {
+            openListedScript(found);
+        }
+        else
+        {
+            refreshScriptAttachments();
+        }
+        cast(void) ui.selectCollectionItem(ui.findControl(scriptListIdentifier), found, true);
+        openModule(moduleScriptIdentifier);
+        if (line != 0 && !scriptReadOnly)
+        {
+            string text = fieldText(scriptEditorIdentifier);
+            size_t start;
+            foreach (skipped; 1 .. line)
+            {
+                ptrdiff_t end = text[start .. $].indexOf('\n');
+                if (end < 0)
+                {
+                    break;
+                }
+                start += end + 1;
+            }
+            ptrdiff_t length = text[start .. $].indexOf('\n');
+            cast(void) ui.setTextSelection(ui.findControl(scriptEditorIdentifier), start,
+                length < 0 ? text.length : start + length);
+        }
+        return true;
+    }
+
+    /// Selects the row of `target` in the Domain Modeler.
+    private void showScriptTarget(const ScriptAttachmentTarget target)
+    {
+        foreach (row, node; composition.nodes)
+        {
+            bool matches;
+            final switch (target.kind)
+            {
+                case ScriptAttachmentKind.game:
+                    matches = node.kind == CompositionNodeKind.manifest;
+                    break;
+                case ScriptAttachmentKind.domain:
+                    matches = node.kind == CompositionNodeKind.domain &&
+                        node.domainIdentifier == target.domainIdentifier;
+                    break;
+                case ScriptAttachmentKind.entity:
+                    matches = node.kind == CompositionNodeKind.entity && node.prefabPath == target.prefabPath &&
+                        node.localId == target.localId;
+                    break;
+            }
+            if (matches)
+            {
+                openModule(moduleModelerIdentifier);
+                selectNode(row, true);
+                return;
+            }
+        }
+        showStatus(target.label ~ " is not in the Domain Modeler. Add its prefab to a domain first.");
+    }
+
+    /// Follows a link of the consumer list. True when `identifier` is one.
+    private bool openInputConsumer(string identifier)
+    {
+        if (!identifier.startsWith(inputConsumerPrefix))
+        {
+            return false;
+        }
+        foreach (index, consumer; inputConsumers)
+        {
+            string prefix = inputConsumerPrefix ~ index.to!string;
+            if (identifier == prefix ~ ".open")
+            {
+                cast(void) openScriptAt(consumer.scriptRelative, consumer.line);
+                return true;
+            }
+            foreach (position, target; consumer.targets)
+            {
+                if (identifier == prefix ~ ".target." ~ position.to!string)
+                {
+                    showScriptTarget(target);
+                    return true;
+                }
+            }
+        }
+        return true;
     }
 
     /// Makes an edit of the open file undoable. `change` returns whether it changed the file and the
@@ -5718,8 +6197,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return false;
         }
+        if (openInputConsumer(event.controlIdentifier))
+        {
+            return true;
+        }
         switch (event.controlIdentifier)
         {
+            case inputConnectShowIdentifier:
+                ulong target = layoutChoice(inputConnectTargetIdentifier);
+                if (target != 0 && target <= inputConnectTargets.length)
+                {
+                    showScriptTarget(inputConnectTargets[target - 1]);
+                }
+                return true;
+            case inputConnectOpenIdentifier:
+                connectInputAction();
+                return true;
             case inputAddContextIdentifier:
                 if (projects.openProjectPath().length != 0)
                 {
@@ -10752,7 +11245,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setDropdownItems(targetControl, targetItems);
         if (targetItems.length != 0)
         {
-            cast(void) ui.selectDropdownItem(targetControl, 1);
+            ulong chosen = 1;
+            foreach (index, target; scriptTargets)
+            {
+                if (target.label == requestedScriptTarget)
+                {
+                    chosen = index + 1;
+                }
+            }
+            cast(void) ui.selectDropdownItem(targetControl, chosen);
         }
 
         ScriptSyntax language;
@@ -10822,6 +11323,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 }
             }
         }
+        if (canAttach && requestedScriptStep.length != 0)
+        {
+            status = requestedScriptStep ~ (status.length == 0 ? "" : " " ~ status);
+        }
         setField(scriptAttachStatusIdentifier, status);
         refreshScriptApis();
     }
@@ -10880,6 +11385,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(error);
             return;
         }
+        requestedScriptTarget = null;
+        requestedScriptStep = null;
         refreshScriptAttachments();
         refreshComposition();
         showStatus("Attached @script:" ~ scriptId ~ " to " ~ target.label ~ ".");
