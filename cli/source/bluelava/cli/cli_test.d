@@ -3,7 +3,8 @@
 
 module bluelava.cli.cli_test;
 
-import bluelava.cli.commands : isSafeCleanTarget, parseVulkanInfo, scaffoldNewProject, VulkanEnvironmentInfo;
+import bluelava.cli.commands : isSafeCleanTarget, outdatedBundleReason, parseVulkanInfo, scaffoldNewProject,
+    VulkanEnvironmentInfo;
 import bluelava.cli.options;
 import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
 import std.algorithm.iteration : map;
@@ -208,6 +209,38 @@ unittest
         assert(bash.status == 1 && bash.output.canFind("from bash") &&
             bash.output.canFind("exit status 35"), bash.output);
     }
+}
+
+// Packaging refuses a bundle that is older than the project's sources or the Player.
+unittest
+{
+    import std.datetime : days, SysTime, UTC;
+    import std.datetime.date : DateTime;
+    import std.file : setTimes;
+
+    string work = buildPath(tempDir(), "bluelava-outdated-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(work);
+    string bundle = buildPath(work, "bundle");
+    string source = buildPath(work, "project");
+    string manifest = buildPath(source, "game", "manifest.json");
+    string player = buildPath(work, "player");
+    string notices = buildPath(bundle, "licenses", "THIRD-PARTY-NOTICES.txt");
+    SysTime built = SysTime(DateTime(2026, 1, 10), UTC());
+    foreach (path; [manifest, player, notices])
+    {
+        mkdirRecurse(dirName(path));
+        write(path, "");
+        setTimes(path, built, built);
+    }
+    assert(outdatedBundleReason(bundle, source, player) is null);
+    assert(outdatedBundleReason(bundle, source, null) is null);
+    setTimes(player, built, built + 1.days);
+    assert(outdatedBundleReason(bundle, source, player).canFind("Blue Lava was updated"));
+    setTimes(manifest, built, built + 1.days);
+    assert(outdatedBundleReason(bundle, source, null).canFind("manifest.json"));
+    setTimes(manifest, built, built);
+    remove(notices);
+    assert(outdatedBundleReason(bundle, source, null).length != 0);
 }
 
 // 1. Unit tests for CLI option parsing, help/version dispatch, and error handling.

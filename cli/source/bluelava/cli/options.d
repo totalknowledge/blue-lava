@@ -197,7 +197,7 @@ Options:
   -o, --output PATH             Folder for finished packages (default: the saved folder, or dist).
   --bundle PATH                 Bundle folder to build and package (default: the project's bundle folder).
   --tool-path PATH              Look for packaging tools in this folder first. Repeatable.
-  --no-build                    Package the existing bundle without rebuilding it.
+  --no-build                    Package the existing bundle, unless it is out of date.
   --help, -h                    Show this help.
 
 Accepts the 'build' options too, except --executable-name.`;

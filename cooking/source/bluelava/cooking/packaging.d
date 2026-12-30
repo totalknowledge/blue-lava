@@ -113,6 +113,7 @@ enum defaultPackageDirectory = "dist";
 struct PackagingSettings
 {
     string[] formats;
+    /// Never saved: a remembered `false` would package an old game under a new version.
     bool rebuild = true;
     string outputDirectory;
     /// Values by `PackageField.key`. A missing one uses `packageFieldDefault`.
@@ -204,10 +205,6 @@ PackagingSettings parsePackagingSettings(const JSONValue config)
             }
         }
     }
-    if (auto rebuild = "rebuild" in *packaging)
-    {
-        settings.rebuild = rebuild.type != JSONType.false_;
-    }
     settings.outputDirectory = jsonString(*packaging, "output");
     foreach (ref field; packageFields)
     {
@@ -225,7 +222,6 @@ JSONValue packagingSettingsJson(const PackagingSettings settings, const PackageP
 {
     JSONValue root = JSONValue.emptyOrderedObject;
     root["formats"] = JSONValue(settings.formats.dup);
-    root["rebuild"] = JSONValue(settings.rebuild);
     if (settings.outputDirectory.length != 0)
     {
         root["output"] = JSONValue(settings.outputDirectory);
