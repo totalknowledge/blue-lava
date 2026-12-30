@@ -58,7 +58,7 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 ./bin/bluelava-designer examples/causal-horizon
 ```
 
-In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
+In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Position, rotation and scale fields shorten a long number with an ellipsis. Click the field to edit the complete number, which also appears at the top of the inspector. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
 To animate a scene, select an entity with a gameplay transform and choose **Timeline** in the Property Inspector. Use a prefab placed once in its domain. The timeline identifies each entity by prefab and local ID, so changing its display name does not break a track. Tracks show the display name, followed by the local ID when two entities share a name, with the stable ID below. Physics bodies keep control of their own transforms.
 

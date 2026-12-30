@@ -300,6 +300,55 @@ string formatNumber(double value)
     return text;
 }
 
+/// `value` as a transform field shows it at rest: like `formatNumber`, but a number too wide for the
+/// field keeps its sign and first digits and ends in an ellipsis.
+string fieldNumber(double value)
+{
+    string text = formatNumber(value);
+    if (fitsTransformField(text))
+    {
+        return text;
+    }
+    while (!fitsTransformField(text ~ "…"))
+    {
+        text = text[0 .. $ - 1];
+    }
+    return text ~ "…";
+}
+
+/// True when the number `text` fits a transform field of the narrowest Property Inspector, in
+/// 12-point text.
+bool fitsTransformField(string text)
+{
+    double width = 0;
+    foreach (dchar letter; text)
+    {
+        width += letter == '-' ? 4.4 : letter == '.' ? 3.9 : letter == '…' ? 12 : 7.7;
+    }
+    return width <= 47;
+}
+
+/// `value` with every digit needed to read the same number back, as a transform field shows it while
+/// it is edited.
+string completeNumber(double value)
+{
+    import std.conv : to;
+    import std.format : format;
+    if (value == 0)
+    {
+        return "0";
+    }
+    foreach (digits; 15 .. 17)
+    {
+        string text = format("%.*g", digits, value);
+        if (text.to!double == value)
+        {
+            return text;
+        }
+    }
+    return format("%.17g", value);
+}
+
 /// What an Add menu item creates.
 enum NewEntity
 {

@@ -22,7 +22,7 @@ import std.math : abs;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, SpanMode,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
+import std.path : absolutePath, buildNormalizedPath, buildPath, dirName, rootName;
 import std.string : indexOf;
 import std.process : environment;
 import std.typecons : BlackHole;
@@ -30,9 +30,30 @@ import std.typecons : BlackHole;
 private string scratchDirectory(string name)
 {
     string root = environment.get("TEST_TMPDIR", tempDir());
-    string directory = buildPath(root, "designer-test-" ~ name);
+    string directory = buildNormalizedPath(root, "designer-test-" ~ name);
     mkdirRecurse(directory);
     return directory;
+}
+
+/// The path of one of the test's data files. Bazel links them into the working directory, except on
+/// Windows PCs without symbolic links, where a manifest lists them.
+private string runfilePath(string relative)
+{
+    import std.string : lineSplitter;
+
+    string manifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (!exists(relative) && manifest.length != 0)
+    {
+        string entry = "_main/" ~ relative ~ " ";
+        foreach (line; readText(manifest).lineSplitter)
+        {
+            if (line.startsWith(entry))
+            {
+                return line[entry.length .. $];
+            }
+        }
+    }
+    return relative;
 }
 
 // Resizing the pane horizontally moves its center but leaves vertical FOV and pixel scale intact.
@@ -94,8 +115,14 @@ unittest
 // Locating the CLI
 unittest
 {
+    import std.file : chdir, getcwd;
+
     string directory = scratchDirectory("locate");
     scope (exit) rmdirRecurse(directory);
+    // The search also walks up from the working directory, which on Windows is inside Bazel's build folder.
+    string started = getcwd();
+    chdir(directory);
+    scope (exit) chdir(started);
     string runfiles = buildPath(directory, "bluelava-designer.runfiles");
     mkdirRecurse(buildPath(runfiles, "_main", "cli"));
     string runfilesCli = buildPath(runfiles, "_main", "cli", cliExecutableName);
@@ -1508,10 +1535,23 @@ unittest
     auto process = new BuildProcess(loop, (const(char)[] text) { output ~= text; },
         (int status) { finishedStatus = status; });
 
+    version (Windows)
+    {
+        string[] printing = ["cmd.exe", "/c", "echo one& echo two 1>&2& exit 3"];
+        string[] waiting = ["ping.exe", "-n", "30", "127.0.0.1"];
+        enum newline = "\r\n";
+    }
+    else
+    {
+        string[] printing = ["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"];
+        string[] waiting = ["/bin/sh", "-c", "sleep 30"];
+        enum newline = "\n";
+    }
+
     string error;
-    assert(process.start(["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"], error), error);
+    assert(process.start(printing, error), error);
     assert(process.isRunning());
-    assert(!process.start(["/bin/true"], error));
+    assert(!process.start(waiting, error));
     assert(error.canFind("already running"));
     for (int attempt = 0; attempt < 500 && finishedStatus == int.min; ++attempt)
     {
@@ -1519,20 +1559,20 @@ unittest
     }
     assert(finishedStatus == 3);
     assert(!process.isRunning());
-    assert(output.canFind("one\n") && output.canFind("two\n"));
+    assert(output.canFind("one") && output.canFind("two") && output.canFind(newline));
 
     finishedStatus = int.min;
     assert(!process.start(["/nonexistent/bluelavacli"], error));
     assert(error.canFind("unable to start"));
     assert(!process.isRunning());
 
-    assert(process.start(["/bin/sh", "-c", "sleep 30"], error), error);
+    assert(process.start(waiting, error), error);
     process.cancel();
     assert(!process.isRunning());
     assert(finishedStatus == int.min);
 
     auto unattached = new BuildProcess(null, (const(char)[] text) {}, (int status) {});
-    assert(!unattached.start(["/bin/true"], error));
+    assert(!unattached.start(waiting, error));
 }
 
 private void writeBareProject(string path, string identifier, string displayName, string buildRoot = "build")
@@ -1589,7 +1629,7 @@ unittest
     write(buildPath(sdk, "cli", "BUILD.bazel"), "");
     write(buildPath(sdk, "MODULE.bazel"), "module(\n    name = \"blue-lava\",\n)\n");
     assert(findBlueLavaRoot([buildPath(sdk, "nested", "down")]) == sdk);
-    assert(findBlueLavaRoot([buildPath(root, "missing")]) is null);
+    assert(findBlueLavaRoot([buildPath(rootName(root), "missing")]) is null);
     string installed = buildPath(root, "installed");
     mkdirRecurse(buildPath(installed, "share", "bluelava"));
     write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1229");
@@ -2911,6 +2951,83 @@ unittest
     assert(readText(prefabPath).canFind(`"scene":"content://@scene:models/rock.glb"`));
     assert(readText(prefabPath).canFind(`"translationX":1,"translationY":2.5,`), readText(prefabPath));
 
+    // A field shows its complete number while it is edited. Leaving it shortens what it shows, and
+    // neither that nor selecting something else changes what is saved.
+    void transformField(UiEventKind kind, string identifier)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.control = ui.findControl(identifier);
+        event.controlIdentifier = identifier;
+        controller.onUiEvent(event);
+    }
+    void enterNumber(string identifier, string text)
+    {
+        transformField(UiEventKind.focusGained, identifier);
+        ui.texts[identifier] = text;
+        transformField(UiEventKind.textChanged, identifier);
+        transformField(UiEventKind.focusLost, identifier);
+    }
+    double savedNumber(string key)
+    {
+        return entities()[1]["components"].array[1]["properties"][key].get!double;
+    }
+    string plain = readText(prefabPath);
+    enterNumber(modelerXIdentifier, "-12345.678901234");
+    enterNumber(modelerYIdentifier, "1.23456789");
+    enterNumber(modelerScaleXIdentifier, "180.25");
+    enterNumber(modelerScaleYIdentifier, "1.05");
+    enterNumber(modelerRotationXIdentifier, "-1.05");
+    enterNumber(modelerRotationZIdentifier, "180.25");
+    assert(ui.texts[modelerXIdentifier] == "-123…" && ui.texts[modelerYIdentifier] == "1.2346");
+    string precise = readText(prefabPath);
+    selectRow(rowNamed("World"));
+    selectRow(rock);
+    foreach (identifier; [modelerXIdentifier, modelerYIdentifier, modelerRotationXIdentifier, modelerScaleXIdentifier])
+    {
+        transformField(UiEventKind.focusGained, identifier);
+        transformField(UiEventKind.focusLost, identifier);
+    }
+    assert(readText(prefabPath) == precise);
+    assert(savedNumber("translationX") == -12345.678901234 && savedNumber("translationY") == 1.23456789);
+    assert(ui.texts[modelerRotationXIdentifier] == "-1.05" &&
+        ui.texts[modelerRotationYIdentifier] == "90" && ui.texts[modelerRotationZIdentifier] == "180.25");
+    assert(ui.texts[modelerScaleYIdentifier] == "1.05" &&
+        ui.texts[modelerScaleXIdentifier] == "180.25");
+
+    transformField(UiEventKind.focusGained, modelerXIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-12345.678901234");
+    assert(ui.texts[modelerSelectionIdentifier] == "Position X: -12345.678901234");
+
+    // The Edit menu takes the focus, but works on the complete number and what was selected in it.
+    ui.fieldEdits[modelerXIdentifier] = UiTextEdit.copy;
+    transformField(UiEventKind.focusGained, modelerXIdentifier);
+    ui.textSelections[modelerXIdentifier] = [0, 16];
+    transformField(UiEventKind.focusLost, modelerXIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-123…" && ui.texts[modelerSelectionIdentifier] == "Boulder");
+    transformField(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-12345.678901234");
+    assert(ui.textSelections[modelerXIdentifier] == [0, 16]);
+    ui.fieldEdits.remove(modelerXIdentifier);
+    transformField(UiEventKind.focusLost, modelerXIdentifier);
+
+    // Text typed in the next field before the last one is left stays.
+    ui.texts[modelerZIdentifier] = "4";
+    transformField(UiEventKind.focusLost, modelerYIdentifier);
+    transformField(UiEventKind.focusGained, modelerZIdentifier);
+    assert(ui.texts[modelerZIdentifier] == "4");
+    enterNumber(modelerZIdentifier, "-1.05");
+
+    // Typing the short form of a longer number is a change.
+    enterNumber(modelerYIdentifier, "1.2346");
+    assert(savedNumber("translationY") == 1.2346);
+    foreach (_; 0 .. 9)
+    {
+        assert(controller.undo());
+    }
+    assert(readText(prefabPath) == plain);
+    selectRow(rowNamed("Boulder"));
+
     ui.texts[modelerXIdentifier] = "east";
     controller.onUiEvent(left);
     assert(ui.texts[modelerXIdentifier] == "1");
@@ -4170,7 +4287,7 @@ unittest
         override bool drawSvg(string source, string destination, uint width, uint height, out string error)
         {
             drawn ~= [width, height];
-            copy("resources/branding/icon.png", destination);
+            copy(runfilePath("resources/branding/icon.png"), destination);
             return true;
         }
 
@@ -4187,7 +4304,7 @@ unittest
     string game = buildPath(project, "project", "game");
     mkdirRecurse(buildPath(game, "prefab"));
     mkdirRecurse(buildPath(game, "asset", "sea life"));
-    copy("resources/branding/icon.png", buildPath(game, "asset", "sea life", "lantern & fish.png"));
+    copy(runfilePath("resources/branding/icon.png"), buildPath(game, "asset", "sea life", "lantern & fish.png"));
     write(buildPath(root, "fish.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">` ~
         `<rect width="200" height="100" fill="red"/></svg>`);
     write(buildPath(game, "manifest.json"), `{"identifier": "reef", "title": "Reef",
@@ -4693,6 +4810,42 @@ unittest
     assert(formatNumber(2.50) == "2.5" && formatNumber(-0.00001) == "0" && formatNumber(3) == "3");
 }
 
+// Transform fields keep an axis letter beside them and show numbers from their first digit on.
+unittest
+{
+    import bluelava.designer.modeling : completeNumber, fieldNumber;
+
+    UiControlDescription root = designerInterface();
+    const(UiControlDescription)* inspector = findDescription(root, "designer.modeler.inspector");
+    string[][] groups = [
+        [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier],
+        [modelerRotationXIdentifier, modelerRotationYIdentifier, modelerRotationZIdentifier],
+        [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier],
+    ];
+    foreach (group, label; ["Position", "Rotation°", "Scale"])
+    {
+        size_t found = inspector.children.countUntil!(child => child.children.length != 0 &&
+            child.children[0].text == label);
+        assert(found < inspector.children.length, label);
+        const fields = inspector.children[found].children[1 .. $];
+        assert(fields.length == 6);
+        foreach (axis, letter; ["X", "Y", "Z"])
+        {
+            assert(fields[axis * 2].kind == UiControlKind.label && fields[axis * 2].text == letter);
+            assert(fields[axis * 2 + 1].identifier == groups[group][axis]);
+        }
+    }
+
+    assert(fieldNumber(1.05) == "1.05" && fieldNumber(-1.05) == "-1.05" && fieldNumber(180.25) == "180.25");
+    assert(fieldNumber(-180.25) == "-180.25" && fieldNumber(1.23456789) == "1.2346");
+    assert(fieldNumber(12345.6789) == "1234…" && fieldNumber(-12345.6789) == "-123…");
+    assert(completeNumber(1.05) == "1.05" && completeNumber(-0.0) == "0" && completeNumber(180.25) == "180.25");
+    foreach (value; [1.0 / 3, 0.1 + 0.2, -12345.6789, 1e-12, 123456789012345.67])
+    {
+        assert(completeNumber(value).to!double == value, completeNumber(value));
+    }
+}
+
 // The Domain Modeler's view slider and tool buttons sit at the bottom of the Property Inspector, below
 // its fields and details. The optional timeline takes no space until opened.
 unittest
@@ -4945,8 +5098,8 @@ unittest
     assert(boxes[hidden.findIdentifier("margin")].shown && !boxes[hidden.findIdentifier("margin")].revealed);
 
     // Skins, fonts and images resolve the way the game's content references do.
-    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == "/p/game/asset/ui-skins.svg");
-    assert(contentPath("/p/game", "content://@font:a.ttf") == "/p/game/font/a.ttf");
+    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == buildNormalizedPath("/p/game/asset/ui-skins.svg"));
+    assert(contentPath("/p/game", "content://@font:a.ttf") == buildNormalizedPath("/p/game/font/a.ttf"));
     assert(contentPath("/p/game", "content://@asset:../secret") is null);
     assert(contentPath("/p/game", "https://example.com/a.svg") is null);
     string skinned = buildPath(root, "ui", "skinned.json");
@@ -5699,8 +5852,8 @@ unittest
     assert(ui.modals[typographyDialog] && readText(menu.path) == original);
     assert(!exists(buildPath(game, "asset", "fonts", "invalid.ttf")));
     string regular = buildPath(root, "Test-Regular.ttf");
-    copy("resources/fonts/LiberationSans-Regular.ttf", regular);
-    copy("resources/fonts/LiberationSans-Bold.ttf", buildPath(root, "Test-Bold.ttf"));
+    copy(runfilePath("resources/fonts/LiberationSans-Regular.ttf"), regular);
+    copy(runfilePath("resources/fonts/LiberationSans-Bold.ttf"), buildPath(root, "Test-Bold.ttf"));
     controller.onUiEvent(buttonEvent(typographyBrowse));
     closeSelector(ui, controller, regular);
     assert(ui.dropdownLabels[typographyWeight] == ["Regular", "Bold"]);
@@ -5786,7 +5939,7 @@ unittest
 
     import std.file : copy;
     string png = buildPath(assets, "fish.png");
-    copy("resources/branding/icon.png", png);
+    copy(runfilePath("resources/branding/icon.png"), png);
     choose(png);
     assert(controller.openInterface().background() == "content://@asset:fish.png");
     assert(!exists(buildPath(assets, "backgrounds", "fish.png")));
@@ -5810,14 +5963,14 @@ unittest
     string assets = buildPath(game, "asset");
     mkdirRecurse(assets);
     string bgPath = buildPath(assets, "backdrop.png");
-    copy("resources/branding/icon.png", bgPath);
+    copy(runfilePath("resources/branding/icon.png"), bgPath);
     string originalPng = buildPath(assets, "hero.png");
-    copy("resources/branding/icon.png", originalPng);
+    copy(runfilePath("resources/branding/icon.png"), originalPng);
     string replacementSvg = buildPath(root, "hero next.svg");
     string svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24"/></svg>`;
     write(replacementSvg, svgMarkup);
     string replacementPng = buildPath(root, "hero-v2.png");
-    copy("resources/branding/icon.png", replacementPng);
+    copy(runfilePath("resources/branding/icon.png"), replacementPng);
 
     string error;
     auto menu = InterfaceDocument.create(game, "menu", error);
@@ -7743,7 +7896,7 @@ unittest
     write(buildPath(game, "manifest.json"), `{"identifier":"garden","title":"Garden","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"]}`);
     auto atlas = buildPath(root, "garden.png");
-    copy("resources/branding/icon.png", atlas);
+    copy(runfilePath("resources/branding/icon.png"), atlas);
     auto ui = new FakeUi();
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
         new ProjectCatalog(buildPath(root, "settings.json"), root));
@@ -7842,7 +7995,7 @@ unittest
     mkdirRecurse(buildPath(game, "scene"));
     mkdirRecurse(buildPath(game, "asset"));
     auto sheet = buildPath(game, "asset", "sheet.png");
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     write(buildPath(game, "scene", "world.x3d"), builtinSceneText(NewEntity.world2D));
     write(buildPath(game, "manifest.json"), `{"identifier":"sample","title":"Sample","version":"1.0.0",
         "packageKind":"game","supportedEnvironments":["client","headless"],
@@ -7900,7 +8053,7 @@ unittest
     remove(sheet);
     controller.onUiEvent(buttonEvent(spriteButton));
     assert(ui.texts[spriteStatus].canFind("Missing frame"), ui.texts[spriteStatus]);
-    copy("resources/branding/icon.png", sheet);
+    copy(runfilePath("resources/branding/icon.png"), sheet);
     string folder = buildPath(root, "sequence");
     mkdirRecurse(folder);
     copy(sheet, buildPath(folder,"02.png"));

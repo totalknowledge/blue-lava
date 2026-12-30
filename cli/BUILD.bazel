@@ -17,6 +17,8 @@ CLI_RUNTIME_DATA = SCRIPT_LANGUAGE_RUNFILES + [
     "//player:bluelava-player-headless",
     "//player:bluelava-player-dev",
     "//player:bluelava-player-dev-headless",
+    # The Players start from their own folder, so their DLLs must be built beside them.
+    "//player:windows_runtime_dlls",
     "//resources:builtin",
     "@sulfur_sdk//:redistribution_notices",
     "@sulfur_sdk//:sulfur_embed_workers",
