@@ -4682,9 +4682,10 @@ unittest
     {
         order ~= child.identifier;
     }
-    assert(order[$ - 7 .. $] == [modelerDetailsIdentifier, modelerPropertiesIdentifier,
+    assert(order[$ - 9 .. $] == [modelerDetailsIdentifier, modelerPropertiesIdentifier,
         "designer.modeler.inspector.spacer",
-        "designer.modeler.dimension.row", "designer.modeler.dimension.stage", "designer.modeler.tools",
+        "designer.modeler.dimension.row", "designer.modeler.dimension.stage",
+        "designer.modeler.game-camera.row", "designer.modeler.game-frame.row", "designer.modeler.tools",
         "designer.modeler.actions"], order.to!string);
     const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
     assert(viewport.children.length == 2 && viewport.children[0].identifier == modelerSurfaceIdentifier);
@@ -8521,4 +8522,114 @@ unittest
     assert(ui.chosen.length == 0);
     toggle(row("Prefab: reef"));
     assertActive("Prefab: reef");
+}
+
+// The game camera preview keeps the window's proportions inside any viewport, below its caption.
+unittest
+{
+    import bluelava.designer.modeling : GameFrame, fitGameFrame, gameFrameCaptionHeight, gameFrames;
+
+    foreach (frame; gameFrames(1280, 720))
+    {
+        foreach (size; [[900, 600], [400, 900], [1600, 300]])
+        {
+            auto area = fitGameFrame(frame, size[0], size[1]);
+            assert(area.x >= 0 && area.x + area.width <= size[0], frame.name);
+            assert(area.y >= gameFrameCaptionHeight && area.y + area.height <= size[1], frame.name);
+            // Rounding to whole pixels moves each edge by at most half a pixel.
+            assert(abs(cast(double) area.width * frame.height - cast(double) area.height * frame.width) <=
+                (frame.width + frame.height) / 2.0, frame.name);
+            assert(area.width >= size[0] - 17 || area.height >= size[1] - gameFrameCaptionHeight - 9, frame.name);
+        }
+    }
+    assert(!GameFrame.init.shown());
+    auto tiny = fitGameFrame(GameFrame("16:9", 16, 9), 2, 2);
+    assert(tiny.width >= 1 && tiny.height >= 1);
+}
+
+// The Domain Modeler previews the game's camera in the project's window shape or another one, and goes back
+// to the editor view without changing the project (issue #228).
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport, GameFrame, ViewportCommand;
+
+    static final class FramedViewport : BlackHole!DomainViewport
+    {
+        GameFrame frame;
+        size_t framed;
+
+        override void showGameFrame(GameFrame next)
+        {
+            frame = next;
+        }
+
+        override void frameSelection()
+        {
+            assert(!frame.shown(), "Frame works on the editor view");
+            ++framed;
+        }
+    }
+
+    string root = scratchDirectory("modeler-game-camera");
+    scope (exit) rmdirRecurse(root);
+    string wide = buildPath(root, "wide");
+    string plain = buildPath(root, "plain");
+    writeBareProject(wide, "wide", "Wide");
+    writeBareProject(plain, "plain", "Plain");
+    string configuration = buildPath(wide, "project", "game", "configuration");
+    mkdirRecurse(configuration);
+    write(buildPath(configuration, "game-defaults.json"), `{"scopeLevel": "gameDeveloper",
+        "sourceIdentifier": "wide", "entries": {"window.width": 1024, "window.height": 768}}`);
+    write(buildPath(configuration, "server.json"), `{"scopeLevel": "deployment",
+        "sourceIdentifier": "server", "entries": {"window.width": 640, "window.height": 480}}`);
+    uint width, height;
+    readGameWindowSize(wide, width, height);
+    assert(width == 1024 && height == 768);
+    readGameWindowSize(plain, width, height);
+    assert(width == 1280 && height == 720);
+
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    auto ui = new FakeUi();
+    auto viewport = new FramedViewport;
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.attachViewport(viewport);
+    controller.startup(wide);
+    string saved = readText(buildPath(wide, "project.json"));
+    assert(ui.dropdownLabels[modelerGameFrameIdentifier][0] == "Game 1024 x 768");
+    assert(!viewport.frame.shown() && ui.texts[modelerGameCameraIdentifier] == "Game camera");
+
+    controller.onUiEvent(buttonEvent(modelerGameCameraIdentifier));
+    assert(viewport.frame.width == 1024 && viewport.frame.height == 768);
+    assert(ui.texts[modelerGameCameraIdentifier] == "Editor view");
+    UiEvent shape;
+    shape.kind = UiEventKind.dropdownSelectionChanged;
+    shape.controlIdentifier = modelerGameFrameIdentifier;
+    shape.itemId = 2;
+    controller.onUiEvent(shape);
+    assert(viewport.frame == GameFrame("16:9", 16, 9));
+    controller.onUiEvent(buttonEvent(modelerGameCameraIdentifier));
+    assert(!viewport.frame.shown() && ui.texts[modelerGameCameraIdentifier] == "Game camera");
+
+    // Choosing a window shape shows it, and everything that moves the editor camera leaves the preview.
+    controller.onUiEvent(shape);
+    assert(viewport.frame.shown());
+    controller.viewportCommand(ViewportCommand.reloadScene);
+    assert(viewport.frame.shown(), "a changed scene file keeps the preview");
+    controller.onUiEvent(buttonEvent(modelerFrameIdentifier));
+    assert(!viewport.frame.shown() && viewport.framed == 1);
+    controller.onUiEvent(shape);
+    UiEvent slide;
+    slide.kind = UiEventKind.sliderPreviewChanged;
+    slide.controlIdentifier = modelerDimensionIdentifier;
+    slide.value = 50;
+    controller.onUiEvent(slide);
+    assert(!viewport.frame.shown());
+    assert(readText(buildPath(wide, "project.json")) == saved && !controller.undo());
+
+    // Another project starts in the editor view with its own window.
+    controller.onUiEvent(shape);
+    controller.startup(plain);
+    assert(!viewport.frame.shown());
+    assert(ui.dropdownLabels[modelerGameFrameIdentifier][0] == "Game 1280 x 720");
 }
