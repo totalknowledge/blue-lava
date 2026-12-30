@@ -22,7 +22,7 @@ import std.math : abs;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, SpanMode,
     tempDir, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : absolutePath, buildNormalizedPath, buildPath, dirName;
+import std.path : absolutePath, buildNormalizedPath, buildPath, dirName, rootName;
 import std.string : indexOf;
 import std.process : environment;
 import std.typecons : BlackHole;
@@ -30,7 +30,7 @@ import std.typecons : BlackHole;
 private string scratchDirectory(string name)
 {
     string root = environment.get("TEST_TMPDIR", tempDir());
-    string directory = buildPath(root, "designer-test-" ~ name);
+    string directory = buildNormalizedPath(root, "designer-test-" ~ name);
     mkdirRecurse(directory);
     return directory;
 }
@@ -94,8 +94,14 @@ unittest
 // Locating the CLI
 unittest
 {
+    import std.file : chdir, getcwd;
+
     string directory = scratchDirectory("locate");
     scope (exit) rmdirRecurse(directory);
+    // The search also walks up from the working directory, which on Windows is inside Bazel's build folder.
+    string started = getcwd();
+    chdir(directory);
+    scope (exit) chdir(started);
     string runfiles = buildPath(directory, "bluelava-designer.runfiles");
     mkdirRecurse(buildPath(runfiles, "_main", "cli"));
     string runfilesCli = buildPath(runfiles, "_main", "cli", cliExecutableName);
@@ -1508,10 +1514,23 @@ unittest
     auto process = new BuildProcess(loop, (const(char)[] text) { output ~= text; },
         (int status) { finishedStatus = status; });
 
+    version (Windows)
+    {
+        string[] printing = ["cmd.exe", "/c", "echo one& echo two 1>&2& exit 3"];
+        string[] waiting = ["ping.exe", "-n", "30", "127.0.0.1"];
+        enum newline = "\r\n";
+    }
+    else
+    {
+        string[] printing = ["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"];
+        string[] waiting = ["/bin/sh", "-c", "sleep 30"];
+        enum newline = "\n";
+    }
+
     string error;
-    assert(process.start(["/bin/sh", "-c", "echo one; echo two 1>&2; exit 3"], error), error);
+    assert(process.start(printing, error), error);
     assert(process.isRunning());
-    assert(!process.start(["/bin/true"], error));
+    assert(!process.start(waiting, error));
     assert(error.canFind("already running"));
     for (int attempt = 0; attempt < 500 && finishedStatus == int.min; ++attempt)
     {
@@ -1519,20 +1538,20 @@ unittest
     }
     assert(finishedStatus == 3);
     assert(!process.isRunning());
-    assert(output.canFind("one\n") && output.canFind("two\n"));
+    assert(output.canFind("one") && output.canFind("two") && output.canFind(newline));
 
     finishedStatus = int.min;
     assert(!process.start(["/nonexistent/bluelavacli"], error));
     assert(error.canFind("unable to start"));
     assert(!process.isRunning());
 
-    assert(process.start(["/bin/sh", "-c", "sleep 30"], error), error);
+    assert(process.start(waiting, error), error);
     process.cancel();
     assert(!process.isRunning());
     assert(finishedStatus == int.min);
 
     auto unattached = new BuildProcess(null, (const(char)[] text) {}, (int status) {});
-    assert(!unattached.start(["/bin/true"], error));
+    assert(!unattached.start(waiting, error));
 }
 
 private void writeBareProject(string path, string identifier, string displayName, string buildRoot = "build")
@@ -1589,7 +1608,7 @@ unittest
     write(buildPath(sdk, "cli", "BUILD.bazel"), "");
     write(buildPath(sdk, "MODULE.bazel"), "module(\n    name = \"blue-lava\",\n)\n");
     assert(findBlueLavaRoot([buildPath(sdk, "nested", "down")]) == sdk);
-    assert(findBlueLavaRoot([buildPath(root, "missing")]) is null);
+    assert(findBlueLavaRoot([buildPath(rootName(root), "missing")]) is null);
     string installed = buildPath(root, "installed");
     mkdirRecurse(buildPath(installed, "share", "bluelava"));
     write(buildPath(installed, "share", "bluelava", "VERSION"), "0.26.1229");
@@ -4788,8 +4807,8 @@ unittest
     assert(boxes[hidden.findIdentifier("margin")].shown && !boxes[hidden.findIdentifier("margin")].revealed);
 
     // Skins, fonts and images resolve the way the game's content references do.
-    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == "/p/game/asset/ui-skins.svg");
-    assert(contentPath("/p/game", "content://@font:a.ttf") == "/p/game/font/a.ttf");
+    assert(contentPath("/p/game", "content://@asset:ui-skins.svg") == buildNormalizedPath("/p/game/asset/ui-skins.svg"));
+    assert(contentPath("/p/game", "content://@font:a.ttf") == buildNormalizedPath("/p/game/font/a.ttf"));
     assert(contentPath("/p/game", "content://@asset:../secret") is null);
     assert(contentPath("/p/game", "https://example.com/a.svg") is null);
     string skinned = buildPath(root, "ui", "skinned.json");
