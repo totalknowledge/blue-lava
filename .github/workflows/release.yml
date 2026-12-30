@@ -33,6 +33,7 @@ jobs:
             container: ubuntu:26.04
             bazel: bazel
             python: python3
+            tests: //core:bluelava_core_test
           - os: windows-2025
             bazel: bazelisk
             python: python
@@ -70,14 +71,9 @@ jobs:
       - name: Check native module DLL
         if: runner.os == 'Windows'
         run: python -c "import ctypes, pathlib; print(ctypes.CDLL(str(pathlib.Path('bazel-bin/native_module_test.dll').resolve())).bluelava_module_entry)"
-      - name: Test release packaging
-        shell: bash
-        run: |
-          targets=(//cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test)
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            targets+=(//core:bluelava_core_test)
-          fi
-          ${{ matrix.bazel }} test --config=release --test_output=errors "${targets[@]}"
+      # The default shell, because Git Bash on Windows rewrites arguments that start with a slash.
+      - name: Run tests
+        run: ${{ matrix.bazel }} test --config=release --test_output=errors //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test ${{ matrix.tests }}
       - name: Package and verify extracted archives
         shell: bash
         run: |
