@@ -7,6 +7,8 @@ import bluelava.designer.interface_designer : kindLabel, paletteKinds, buttonSta
 import bluelava.designer.script_languages : ScriptToken;
 import std.uni : toLower;
 import bluelava.designer.projects : PropertyEditor;
+import bluelava.designer.timeline : transformPropertyLabel;
+import bluelava.modules.cutscene.api : transformProperties;
 import std.json : JSONType, JSONValue;
 import bluelava.modules.ui.api;
 import std.path : pathSeparator;
@@ -157,6 +159,7 @@ enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// The artwork of the selected 2D entity: its file name, a preview, and buttons to choose and clear it.
 enum timelinePanel = "designer.modeler.timeline";
 enum tl = timelinePanel ~ ".";
+enum timelineProperty = tl ~ "property.";
 enum spriteDialog = "designer.dialog.sprites";
 enum spriteSurface = spriteDialog ~ ".surface";
 enum spriteStatus = spriteDialog ~ ".status";
@@ -1603,13 +1606,26 @@ private UiControlDescription timelineControls()
     }
     UiControlDescription scrub = {kind: UiControlKind.slider, identifier: tl ~ "scrub",
         placement: width, minimum: 0, maximum: 1000, tickCount: 11, accessibilityName: "Timeline playhead"};
+    UiControlDescription[] properties;
+    foreach (name; transformProperties)
+    {
+        auto property = modelerButton(timelineProperty ~ name, transformPropertyLabel(name),
+            "Key " ~ transformPropertyLabel(name));
+        property.toggle = true;
+        properties ~= property;
+    }
+    UiControlDescription binding = wrappedLabel(tl ~ "binding", "");
+    inspectorLabel(binding, 18);
+    binding.style.states[0].paddingX = 12;
     UiControlDescription panel = {kind: UiControlKind.column, identifier: timelinePanel,
         visible: false, gap: 4, placement: width, children: [
             wrappedLabel(tl ~ "tracks", "Select an entity to key its transform."),
+            binding,
             scrub,
             row([action("play", "Play / pause"), action("reset", "Reset"), field("time", "Time (ms)"),
                 action("go", "Go to ms"), action("previous", "‹ Key"), action("next", "Key ›")]),
-            row([action("property", "Position X"), field("value", "Value"), action("curve", "Linear"),
+            row(properties),
+            row([field("value", "Value"), action("curve", "Linear"),
                 action("put", "Set key"), action("move", "Move to ms"), action("erase", "Delete key")]),
             row([action("sound", "Sound ›"), field("length", "Length (ms)"), action("add", "Add sound"),
                 action("remove", "Remove sound")]),

@@ -795,6 +795,14 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
         return UiStatus.success;
     }
 
+    bool[string] toggled;
+
+    override UiStatus setSelected(UiControlHandle control, bool isSelected)
+    {
+        toggled[nameOf(control)] = isSelected;
+        return UiStatus.success;
+    }
+
     override UiStatus setNaturalScrolling(bool enabled)
     {
         naturalScrolling = enabled;
@@ -7742,6 +7750,193 @@ unittest
     assert(manifest["startupCutscene"]["resource"].str == timelineResource);
     press("undo");
     assert(!("startupCutscene" in parseJSON(readText(buildPath(game, "manifest.json")))));
+}
+
+// The timeline names a track by display name and property and saves it by stable ID.
+unittest
+{
+    import bluelava.designer.timeline;
+    import bluelava.designer.modeling : DomainViewport, EntityTransform;
+    import bluelava.modules.cutscene.api : transformProperties;
+
+    static class TimelineViewport : BlackHole!DomainViewport, TimelinePreview
+    {
+        double[size_t] y;
+        void showPose(size_t row, EntityTransform pose) { y[row] = pose.translation[1]; }
+        void clearPose() { y = null; }
+        bool playCue(string resource, ulong duration) { return true; }
+        void stopCues() {}
+        void tickCues(ulong delta) {}
+    }
+
+    string root = scratchDirectory("timeline-names");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench");
+    writeBareProject(project, "trench", "Trench");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"trench","startupDomains":[{"identifier":"level"}],
+        "startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"trench"}]}`);
+    string prefab = buildPath(game, "prefab", "trench.json");
+    write(prefab, `{"identifier":"trench","entities":[
+        {"localId":"lanternfish","name":"Lanternfish","components":[
+            {"typeIdentifier":"bluelava.scene.transform","properties":{"authority":"gameplay"}}]},
+        {"localId":"lanternfish-2","name":"Glow Pearl","components":[
+            {"typeIdentifier":"bluelava.scene.transform","properties":{"authority":"gameplay"}}]}]}`);
+    string saved = buildPath(game, "cutscene", timelineId ~ ".json");
+
+    FakeUi ui;
+    DesignerController controller;
+    TimelineViewport viewport;
+    void open()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+            new ProjectCatalog(buildPath(root, "settings.json"), root));
+        viewport = new TimelineViewport;
+        controller.attachViewport(viewport);
+        controller.startup(project);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void select(string name, size_t skip = 0)
+    {
+        UiEvent selection;
+        selection.controlIdentifier = modelerHierarchyIdentifier;
+        selection.kind = UiEventKind.collectionSelectionChanged;
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+            if (ui.items[id].text == name && skip-- == 0)
+            {
+                selection.itemId = id;
+                break;
+            }
+        assert(selection.itemId != 0, name);
+        controller.onUiEvent(selection);
+    }
+    void press(string id) { controller.onUiEvent(buttonEvent(tl ~ id)); }
+    void choose(string property) { press("property." ~ property); }
+    void enter(string field, string text)
+    {
+        ui.texts[tl ~ field] = text;
+        UiEvent typed;
+        typed.controlIdentifier = tl ~ field;
+        typed.kind = UiEventKind.textChanged;
+        controller.onUiEvent(typed);
+    }
+    void rename(string name)
+    {
+        ui.texts[modelerEntityIdentifier] = name;
+        UiEvent done;
+        done.controlIdentifier = modelerEntityIdentifier;
+        done.kind = UiEventKind.focusLost;
+        controller.onUiEvent(done);
+    }
+    double[] sampled()
+    {
+        double[] result;
+        foreach (value; [0, 500, 1000])
+        {
+            UiEvent scrub;
+            scrub.controlIdentifier = tl ~ "scrub";
+            scrub.kind = UiEventKind.sliderPreviewChanged;
+            scrub.value = value;
+            controller.onUiEvent(scrub);
+            assert(viewport.y.length == 1);
+            result ~= viewport.y.byValue.front;
+        }
+        return result;
+    }
+    void expectTrack(string name)
+    {
+        assert(ui.texts[tl ~ "tracks"].canFind("   " ~ name ~ " → Position → Y"), ui.texts[tl ~ "tracks"]);
+        assert(ui.texts[tl ~ "binding"] == "Stable ID: trench/lanternfish-2.translationY");
+        foreach (property; transformProperties)
+            assert(ui.toggled[timelineProperty ~ property] == (property == "translationY"));
+    }
+
+    open();
+    select("Glow Pearl");
+    press("toggle");
+    choose("translationY");
+    expectTrack("Glow Pearl");
+    assert(ui.texts[tl ~ "put"] == "Set key at 0 ms");
+    enter("value", "6");
+    press("put");
+    assert(ui.texts[tl ~ "put"] == "Replace key at 0 ms");
+
+    // A typed time stays while other choices change, and going past the end does not lose it.
+    enter("time", "6000");
+    assert(ui.texts[tl ~ "put"] == "Set key at 6000 ms");
+    choose("scaleX");
+    choose("translationY");
+    press("sound");
+    assert(ui.texts[tl ~ "time"] == "6000" && ui.texts[tl ~ "put"] == "Set key at 6000 ms");
+    press("go");
+    assert(ui.texts[tl ~ "time"] == "6000" && ui.texts[tl ~ "put"] == "Set key at 6000 ms");
+    enter("time", "soon");
+    assert(ui.texts[tl ~ "put"] == "Set key");
+    string before = readText(saved);
+    press("put");
+    assert(readText(saved) == before && ui.texts[statusIdentifier] == "Enter the time in whole milliseconds.");
+    enter("time", "6000");
+    enter("value", "-5");
+    press("put");
+    assert(ui.texts[tl ~ "put"] == "Replace key at 6000 ms");
+    assert(sampled() == [6.0, 0.5, -5.0]);
+    before = readText(saved);
+
+    // Undo keeps the time shown instead of returning to the first key.
+    enter("value", "-7");
+    press("put");
+    press("undo");
+    assert(readText(saved) == before);
+    assert(ui.texts[tl ~ "time"] == "6000" && ui.texts[tl ~ "put"] == "Replace key at 6000 ms");
+
+    rename("Abyss Pearl");
+    expectTrack("Abyss Pearl");
+    press("toggleClose");
+    select("Lanternfish");
+    rename("Abyss Pearl");
+
+    open();
+    select("Abyss Pearl", 1);
+    press("toggle");
+    choose("translationY");
+    expectTrack("Abyss Pearl (lanternfish-2)");
+    assert(readText(saved) == before);
+    assert(sampled() == [6.0, 0.5, -5.0]);
+    size_t moved = viewport.y.byKey.front;
+    select("Abyss Pearl");
+    assert(ui.texts[tl ~ "tracks"].canFind("Abyss Pearl (lanternfish) → Position → Y"));
+    assert(ui.texts[tl ~ "put"] == "Set key at 6000 ms");
+    press("track");
+    expectTrack("Abyss Pearl (lanternfish-2)");
+    assert(viewport.y.byKey.front == moved);
+    auto cue = SceneTimeline.decode(readText(saved)).cues[0];
+    assert(cue.prefab == "trench" && cue.localId == "lanternfish-2" && cue.keys.length == 2);
+}
+
+// Entities that share a display name and a local ID are told apart by prefab.
+unittest
+{
+    import bluelava.designer.timeline;
+
+    CompositionNode entity(string prefab, string localId, string name, string domain = "level")
+    {
+        CompositionNode node;
+        node.kind = CompositionNodeKind.entity;
+        node.domainIdentifier = domain;
+        node.prefabIdentifier = prefab;
+        node.localId = localId;
+        node.name = name;
+        return node;
+    }
+    ProjectComposition scene;
+    scene.nodes = [entity("reef", "pearl", "Pearl"), entity("cave", "pearl", "Pearl"),
+        entity("reef", "fish", "Fish"), entity("reef", "fish", "Fish", "menu")];
+    assert(trackEntityLabel(scene, scene.nodes[0]) == "Pearl (reef/pearl)");
+    assert(trackEntityLabel(scene, scene.nodes[1]) == "Pearl (cave/pearl)");
+    assert(trackEntityLabel(scene, scene.nodes[2]) == "Fish");
+    assert(transformPropertyLabel("scaleZ") == "Scale → Z");
 }
 
 /// Keeps the Domain Modeler hierarchy the way Sulfur's tree does: removing an item forgets its
