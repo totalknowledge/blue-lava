@@ -2911,6 +2911,83 @@ unittest
     assert(readText(prefabPath).canFind(`"scene":"content://@scene:models/rock.glb"`));
     assert(readText(prefabPath).canFind(`"translationX":1,"translationY":2.5,`), readText(prefabPath));
 
+    // A field shows its complete number while it is edited. Leaving it shortens what it shows, and
+    // neither that nor selecting something else changes what is saved.
+    void transformField(UiEventKind kind, string identifier)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.control = ui.findControl(identifier);
+        event.controlIdentifier = identifier;
+        controller.onUiEvent(event);
+    }
+    void enterNumber(string identifier, string text)
+    {
+        transformField(UiEventKind.focusGained, identifier);
+        ui.texts[identifier] = text;
+        transformField(UiEventKind.textChanged, identifier);
+        transformField(UiEventKind.focusLost, identifier);
+    }
+    double savedNumber(string key)
+    {
+        return entities()[1]["components"].array[1]["properties"][key].get!double;
+    }
+    string plain = readText(prefabPath);
+    enterNumber(modelerXIdentifier, "-12345.678901234");
+    enterNumber(modelerYIdentifier, "1.23456789");
+    enterNumber(modelerScaleXIdentifier, "180.25");
+    enterNumber(modelerScaleYIdentifier, "1.05");
+    enterNumber(modelerRotationXIdentifier, "-1.05");
+    enterNumber(modelerRotationZIdentifier, "180.25");
+    assert(ui.texts[modelerXIdentifier] == "-123…" && ui.texts[modelerYIdentifier] == "1.2346");
+    string precise = readText(prefabPath);
+    selectRow(rowNamed("World"));
+    selectRow(rock);
+    foreach (identifier; [modelerXIdentifier, modelerYIdentifier, modelerRotationXIdentifier, modelerScaleXIdentifier])
+    {
+        transformField(UiEventKind.focusGained, identifier);
+        transformField(UiEventKind.focusLost, identifier);
+    }
+    assert(readText(prefabPath) == precise);
+    assert(savedNumber("translationX") == -12345.678901234 && savedNumber("translationY") == 1.23456789);
+    assert(ui.texts[modelerRotationXIdentifier] == "-1.05" &&
+        ui.texts[modelerRotationYIdentifier] == "90" && ui.texts[modelerRotationZIdentifier] == "180.25");
+    assert(ui.texts[modelerScaleYIdentifier] == "1.05" &&
+        ui.texts[modelerScaleXIdentifier] == "180.25");
+
+    transformField(UiEventKind.focusGained, modelerXIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-12345.678901234");
+    assert(ui.texts[modelerSelectionIdentifier] == "Position X: -12345.678901234");
+
+    // The Edit menu takes the focus, but works on the complete number and what was selected in it.
+    ui.fieldEdits[modelerXIdentifier] = UiTextEdit.copy;
+    transformField(UiEventKind.focusGained, modelerXIdentifier);
+    ui.textSelections[modelerXIdentifier] = [0, 16];
+    transformField(UiEventKind.focusLost, modelerXIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-123…" && ui.texts[modelerSelectionIdentifier] == "Boulder");
+    transformField(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.texts[modelerXIdentifier] == "-12345.678901234");
+    assert(ui.textSelections[modelerXIdentifier] == [0, 16]);
+    ui.fieldEdits.remove(modelerXIdentifier);
+    transformField(UiEventKind.focusLost, modelerXIdentifier);
+
+    // Text typed in the next field before the last one is left stays.
+    ui.texts[modelerZIdentifier] = "4";
+    transformField(UiEventKind.focusLost, modelerYIdentifier);
+    transformField(UiEventKind.focusGained, modelerZIdentifier);
+    assert(ui.texts[modelerZIdentifier] == "4");
+    enterNumber(modelerZIdentifier, "-1.05");
+
+    // Typing the short form of a longer number is a change.
+    enterNumber(modelerYIdentifier, "1.2346");
+    assert(savedNumber("translationY") == 1.2346);
+    foreach (_; 0 .. 9)
+    {
+        assert(controller.undo());
+    }
+    assert(readText(prefabPath) == plain);
+    selectRow(rowNamed("Boulder"));
+
     ui.texts[modelerXIdentifier] = "east";
     controller.onUiEvent(left);
     assert(ui.texts[modelerXIdentifier] == "1");
@@ -4668,6 +4745,42 @@ unittest
         assert(isClose(back[axis], angles[axis], 1e-9), back.to!string);
     }
     assert(formatNumber(2.50) == "2.5" && formatNumber(-0.00001) == "0" && formatNumber(3) == "3");
+}
+
+// Transform fields keep an axis letter beside them and show numbers from their first digit on.
+unittest
+{
+    import bluelava.designer.modeling : completeNumber, fieldNumber;
+
+    UiControlDescription root = designerInterface();
+    const(UiControlDescription)* inspector = findDescription(root, "designer.modeler.inspector");
+    string[][] groups = [
+        [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier],
+        [modelerRotationXIdentifier, modelerRotationYIdentifier, modelerRotationZIdentifier],
+        [modelerScaleXIdentifier, modelerScaleYIdentifier, modelerScaleZIdentifier],
+    ];
+    foreach (group, label; ["Position", "Rotation°", "Scale"])
+    {
+        size_t found = inspector.children.countUntil!(child => child.children.length != 0 &&
+            child.children[0].text == label);
+        assert(found < inspector.children.length, label);
+        const fields = inspector.children[found].children[1 .. $];
+        assert(fields.length == 6);
+        foreach (axis, letter; ["X", "Y", "Z"])
+        {
+            assert(fields[axis * 2].kind == UiControlKind.label && fields[axis * 2].text == letter);
+            assert(fields[axis * 2 + 1].identifier == groups[group][axis]);
+        }
+    }
+
+    assert(fieldNumber(1.05) == "1.05" && fieldNumber(-1.05) == "-1.05" && fieldNumber(180.25) == "180.25");
+    assert(fieldNumber(-180.25) == "-180.25" && fieldNumber(1.23456789) == "1.2346");
+    assert(fieldNumber(12345.6789) == "1234…" && fieldNumber(-12345.6789) == "-123…");
+    assert(completeNumber(1.05) == "1.05" && completeNumber(-0.0) == "0" && completeNumber(180.25) == "180.25");
+    foreach (value; [1.0 / 3, 0.1 + 0.2, -12345.6789, 1e-12, 123456789012345.67])
+    {
+        assert(completeNumber(value).to!double == value, completeNumber(value));
+    }
 }
 
 // The Domain Modeler's view slider and tool buttons sit at the bottom of the Property Inspector, below

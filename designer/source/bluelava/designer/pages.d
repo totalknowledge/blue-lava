@@ -1284,12 +1284,16 @@ private UiControlDescription modelerPage()
         gameFrameRow,
         tools,
         actions,
-    ], 252);
+    ], modelerInspectorWidth);
+    inspector.minWidth = modelerInspectorWidth;
     inspector.padding = 8;
     inspector.gap = 4;
     hierarchyColumn.padding = 8;
     return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector]);
 }
+
+/// The narrowest Property Inspector whose transform fields still show an ordinary number whole.
+enum double modelerInspectorWidth = 288;
 
 /// The words of property key `key` as a readable name: "fixedDeltaNanoseconds" becomes
 /// "Fixed delta nanoseconds". Words written in capitals, such as "URL" or "X", keep them.
@@ -1967,24 +1971,36 @@ private UiControlDescription inspectorRow(string labelText, UiControlDescription
     return row;
 }
 
-/// A Property Inspector row of three narrow fields, for one vector.
+/// A Property Inspector row for one vector: three narrow fields, each after its axis letter.
 private UiControlDescription vectorRow(string labelText, string[3] identifiers)
 {
     UiControlDescription[] inputs;
     foreach (index, identifier; identifiers)
     {
+        string axis = ["X", "Y", "Z"][index];
+        UiControlDescription letter = {
+            kind: UiControlKind.label,
+            text: axis,
+            minWidth: 9,
+            maxWidth: 9,
+        };
+        inspectorLabel(letter, 22);
+        letter.style.states[0].paddingX = 0;
         UiControlDescription input = {
             kind: UiControlKind.textField,
             identifier: identifier,
             placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-            accessibilityName: labelText ~ " " ~ ["X", "Y", "Z"][index],
-            minWidth: 40,
+            accessibilityName: labelText ~ " " ~ axis,
+            minWidth: 55,
         };
-        input.textField.placeholder = ["X", "Y", "Z"][index];
         compactField(input);
-        inputs ~= input;
+        input.style.states[0].paddingX = 3;
+        inputs ~= [letter, input];
     }
-    return inspectorRow(labelText, inputs);
+    auto row = inspectorRow(labelText, inputs);
+    row.children[0].minWidth = 66;
+    row.children[0].maxWidth = 66;
+    return row;
 }
 
 /// 12-point text, for the Property Inspector's labels and details.
