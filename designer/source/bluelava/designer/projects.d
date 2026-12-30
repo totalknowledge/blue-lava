@@ -7,10 +7,11 @@ import bluelava.designer.tiles : TileMap;
 
 import bluelava.designer.modeling : PreviewAudio;
 
+import std.algorithm.iteration : filter;
 import std.algorithm.searching : canFind, count, endsWith, startsWith;
 import std.conv : to;
 import std.algorithm.sorting : sort;
-import std.array : join, replace;
+import std.array : array, join, replace;
 import std.file : DirEntry, copy, dirEntries, exists, isDir, isFile, isSymlink, mkdirRecurse, read,
     readText, rename, rmdirRecurse, write, SpanMode;
 version (Posix) import std.file : readLink, symlink;
@@ -1128,6 +1129,8 @@ struct CompositionNode
     string localId;
     /// For an entity: the local identifier of the entity whose scene it is placed in.
     string sceneHost;
+    /// For a prefab or its entities: the prefab builds on another one, whose entities are not listed.
+    bool inherits;
     bool hasTransform;
     /// For a component: its place in the entity's `components`, and its `properties` object.
     size_t componentIndex = size_t.max;
@@ -1274,6 +1277,37 @@ bool domainShowsScene(const ProjectComposition composition, size_t domain)
     return false;
 }
 
+/// The rows of the entities of the prefab in row `prefab` that hold a scene of their own.
+size_t[] prefabScenes(const ProjectComposition composition, size_t prefab)
+{
+    size_t[] scenes;
+    size_t component;
+    foreach (index, node; composition.nodes)
+    {
+        if (node.kind == CompositionNodeKind.entity && node.parent == prefab &&
+            entityComponent(composition, index, sceneInstanceComponentType, component))
+        {
+            scenes ~= index;
+        }
+    }
+    return scenes;
+}
+
+/// Whether row `entity` is an entity to be drawn in a scene that is in none, so nothing shows it.
+bool entityWithoutScene(const ProjectComposition composition, size_t entity)
+{
+    size_t component;
+    if (entity >= composition.nodes.length || composition.nodes[entity].kind != CompositionNodeKind.entity ||
+        entityComponent(composition, entity, sceneInstanceComponentType, component) ||
+        !entityComponent(composition, entity, sceneMountComponentType, component))
+    {
+        return false;
+    }
+    const CompositionNode node = composition.nodes[entity];
+    return !(node.inherits && node.sceneHost.length != 0) &&
+        !prefabScenes(composition, node.parent).canFind!(scene => composition.nodes[scene].localId == node.sceneHost);
+}
+
 /// Reports, in the project's problems and on the entity, each placed scene that the game leaves out: an
 /// entity in no scene, and a scene that entities are placed in but that neither a scene view nor a
 /// cutscene shows.
@@ -1288,7 +1322,7 @@ private void reportHiddenScenes(ref ProjectComposition composition, const string
             continue;
         }
         size_t component;
-        string problem;
+        string problem, remedy;
         if (sceneShown(composition, index))
         {
             viewed = true;
@@ -1306,18 +1340,15 @@ private void reportHiddenScenes(ref ProjectComposition composition, const string
                         "'. Select it in the Domain Modeler and choose Show in game.";
             }
         }
-        else if (entityComponent(composition, index, sceneMountComponentType, component) &&
-            !composition.nodes.canFind!(other => other.kind == CompositionNodeKind.component &&
-                other.name == sceneInstanceComponentType && other.localId == node.sceneHost &&
-                composition.nodes[other.parent].parent == node.parent))
+        else if (entityWithoutScene(composition, index))
         {
-            problem = "The game does not show '" ~ node.name ~ "', because it is in no scene. Add a 2D Scene to the prefab '" ~
-                composition.nodes[node.parent].name ~ "'.";
+            problem = "The game does not show '" ~ node.name ~ "', because it is in no scene.";
+            remedy = " Select it in the Domain Modeler to put it in one.";
         }
         if (problem.length != 0)
         {
             node.details ~= problem;
-            composition.problems ~= problem;
+            composition.problems ~= problem ~ remedy;
         }
     }
     if (viewed && !capabilities.canFind(scenePresentationCapabilityName))
@@ -1328,7 +1359,7 @@ private void reportHiddenScenes(ref ProjectComposition composition, const string
 }
 
 /// Whether a cutscene of the project shows a scene, as games that switch views from scripts do.
-private bool showsScenesInCutscenes(string sourceRoot)
+bool showsScenesInCutscenes(string sourceRoot)
 {
     string folder = buildPath(sourceRoot, "cutscene");
     if (!exists(folder) || !isDir(folder))
@@ -1406,6 +1437,7 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
         domainIdentifier: composition.nodes[domainIndex].domainIdentifier,
         prefabIdentifier: identifier,
         prefabPath: path,
+        inherits: found !is null && jsonText(*found, "basePrefabIdentifier", "").length != 0,
     };
     prefab.details ~= "Identifier: " ~ identifier;
     if (found is null)
@@ -1434,6 +1466,7 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
             prefabIdentifier: identifier,
             prefabPath: path,
             localId: localId,
+            inherits: prefab.inherits,
         };
         entity.details ~= "Local identifier: " ~ localId;
         foreach (JSONValue relationship; jsonObjects(entityValue, "relationships"))
@@ -2785,8 +2818,9 @@ bool isMenuDomain(string manifestPath, string domainIdentifier)
 }
 
 /// Places every entity of the prefab at `prefabPath` that shows a scene but is in none into the scene
-/// of the entity `hostLocalId`.
-bool placeEntitiesInScene(string prefabPath, string hostLocalId, out string error)
+/// of the entity `hostLocalId`. With `localIds`, places exactly those entities, moving any that name
+/// another scene.
+bool placeEntitiesInScene(string prefabPath, string hostLocalId, out string error, const(string)[] localIds = null)
 {
     JSONValue prefab;
     if (!readOrderedPrefab(prefabPath, prefab, error))
@@ -2799,18 +2833,25 @@ bool placeEntitiesInScene(string prefabPath, string hostLocalId, out string erro
     {
         foreach (ref JSONValue entity; entities.array)
         {
+            bool hosts(JSONValue relationship)
+            {
+                return jsonText(relationship, "name", "") == sceneHostRelationshipName;
+            }
+
             if (entity.type != JSONType.object ||
                 !jsonObjects(entity, "components").canFind!(component =>
                     jsonText(component, "typeIdentifier", "") == sceneMountComponentType) ||
-                jsonObjects(entity, "relationships").canFind!(relationship =>
-                    jsonText(relationship, "name", "") == sceneHostRelationshipName))
+                (localIds.length != 0 ? !localIds.canFind(jsonText(entity, "localId", "root")) :
+                    jsonObjects(entity, "relationships").canFind!hosts))
             {
                 continue;
             }
             JSONValue placement = parseJSON(`{"name":"` ~ sceneHostRelationshipName ~ `"}`,
                 JSONOptions.preserveObjectOrder);
             setMember(placement, "targetLocalId", JSONValue(hostLocalId));
-            setMember(entity, "relationships", JSONValue(jsonObjects(entity, "relationships") ~ placement));
+            setMember(entity, "relationships",
+                JSONValue(jsonObjects(entity, "relationships").filter!(relationship => !hosts(relationship)).array ~
+                    placement));
             changed = true;
         }
     }
