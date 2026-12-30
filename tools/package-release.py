@@ -484,6 +484,8 @@ def verify_bundle(bundle, name, readme):
         raise RuntimeError("Bundled README.md differs from project README.md")
     if WINDOWS:
         check_windows_subsystem(bundle / (name + EXE), name != "headless")
+        if b">PerMonitorV2</dpiAwareness>" not in (bundle / (name + EXE)).read_bytes():
+            raise RuntimeError(f"{name} does not declare per-monitor DPI awareness")
         for notice in ("curl-COPYING.txt", "WARDROBE-LICENSE.txt"):
             if not (bundle / "licenses" / notice).is_file():
                 raise RuntimeError(f"Missing game license {notice}")
