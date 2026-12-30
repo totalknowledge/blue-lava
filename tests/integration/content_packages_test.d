@@ -6,10 +6,12 @@ module bluelava.examples.content_packages_test;
 version (Windows)
 {
     private enum nativeFixtureName = "native_module_test.dll";
+    private enum executableSuffix = ".exe";
 }
 else
 {
     private enum nativeFixtureName = "native_module_test.so";
+    private enum executableSuffix = "";
 }
 
 import bluelava.cooking;
@@ -21,10 +23,41 @@ import bluelava.wardrobe : WARDROBE_READ_ONLY, WardrobeResourceProvider;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, remove,
     rmdirRecurse, SpanMode, tempDir, write;
+import std.json : JSONValue;
 import std.path : absolutePath, buildPath, dirName, relativePath;
 import std.process : execute;
 import std.string : indexOf;
 import std.uuid : randomUUID;
+
+/// The path of one of the test's files or folders. Bazel links them into the working directory, except on
+/// Windows PCs without symbolic links, where a manifest lists the files.
+private string runfilePath(string relative)
+{
+    import std.algorithm.searching : startsWith;
+    import std.file : readText;
+    import std.process : environment;
+    import std.string : lineSplitter;
+
+    string manifest = environment.get("RUNFILES_MANIFEST_FILE", "");
+    if (!exists(relative) && manifest.length != 0)
+    {
+        string entry = "_main/" ~ relative;
+        foreach (line; readText(manifest).lineSplitter)
+        {
+            ptrdiff_t separator = line.indexOf(' ');
+            if (separator < 0 || !line.startsWith(entry))
+            {
+                continue;
+            }
+            string inside = line[entry.length .. separator];
+            if (inside.length == 0 || inside[0] == '/')
+            {
+                return line[separator + 1 .. $ - inside.length];
+            }
+        }
+    }
+    return relative;
+}
 
 private void copyTree(string srcDir, string dstDir)
 {
@@ -95,7 +128,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     mkdirRecurse(work);
     scope (exit) rmdirRecurse(work);
 
-    string srcProject = "tests/integration/fixtures/frontier";
+    string srcProject = runfilePath("tests/integration/fixtures/frontier");
     assert(exists(srcProject) && isDir(srcProject));
 
     string devProject = buildPath(work, "frontier");
@@ -139,8 +172,8 @@ version (BlueLavaWebTransportLoopback) {} else unittest
         }]
     }`);
 
-    string devPlayer = "player/bluelava-player-dev-headless";
-    string prodPlayer = "player/bluelava-player-headless";
+    string devPlayer = runfilePath("player/bluelava-player-dev-headless" ~ executableSuffix);
+    string prodPlayer = runfilePath("player/bluelava-player-headless" ~ executableSuffix);
     assert(exists(devPlayer));
     assert(exists(prodPlayer));
 
@@ -237,10 +270,10 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     assert(prodRun.status == 0, "prodPlayer bundled run failed:\n" ~ prodRun.output);
 
     auto serverRun = execute([
-        "server/bluelava-server",
+        runfilePath("server/bluelava-server" ~ executableSuffix),
         "--content-root", buildPath(bundleDir, "content"),
         "--publisher-key", pubKeyHex,
-        "--module", absolutePath(nativeFixtureName),
+        "--module", absolutePath(runfilePath(nativeFixtureName)),
         "--capability", "native-test",
         "--provider", "native-test=bluelava.test.native-c",
         "--frames", "2",
@@ -271,7 +304,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     write(buildPath(standaloneModProj, "project.json"), `{
         "projectIdentifier": "custom-clouds",
         "displayName": "Custom Clouds Mod",
-        "externalBaseGamePath": "` ~ buildPath(bundleDir, "content", "game", "frontier") ~ `"
+        "externalBaseGamePath": ` ~ JSONValue(buildPath(bundleDir, "content", "game", "frontier")).toString() ~ `
     }`);
     write(buildPath(standaloneModProj, "project", "manifest.json"), `{
         "identifier": "custom-clouds",
@@ -460,7 +493,7 @@ version (BlueLavaWebTransportLoopback) {} else unittest
         assert(writer.closeChecked(error), error);
     }
 
-    string[] command = ["server/bluelava-server", "--game", gamePath, "--tick-rate", "250",
+    string[] command = [runfilePath("server/bluelava-server" ~ executableSuffix), "--game", gamePath, "--tick-rate", "250",
         "--frames", "3", "--deployment-config", deploymentPath, "--save-store", "saves=" ~ savePath];
     auto initial = execute(command);
     assert(initial.status == 0, initial.output);
@@ -735,9 +768,9 @@ unittest
 
     string[] logs = [buildPath(work, "server.log"), buildPath(work, "player-1.log"),
         buildPath(work, "player-2.log"), buildPath(work, "untrusted.log")];
-    string[] serverCommand = ["server/bluelava-server", "--game", gamePath, "--network-listen", "127.0.0.1:" ~ port,
+    string[] serverCommand = [runfilePath("server/bluelava-server" ~ executableSuffix), "--game", gamePath, "--network-listen", "127.0.0.1:" ~ port,
         "--network-certificate", certificate, "--network-private-key", key, "--frames", "1500"];
-    string[] playerCommand = ["player/bluelava-player-headless", "--game", gamePath, "--network-connect",
+    string[] playerCommand = [runfilePath("player/bluelava-player-headless" ~ executableSuffix), "--game", gamePath, "--network-connect",
         "localhost:" ~ port, "--frames", "1500"];
     string[][] commands = [serverCommand, playerCommand ~ ["--network-ca", certificate],
         playerCommand ~ ["--network-ca", certificate], playerCommand];

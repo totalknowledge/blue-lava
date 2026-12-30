@@ -46,7 +46,23 @@ private extern(C) sulfur_status countMapEntries(sulfur_embed_context*, void*, co
     return SULFUR_STATUS_SUCCESS;
 }
 
-unittest
+// Sulfur has no sandbox worker for Windows yet, so sandboxed scripts are refused there.
+version (Windows) unittest
+{
+    auto context = EngineContext.create();
+    scope (exit) context.destroy();
+    ScriptingConfig config;
+    config.languages[ScriptLanguage.javascript] = true;
+    config.mode = ScriptExecutionModeSelection.sandboxed;
+    ScriptRuntime runtime;
+    sulfur_embed_diagnostic diagnostic;
+    assert(ScriptRuntime.create(context, config, "javascript", sulfur_embed_configuration.init,
+        null, runtime, diagnostic, null, "worker") == SULFUR_STATUS_UNSUPPORTED);
+    assert(runtime is null && diagnostic.kind == SULFUR_EMBED_ERROR_POLICY);
+    assert(diagnosticMessage(diagnostic) == "Sandbox workers are unavailable on Windows");
+}
+
+version (Posix) unittest
 {
     import std.array : replicate;
     import std.string : toStringz;

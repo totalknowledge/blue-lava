@@ -542,7 +542,8 @@ unittest
     }
 }
 
-private string nativeTestModulePath()
+/// The path of one of the test's data files, which a manifest lists on Windows PCs without symbolic links.
+private string runfilePath(string relative)
 {
     import core.stdc.stdlib : getenv;
     import std.file : exists, isFile, readText, thisExePath;
@@ -555,9 +556,9 @@ private string nativeTestModulePath()
     const(char)* workspace = getenv("TEST_WORKSPACE");
     if (sourceDirectory !is null && workspace !is null)
         candidate = buildPath(sourceDirectory.fromStringz.idup, workspace.fromStringz.idup,
-            nativeFixtureName);
+            relative);
     else
-        candidate = "bazel-bin/" ~ nativeFixtureName;
+        candidate = "bazel-bin/" ~ relative;
     if (exists(candidate) && isFile(candidate))
         return absolutePath(candidate);
 
@@ -587,7 +588,7 @@ private string nativeTestModulePath()
                     continue;
                 string key = line[0 .. separator].replace("\\", "/");
                 string target = line[separator + 1 .. $].strip;
-                if ((key == nativeFixtureName || key == "_main/" ~ nativeFixtureName) &&
+                if ((key == relative || key == "_main/" ~ relative) &&
                     exists(target) && isFile(target))
                     return absolutePath(target);
             }
@@ -604,7 +605,7 @@ unittest
 {
     import std.file : read;
 
-    string modulePath = nativeTestModulePath();
+    string modulePath = runfilePath(nativeFixtureName);
     string error;
     {
         PlayerOptions options;
@@ -1239,7 +1240,18 @@ unittest
         assert(context.domains().lookup(manifest.startupDomains[0].identifier, domain));
         assert(started, error);
         DomainStatus domainStarted = domain.start();
-        if (authorized)
+        // Sulfur has no sandbox worker for Windows yet, so an authorized mod is refused there too.
+        version (Windows)
+            enum canSandbox = false;
+        else
+            enum canSandbox = true;
+        if (authorized && !canSandbox)
+        {
+            assert(domainStarted == DomainStatus.initializationFailed && scripting.error().indexOf("worker") >= 0,
+                scripting.error());
+            assert(domain.entities().count() == 0);
+        }
+        else if (authorized)
         {
             assert(domainStarted == DomainStatus.success, scripting.error());
             assert(domain.advanceRealTime(16_666_667) == 1);
@@ -1255,6 +1267,12 @@ unittest
         }
     }
 }
+
+/// Whether to sandbox the background scripts: also when Sulfur has a sandbox worker for the platform.
+version (Windows)
+    private enum backgroundScriptModes = [false];
+else
+    private enum backgroundScriptModes = [false, true];
 
 /// A context that runs the script `thinker` of the database, from the installed game or from a public mod,
 /// for the whole game or in the startup domain.
@@ -1380,7 +1398,7 @@ unittest
     });
     scope (exit) rmdirRecurse(location);
 
-    foreach (sandboxed; [false, true])
+    foreach (sandboxed; backgroundScriptModes)
     {
         ScriptFixtureProvider fixture;
         GameplayScripting scripting;
@@ -1457,7 +1475,7 @@ unittest
     }
 
     // A domain's script: pausing the domain does not wait for the update, and stopping it ends the update.
-    foreach (sandboxed; [false, true])
+    foreach (sandboxed; backgroundScriptModes)
     {
         ScriptFixtureProvider fixture;
         GameplayScripting scripting;
@@ -1760,7 +1778,7 @@ unittest
         tint.parameters = [ShaderParameter("color", ShaderParameterType.float32, 0, 4, [0, 1, 0, 1])];
         assert(builder.upsertShaderDefinition(tint, error), error);
         assert(builder.upsertResource(ResourceId("tint.spv"),
-            cast(const(ubyte)[]) read("modules/shader/tests/tint.frag.spv"), ResourceMetadata.init, error), error);
+            cast(const(ubyte)[]) read(runfilePath("modules/shader/tests/tint.frag.spv")), ResourceMetadata.init, error), error);
 
         ShaderDefinition compute;
         compute.identifier = "scale";
@@ -1774,7 +1792,7 @@ unittest
             ShaderParameter("offset", ShaderParameterType.float32, 8, 1, [0])];
         assert(builder.upsertShaderDefinition(compute, error), error);
         assert(builder.upsertResource(ResourceId("scale.spv"),
-            cast(const(ubyte)[]) read("modules/math/tests/scale_offset.spv"), ResourceMetadata.init, error), error);
+            cast(const(ubyte)[]) read(runfilePath("modules/math/tests/scale_offset.spv")), ResourceMetadata.init, error), error);
 
         ScriptDefinition script;
         script.identifier = "capabilities";

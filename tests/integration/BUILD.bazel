@@ -57,7 +57,10 @@ d_test(
         "//tests/integration:frontier_package_fixture",
         "//player:bluelava-player-dev-headless",
         "//player:bluelava-player-headless",
+        # The Players and the server start from their own folders, so their DLLs must be built beside them.
+        "//player:windows_runtime_dlls",
         "//server:bluelava-server",
+        "//server:windows_runtime_dlls",
         "@sulfur_sdk//:sulfur_embed_javascript_runfiles",
         "@sulfur_sdk//:sulfur_embed_workers",
         "@sulfur_sdk//:sulfur_math_runfiles",

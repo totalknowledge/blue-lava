@@ -21,7 +21,8 @@ import bluelava.core.types : PropertyValue, PropertyValueKind, TypeRegistrationS
 import core.stdc.stdlib : getenv;
 import std.file : exists, read;
 
-private string locateNativeTestSharedObject()
+/// The test's native module: a runfile, which a manifest names on Windows PCs without symbolic links.
+package string locateNativeTestSharedObject()
 {
     string nativePath = nativeFixtureName;
     const(char)* testSrcdir = getenv("TEST_SRCDIR");
@@ -32,6 +33,22 @@ private string locateNativeTestSharedObject()
         string srcdir = testSrcdir[0 .. strlen(testSrcdir)].idup;
         string workspace = testWorkspace[0 .. strlen(testWorkspace)].idup;
         nativePath = srcdir ~ "/" ~ workspace ~ "/" ~ nativeFixtureName;
+    }
+    const(char)* manifest = getenv("RUNFILES_MANIFEST_FILE");
+    if (!exists(nativePath) && manifest !is null)
+    {
+        import std.algorithm.searching : startsWith;
+        import std.file : readText;
+        import std.string : fromStringz, lineSplitter;
+
+        enum entry = "_main/" ~ nativeFixtureName ~ " ";
+        foreach (line; readText(manifest.fromStringz).lineSplitter)
+        {
+            if (line.startsWith(entry))
+            {
+                return line[entry.length .. $];
+            }
+        }
     }
     return nativePath;
 }
