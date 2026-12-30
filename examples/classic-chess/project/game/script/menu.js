@@ -59,15 +59,11 @@ function dropdownOpen() {
     return page === "options" && dropdowns.some(id => Number(api.ui_dropdown_is_open(control(id))) !== 0);
 }
 
-// Moves the keyboard highlight to the next usable button above or below the current one.
+// Up and Down already move between focused buttons. When nothing has the focus, start at an end of the menu.
 function moveFocus(step) {
-    if (dropdownOpen()) return;
+    if (focusedControl || dropdownOpen()) return;
     const order = (menuButtons[page] || []).filter(selectable);
-    if (order.length === 0) return;
-    const current = order.indexOf(focusedControl);
-    const next = current < 0 ? (step > 0 ? 0 : order.length - 1)
-        : (current + step + order.length) % order.length;
-    focus(order[next]);
+    if (order.length !== 0) focus(order[step > 0 ? 0 : order.length - 1]);
 }
 
 function notice(message) {
