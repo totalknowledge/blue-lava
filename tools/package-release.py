@@ -489,8 +489,10 @@ def verify_bundle(bundle, name, readme):
         for notice in ("curl-COPYING.txt", "WARDROBE-LICENSE.txt"):
             if not (bundle / "licenses" / notice).is_file():
                 raise RuntimeError(f"Missing game license {notice}")
-        if list(bundle.glob("*.dll")):
-            raise RuntimeError("DLLs must be in lib/")
+        beside = {path.name.lower() for path in bundle.glob("*.dll")}
+        if "vcruntime140.dll" not in beside or any(not dll.startswith(("vcruntime140", "msvcp140", "concrt140"))
+                                                   for dll in beside):
+            raise RuntimeError(f"Expected only the Visual C++ runtime beside the game: {sorted(beside)}")
         for library in ("libcurl-x64.dll", "wardrobe_c.dll", "lib.manifest"):
             if not (bundle / "lib" / library).is_file():
                 raise RuntimeError(f"Missing runtime dependency {library}")

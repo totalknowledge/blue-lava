@@ -5,7 +5,9 @@ module bluelava.cli.cli_test;
 
 import bluelava.cli.commands : isSafeCleanTarget, parseVulkanInfo, scaffoldNewProject, VulkanEnvironmentInfo;
 import bluelava.cli.options;
-import bluelava.cli.runtime_locator : CliRuntimeLocator, readElfNeededLibraries, RuntimeNotices;
+import bluelava.cli.runtime_locator : CliRuntimeLocator, collectVisualCRuntime, newestVisualCRedist,
+    readElfNeededLibraries, RuntimeNotices;
+import bluelava.cooking.cooker : BundleAssetEntry;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : any, canFind, endsWith, startsWith;
 import std.array : array, replace, split;
@@ -327,6 +329,72 @@ unittest
     assert(!parseCliOptions(["build", "--format", "deb"], opts, err));
     assert(!parseCliOptions(["build", "--no-build"], opts, err));
     assert(!parseCliOptions(["package", "--executable-name", "game"], opts, err));
+}
+
+// The Visual C++ runtime comes from the newest Visual Studio 2026 toolset and includes indirect imports.
+unittest
+{
+    enum root = `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\`;
+    enum file = `\x64\Microsoft.VC145.CRT\vcruntime140.dll`;
+    assert(newestVisualCRedist(root ~ "14.50.9" ~ file ~ "\r\n" ~ root ~ "14.52.37025" ~ file ~ "\r\n" ~
+        root ~ "14.51.40000" ~ file ~ "\r\n") ==
+        "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT");
+    assert(newestVisualCRedist(root ~ "14.44.35112" ~ file ~ "\r\n") is null);
+    assert(newestVisualCRedist("") is null);
+
+    // A PE32+ image with one section that holds only an import table.
+    static void writeImage(string path, const string[] imports)
+    {
+        import std.bitmanip : write;
+        import std.file : writeFile = write;
+        import std.system : Endian;
+
+        auto image = new ubyte[](0x600);
+        void put(T)(size_t offset, T value)
+        {
+            image.write!(T, Endian.littleEndian)(value, offset);
+        }
+        image[0 .. 2] = ['M', 'Z'];
+        put!uint(0x3C, 0x40);
+        image[0x40 .. 0x44] = ['P', 'E', 0, 0];
+        put!ushort(0x46, 1);
+        put!ushort(0x54, 240);
+        put!ushort(0x58, 0x20B);
+        put!uint(0x58 + 120, 0x1000);
+        put!uint(0x58 + 124, cast(uint) (imports.length + 1) * 20);
+        enum section = 0x58 + 240;
+        put!uint(section + 8, 0x400);
+        put!uint(section + 12, 0x1000);
+        put!uint(section + 16, 0x400);
+        put!uint(section + 20, 0x200);
+        size_t text = 0x300;
+        foreach (index, name; imports)
+        {
+            put!uint(0x200 + index * 20 + 12, cast(uint) (text - 0x200 + 0x1000));
+            image[text .. text + name.length] = cast(const(ubyte)[]) name;
+            text += name.length + 1;
+        }
+        writeFile(path, image);
+    }
+
+    string work = buildPath(tempDir(), "bluelava-vc-runtime-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(work);
+    string redist = buildPath(work, "redist");
+    mkdirRecurse(redist);
+    string player = buildPath(work, "player.exe");
+    writeImage(player, ["KERNEL32.dll", "MSVCP140.dll", "lib.dll", "VCRUNTIME140_1.dll"]);
+    writeImage(buildPath(redist, "msvcp140.dll"), ["VCRUNTIME140.dll", "api-ms-win-crt-heap-l1-1-0.dll"]);
+    writeImage(buildPath(redist, "vcruntime140.dll"), ["KERNEL32.dll"]);
+    writeImage(buildPath(redist, "concrt140.dll"), []);
+
+    BundleAssetEntry[] libraries;
+    string[] missing;
+    string error;
+    assert(collectVisualCRuntime([player], redist, libraries, missing, error), error);
+    assert(libraries.map!(entry => entry.relativeDestination).array == ["MSVCP140.dll", "VCRUNTIME140.dll"]);
+    assert(missing == ["VCRUNTIME140_1.dll"]);
+    assert(collectVisualCRuntime([player], null, libraries, missing, error), error);
+    assert(libraries.length == 0 && missing == ["MSVCP140.dll", "VCRUNTIME140_1.dll"]);
 }
 
 // 2. Unit tests for `clean` safety guards: never remove source, project root, saves, or user config.
@@ -805,7 +873,6 @@ cp bootstrap.input ../bootstrap.js
 
 unittest
 {
-    import bluelava.cooking.cooker : BundleAssetEntry;
     import std.digest : LetterCase, toHexString;
     import std.digest.sha : sha256Of;
     import std.string : lastIndexOf;

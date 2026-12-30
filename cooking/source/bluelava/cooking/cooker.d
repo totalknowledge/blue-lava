@@ -96,6 +96,8 @@ struct BundleAssemblyOptions
     string readmePath;
     string builtinResourcesDir;
     BundleAssetEntry[] runtimeLibraries;
+    /// Copied beside the executable instead of into `lib/`.
+    BundleAssetEntry[] programLibraries;
     BundleAssetEntry[] workerExecutables;
     BundleAssetEntry[] licenseFiles;
     BundleAssetEntry[] licenseDirectories;
@@ -1949,6 +1951,10 @@ final class ContentCooker
         }
 
         if (!copyAssetList(options.runtimeLibraries, stageBundle, "lib", false, error))
+        {
+            return false;
+        }
+        if (!copyAssetList(options.programLibraries, stageBundle, null, false, error))
         {
             return false;
         }
