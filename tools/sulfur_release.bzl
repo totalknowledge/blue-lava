@@ -10,9 +10,9 @@ installed. An SDK of the same or a newer version, such as one built locally and 
 _LATEST_RELEASE_API = "https://api.github.com/repos/totalknowledge/sulfur/releases/latest"
 _LINUX_ARCHIVE = "sulfur-linux-x86_64.tar.gz"
 _WINDOWS_ARCHIVE = "sulfur-windows-x86_64.zip"
-_SELECTOR_RELEASE = "0.26.1230"
-_LINUX_SELECTOR_SHA256 = "58798a0fa958ab461637390c4e1e7228cc4bb2b5dae4701a59ebf2aa584a7471"
-_WINDOWS_SELECTOR_SHA256 = "e22fdf52ebab5c8d05fe58a74c916b8f446ef140fc1f2a7e29f4309ce6693ec8"
+_SELECTOR_RELEASE = "0.26.1231"
+_LINUX_SELECTOR_SHA256 = "d394df85d4da271c370bc11f08533b29cf5f8259cb17de49cdf28c0102c85844"
+_WINDOWS_SELECTOR_SHA256 = "6c85e0fb8b461783b8811b3e537f44a90b17c1ef32f49a18ac0970c1157998e4"
 
 def _version_numbers(version):
     numbers = []
@@ -199,15 +199,15 @@ def _install_windows_release(rctx, release, release_version, sdk_path):
         archive_sha256 = _WINDOWS_SELECTOR_SHA256
     else:
         url = _asset_url(release, _WINDOWS_ARCHIVE)
-        rctx.download(url = _asset_url(release, _WINDOWS_ARCHIVE + ".sha256"), output = "release/archive.sha256")
-        archive_sha256 = rctx.read("release/archive.sha256").split(" ")[0].strip()
+        rctx.download(url = _asset_url(release, _WINDOWS_ARCHIVE + ".sha256"), output = "sulfur-download/archive.sha256")
+        archive_sha256 = rctx.read("sulfur-download/archive.sha256").split(" ")[0].strip()
     rctx.download_and_extract(
         url = url,
-        output = "release/extracted",
+        output = "sulfur-download/extracted",
         sha256 = archive_sha256,
         type = "zip",
     )
-    top_level = rctx.path("release/extracted").readdir()
+    top_level = rctx.path("sulfur-download/extracted").readdir()
     if len(top_level) != 1:
         fail("Sulfur release %s archive must contain one top-level directory." % release_version)
     distribution = top_level[0]
@@ -217,7 +217,7 @@ def _install_windows_release(rctx, release, release_version, sdk_path):
         "-Command",
         "Copy-Item -Path (Join-Path '%s' '*') -Destination . -Recurse -Force" % str(distribution).replace("'", "''"),
     ])
-    rctx.delete("release")
+    rctx.delete("sulfur-download")
     if result.return_code != 0:
         fail("Installing Sulfur release %s failed:\n%s%s" % (release_version, result.stdout, result.stderr))
     print("Installed Sulfur release %s." % release_version)

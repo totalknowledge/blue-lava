@@ -1,0 +1,46 @@
+load("//tools:platform.bzl", "elf_linkopts")
+load("//tools:windows_runtime.bzl", "windows_runtime_dlls")
+load("@rules_d//d:defs.bzl", "d_test")
+
+windows_runtime_dlls(name = "windows_runtime_dlls")
+
+# Leaves the Designer idle on every page and fails if anything is drawn. Opens a native window, so it needs a
+# display: bazel test --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR //tests/designer:designer_window_test
+# tools/designer_frame_times.py runs it with BLUELAVA_FRAME_TIMES set, against two commits, to compare them.
+d_test(
+    name = "designer_window_test",
+    srcs = ["designer_window_test.d"],
+    deps = [
+        "//core:bluelava_core",
+        "//designer:designer",
+        "//designer:designer_viewport",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/graphics:graphics_api",
+        "//modules/graphics:graphics_sulfur",
+        "//modules/input:input_api",
+        "//modules/input:input_sulfur",
+        "//modules/scene:scene_api",
+        "//modules/scene:scene_presentation_api",
+        "//modules/scene:scene_presentation_sulfur",
+        "//modules/scene:scene_sulfur",
+        "//modules/ui:ui_api",
+        "//modules/ui:ui_sulfur",
+        "//modules/window:window_api",
+        "//modules/window:window_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//cli:bluelavacli",
+        "//designer:bluelava-designer",
+        "//resources:builtin",
+        "@sulfur_sdk//:sulfur_embed_workers",
+        "@sulfur_sdk//:sulfur_format_audio_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
+        "@sulfur_sdk//:sulfur_ui_runfiles",
+        "@sulfur_sdk//:sulfur_window_runfiles",
+    ],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+    tags = ["manual"],
+)

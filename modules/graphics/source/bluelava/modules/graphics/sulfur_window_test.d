@@ -113,15 +113,37 @@ unittest
     assert(pane.isValid());
     assert((cast(SulfurGraphicsAccess) graphics).nativePane(pane) !is null);
     assert(graphics.setPaneStackingOrder(pane, -2));
+    // The pane that wants every frame shares the window with one that is drawn on demand.
+    ulong liveDraws;
+    description.redrawEveryFrame = true;
+    GraphicsHandle live = graphics.createPane(description, (GraphicsFrame frame) { ++liveDraws; });
 
-    foreach (tick; 0 .. 120)
+    void run(uint ticks)
     {
-        assert(context.tick() == SULFUR_STATUS_SUCCESS);
-        if (draws >= 3)
+        foreach (_; 0 .. ticks)
+            assert(context.tick() == SULFUR_STATUS_SUCCESS);
+    }
+    foreach (_; 0 .. 120)
+    {
+        run(1);
+        if (draws != 0 && liveDraws >= 3)
             break;
     }
-    assert(draws >= 3);
+    assert(draws != 0 && liveDraws >= 3);
     assert(paneExtent == GraphicsExtent(120, 80));
+    run(5);
+    ulong settled = draws, settledLive = liveDraws;
+    run(5);
+    assert(draws == settled);
+    assert(liveDraws > settledLive);
+    assert(graphics.invalidate(pane));
+    run(3);
+    assert(draws == settled + 1);
+    assert(graphics.setPaneBounds(pane, PaneBounds(20, 10, 130, 90)));
+    run(3);
+    assert(paneExtent == GraphicsExtent(130, 90));
+    assert(graphics.setPaneBounds(pane, PaneBounds(20, 10, 120, 80)));
+    assert(graphics.destroy(live));
 
     PaneInputProbe input;
     auto nativePane = (cast(SulfurGraphicsAccess) graphics).nativePane(pane);

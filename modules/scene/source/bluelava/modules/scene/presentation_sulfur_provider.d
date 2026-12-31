@@ -1450,7 +1450,6 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             view.failure.status != ScenePresentationStatus.invalidCamera)
             return;
         PaneDescription pane = PaneDescription(bounds, component.stackingOrder);
-        pane.redrawEveryFrame = false;
         ScenePresentationFailure failure;
         if (presentInPane(instance, pane, ScenePresentationDescription.init, view.presentation, view.surface,
             failure) != ScenePresentationStatus.success)

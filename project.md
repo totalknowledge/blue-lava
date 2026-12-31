@@ -1,17 +1,15 @@
-# Blue Lava 0.26.1230
+# Blue Lava 0.26.1231
 
-Built against [Sulfur 0.26.1230](https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1230).
+Built against [Sulfur 0.26.1231](https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1231).
 
 Blue Lava runs D applications, simulations and games on Linux and native Windows x86-64. The [complete Blue Lava distribution](https://github.com/totalknowledge/blue-lava/releases) includes the tools, runtime, libraries and three editable examples.
 
 ## What changed
 
-- **Updated to Sulfur 0.26.1230.** Fixes Win32 window sizing on scaled displays and after fullscreen or maximize, letting Blue Lava drop its DPI manifest workaround.
-- **Domain Modeler.** Preview the game camera's framing and let an added camera become the one the game uses. Save a color on one object without altering its shared material, offer a 3D scene for the first object the viewport cannot show, align selection and picking in portrait panes, keep the hierarchy expanded and the inspector in sync after edits, keep transform axes and leading digits readable, save typed values when clicking the viewport, stop viewport shortcuts while a text field has focus, and stop offering reimport for built-in shapes while listing the placements a reimport updates.
-- **Designer workflow.** Name what Run will start and show its result in every editor. Name timeline tracks by entity and property and show which time Set key uses. Show which scripts and entities use an input action and how to connect one.
-- **Packaging and Windows.** Rebuild before packaging by default (`bluelavacli package --no-build` refuses outdated bundles). Bundle the redistributable Visual C++ runtime DLLs with Windows games when Visual Studio 2026 or its Build Tools are installed.
-- **Examples.** Fix Causal Horizon's menus in wide, narrow and paused windows and keep its initials buttons focused properly. Move one button per arrow key in Classic Chess's menus.
-- **Tests and CI.** Fix the remaining test suites on Windows and run them in CI.
+- **Drawing only what changes.** The Designer now draws and presents a frame only when something on screen changed, so an open project left alone uses almost no processor or graphics time. Panes redraw on demand by default. A pane that shows something new every frame sets `redrawEveryFrame`, and a video cutscene does so itself. The Player still draws every frame.
+- **Updated to Sulfur 0.26.1231.** Sulfur now decides when an interface has to be drawn again, which replaces Blue Lava's own tracking.
+- **Designer interface.** Long labels wrap onto more lines instead of being cut off, and the script permission table shows its rows.
+- **Tests and CI.** CI opens the Designer on every page and fails if it draws while idle or misses a change. Pull requests compare the Designer's frame times with their base.
 
 ## Try the release
 
@@ -23,7 +21,7 @@ Extract `blue-lava-linux-x86_64.tar.gz` or `blue-lava-windows-x86_64.zip` into a
 ./bin/bluelavacli build examples/causal-horizon
 ```
 
-**Run** and **Build and Run** playtest the current Domain Modeler domain or open UI Designer screen. Use **Projects** to run the saved startup sequence. Only the development run receives the selection. The [CLI examples](https://github.com/totalknowledge/blue-lava/blob/v0.26.1230/README.md#playtest-a-level-or-screen) use `--domain` or `--interface`.
+**Run** and **Build and Run** playtest the current Domain Modeler domain or open UI Designer screen. Use **Projects** to run the saved startup sequence. Only the development run receives the selection. The [CLI examples](https://github.com/totalknowledge/blue-lava/blob/v0.26.1231/README.md#playtest-a-level-or-screen) use `--domain` or `--interface`.
 
 Open the Domain Modeler to inspect a scene, change a component property and undo the edit. The 2D–3D slider changes the view, and its 2D end is a 2D editing mode. Each project keeps its slider position. **Game camera** shows the framing the Player will use at a chosen window shape. Choose PNG or SVG artwork for a 2D entity in the Property Inspector. The interface canvas edits UI layouts. The Build menu calls the CLI for run, build and clean operations.
 

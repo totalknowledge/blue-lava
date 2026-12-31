@@ -1163,6 +1163,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     private PaneBounds spriteBounds;
     private bool spriteVisible, wasPlaying, scrubbing;
     private MonoTime started;
+    /// A hash of what the sprite pane last drew.
+    private size_t spritesShown;
     private int sourceOffset;
 
     bool displaySprites(SpriteBook next, string[] paths)
@@ -1203,6 +1205,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         }
         book = next;
         sourceOffset = 0;
+        spritesShown = 0;
         return true;
     }
 
@@ -1255,7 +1258,13 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 book.playing = false;
         }
         wasPlaying = book.playing;
-        cast(void) graphics.invalidate(spritePane);
+        size_t shown = hashOf(book.clip.frames, hashOf(book.cursor, hashOf(book.playing, hashOf(sourceOffset,
+            hashOf(book.rows, hashOf(book.columns, hashOf(book.originX, hashOf(book.originY))))))));
+        if (shown != spritesShown)
+        {
+            spritesShown = shown;
+            cast(void) graphics.invalidate(spritePane);
+        }
     }
 
     private int spriteColumns()
@@ -1729,7 +1738,6 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         pane.stackingOrder = sceneStackingOrder;
         pane.visible = false;
         pane.buffered = true;
-        pane.redrawEveryFrame = false;
         ScenePresentationDescription description;
         description.camera = SceneNode(viewpoint);
         description.clearColor = [0.17f, 0.18f, 0.21f, 1];

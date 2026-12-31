@@ -946,8 +946,9 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
                     placed.opacity *= cast(float) (duration - elapsed) / fadeOut;
                 drawStatus = presentation.draw(handle, frame, placed);
             };
-            surface = graphics.windowed() ?
-                graphics.createPane(PaneDescription(bounds, definition.stackingOrder), render) :
+            auto pane = PaneDescription(bounds, definition.stackingOrder);
+            pane.redrawEveryFrame = true;
+            surface = graphics.windowed() ? graphics.createPane(pane, render) :
                 graphics.createOffscreenTarget(OffscreenTargetDescription(
                     GraphicsExtent(bounds.width, bounds.height), defaultOffscreenRenderPriority, true), render);
             if (!surface.isValid())
@@ -1059,7 +1060,6 @@ private final class CutsceneController : EngineModule, ModuleLifecycle, Cutscene
                 description.camera = SceneNode(camera);
             }
             auto pane = PaneDescription(bounds, definition.stackingOrder - 1);
-            pane.redrawEveryFrame = false;
             auto status = graphics.windowed() ?
                 presentation.presentInPane(instance, pane, description, display, surface, presentationFailure) :
                 presentation.presentOffscreen(instance, OffscreenTargetDescription(GraphicsExtent(

@@ -575,6 +575,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             return 0;
         size_t handle = nextFrameRendererHandle++;
         frameRenderers ~= FrameRendererEntry(handle, renderer);
+        cast(void) context.requestRender();
         return handle;
     }
 
@@ -585,6 +586,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             if (entry.handle == handle)
             {
                 frameRenderers = frameRenderers[0 .. index] ~ frameRenderers[index + 1 .. $];
+                cast(void) context.requestRender();
                 return;
             }
         }
@@ -639,12 +641,11 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         sulfur_status status = sulfur_window_frame_begin(window, &target);
         if (status != SULFUR_STATUS_SUCCESS)
         {
-            if (revealAfterPresent && status != SULFUR_STATUS_DEVICE_LOST)
+            if (status != SULFUR_STATUS_DEVICE_LOST)
                 cast(void) context.requestRender();
             return status == SULFUR_STATUS_DEVICE_LOST ? status : SULFUR_STATUS_SUCCESS;
         }
 
-        syncEffectivePresentationSettings();
         sulfur_window_information info;
         double scale = sulfur_window_get_information(window, &info) == SULFUR_STATUS_SUCCESS
             ? info.display_scale : 1.0;
@@ -653,10 +654,13 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             entry.renderer(target, scale);
         bool presented;
         status = sulfur_window_frame_present(window, &presented);
-        if (status != SULFUR_STATUS_SUCCESS || !revealAfterPresent)
+        if (status != SULFUR_STATUS_SUCCESS)
             return status;
+        syncEffectivePresentationSettings();
         if (!presented)
             return context.requestRender();
+        if (!revealAfterPresent)
+            return SULFUR_STATUS_SUCCESS;
         revealAfterPresent = false;
         return sulfur_window_set_visible(window, true);
     }
@@ -706,7 +710,10 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             if (event.window == self.window && event.kind == SULFUR_WINDOW_CLOSE_REQUESTED)
                 cast(void) self.context.requestStop();
             else if (event.window == self.window && event.kind == SULFUR_WINDOW_CONFIGURED)
+            {
                 self.syncEffectiveWindowSettings();
+                cast(void) self.context.requestRender();
+            }
         }
         catch (Exception)
         {

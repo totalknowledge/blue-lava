@@ -1,6 +1,6 @@
 module(
     name = "bluelava",
-    version = "0.26.1230",
+    version = "0.26.1231",
 )
 
 bazel_dep(name = "rules_d", version = "0.13.1")
@@ -32,11 +32,11 @@ use_repo(D, "d_toolchains")
 
 register_toolchains("@d_toolchains//:all")
 
-bazel_dep(name = "sulfur", version = "0.26.1230")
+bazel_dep(name = "sulfur", version = "0.26.1231")
 git_override(
     module_name = "sulfur",
     remote = "https://github.com/totalknowledge/sulfur.git",
-    commit = "72c761a34515c99b4984bfb2413d27a972b4c5f2",
+    commit = "b0d2269a6ac503eb132017c0c2119e99b273ba82",
 )
 
 local_repository = use_repo_rule("//tools:sdks.bzl", "local_repository")

@@ -192,6 +192,8 @@ private struct SulfurControl
     sulfur_graphics_texture*[] ownedTextures;
     ulong[] collectionItemIds;
     UiControlHandle[] ownedContentPanes;
+    /// The splitters beside this pane and the scrollbars that scroll it. Sulfur frees them with the pane.
+    UiControlHandle[] attachedControls;
     CollectionViewState* viewState;
     UiSelectionGroupHandle multiGroup;
 
@@ -797,7 +799,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         status = build(parent, parentPane, description, control, failure);
         if (status == UiStatus.success && parent.isValid())
             controls[parent.value].children ~= control;
-        redrawInterface();
         return status;
     }
 
@@ -806,11 +807,12 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl* found = control.value in controls;
         if (found is null)
             return false;
-        redrawInterface();
         foreach (child; found.children.dup)
             destroyControl(child);
         foreach (contentPane; found.ownedContentPanes.dup)
             destroyControl(contentPane);
+        foreach (attached; found.attachedControls)
+            destroyControl(attached);
         if (found.parent.isValid())
         {
             SulfurControl* parent = found.parent.value in controls;
@@ -914,7 +916,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (control.nativeControl() !is null)
                 cast(void) applyScaledStyle(control);
         }
-        redrawInterface();
         return UiStatus.success;
     }
 
@@ -934,7 +935,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (control.nativeControl() !is null)
                 cast(void) applyScaledStyle(control);
         }
-        redrawInterface();
         return UiStatus.success;
     }
 
@@ -978,7 +978,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (status != SULFUR_STATUS_SUCCESS)
             return result(status);
         activeScaling = scaling;
-        redrawInterface();
         return UiStatus.success;
     }
 
@@ -994,7 +993,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_pane_arrange(layoutRoot, sulfur_layout_rect(0.0, 0.0,
                 presentation.logical_width, presentation.logical_height));
-        redrawInterface();
         return status;
     }
 
@@ -1187,7 +1185,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 {
                     background.visible = visible;
                 }
-                redrawInterface();
             }
             return result(status);
         }
@@ -1201,7 +1198,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (status == SULFUR_STATUS_SUCCESS)
             {
                 found.visible = visible;
-                redrawInterface();
             }
             return result(status);
         }
@@ -2117,7 +2113,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_tabs_remove(tabs.tabs, sulfur_pane_id(pane.pane)));
     }
 
@@ -2127,7 +2122,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_tabs_move(tabs.tabs, sulfur_pane_id(pane.pane), position));
     }
 
@@ -2137,7 +2131,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_tabs_select(tabs.tabs, sulfur_pane_id(pane.pane)));
     }
 
@@ -2157,7 +2150,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_splitter_resize(found.splitter, firstSize));
     }
 
@@ -2166,7 +2158,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_splitter_collapse(found.splitter, first));
     }
 
@@ -2175,7 +2166,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_splitter_restore(found.splitter));
     }
 
@@ -2184,7 +2174,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_ui_splitter_reset(found.splitter));
     }
 
@@ -2193,7 +2182,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = paneControl.value in controls;
         if (found is null || found.pane is null)
             return UiStatus.controlNotFound;
-        redrawInterface();
         return result(sulfur_pane_set_scroll(found.pane, x, y));
     }
 
@@ -2727,6 +2715,14 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         handle = UiControlHandle(nextControl++);
         control.visible = description.visible;
         controls[handle.value] = control;
+        if (control.splitter !is null || control.scrollbar !is null)
+        {
+            foreach (identifier; [description.splitterFirst, description.splitterSecond, description.scrollbarTarget])
+            {
+                if (auto pane = findControl(identifier).value in controls)
+                    pane.attachedControls ~= handle;
+            }
+        }
         if (description.motion.enabled && native !is null)
         {
             motions[handle.value] = MotionPlayback(description.motion, MonoTime.init, item);
@@ -4061,9 +4057,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 }
                 break;
         }
-        if (!previewMode)
+        if (!previewMode && context !is null)
         {
-            redrawInterface();
+            cast(void) context.requestRender();
         }
         return UiStatus.success;
     }
@@ -4115,42 +4111,23 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return active;
     }
 
-    /// Set when the interface changed after it was last drawn. Sulfur can report a change while the
-    /// interface is being drawn, so this is separate from the pane's own cache, which is marked valid
-    /// at the end of the drawing.
-    private bool interfaceStale = true;
-    private double drawnScale = 0;
-
-    /// Has the next frame draw the interface again. Sulfur UI reports changes to its controls through
-    /// `interfaceChanged`, but not a pane that this provider shows, scrolls or arranges directly.
-    private void redrawInterface()
-    {
-        interfaceStale = true;
-        if (context !is null)
-            cast(void) context.requestRender();
-    }
-
+    /// Sulfur calls this once for each change to a control, or to a pane that holds one.
     private static extern(C) void interfaceChanged(void* user)
     {
-        (cast(SulfurUiModule) user).redrawInterface();
+        auto self = cast(SulfurUiModule) user;
+        if (self.context !is null)
+        {
+            cast(void) self.context.requestRender();
+        }
     }
 
+    /// Sulfur draws the interface again only when it changed, and otherwise reuses the last drawing.
     private void render(sulfur_graphics_target* windowTarget, double scale)
     {
         if (ui is null)
+        {
             return;
-        // Motions advance as the interface is drawn. Sulfur refuses to reuse a pane whose layout,
-        // size or textures changed.
-        if (!interfaceStale && !sulfur_ui_is_dirty(ui) && motions.length == 0 && scale == drawnScale &&
-            sulfur_pane_frame_reuse(defaultPane) == SULFUR_STATUS_SUCCESS)
-            return;
-        sulfur_graphics_target* target;
-        if (sulfur_pane_frame_begin(defaultPane, &target) != SULFUR_STATUS_SUCCESS)
-            return;
-        interfaceStale = false;
-        drawnScale = scale;
-        cast(void) sulfur_graphics_set_orthographic(target, 0.0f, cast(float) logicalWidth,
-            0.0f, cast(float) logicalHeight);
+        }
         if (motions.length)
         {
             updateMotions(MonoTime.currTime);
@@ -4159,12 +4136,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             cast(void) background.arrange(controls[id].pane);
         }
-        if (sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS)
-            sulfur_ui_clear_dirty(ui);
-        else
-            interfaceStale = true;
-        if (sulfur_pane_frame_end(defaultPane) != SULFUR_STATUS_SUCCESS)
-            interfaceStale = true;
+        if (sulfur_ui_render_pane(ui, defaultPane, null, null, null) != SULFUR_STATUS_SUCCESS)
+        {
+            cast(void) context.requestRender();
+        }
     }
 
     private bool moveFocus(const(sulfur_input_event)* event)
@@ -4255,8 +4230,6 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     SULFUR_STATUS_SUCCESS && nested)
                     handled = true;
             }
-            if (handled)
-                self.redrawInterface();
             return handled ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
         }
         catch (Exception)
@@ -4561,6 +4534,43 @@ unittest
     assert(provider.destroyControl(handle));
     assert(provider.motions.length == 0);
 
+    // Sulfur frees a splitter with either of its panes, and a scrollbar with the pane it scrolls.
+    foreach (removed; ["first", "second", "page"])
+    {
+        UiControlDescription page;
+        page.identifier = "page";
+        page.kind = UiControlKind.row;
+        foreach (name; ["first", "second"])
+        {
+            UiControlDescription column;
+            column.identifier = name;
+            column.kind = UiControlKind.column;
+            UiControlDescription label;
+            label.kind = UiControlKind.label;
+            column.children ~= label;
+            page.children ~= column;
+        }
+        UiControlDescription splitter;
+        splitter.identifier = "splitter";
+        splitter.kind = UiControlKind.splitter;
+        splitter.splitterFirst = "first";
+        splitter.splitterSecond = "second";
+        UiControlDescription scrollbar;
+        scrollbar.identifier = "scrollbar";
+        scrollbar.kind = UiControlKind.scrollbar;
+        scrollbar.scrollbarTarget = "first";
+        scrollbar.scrollbarVertical = true;
+        page.children ~= [splitter, scrollbar];
+        assert(provider.createControl(UiControlHandle.init, page, handle, failure) == UiStatus.success,
+            failure.describe());
+        assert(provider.destroyControl(provider.findControl(removed)));
+        assert(!provider.findControl("splitter").isValid());
+        assert(provider.findControl("scrollbar").isValid() == (removed == "second"));
+        if (removed != "page")
+            assert(provider.destroyControl(handle));
+        assert(provider.controls.length == 0);
+    }
+
     // Native centered menu layout (shared fixture with Designer unit tests).
     import std.math : abs;
     root.gap = 12;
@@ -4571,7 +4581,8 @@ unittest
     {
         UiControlDescription label;
         label.kind = UiControlKind.label;
-        label.text = label.identifier = name;
+        label.identifier = name;
+        label.text = name[0 .. 2];
         label.hasStyle = true;
         label.style.variant = UiStyleVariant.flat;
         UiStyleStateOverride normal;
