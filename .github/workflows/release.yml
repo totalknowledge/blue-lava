@@ -8,13 +8,13 @@ on:
       - '**/BUILD.bazel'
       - 'cli/**'
       - 'designer/**'
-      - 'modules/ui/**'
+      - 'modules/**'
       - 'cooking/**'
       - 'core/**'
-      - 'modules/scene/**'
       - 'player/**'
       - 'tests/**'
       - 'tools/acquire-*.sh'
+      - 'tools/designer_frame_times.py'
       - 'tools/sdks.bzl'
       - 'tools/sulfur_release.bzl'
       - 'MODULE.bazel'
@@ -52,10 +52,13 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git clang build-essential file pkg-config python3 unzip xz-utils desktop-file-utils \
-            libvulkan1 libwayland-client0 libxkbcommon0 libseccomp2 libpipewire-0.3-0t64
+            libvulkan1 libwayland-client0 libxkbcommon0 libseccomp2 libpipewire-0.3-0t64 \
+            fonts-dejavu-core mesa-vulkan-drivers weston
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          # A pull request's merge commit and its parents, the first of which is the base.
+          fetch-depth: 2
       - name: Install pinned Bazel
         if: runner.os == 'Linux'
         shell: bash
@@ -79,6 +82,39 @@ jobs:
       # The default shell, because Git Bash on Windows rewrites arguments that start with a slash.
       - name: Run tests
         run: ${{ matrix.bazel }} test --config=release --test_output=errors -k //cooking:bluelava_cooking_test //designer:designer_test //modules/ui:file_selector_test //cli:cli_test //core:bluelava_core_test //tests/integration:content_packages_example_test ${{ matrix.tests }}
+      # GitHub's Windows machines have no Vulkan driver, so the tests that open a window run on Linux.
+      - name: Start the compositor that the window tests use
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime" WAYLAND_DISPLAY=bluelava-test
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          nohup weston --backend=headless --socket="$WAYLAND_DISPLAY" --width=1920 --height=1080 --idle-time=0 \
+            > "$RUNNER_TEMP/weston.log" 2>&1 &
+          for _ in $(seq 20); do
+            [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
+            sleep 1
+          done
+          if ! [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+            cat "$RUNNER_TEMP/weston.log"
+            exit 1
+          fi
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" >> "$GITHUB_ENV"
+      - name: Run window tests on software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          bazel test --config=release --test_output=errors -k --local_test_jobs=1 \
+            --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR \
+            //modules/graphics:graphics_sulfur_window_test //modules/scene:scene_presentation_window_test \
+            //modules/ui:ui_sulfur_window_test //tests/designer:designer_window_test
+      - name: Compare the Designer's frame times with the base on software Vulkan
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: '*'
+        run: python3 -B tools/designer_frame_times.py HEAD^1
       - name: Package and verify extracted archives
         shell: bash
         run: |

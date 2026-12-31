@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bryan Patrick Coleman
+
+module designer_window_test;
+
+import core.thread : Thread;
+import core.time : MonoTime, msecs;
+import std.conv : to;
+import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir, write;
+import std.path : buildPath;
+import std.process : environment;
+import std.stdio : writefln;
+
+import bluelava.core.builtin_resource;
+import bluelava.core.context;
+import bluelava.core.module_descriptors;
+import bluelava.core.module_registry;
+import bluelava.designer.designer;
+import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
+import bluelava.designer.pages;
+import bluelava.designer.projects : ProjectCatalog;
+import bluelava.designer.viewport : ProjectSourceProvider, SulfurDomainViewport;
+import bluelava.modules.graphics.api : GraphicsHandle, graphicsCapability;
+import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, sulfurGraphicsModuleDescriptor;
+import bluelava.modules.input.api : InputCapability, inputCapability;
+import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleDescriptor;
+import bluelava.modules.scene.api : sceneCapability;
+import bluelava.modules.scene.presentation_api : scenePresentationCapability;
+import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
+import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+import bluelava.modules.ui.api;
+import bluelava.modules.ui.sulfur_provider : sulfurUiModuleDescriptor;
+import bluelava.modules.window.api : WindowRequest;
+import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleDescriptor,
+    sulfurWindowModuleIdentifier;
+import bluelava.sulfur.native;
+
+/// The controls of `testPointer`, in the order Sulfur gives a pointer: two axes, then the buttons.
+private enum size_t leftButton = 2;
+private enum size_t rightButton = 3;
+private enum uint idleTicks = 60;
+
+private final class NoRunner : BuildRunner
+{
+    bool isRunning() const { return false; }
+
+    bool start(const string[], out string error)
+    {
+        error = "This test runs no build.";
+        return false;
+    }
+}
+
+private extern (C) sulfur_status countFrame(sulfur_runtime*, const(sulfur_runtime_context)*, void* user)
+{
+    ++*cast(ulong*) user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+private extern (C) sulfur_status pollInput(sulfur_runtime*, const(sulfur_runtime_context)*, void* user)
+{
+    (cast(DesignerController) user).pollInput();
+    return SULFUR_STATUS_SUCCESS;
+}
+
+private sulfur_input_device_id testPointer(sulfur_input_context* input)
+{
+    sulfur_input_control[4] controls;
+    controls[0 .. 2] = sulfur_input_control(sulfur_input_control_kind.SULFUR_INPUT_CONTROL_ABSOLUTE_AXIS);
+    controls[0].maximum = controls[1].maximum = 10_000;
+    controls[leftButton] = sulfur_input_control(sulfur_input_control_kind.SULFUR_INPUT_CONTROL_BUTTON, 1, 0x110, 0x110, 0, 1);
+    controls[rightButton] = sulfur_input_control(sulfur_input_control_kind.SULFUR_INPUT_CONTROL_BUTTON, 1, 0x111, 0x111, 0, 1);
+    sulfur_input_device_information pointer;
+    pointer.backend = SULFUR_INPUT_BACKEND_APPLICATION;
+    pointer.connection = SULFUR_INPUT_CONNECTION_VIRTUAL;
+    pointer.classification = SULFUR_INPUT_CLASS_POINTER;
+    pointer.name = "Test pointer";
+    pointer.virtual_device = true;
+    sulfur_input_device_id device;
+    assert(sulfur_input_device_register(input, &pointer, controls.ptr, controls.length, &device) ==
+        SULFUR_STATUS_SUCCESS);
+    return device;
+}
+
+private string boxScene(string color)
+{
+    return `<?xml version="1.0" encoding="UTF-8"?><X3D profile="Interchange" version="4.0"><Scene>` ~
+        `<Transform DEF="Box"><Shape><Appearance><Material diffuseColor="` ~ color ~
+        `"/></Appearance><Box size="1 1 1"/></Shape></Transform></Scene></X3D>`;
+}
+
+/// A project with something to show on every page.
+private void writeProject(string game)
+{
+    write(buildPath(game, "manifest.json"), `{"identifier":"idle","title":"Idle","version":"1.0.0",` ~
+        `"packageKind":"game","license":"MIT","supportedEnvironments":["client"],` ~
+        `"startupDomains":[{"identifier":"level","name":"Level","stepMode":"variable","description":"A room."}],` ~
+        `"startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"room"}],` ~
+        `"startupInterfaces":[{"interfaceIdentifier":"content://@ui:hud","instanceIdentifier":"hud","visible":true}],` ~
+        `"inputDefinitions":["content://@input:play"]}`);
+    write(buildPath(game, "prefab", "room.json"), `{"identifier":"room","displayName":"Room","entities":[` ~
+        `{"localId":"box","name":"Box","components":[{"typeIdentifier":"bluelava.scene.instance",` ~
+        `"properties":{"scene":"content://@scene:box.x3d"}},{"typeIdentifier":"bluelava.scene.transform",` ~
+        `"properties":{"authority":"gameplay"}}]}]}`);
+    write(buildPath(game, "scene", "box.x3d"), boxScene("1 0 0"));
+    write(buildPath(game, "ui", "hud.json"), `{"identifier":"hud","root":{"kind":"column","identifier":"hud-root",` ~
+        `"children":[{"kind":"label","identifier":"score","text":"Score"}]}}`);
+    write(buildPath(game, "input", "play.json"), `{"identifier":"play","contexts":[{"identifier":"gameplay",` ~
+        `"displayName":"Gameplay","activeByDefault":true}],"actions":[{"identifier":"jump","displayName":"Jump",` ~
+        `"valueKind":"button","contextIdentifier":"gameplay"}],"bindings":[]}`);
+    foreach (index; 0 .. 60)
+        write(buildPath(game, "script", "script" ~ cast(char)('a' + index / 26) ~ cast(char)('a' + index % 26) ~ ".js"),
+            "function start() {}\n");
+    write(buildPath(game, "cutscene", "designer.timeline.json"), `{"identifier":"designer.timeline",` ~
+        `"designerDomain":"level","segments":[{"identifier":"main","durationNanoseconds":400000000,"cues":[` ~
+        `{"identifier":"track0","kind":"transform","authoritative":true,"retain":true,"prefab":"room",` ~
+        `"localId":"box","target":"translationX","durationNanoseconds":400000000,"keys":[` ~
+        `{"timeNanoseconds":0,"value":0,"interpolation":"linear"},` ~
+        `{"timeNanoseconds":400000000,"value":2,"interpolation":"linear"}]}]}]}`);
+}
+
+private struct Fixture
+{
+    EngineContext context;
+    UiCapability ui;
+    SulfurGraphicsAccess graphics;
+    sulfur_pane* interfacePane;
+    ulong windowId;
+    sulfur_input_context* input;
+    sulfur_input_device_id pointer;
+    ulong* frames;
+
+    /// How often the interface, and the panes of the 3D view and the interface canvas, were drawn again.
+    ulong interfaceDraws, viewDraws;
+
+    /// Sulfur counts a reused frame as rendered too, unless the pane is kept in a texture.
+    static bool drawnSince(sulfur_pane* pane, ref sulfur_pane_render_stats last)
+    {
+        sulfur_pane_render_stats stats;
+        assert(sulfur_pane_get_render_stats(pane, &stats) == SULFUR_STATUS_SUCCESS);
+        scope (exit) last = stats;
+        return stats.render_count != last.render_count && stats.reuse_count == last.reuse_count;
+    }
+
+    void run(uint ticks)
+    {
+        foreach (_; 0 .. ticks)
+        {
+            assert(context.tick() == SULFUR_STATUS_SUCCESS);
+            interfaceDraws += drawnSince(interfacePane, stats[0]);
+            foreach (value; 1 .. stats.length)
+                if (sulfur_pane* pane = graphics.nativePane(GraphicsHandle(value)))
+                    viewDraws += drawnSince(pane, stats[value]);
+            Thread.sleep(2.msecs);
+        }
+    }
+
+    /// Runs until nothing has been drawn for `idleTicks` in a row, so scenes that load in the background are in.
+    void settle(string page)
+    {
+        immutable deadline = MonoTime.currTime + 20_000.msecs;
+        while (MonoTime.currTime < deadline)
+        {
+            immutable before = *frames;
+            run(idleTicks);
+            if (*frames == before)
+                return;
+        }
+        assert(false, page ~ " keeps being drawn");
+    }
+
+    /// Leaves the Designer alone for over a second. No frame may be drawn or presented.
+    void expectIdle(string page)
+    {
+        settle(page);
+        immutable before = *frames;
+        run(500);
+        assert(*frames == before, page ~ " is drawn again while nothing changes");
+    }
+
+    void expectInterface(string change, scope void delegate() act)
+    {
+        immutable before = interfaceDraws;
+        act();
+        run(5);
+        assert(interfaceDraws != before, change ~ " does not draw the interface again");
+        settle(change);
+    }
+
+    void expectView(string change, scope void delegate() act, uint ticks = 5)
+    {
+        immutable before = viewDraws;
+        act();
+        run(ticks);
+        assert(viewDraws != before, change ~ " does not draw the view again");
+        settle(change);
+    }
+
+    UiControlHandle find(string identifier)
+    {
+        UiControlHandle control = ui.findControl(identifier);
+        assert(control.isValid(), identifier);
+        return control;
+    }
+
+    bool shown(string identifier)
+    {
+        double x, y, width, height;
+        return (cast(UiControlGeometry) ui).controlBounds(find(identifier), x, y, width, height) == UiStatus.success &&
+            width > 0 && height > 0;
+    }
+
+    void send(sulfur_input_event event)
+    {
+        event.device_id = pointer;
+        event.window_id = windowId;
+        assert(sulfur_input_publish(input, &event) == SULFUR_STATUS_SUCCESS);
+    }
+
+    void point(string identifier, double offsetX = 0, double offsetY = 0)
+    {
+        double x, y, width, height;
+        assert((cast(UiControlGeometry) ui).controlBounds(find(identifier), x, y, width, height) == UiStatus.success);
+        assert(width > 0 && height > 0, identifier);
+        sulfur_input_event event;
+        event.kind = sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED;
+        event.x = x + width / 2 + offsetX;
+        event.y = y + height / 2 + offsetY;
+        send(event);
+        pointerX = event.x;
+        pointerY = event.y;
+    }
+
+    void button(size_t index, bool pressed)
+    {
+        sulfur_input_event event;
+        event.kind = pressed ? sulfur_input_event_kind.SULFUR_INPUT_BUTTON_PRESSED :
+            sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED;
+        event.control_index = index;
+        event.value = pressed ? 1 : 0;
+        event.x = pointerX;
+        event.y = pointerY;
+        send(event);
+    }
+
+    void click(string identifier)
+    {
+        point(identifier);
+        button(leftButton, true);
+        button(leftButton, false);
+    }
+
+    void drag(string identifier, size_t index, double x, double y)
+    {
+        point(identifier);
+        button(index, true);
+        point(identifier, x, y);
+        run(2);
+        button(index, false);
+    }
+
+    /// Prints the processor time of a frame, which on a software Vulkan driver includes the drawing. Every tick
+    /// draws a frame here, and unlike the time a frame takes, this does not include waiting for the display.
+    void measure()
+    {
+        void time(string name, scope void delegate(uint) act)
+        {
+            enum uint count = 40;
+            run(30);
+            immutable before = processorTime();
+            foreach (index; 0 .. count)
+            {
+                act(index);
+                assert(context.tick() == SULFUR_STATUS_SUCCESS);
+            }
+            writefln("designer %s_ms=%.3f", name, (processorTime() - before) / (count * 1e6));
+        }
+        void wheel(uint index)
+        {
+            sulfur_input_event event;
+            event.kind = sulfur_input_event_kind.SULFUR_INPUT_SCROLLED;
+            event.value = index % 20 < 10 ? -1 : 1;
+            send(event);
+        }
+        click(moduleScriptIdentifier);
+        time("unchanged", (uint) {});
+        time("hovering", (uint index) { point(index % 2 ? moduleInputIdentifier : moduleModelerIdentifier); });
+        point(scriptListIdentifier);
+        time("scrolling", &wheel);
+        click(moduleModelerIdentifier);
+        run(200);
+        point(modelerSurfaceIdentifier);
+        button(rightButton, true);
+        time("orbiting", (uint index) { point(modelerSurfaceIdentifier, index * 3, index); });
+        button(rightButton, false);
+    }
+
+    static long processorTime()
+    {
+        version (Posix)
+        {
+            import core.sys.posix.time : CLOCK_PROCESS_CPUTIME_ID, clock_gettime, timespec;
+            timespec now;
+            assert(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now) == 0);
+            return now.tv_sec * 1_000_000_000L + now.tv_nsec;
+        }
+        else
+            assert(false, "frame times are measured on Linux");
+    }
+
+    double pointerX = 0, pointerY = 0;
+    sulfur_pane_render_stats[64] stats;
+}
+
+private string testDirectory(string name)
+{
+    string directory = buildPath(environment.get("TEST_TMPDIR", tempDir()), name);
+    if (exists(directory))
+        rmdirRecurse(directory);
+    mkdirRecurse(directory);
+    return directory;
+}
+
+// Left alone, the Designer draws and presents nothing on any page. Each kind of input and change still
+// shows, and then the Designer is idle again.
+unittest
+{
+    immutable measuring = environment.get("BLUELAVA_FRAME_TIMES").length != 0;
+    string directory = testDirectory("designer-window");
+    scope (exit) rmdirRecurse(directory);
+    auto projects = new ProjectCatalog(buildPath(directory, "settings.json"), null);
+    string project, error;
+    assert(projects.createProject("Idle", "idle", directory, project, error), error);
+    string game = buildPath(project, "project", "game");
+    writeProject(game);
+
+    EngineConfig config;
+    config.mode = EngineExecutionMode.manual;
+    config.render_on_demand = !measuring;
+    EngineContext context = EngineContext.create(config);
+    assert(context !is null);
+    scope (exit) context.destroy();
+    auto modules = context.modules();
+    modules.setExecutionEnvironment(ModuleExecutionEnvironment.designer);
+    BuiltinResourceRoot resources;
+    assert(findBuiltinResourceRoot(BuiltinResourceSearch.fromProcess(null), resources) ==
+        BuiltinResourceRootStatus.found);
+    assert(context.resources().add(builtinResourceProvider, new BuiltinResourceProvider(resources)));
+    WindowRequest request;
+    request.title = "Blue Lava Designer test";
+    request.width = 1440;
+    request.height = 900;
+    foreach (descriptor; [sulfurWindowModuleDescriptor(context, request), sulfurInputModuleDescriptor(context),
+        sulfurUiModuleDescriptor(context), sulfurGraphicsModuleDescriptor(context),
+        sulfurSceneModuleDescriptor(context), sulfurScenePresentationModuleDescriptor(context)])
+        assert(modules.registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    assert(modules.activateCapabilities([inputCapability, uiCapability, graphicsCapability, sceneCapability,
+        scenePresentationCapability]) == ModuleActivationStatus.success);
+
+    ulong frames;
+    Fixture fixture;
+    fixture.context = context;
+    fixture.frames = &frames;
+    fixture.ui = cast(UiCapability) modules.capabilityProvider(uiCapability);
+    fixture.graphics = cast(SulfurGraphicsAccess) modules.capabilityProvider(graphicsCapability);
+    auto window = (cast(SulfurWindowAccess) modules.activeModule(sulfurWindowModuleIdentifier)).nativeWindow();
+    assert(sulfur_window_get_default_pane(window, &fixture.interfacePane) == SULFUR_STATUS_SUCCESS);
+    sulfur_window_information information;
+    assert(sulfur_window_get_information(window, &information) == SULFUR_STATUS_SUCCESS);
+    fixture.windowId = information.id;
+    fixture.input = (cast(SulfurInputAccess) modules.capabilityProvider(inputCapability)).nativeInput();
+    fixture.pointer = testPointer(fixture.input);
+
+    UiControlHandle root;
+    UiFailure failure;
+    assert(fixture.ui.createControl(UiControlHandle.init, designerInterface("test"), root, failure) ==
+        UiStatus.success, failure.describe());
+    auto source = new ProjectSourceProvider();
+    assert(context.resources().add("game", source));
+    auto controller = new DesignerController(fixture.ui, new NoRunner(), "bluelavacli", projects);
+    auto viewport = new SulfurDomainViewport(context, fixture.ui, source);
+    assert(viewport.available());
+    scope (exit) viewport.close();
+    controller.attachViewport(viewport);
+    auto canvas = new SulfurInterfaceCanvas(context, fixture.ui, source);
+    scope (exit) canvas.close();
+    assert(canvas.available());
+    controller.attachCanvas(canvas);
+    controller.attachEditKeys(cast(InputCapability) modules.capabilityProvider(inputCapability));
+    scope (exit) controller.detachEditKeys();
+    fixture.ui.addEventListener(controller);
+    scope (exit) fixture.ui.removeEventListener(controller);
+    sulfur_runtime_hook inputHook, frameHook;
+    assert(context.registerRuntimeHook(SULFUR_RUNTIME_END_TICK, 0, &pollInput, cast(void*) controller,
+        &inputHook) == SULFUR_STATUS_SUCCESS);
+    scope (exit) cast(void) context.removeRuntimeHook(inputHook);
+    assert(context.registerRuntimeHook(SULFUR_RUNTIME_RENDER, 0, &countFrame, &frames, &frameHook) ==
+        SULFUR_STATUS_SUCCESS);
+    scope (exit) cast(void) context.removeRuntimeHook(frameHook);
+    controller.startup(project);
+    fixture.run(5);
+    assert(frames != 0 && fixture.interfaceDraws != 0);
+
+    if (measuring)
+    {
+        fixture.measure();
+        return;
+    }
+
+    fixture.expectIdle("The Projects page");
+    fixture.expectInterface("hovering a button", { fixture.point(moduleScriptIdentifier); });
+    fixture.expectInterface("opening a menu", { fixture.click(buildMenuIdentifier); });
+    assert(fixture.ui.isDropdownOpen(fixture.find(buildMenuIdentifier)));
+    fixture.expectInterface("closing a menu", { fixture.click(buildMenuIdentifier); });
+    assert(!fixture.ui.isDropdownOpen(fixture.find(buildMenuIdentifier)));
+    fixture.expectInterface("dragging a splitter", {
+        fixture.drag("designer.projects.splitter", leftButton, 60, 0);
+    });
+
+    fixture.expectInterface("opening the Script Editor", { fixture.click(moduleScriptIdentifier); });
+    fixture.expectIdle("The Script Editor");
+    fixture.expectInterface("scrolling a list", {
+        fixture.point(scriptListIdentifier);
+        sulfur_input_event wheel;
+        wheel.kind = sulfur_input_event_kind.SULFUR_INPUT_SCROLLED;
+        wheel.value = -3;
+        fixture.send(wheel);
+    });
+    fixture.expectInterface("choosing a script", { fixture.click(scriptListIdentifier); });
+    fixture.expectInterface("focusing the text field", { fixture.click(scriptEditorIdentifier); });
+    fixture.expectInterface("typing", {
+        sulfur_input_event typed;
+        typed.kind = sulfur_input_event_kind.SULFUR_INPUT_TEXT_COMMITTED;
+        typed.text = "x";
+        fixture.send(typed);
+    });
+    string text;
+    assert(fixture.ui.text(fixture.find(scriptEditorIdentifier), text) == UiStatus.success);
+    assert(text.length == "function start() {}\nx".length, text);
+    fixture.expectIdle("A focused text field");
+    fixture.expectInterface("choosing a tab", {
+        assert(fixture.ui.selectTab(fixture.find(scriptTrustTabsIdentifier),
+            fixture.find(scriptTrustModTabIdentifier)) == UiStatus.success);
+    });
+
+    fixture.expectView("opening the UI Designer", { fixture.click(moduleDesignerIdentifier); });
+    fixture.expectIdle("The UI Designer");
+    fixture.expectInterface("opening the Input page", { fixture.click(moduleInputIdentifier); });
+    fixture.expectIdle("The Input page");
+
+    fixture.expectView("opening the Domain Modeler", { fixture.click(moduleModelerIdentifier); });
+    fixture.expectIdle("The Domain Modeler");
+    fixture.expectView("orbiting the 3D view", { fixture.drag(modelerSurfaceIdentifier, rightButton, 80, 30); });
+    fixture.expectView("zooming the 3D view", {
+        fixture.point(modelerSurfaceIdentifier);
+        sulfur_input_event wheel;
+        wheel.kind = sulfur_input_event_kind.SULFUR_INPUT_SCROLLED;
+        wheel.value = 2;
+        fixture.send(wheel);
+    });
+    fixture.expectView("resizing the 3D view", {
+        fixture.drag("designer.modeler.hierarchy-column.splitter", leftButton, 60, 0);
+    });
+    fixture.expectView("choosing an entity", { fixture.click(modelerSurfaceIdentifier); });
+    fixture.expectInterface("opening the timeline", { fixture.click(tl ~ "toggle"); });
+    assert(fixture.ui.text(fixture.find(statusIdentifier), text) == UiStatus.success);
+    assert(fixture.shown(timelinePanel), text);
+    fixture.expectIdle("A timeline that is not playing");
+    immutable drawn = fixture.viewDraws;
+    fixture.click(tl ~ "play");
+    fixture.run(60);
+    assert(fixture.viewDraws > drawn + 5, "timeline playback does not move the 3D view");
+    fixture.expectIdle("A timeline that has finished");
+    fixture.click(tl ~ "toggleClose");
+    fixture.expectView("looking through the game camera", { fixture.click(modelerGameCameraIdentifier); });
+    fixture.expectIdle("The game camera");
+    fixture.expectView("saving a scene file", { write(buildPath(game, "scene", "box.x3d"), boxScene("0 1 0")); }, 400);
+}
+
+// The program itself leaves its window alone too, once the project is open.
+version (linux) unittest
+{
+    import std.algorithm.searching : count;
+    import std.process : Config, execute;
+
+    if (environment.get("BLUELAVA_FRAME_TIMES").length != 0)
+        return;
+    string directory = testDirectory("designer-program");
+    scope (exit) rmdirRecurse(directory);
+    auto projects = new ProjectCatalog(buildPath(directory, "settings.json"), null);
+    string project, error;
+    assert(projects.createProject("Idle", "idle", directory, project, error), error);
+    writeProject(buildPath(project, "project", "game"));
+    enum ticks = 400;
+    auto program = execute([buildPath(environment["TEST_SRCDIR"], "_main", "designer", "bluelava-designer"),
+        project, "--frames", ticks.to!string],
+        ["WAYLAND_DEBUG": "client", "XDG_CONFIG_HOME": directory], Config.none);
+    assert(program.status == 0, program.output);
+    immutable presented = program.output.count(".commit()");
+    assert(presented > 0 && presented < ticks / 8, "an idle Designer presented " ~ presented.to!string ~ " frames");
+}
