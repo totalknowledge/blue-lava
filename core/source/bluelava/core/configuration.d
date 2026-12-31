@@ -18,6 +18,8 @@ enum string settingWindowMode = "window.mode";
 enum string settingWindowDecoration = "window.decoration";
 enum string settingWindowMaximized = "window.maximized";
 enum string settingWindowDisplay = "window.display";
+/// Whether the window's size, maximized and fullscreen state are saved as user preferences when it closes.
+enum string settingRememberWindow = "window.rememberState";
 
 enum string settingGraphicsVsync = "graphics.vsync";
 enum string settingGraphicsPresentationMode = "graphics.presentationMode";
@@ -197,6 +199,7 @@ public void registerRuntimeSettings(ConfigurationManager configuration)
     }
 
     // Window & Display
+    add(settingRememberWindow, "Remember Window State", "window", makeBool(false));
     add(settingWindowWidth, "Window Width", "window", makeUint(1280), true, 64, true, 16384);
     add(settingWindowHeight, "Window Height", "window", makeUint(720), true, 64, true, 16384);
     add(settingWindowFullscreen, "Fullscreen", "window", makeBool(false));

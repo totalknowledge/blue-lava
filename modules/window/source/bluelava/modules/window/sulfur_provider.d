@@ -118,6 +118,9 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         if (context.configuration() !is null)
         {
             configListenerHandle = context.configuration().addChangeListener(&onConfigurationChanged);
+            PropertyValue remember;
+            rememberWindow = request.useConfiguredSize &&
+                context.configuration().get(settingRememberWindow, remember) && remember.booleanValue;
             PropertyValue unknownDisplay;
             unknownDisplay.kind = PropertyValueKind.unsupported;
             context.configuration().setEffectiveValue(settingWindowDisplay, unknownDisplay);
@@ -143,6 +146,17 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         {
             context.configuration().removeChangeListener(configListenerHandle);
             configListenerHandle = 0;
+            auto settings = context.configuration();
+            if (windowState.length && settings.userPreferenceStore() !is null)
+            {
+                foreach (id, value; windowState)
+                    settings.setUserPreference(id, value, ModuleExecutionEnvironment.headless, false, false);
+                string error;
+                if (!settings.saveUserPreferences(error))
+                {
+                    stderr.writeln("Could not save window preferences: ", error);
+                }
+            }
         }
         if (renderHookAdded)
         {
@@ -239,6 +253,13 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         if (window is null)
             return false;
         bool ok = sulfur_window_set_fullscreen(window, fullscreen) == SULFUR_STATUS_SUCCESS;
+        version (Windows)
+        {
+            // A fullscreen launch may have captured a hidden normal placement
+            // before the first frame. Reveal the restored window as well.
+            if (ok && !fullscreen && !revealAfterPresent)
+                ok = sulfur_window_set_visible(window, true) == SULFUR_STATUS_SUCCESS;
+        }
         if (ok)
             syncEffectiveWindowSettings();
         return ok;
@@ -400,10 +421,12 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         string decoration = configuredDecorationMode();
         lastRequestedFullscreen = wantFullscreen;
         config.fullscreen = wantFullscreen;
-        if (wantFullscreen)
+        // Win32 uses WS_POPUP while fullscreen and needs the configured
+        // decorations when the player switches back to a normal window.
+        version (Windows) {}
+        else if (wantFullscreen)
         {
-            // Fullscreen (borderless or real) needs no window decorations; skipping
-            // them at creation time avoids probing libdecor on Linux.
+            // Avoid probing libdecor on Linux for a fullscreen launch.
             config.decorated = false;
             config.decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
             return;
@@ -427,6 +450,7 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
                 config.decoration_mode = SULFUR_WINDOW_DECORATION_AUTO;
                 break;
         }
+        if (wantFullscreen) return;
         config.maximized = request.maximized;
         if (mode == "windowed" && context !is null && context.configuration() !is null)
         {
@@ -464,6 +488,10 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
             pref = WindowPresentationPreference.allowTearing;
         cast(void) setPresentationPreference(pref);
     }
+
+    // Keep the last usable client size even when closing maximized or minimized.
+    private PropertyValue[string] windowState;
+    private bool rememberWindow;
 
     private void syncEffectiveWindowSettings()
     {
@@ -507,6 +535,23 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
                 case SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN:
                     decVal.stringValue = configuredDecorationMode();
                     break;
+            }
+            if (rememberWindow && info.width >= 64 && info.height >= 64)
+            {
+                // Do not turn a fullscreen checkbox into a forced borderless mode.
+                // A forced mode takes precedence over the checkbox on the next launch.
+                if (!info.fullscreen && configuredWindowMode() != "windowed")
+                    windowState[settingWindowMode] = modeVal;
+                windowState[settingWindowFullscreen] = fs;
+                if (!info.fullscreen)
+                {
+                    windowState[settingWindowMaximized] = mx;
+                    if (!info.maximized)
+                    {
+                        windowState[settingWindowWidth] = w;
+                        windowState[settingWindowHeight] = h;
+                    }
+                }
             }
             context.configuration().setEffectiveValue(settingWindowWidth, w);
             context.configuration().setEffectiveValue(settingWindowHeight, h);

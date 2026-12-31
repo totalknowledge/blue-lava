@@ -8,7 +8,7 @@ import bluelava.core.module_descriptors;
 import bluelava.core.module_registry;
 import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider;
-import bluelava.modules.window.api : WindowRequest;
+import bluelava.modules.window.api : WindowRequest, windowCapability;
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleDescriptor,
     sulfurWindowModuleIdentifier;
 import bluelava.sulfur.native;
@@ -181,4 +181,108 @@ unittest
     ulong drawsAtShutdown = draws;
     assert(context.tick() == SULFUR_STATUS_SUCCESS);
     assert(draws == drawsAtShutdown);
+}
+
+// A game that turns on `window.rememberState` saves the window it was closed with. A window that started in
+// fullscreen comes back visible, and with its title bar, when the player leaves fullscreen.
+unittest
+{
+    import bluelava.core.configuration;
+    import bluelava.core.manifest;
+    import bluelava.core.types : PropertyValue, PropertyValueKind;
+
+    static final class Store : UserPreferenceStore
+    {
+        PropertyValue[string] saved;
+
+        bool loadUserPreferences(out ConfigurationLayer layer, out string error)
+        {
+            return false;
+        }
+
+        bool saveUserPreferences(const ConfigurationLayer layer, out string error)
+        {
+            saved = null;
+            foreach (entry; layer.entries)
+                saved[entry.identifier] = entry.value;
+            return true;
+        }
+    }
+
+    static PropertyValue flag(bool value)
+    {
+        return PropertyValue(PropertyValueKind.boolean, value);
+    }
+
+    foreach (remember; [true, false])
+    {
+        EngineConfig config;
+        config.mode = EngineExecutionMode.manual;
+        EngineContext context = EngineContext.create(config);
+        assert(context !is null);
+        scope (exit) context.destroy();
+        context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.client);
+        WindowRequest request;
+        request.title = "Blue Lava window state test";
+        request.useConfiguredSize = true;
+        assert(context.modules().registerDescriptor(sulfurWindowModuleDescriptor(context, request)) ==
+            ModuleRegistrationStatus.success);
+        assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+        GameManifest manifest;
+        manifest.identifier = "bluelava.test.windowstate";
+        manifest.title = request.title;
+        manifest.gameVersion = ModuleVersion(1, 0, 0);
+        manifest.engineCompatibility = ModuleEngineCompatibility(ModuleVersion(0, 1, 0), ModuleVersion.init);
+        manifest.supportedEnvironments = [ModuleExecutionEnvironment.client];
+        assert(context.applyManifest(manifest) == ManifestStatus.success);
+        auto store = new Store;
+        context.configuration().setUserPreferenceStore(store);
+        ConfigurationLayer layer;
+        layer.sourceIdentifier = "test.windowstate";
+        layer.entries = [
+            ConfigurationEntry(settingRememberWindow, flag(remember)),
+            ConfigurationEntry(settingWindowFullscreen, flag(true)),
+            ConfigurationEntry(settingWindowWidth, PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 640)),
+            ConfigurationEntry(settingWindowHeight, PropertyValue(PropertyValueKind.unsignedInteger, false, 0, 480)),
+        ];
+        assert(context.configuration().applyLayer(layer, ModuleExecutionEnvironment.client) ==
+            ManifestStatus.success);
+        assert(context.modules().activateCapabilities([windowCapability]) == ModuleActivationStatus.success);
+        SulfurWindowAccess window =
+            cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
+
+        sulfur_window_information info;
+        void waitFor(bool fullscreen)
+        {
+            foreach (_; 0 .. 120)
+            {
+                assert(context.tick() == SULFUR_STATUS_SUCCESS);
+                assert(sulfur_window_get_information(window.nativeWindow(), &info) == SULFUR_STATUS_SUCCESS);
+                if (info.visible && info.fullscreen == fullscreen)
+                    break;
+            }
+            assert(info.visible && info.fullscreen == fullscreen);
+        }
+        waitFor(true);
+        assert(context.configuration().setUserPreference(settingWindowFullscreen, flag(false),
+            ModuleExecutionEnvironment.client, false, false).ok());
+        waitFor(false);
+        version (Windows)
+        {
+            assert(info.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_NONE);
+            assert(info.logical_width == 640 && info.logical_height == 480);
+        }
+
+        const uint width = info.width, height = info.height;
+        assert(context.modules().deactivateModule(sulfurWindowModuleIdentifier) == ModuleActivationStatus.success);
+        if (remember)
+        {
+            assert(!store.saved[settingWindowFullscreen].booleanValue);
+            assert(!store.saved[settingWindowMaximized].booleanValue);
+            assert(store.saved[settingWindowWidth].unsignedValue == width);
+            assert(store.saved[settingWindowHeight].unsignedValue == height);
+        }
+        else
+            assert(store.saved.length == 0);
+    }
 }
