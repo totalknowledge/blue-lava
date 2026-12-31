@@ -339,8 +339,13 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         config.input_priority = 100;
         config.width = logicalWidth;
         config.height = logicalHeight;
+        config.invalidate = &interfaceChanged;
+        config.invalidate_user = cast(void*) this;
         if (sulfur_ui_context_create(&config, &ui) != SULFUR_STATUS_SUCCESS)
             return false;
+        // Keep the drawn interface in a texture, so a frame that does not change it, such as one that
+        // only moves a 3D view, does not draw every glyph again.
+        cast(void) sulfur_pane_set_retention_override(defaultPane, 1.0f);
         cast(void) sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
 
         if (context.registerBatchedEvent(&sulfur_window_event_type, 0, &receiveWindowEvent,
@@ -792,6 +797,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         status = build(parent, parentPane, description, control, failure);
         if (status == UiStatus.success && parent.isValid())
             controls[parent.value].children ~= control;
+        redrawInterface();
         return status;
     }
 
@@ -800,6 +806,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         SulfurControl* found = control.value in controls;
         if (found is null)
             return false;
+        redrawInterface();
         foreach (child; found.children.dup)
             destroyControl(child);
         foreach (contentPane; found.ownedContentPanes.dup)
@@ -907,10 +914,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (control.nativeControl() !is null)
                 cast(void) applyScaledStyle(control);
         }
-        if (defaultPane !is null)
-            cast(void) sulfur_pane_invalidate(defaultPane);
-        if (context !is null)
-            cast(void) context.requestRender();
+        redrawInterface();
         return UiStatus.success;
     }
 
@@ -930,10 +934,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (control.nativeControl() !is null)
                 cast(void) applyScaledStyle(control);
         }
-        if (defaultPane !is null)
-            cast(void) sulfur_pane_invalidate(defaultPane);
-        if (context !is null)
-            cast(void) context.requestRender();
+        redrawInterface();
         return UiStatus.success;
     }
 
@@ -977,10 +978,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (status != SULFUR_STATUS_SUCCESS)
             return result(status);
         activeScaling = scaling;
-        if (defaultPane !is null)
-            cast(void) sulfur_pane_invalidate(defaultPane);
-        if (context !is null)
-            cast(void) context.requestRender();
+        redrawInterface();
         return UiStatus.success;
     }
 
@@ -996,6 +994,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_pane_arrange(layoutRoot, sulfur_layout_rect(0.0, 0.0,
                 presentation.logical_width, presentation.logical_height));
+        redrawInterface();
         return status;
     }
 
@@ -1188,7 +1187,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 {
                     background.visible = visible;
                 }
-                cast(void) context.requestRender();
+                redrawInterface();
             }
             return result(status);
         }
@@ -1202,6 +1201,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             if (status == SULFUR_STATUS_SUCCESS)
             {
                 found.visible = visible;
+                redrawInterface();
             }
             return result(status);
         }
@@ -2117,6 +2117,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_tabs_remove(tabs.tabs, sulfur_pane_id(pane.pane)));
     }
 
@@ -2126,6 +2127,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_tabs_move(tabs.tabs, sulfur_pane_id(pane.pane), position));
     }
 
@@ -2135,6 +2137,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto pane = childPane.value in controls;
         if (tabs is null || tabs.tabs is null || pane is null || pane.pane is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_tabs_select(tabs.tabs, sulfur_pane_id(pane.pane)));
     }
 
@@ -2154,6 +2157,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_splitter_resize(found.splitter, firstSize));
     }
 
@@ -2162,6 +2166,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_splitter_collapse(found.splitter, first));
     }
 
@@ -2170,6 +2175,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_splitter_restore(found.splitter));
     }
 
@@ -2178,6 +2184,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = splitterControl.value in controls;
         if (found is null || found.splitter is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_ui_splitter_reset(found.splitter));
     }
 
@@ -2186,6 +2193,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = paneControl.value in controls;
         if (found is null || found.pane is null)
             return UiStatus.controlNotFound;
+        redrawInterface();
         return result(sulfur_pane_set_scroll(found.pane, x, y));
     }
 
@@ -4053,9 +4061,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 }
                 break;
         }
-        if (!previewMode && context !is null)
+        if (!previewMode)
         {
-            cast(void) context.requestRender();
+            redrawInterface();
         }
         return UiStatus.success;
     }
@@ -4107,11 +4115,40 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return active;
     }
 
+    /// Set when the interface changed after it was last drawn. Sulfur can report a change while the
+    /// interface is being drawn, so this is separate from the pane's own cache, which is marked valid
+    /// at the end of the drawing.
+    private bool interfaceStale = true;
+    private double drawnScale = 0;
+
+    /// Has the next frame draw the interface again. Sulfur UI reports changes to its controls through
+    /// `interfaceChanged`, but not a pane that this provider shows, scrolls or arranges directly.
+    private void redrawInterface()
+    {
+        interfaceStale = true;
+        if (context !is null)
+            cast(void) context.requestRender();
+    }
+
+    private static extern(C) void interfaceChanged(void* user)
+    {
+        (cast(SulfurUiModule) user).redrawInterface();
+    }
+
     private void render(sulfur_graphics_target* windowTarget, double scale)
     {
-        sulfur_graphics_target* target;
-        if (ui is null || sulfur_pane_frame_begin(defaultPane, &target) != SULFUR_STATUS_SUCCESS)
+        if (ui is null)
             return;
+        // Motions advance as the interface is drawn. Sulfur refuses to reuse a pane whose layout,
+        // size or textures changed.
+        if (!interfaceStale && !sulfur_ui_is_dirty(ui) && motions.length == 0 && scale == drawnScale &&
+            sulfur_pane_frame_reuse(defaultPane) == SULFUR_STATUS_SUCCESS)
+            return;
+        sulfur_graphics_target* target;
+        if (sulfur_pane_frame_begin(defaultPane, &target) != SULFUR_STATUS_SUCCESS)
+            return;
+        interfaceStale = false;
+        drawnScale = scale;
         cast(void) sulfur_graphics_set_orthographic(target, 0.0f, cast(float) logicalWidth,
             0.0f, cast(float) logicalHeight);
         if (motions.length)
@@ -4124,7 +4161,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
         if (sulfur_ui_render(ui, target, scale) == SULFUR_STATUS_SUCCESS)
             sulfur_ui_clear_dirty(ui);
-        cast(void) sulfur_pane_frame_end(defaultPane);
+        else
+            interfaceStale = true;
+        if (sulfur_pane_frame_end(defaultPane) != SULFUR_STATUS_SUCCESS)
+            interfaceStale = true;
     }
 
     private bool moveFocus(const(sulfur_input_event)* event)
@@ -4215,6 +4255,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                     SULFUR_STATUS_SUCCESS && nested)
                     handled = true;
             }
+            if (handled)
+                self.redrawInterface();
             return handled ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
         }
         catch (Exception)
