@@ -159,6 +159,7 @@ private int runDesigner(const DesignerOptions options)
     config.mode = EngineExecutionMode.fixedRate;
     config.fixedDeltaNanoseconds = 16_666_667;
     config.tickIntervalNanoseconds = 16_666_667;
+    config.render_on_demand = true;
     auto context = EngineContext.create(config);
     if (context is null)
     {

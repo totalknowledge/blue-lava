@@ -271,10 +271,9 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         version (BlueLavaGraphicsWindowPanes)
         {
-            sulfur_pane* native = nativePane(pane);
             sulfur_window_rect rectangle = sulfur_window_rect(bounds.x, bounds.y, bounds.width,
                 bounds.height);
-            return native !is null && sulfur_pane_set_bounds(native, &rectangle) == SULFUR_STATUS_SUCCESS;
+            return changePane(pane, (native) => sulfur_pane_set_bounds(native, &rectangle));
         }
         else
             return false;
@@ -284,9 +283,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         version (BlueLavaGraphicsWindowPanes)
         {
-            sulfur_pane* native = nativePane(pane);
-            return native !is null &&
-                sulfur_pane_set_stacking_order(native, stackingOrder) == SULFUR_STATUS_SUCCESS;
+            return changePane(pane, (native) => sulfur_pane_set_stacking_order(native, stackingOrder));
         }
         else
             return false;
@@ -296,8 +293,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
     {
         version (BlueLavaGraphicsWindowPanes)
         {
-            sulfur_pane* native = nativePane(pane);
-            return native !is null && sulfur_pane_set_visible(native, visible) == SULFUR_STATUS_SUCCESS;
+            return changePane(pane, (native) => sulfur_pane_set_visible(native, visible));
         }
         else
             return false;
@@ -426,6 +422,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             {
                 release(surface);
                 surfaces = surfaces[0 .. index] ~ surfaces[index + 1 .. $];
+                cast(void) context.requestRender();
                 return true;
             }
         }
@@ -734,6 +731,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             status = sulfur_graphics_end(surface.target);
             if (status == SULFUR_STATUS_SUCCESS)
                 surface.invalidated = false;
+            if (surface.redrawEveryFrame)
+                cast(void) surface.owner.context.requestRender();
             return status;
         }
         catch (Exception)
@@ -744,6 +743,19 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
 
     version (BlueLavaGraphicsWindowPanes)
     {
+        /// Applies `change` to a pane and requests a frame when it left the pane different.
+        private bool changePane(GraphicsHandle pane, scope sulfur_status delegate(sulfur_pane*) change)
+        {
+            sulfur_pane* native = nativePane(pane);
+            sulfur_pane_information before, after;
+            if (native is null || sulfur_pane_get_information(native, &before) != SULFUR_STATUS_SUCCESS ||
+                change(native) != SULFUR_STATUS_SUCCESS)
+                return false;
+            if (sulfur_pane_get_information(native, &after) != SULFUR_STATUS_SUCCESS || before != after)
+                cast(void) context.requestRender();
+            return true;
+        }
+
         /// Renders the panes inside the window module's frame. Sulfur composites them by stacking
         /// order when the window frame ends, so the order of these calls does not matter.
         private void renderPanes(sulfur_graphics_target* windowTarget, double scale)
@@ -767,7 +779,10 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
                 sulfur_graphics_target* paneTarget;
                 status = sulfur_pane_frame_begin(surface.pane, &paneTarget);
                 if (status == SULFUR_STATUS_RESOURCE_BUSY)
+                {
+                    cast(void) context.requestRender();
                     continue;
+                }
                 if (status != SULFUR_STATUS_SUCCESS)
                 {
                     paneFailure = status;
@@ -782,6 +797,8 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
                     surface.invalidated = false;
                 else
                     paneFailure = status;
+                if (surface.redrawEveryFrame && info.visible)
+                    cast(void) context.requestRender();
             }
         }
 
@@ -921,6 +938,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         {
             if (surface !is null) surface.invalidated = true;
         }
+        cast(void) this.context.requestRender();
         error = null;
         return PersistenceStatus.success;
     }

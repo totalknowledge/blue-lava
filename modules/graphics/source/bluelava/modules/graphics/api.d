@@ -36,9 +36,9 @@ struct PaneDescription
     bool visible = true;
     /// Keep the pane's rendering in its own GPU image so an unchanged pane is composited without redrawing.
     bool buffered;
-    /// Draw every frame. When false the pane is drawn again only after `invalidate`, and its
-    /// previous frame is reused in between.
-    bool redrawEveryFrame = true;
+    /// Draw every frame. When false the pane is drawn again only after `invalidate`, a resize or a change
+    /// to a texture it shows, and its previous frame is reused in between.
+    bool redrawEveryFrame;
 }
 
 /// An offscreen render target, rendered before presentation so its result can be sampled by

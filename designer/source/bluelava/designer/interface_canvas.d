@@ -631,7 +631,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             description.bounds = bounds;
             description.stackingOrder = inputStackingOrder;
             description.visible = false;
-            description.redrawEveryFrame = false;
             pane = graphics.createPane(description, (GraphicsFrame) {});
             sulfur_pane* native = pane.isValid() ? graphicsAccess.nativePane(pane) : null;
             if (native is null ||

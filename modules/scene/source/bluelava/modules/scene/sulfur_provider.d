@@ -570,6 +570,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         ulong structureRevision;
         sulfur_animation_playback playback;
         double seconds;
+
+        /// Whether more simulation time changes the pose.
+        bool advances() const
+        {
+            return !playback.paused && playback.speed != 0 && clip.end > clip.start && (playback.loop ||
+                (playback.speed > 0 ? playback.time < clip.end : playback.time > clip.start));
+        }
     }
 
     private static final class DomainInstances
@@ -4022,9 +4029,15 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 double deadline = instance.pendingLoad is null ?
                     min(state.evaluation_deadline, state.load_deadline) : state.evaluation_deadline;
                 render |= deadline <= seconds;
+                render |= beforeEvaluation && instance.pendingLoad !is null &&
+                    sulfur_scene_document_load_poll(instance.pendingLoad, null);
                 if (advancesAutomatically && deadline > seconds)
                     nextWake = min(nextWake, (deadline - seconds) / timeScale);
             }
+        }
+        foreach (record; sceneEntityList)
+        {
+            render |= record.mountedAnimation !is null && record.mountedAnimation.advances();
         }
         if (deadlineTimerActive)
         {
