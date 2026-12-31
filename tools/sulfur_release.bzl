@@ -199,15 +199,15 @@ def _install_windows_release(rctx, release, release_version, sdk_path):
         archive_sha256 = _WINDOWS_SELECTOR_SHA256
     else:
         url = _asset_url(release, _WINDOWS_ARCHIVE)
-        rctx.download(url = _asset_url(release, _WINDOWS_ARCHIVE + ".sha256"), output = "release/archive.sha256")
-        archive_sha256 = rctx.read("release/archive.sha256").split(" ")[0].strip()
+        rctx.download(url = _asset_url(release, _WINDOWS_ARCHIVE + ".sha256"), output = "sulfur-download/archive.sha256")
+        archive_sha256 = rctx.read("sulfur-download/archive.sha256").split(" ")[0].strip()
     rctx.download_and_extract(
         url = url,
-        output = "release/extracted",
+        output = "sulfur-download/extracted",
         sha256 = archive_sha256,
         type = "zip",
     )
-    top_level = rctx.path("release/extracted").readdir()
+    top_level = rctx.path("sulfur-download/extracted").readdir()
     if len(top_level) != 1:
         fail("Sulfur release %s archive must contain one top-level directory." % release_version)
     distribution = top_level[0]
@@ -217,7 +217,7 @@ def _install_windows_release(rctx, release, release_version, sdk_path):
         "-Command",
         "Copy-Item -Path (Join-Path '%s' '*') -Destination . -Recurse -Force" % str(distribution).replace("'", "''"),
     ])
-    rctx.delete("release")
+    rctx.delete("sulfur-download")
     if result.return_code != 0:
         fail("Installing Sulfur release %s failed:\n%s%s" % (release_version, result.stdout, result.stderr))
     print("Installed Sulfur release %s." % release_version)
