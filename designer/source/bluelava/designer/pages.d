@@ -2077,7 +2077,7 @@ private UiControlDescription scriptPage()
     saveScript.placement = UiPlacement(UiSize(UiSizeMode.fixed, 80), UiSize(UiSizeMode.fixed, 34));
 
     UiControlDescription details = wrappedLabel(scriptDetailsIdentifier, "Select a script to edit it.");
-    details.placement = UiPlacement(UiSize(UiSizeMode.fill, 1));
+    details.placement = UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 34));
     UiControlDescription editorHeader = {
         kind: UiControlKind.row,
         identifier: "designer.script.editor-header",
