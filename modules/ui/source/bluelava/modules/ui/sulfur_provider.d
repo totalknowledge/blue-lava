@@ -192,6 +192,8 @@ private struct SulfurControl
     sulfur_graphics_texture*[] ownedTextures;
     ulong[] collectionItemIds;
     UiControlHandle[] ownedContentPanes;
+    /// The splitters beside this pane and the scrollbars that scroll it. Sulfur frees them with the pane.
+    UiControlHandle[] attachedControls;
     CollectionViewState* viewState;
     UiSelectionGroupHandle multiGroup;
 
@@ -809,6 +811,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             destroyControl(child);
         foreach (contentPane; found.ownedContentPanes.dup)
             destroyControl(contentPane);
+        foreach (attached; found.attachedControls)
+            destroyControl(attached);
         if (found.parent.isValid())
         {
             SulfurControl* parent = found.parent.value in controls;
@@ -2711,6 +2715,14 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         handle = UiControlHandle(nextControl++);
         control.visible = description.visible;
         controls[handle.value] = control;
+        if (control.splitter !is null || control.scrollbar !is null)
+        {
+            foreach (identifier; [description.splitterFirst, description.splitterSecond, description.scrollbarTarget])
+            {
+                if (auto pane = findControl(identifier).value in controls)
+                    pane.attachedControls ~= handle;
+            }
+        }
         if (description.motion.enabled && native !is null)
         {
             motions[handle.value] = MotionPlayback(description.motion, MonoTime.init, item);
@@ -4521,6 +4533,43 @@ unittest
     assert(abs(starBounds.x - 424) < 0.01 && abs(starBounds.y - 64) < 0.01);
     assert(provider.destroyControl(handle));
     assert(provider.motions.length == 0);
+
+    // Sulfur frees a splitter with either of its panes, and a scrollbar with the pane it scrolls.
+    foreach (removed; ["first", "second", "page"])
+    {
+        UiControlDescription page;
+        page.identifier = "page";
+        page.kind = UiControlKind.row;
+        foreach (name; ["first", "second"])
+        {
+            UiControlDescription column;
+            column.identifier = name;
+            column.kind = UiControlKind.column;
+            UiControlDescription label;
+            label.kind = UiControlKind.label;
+            column.children ~= label;
+            page.children ~= column;
+        }
+        UiControlDescription splitter;
+        splitter.identifier = "splitter";
+        splitter.kind = UiControlKind.splitter;
+        splitter.splitterFirst = "first";
+        splitter.splitterSecond = "second";
+        UiControlDescription scrollbar;
+        scrollbar.identifier = "scrollbar";
+        scrollbar.kind = UiControlKind.scrollbar;
+        scrollbar.scrollbarTarget = "first";
+        scrollbar.scrollbarVertical = true;
+        page.children ~= [splitter, scrollbar];
+        assert(provider.createControl(UiControlHandle.init, page, handle, failure) == UiStatus.success,
+            failure.describe());
+        assert(provider.destroyControl(provider.findControl(removed)));
+        assert(!provider.findControl("splitter").isValid());
+        assert(provider.findControl("scrollbar").isValid() == (removed == "second"));
+        if (removed != "page")
+            assert(provider.destroyControl(handle));
+        assert(provider.controls.length == 0);
+    }
 
     // Native centered menu layout (shared fixture with Designer unit tests).
     import std.math : abs;
