@@ -13,7 +13,7 @@ import bluelava.designer.pages : modelerSurfaceIdentifier, previewSurface, sprit
 import bluelava.modules.audio.api : AudioCapability, audioCapability, SoundHandle, AudioStatus;
 import bluelava.designer.recorded_layer : RecordedLayer;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, ProjectComposition,
-    physicsColliderComponentType, sceneShown;
+    entityComponent, physicsColliderComponentType, sceneShown;
 import bluelava.cooking.desktop : pngFile;
 import bluelava.core.component_pool : ComponentStatus;
 import bluelava.core.context : EngineContext;
@@ -551,14 +551,9 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
                 transform.scale = entity.scale;
                 transforms[entityRow] = transform;
                 names[entityRow] = entity.name;
-                foreach (component; composition.nodes)
-                {
-                    if (component.kind == CompositionNodeKind.component && component.parent == entityRow &&
-                        component.name == physicsColliderComponentType)
-                    {
-                        colliders[entityRow] = readViewportCollider(component.properties);
-                    }
-                }
+                size_t collider;
+                if (entityComponent(composition, entityRow, physicsColliderComponentType, collider))
+                    colliders[entityRow] = readViewportCollider(composition.nodes[collider].properties);
                 // The scene the game shows comes first, so both show the same one.
                 if (!hasHost || (!hostShown && sceneShown(composition, entityRow)))
                 {
