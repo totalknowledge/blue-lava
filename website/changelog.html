@@ -25,7 +25,7 @@
 <p>Built against <a href="https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1231">Sulfur 0.26.1231</a>.</p>
 <ul>
 <li><strong>Drawing only what changes.</strong> The Designer now draws and presents a frame only when something on screen changed, so an open project left alone uses almost no processor or graphics time. Panes redraw on demand by default. A pane that shows something new every frame sets <code>redrawEveryFrame</code>, and a video cutscene does so itself. The Player still draws every frame.</li>
-<li><strong>Updated to Sulfur 0.26.1231.</strong> Sulfur now decides when an interface has to be drawn again, which replaces Blue Lava’s own tracking. Hovering, typing and scrolling redraw the interface in less time.</li>
+<li><strong>Updated to Sulfur 0.26.1231.</strong> Sulfur now decides when an interface has to be drawn again, which replaces Blue Lava’s own tracking.</li>
 <li><strong>Designer interface.</strong> Long labels wrap onto more lines instead of being cut off, and the script permission table shows its rows.</li>
 <li><strong>Tests and CI.</strong> CI opens the Designer on every page and fails if it draws while idle or misses a change. Pull requests compare the Designer’s frame times with their base.</li>
 </ul>

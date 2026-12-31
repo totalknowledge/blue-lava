@@ -7,7 +7,7 @@ Blue Lava runs D applications, simulations and games on Linux and native Windows
 ## What changed
 
 - **Drawing only what changes.** The Designer now draws and presents a frame only when something on screen changed, so an open project left alone uses almost no processor or graphics time. Panes redraw on demand by default. A pane that shows something new every frame sets `redrawEveryFrame`, and a video cutscene does so itself. The Player still draws every frame.
-- **Updated to Sulfur 0.26.1231.** Sulfur now decides when an interface has to be drawn again, which replaces Blue Lava's own tracking. Hovering, typing and scrolling redraw the interface in less time.
+- **Updated to Sulfur 0.26.1231.** Sulfur now decides when an interface has to be drawn again, which replaces Blue Lava's own tracking.
 - **Designer interface.** Long labels wrap onto more lines instead of being cut off, and the script permission table shows its rows.
 - **Tests and CI.** CI opens the Designer on every page and fails if it draws while idle or misses a change. Pull requests compare the Designer's frame times with their base.
 
