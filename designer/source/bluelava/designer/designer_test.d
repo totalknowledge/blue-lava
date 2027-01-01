@@ -491,10 +491,10 @@ unittest
     auto menu = findDescription(root, buildMenuIdentifier);
     assert(menu !is null);
     assert(menu.kind == UiControlKind.dropdown && menu.dropdownKind == UiDropdownKind.menu);
-    assert(menu.dropdownItems.length == 6);
-    string[] buildLabels = ["Run", "Run with Designer Overlay", "Build and Run", "Build", "Package...", "Clean"];
+    assert(menu.dropdownItems.length == 8);
+    string[] buildLabels = ["Run", "Run with Designer Overlay", "Build and Run", "Build", "Package...", "Clean", "Run local multiplayer", "Stop multiplayer"];
     ulong[] buildIds = [buildRunItem, buildRunOverlayItem, buildBuildAndRunItem, buildBuildItem, buildPackageItem,
-        buildCleanItem];
+        buildCleanItem, buildMultiplayerItem, stopMultiplayerItem];
     foreach (index, label; buildLabels)
     {
         assert(menu.dropdownItems[index].id == buildIds[index], label);
@@ -1265,11 +1265,18 @@ unittest
             !runner.started.canFind("--interface");
     }
 
-    assert(labels() == ["Run project", "Run with Designer Overlay", "Build and Run project", "Build", "Package...", "Clean"]);
+    assert(labels() == ["Run project", "Run with Designer Overlay", "Build and Run project", "Build", "Package...", "Clean", "Run local multiplayer", "Stop multiplayer"]);
     assert(ui.texts[runTargetIdentifier] == "Run starts the whole project.");
     assert(!ui.visible[runProjectIdentifier] && !ui.visible[runLastIdentifier]);
     controller.onUiEvent(menuEvent(buildRunItem));
     assert(runsProject());
+    finish(0);
+
+    controller.onUiEvent(menuEvent(buildMultiplayerItem));
+    assert(runsProject() && runner.started.canFind("--designer-multiplayer"));
+    assert(ui.enabled[buildMenuIdentifier]);
+    controller.onUiEvent(menuEvent(stopMultiplayerItem));
+    assert(runner.sent[$ - 1] == "stop");
     finish(0);
 
     import bluelava.designer.modeling : DomainViewport;
@@ -1292,7 +1299,7 @@ unittest
     assert(labels()[0].startsWith("Run from domain Cave (cave"));
     selectRow("Domain: Trench");
     assert(labels() == ["Run from domain Trench", "Run with Designer Overlay", "Build and Run from domain Trench", "Run project",
-        "Build and Run project", "Build", "Package...", "Clean"], labels().to!string);
+        "Build and Run project", "Build", "Package...", "Clean", "Run local multiplayer", "Stop multiplayer"], labels().to!string);
     assert(ui.texts[runTargetIdentifier] == "Run starts from domain Trench and skips: " ~
         "startup timeline, startup screen hud.", ui.texts[runTargetIdentifier]);
     assert(ui.visible[runProjectIdentifier]);
