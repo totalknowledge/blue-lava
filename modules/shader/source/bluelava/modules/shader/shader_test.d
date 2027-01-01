@@ -740,11 +740,39 @@ unittest
     frame(context);
     assert(drawnPixel(graphics, swappedSurface, 0, 0) == [0, 0, 255, 255]);
 
+    ubyte[4] previewGreen, previewWhite;
+    // The editor changes parameters on the same program and presentation.
+    {
+        import bluelava.modules.scene.presentation_sulfur_provider : SulfurScenePresentationModule;
+        import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess;
+        auto preview = cast(SulfurScenePresentationModule) presentations;
+        auto native = (cast(SulfurSceneAccess) scenes).nativeInstance(instance);
+        uint[] meshes;
+        foreach (uint i; 0 .. sulfur_scene_instance_get_asset(native).node_count)
+            if (sulfur_scene_node_mesh(native, i) !is null) meshes ~= i;
+        auto code = cast(immutable(ubyte)[]) read("modules/shader/tests/tint.frag.spv");
+        auto original = drawnPixel(graphics, plainSurface, center, center);
+        assert(preview.previewFragment(plainPresentation, meshes, -1, code, null, [0f, 1f, 0f, 1f]));
+        frame(context);
+        auto green = drawnPixel(graphics, plainSurface, center, center);
+        previewGreen = green;
+        import std.conv : to;
+        assert(green[0] < 60 && green[1] > 200 && green[2] < 60, green.to!string);
+        assert(preview.previewFragment(plainPresentation, meshes, -1, code, null, [1f, 1f, 1f, 1f]));
+        frame(context);
+        auto white = drawnPixel(graphics, plainSurface, center, center);
+        previewWhite = white;
+        assert(white[0] > 200 && white[1] > 200 && white[2] > 200, white.to!string);
+        assert(preview.previewFragment(plainPresentation, meshes, -1, null, null, [0f, 0f, 0f, 0f]));
+        frame(context);
+        assert(drawnPixel(graphics, plainSurface, center, center) == original);
+    }
+
     // The tint shader's default color is green, which the swap leaves green.
     assert(domain.components().attach(box, ShaderMaterialComponent("memory://tint")) == ComponentStatus.success);
     frame(context);
     drawn = drawnPixel(graphics, plainSurface, center, center);
-    assert(drawn[0] < 60 && drawn[1] > 200 && drawn[2] < 60, "the entity's geometry shader did not run");
+    assert(drawn == previewGreen, "the entity shader and the green preview differ");
     drawn = drawnPixel(graphics, swappedSurface, center, center);
     assert(drawn[0] < 60 && drawn[1] > 200 && drawn[2] < 60);
     assert(drawnPixel(graphics, plainSurface, 0, 0) == [0, 0, 255, 255]);
@@ -753,7 +781,7 @@ unittest
     assert(shaders.setParameter(box, "color", [1, 1, 1, 1], shaderFailure) == ShaderStatus.success);
     frame(context);
     drawn = drawnPixel(graphics, plainSurface, center, center);
-    assert(drawn[0] > 200 && drawn[1] > 200 && drawn[2] > 200, "the shader parameters did not reach the draw");
+    assert(drawn == previewWhite, "the entity shader and the white preview differ");
 
     assert(domain.components().remove!ShaderMaterialComponent(box) == ComponentStatus.success);
     frame(context);

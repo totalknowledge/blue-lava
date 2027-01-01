@@ -153,6 +153,16 @@ In **Input**, choose **Add context**, **Add action** and **Add key** to set up a
 
 Select an action to see what triggers it and what uses it. **Triggered by** lists its keys, buttons and sticks. **Used by** lists the scripts and cutscenes that read it, with buttons that open the script at that line or show the entity it is attached to. **Not used** means that nothing in the project reads the action. **Use cannot be determined** means that a script works out the name of the action while it runs, or that the project has a compiled script without readable source or a native module. For an action that nothing receives, choose what should react and a script under **Connect it**, then **Continue on Script page**. Designer reads the script files without running them.
 
+### Edit a material while looking at the mesh
+
+In the Domain Modeler select an entity, open **Entity preview** and choose **All sections** or a section number. A number selects that section on each mesh of the entity. Enter a color such as `#CF9343` and drag the sliders. The preview updates before you release the slider.
+
+- **Lit · PBR** keeps the mesh's existing texture maps and uses color, roughness and metallic.
+- **Multiply → Unlit** tints an image from the game's `asset` folder. Leave the texture empty for a solid color. **Add → Unlit** adds color to the image. Gain controls the strength of the color. The diagram shows how the inputs feed the output.
+- **Save shared** writes the named material and binds it to this entity. Load that file on another entity and save shared to reuse it. **Save a copy** creates a separate resource and changes only the selected entity's binding. Closing without saving discards the preview. Undo restores the previous files.
+
+Lit materials live in `asset/materials`. Unlit graphs and generated fragment shaders live in `shader`. Edit the JSON graph through Designer because saving regenerates its fragment source. The development tools compile it to SPIR-V. The production Player loads the cooked program.
+
 ### Translate and preview a menu
 
 In **UI Designer**, save the interface and choose **Extract text**. Give each label and button a unique identifier first. Select a control to see its message key, translation and fallback source in the inspector. Enter a locale such as `fr`, edit the translation and choose **Save translation**. The **Default** field sets the project fallback. Select a language above the canvas to preview it, **Pseudo (+30%)** to stress the layout or **Source** to return to the original. Previewing leaves saved preferences and UI files alone.

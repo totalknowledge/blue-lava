@@ -1150,6 +1150,13 @@ public bool parseShaderDefinitionJson(string jsonText, string fallbackId,
                 }
             }
         }
+        def.parameterBlockSize = cast(uint) jInt(root, "parameterBlockSize", 0);
+        if (auto textures = "textures" in root)
+        {
+            foreach (item; textures.array)
+                def.textures ~= ShaderTextureBinding(jStr(item, "name"), cast(uint) jInt(item, "slot", 0),
+                    jStr(item, "defaultTexture"));
+        }
         if (auto parms = "parameters" in root)
         {
             if (parms.type == JSONType.array)

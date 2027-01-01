@@ -1232,6 +1232,12 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     try
     {
         string[string] childEnvironment;
+        // The development Player recooks on changes. Its own runfiles need
+        // not include the shader tools shipped beside the CLI.
+        string compiler, validator;
+        locator.findShaderTools(compiler, validator);
+        if (compiler.length) childEnvironment["GLSLC"] = compiler;
+        if (validator.length) childEnvironment["SPIRV_VAL"] = validator;
         string backendDirectory = useHeadless ? null : locator.findAudioBackendDirectory();
         if (backendDirectory.length != 0)
         {

@@ -2586,10 +2586,11 @@ unittest
             return name;
         }
         void stopPreview() { clip = null; }
+        size_t previewSectionCount() { return 2; }
         string previewMaterial(const(PreviewMaterial)* surface)
         {
             material = surface is null ? PreviewMaterial.init : *surface;
-            return "Material";
+            return null;
         }
         void endPreview(const ProjectComposition composition) { open = false; }
     }
@@ -2668,6 +2669,22 @@ unittest
     closeSelector(ui, controller, file);
     assert(viewport.visible && viewport.open && viewport.material.metallic == 1);
     assert(viewport.material.color[1] == 0.5f && viewport.material.roughness == 0.2f);
+    UiEvent change;
+    change.kind = UiEventKind.sliderPreviewChanged;
+    change.controlIdentifier = surfaceRoughness;
+    change.value = 83;
+    controller.onUiEvent(change);
+    assert(viewport.material.roughness == 0.83f && readText(path) == prefab);
+    change.kind = UiEventKind.dropdownSelectionChanged;
+    change.controlIdentifier = surfaceSection;
+    change.itemId = 3;
+    controller.onUiEvent(change);
+    assert(viewport.material.section == 1);
+    change.kind = UiEventKind.dropdownSelectionChanged;
+    change.controlIdentifier = surfaceOutput;
+    change.itemId = 3;
+    controller.onUiEvent(change);
+    assert(ui.texts[previewStatus].canFind("requires a texture"));
     write(file, `{"baseColor":[0,2,0]}`);
     controller.onUiEvent(buttonEvent(previewLoad));
     closeSelector(ui, controller, file);
@@ -2684,6 +2701,55 @@ unittest
     modal.kind = UiEventKind.modalClosed;
     controller.onUiEvent(modal);
     assert(!viewport.open && readText(path) == prefab);
+
+    import bluelava.designer.modeling : saveSurface, readPreviewMaterial, SurfaceOutput;
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.cooking.source_parser : parseShaderDefinitionJson;
+    import bluelava.core.shader_model : ShaderDefinition, validateShaderDefinition;
+    auto composition = readProjectComposition(project);
+    size_t entity = size_t.max;
+    foreach (i, node; composition.nodes)
+        if (node.name == "Dog") entity = i;
+    assert(entity < composition.nodes.length);
+    PreviewMaterial graph;
+    graph.roughness = 0.3f;
+    graph.metallic = 0.9f;
+    graph.color = [1f, 0.8f, 0.4f];
+    string sharedName = saveSurface(composition, entity, graph, "gold", false);
+    assert(parseJSON(readText(path))["entities"][0]["components"].array[$-1]["properties"]["surface"].str == sharedName);
+    string asset = buildPath(game, "asset", "materials", "gold.json");
+    string error;
+    PreviewMaterial loaded;
+    assert(readPreviewMaterial(asset, loaded, error) && graph == loaded, error);
+    composition = readProjectComposition(project);
+    graph.metallic = 0;
+    assert(saveSurface(composition, entity, graph, "gold", true) != sharedName);
+    assert(readPreviewMaterial(asset, loaded, error) && loaded.metallic == 0.9f);
+    graph.texture = "content://@asset:gold.png";
+    graph.output = SurfaceOutput.multiply;
+    composition = readProjectComposition(project);
+    saveSurface(composition, entity, graph, "paint", false);
+    assert(parseJSON(readText(path))["entities"][0]["components"].array[$-1]["properties"]["shader"].str == "game://surface-paint");
+    string definition = buildPath(game, "shader", "surface-paint.json");
+    assert(readPreviewMaterial(definition, loaded, error) && loaded == graph, error);
+    ShaderDefinition shader;
+    assert(parseShaderDefinitionJson(readText(definition), "", shader, error), error);
+    assert(shader.textures[0].defaultTexture == graph.texture && shader.parameterBlockSize == 16);
+    shader.stages[0].program = "content://@shader:surface-paint.spv";
+    assert(validateShaderDefinition(shader, error), error);
+    immutable(ubyte)[] code;
+    assert(ContentCooker.previewFragment(loaded.fragment(), code, error), error);
+    assert(code.length && readText(buildPath(game, "shader", "surface-paint.frag")) == loaded.fragment());
+    assert(readText(buildPath(game, "manifest.json")).canFind("bluelava.shader"));
+    composition = readProjectComposition(project);
+    graph.output = SurfaceOutput.pbr;
+    graph.texture = null;
+    graph.roughness = 0.7f;
+    saveSurface(composition, entity, graph, "gold", false, asset);
+    assert(readPreviewMaterial(asset, loaded, error) && loaded.roughness == 0.7f);
+    foreach (entry; parseJSON(readText(path))["entities"][0]["components"].array)
+        if (entry["typeIdentifier"].str == "bluelava.shader.material")
+            assert(entry["properties"]["shader"].str == "");
 }
 
 unittest

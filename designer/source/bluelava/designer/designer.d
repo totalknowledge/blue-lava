@@ -1129,6 +1129,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private size_t selectedNode = size_t.max;
     private bool selectingFromViewport;
     private bool previewOpen;
+    private PreviewMaterial surfaceGraph;
+    private string openedSurface;
+    private bool fillingSurface;
     private enum ulong previewFieldBase = 1_000_000;
     private string[] previewValues;
     private string[] previewClips;
@@ -3996,6 +3999,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         size_t component;
         bool own = entity != size_t.max &&
             entityComponent(composition, entity, sceneMaterialComponentType, component);
+        size_t shader;
+        bool linked = own && ("surface" in composition.nodes[component].properties) &&
+            composition.nodes[component].properties["surface"].str.length != 0;
+        if (entity != size_t.max && entityComponent(composition, entity, surfaceShaderType, shader))
+        {
+            auto properties = composition.nodes[shader].properties;
+            linked = linked || (properties.type == JSONType.object && ("shader" in properties) &&
+                properties["shader"].str.length != 0);
+        }
+        cast(void) ui.setEnabled(ui.findControl(modelerColorFieldIdentifier), !linked);
+        if (linked)
+        {
+            setField(modelerColorFieldIdentifier, "");
+            setField(modelerColorNoteIdentifier, "Open Entity preview to edit the linked material.");
+            cast(void) ui.setVisible(ui.findControl(modelerColorClearIdentifier), false);
+            cast(void) ui.setVisible(ui.findControl(modelerColorSampleIdentifier), false);
+            return;
+        }
         string text = own ? baseColorText(composition.nodes[component].properties) : "";
         setField(modelerColorFieldIdentifier, text);
         setField(modelerColorNoteIdentifier, own ?
@@ -7516,6 +7537,107 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             (model.warnings.length ? " " ~ model.warnings[0] : ""));
     }
 
+    private void showSurface(PreviewMaterial graph, string path = null)
+    {
+        import std.format : format;
+        import std.math : round;
+        fillingSurface = true;
+        scope (exit) fillingSurface = false;
+        surfaceGraph = graph;
+        openedSurface = path;
+        string name = path.length ? stripExtension(baseName(path)) : "material";
+        if (graph.output != SurfaceOutput.pbr && name.startsWith("surface-")) name = name[8 .. $];
+        setField(surfaceName, name);
+        string rgb = "#";
+        foreach (channel; graph.color) rgb ~= format!"%02X"(cast(uint) round(channel * 255));
+        setField(surfaceColor, rgb);
+        setField(surfaceTexture, graph.texture);
+        cast(void) ui.selectDropdownItem(ui.findControl(surfaceSection), graph.section + 2);
+        cast(void) ui.selectDropdownItem(ui.findControl(surfaceOutput), cast(ulong) graph.output + 1);
+        cast(void) ui.setValue(ui.findControl(surfaceRoughness), graph.roughness * 100);
+        cast(void) ui.setValue(ui.findControl(surfaceMetallic), graph.metallic * 100);
+        cast(void) ui.setValue(ui.findControl(surfaceGain), graph.gain * 100);
+        enableSurfaceInputs();
+    }
+
+    private void enableSurfaceInputs()
+    {
+        bool lit = surfaceGraph.output == SurfaceOutput.pbr;
+        setField(surfaceFlow, lit ? "Mesh maps × Color → PBR (roughness, metallic)" :
+            surfaceGraph.output == SurfaceOutput.add ? "Texture + (Color × Gain) → Unlit" :
+            "Texture × (Color × Gain) → Unlit");
+        foreach (id; [surfaceRoughness, surfaceMetallic])
+            cast(void) ui.setEnabled(ui.findControl(id), lit);
+        cast(void) ui.setEnabled(ui.findControl(surfaceGain), !lit);
+    }
+
+    private void reopenSurface(size_t entity, EntityPreview preview)
+    {
+        UiDropdownItem[] items = [UiDropdownItem(1, 0, 1, "All sections")];
+        foreach (i; 0 .. preview.previewSectionCount())
+            items ~= UiDropdownItem(i + 2, 0, i + 2, "Section " ~ i.to!string);
+        cast(void) ui.setDropdownItems(ui.findControl(surfaceSection), items);
+        showSurface(PreviewMaterial.init);
+        foreach (type; [surfaceShaderType, sceneMaterialComponentType])
+        {
+            size_t index;
+            if (!entityComponent(composition, entity, type, index)) continue;
+            auto properties = composition.nodes[index].properties;
+            bool shader = type == surfaceShaderType;
+            string field = shader ? "shader" : "surface";
+            if (properties.type != JSONType.object || !(field in properties))
+            {
+                if (!shader) setField(surfaceColor, baseColorText(properties));
+                continue;
+            }
+            string resource = properties[field].str;
+            string prefix = shader ? surfaceShaderPrefix : surfaceAssetPrefix;
+            if (!resource.startsWith(prefix)) continue;
+            string file = resource[prefix.length .. $];
+            if (file != baseName(file) || file.canFind("..")) continue;
+            string path = shader ? buildPath(composition.sourceRoot, "shader", "surface-" ~ file ~ ".json") :
+                buildPath(composition.sourceRoot, "asset", "materials", file);
+            PreviewMaterial graph;
+            string error;
+            if (readPreviewMaterial(path, graph, error))
+            {
+                if ("section" in properties) graph.section = cast(int) properties["section"].integer;
+                showSurface(graph, path);
+                string problem = preview.previewMaterial(&graph);
+                setField(previewStatus, problem.length ? problem : "Editing " ~ baseName(path));
+            }
+            else setField(previewStatus, error);
+            break;
+        }
+    }
+
+    private void updateSurface(EntityPreview preview, string action)
+    {
+        import std.exception : enforce;
+        try
+        {
+            float[4] rgb;
+            string hex = fieldText(surfaceColor).strip;
+            enforce(hex.length == 7 && parseColor(hex, rgb), "Color input needs #RRGGBB.");
+            surfaceGraph.color[] = rgb[0 .. 3];
+            surfaceGraph.texture = fieldText(surfaceTexture).strip;
+            surfaceGraph.validate();
+            string status = preview.previewMaterial(&surfaceGraph);
+            setField(previewStatus, status.length ? status : "Previewing material. Save to keep changes.");
+            if (status.length || (action != surfaceSave && action != surfaceCopy)) return;
+            size_t entity = compositionEntity(composition, selectedNode);
+            enforce(entity < composition.nodes.length, "Select an entity to save its material.");
+            auto resource = saveSurface(composition, entity, surfaceGraph, fieldText(surfaceName).strip,
+                action == surfaceCopy, openedSurface, (FileState[] before) => recordModeler("Save material", before));
+            endEntityPreview();
+            closeDialog(previewDialog);
+            viewport.refreshResources([resource]);
+            refreshComposition();
+            showStatus("Saved " ~ resource);
+        }
+        catch (Exception ex) { setField(previewStatus, ex.msg); }
+    }
+
     private void beginEntityPreview()
     {
         size_t entity = compositionEntity(composition, selectedNode);
@@ -7557,6 +7679,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setChecked(previewSound, sound);
         setField(previewStatus, visual ? "Drag to orbit or pan. Scroll to zoom. Changes are temporary." :
             sound ? "Play the attached audio source." : "Fields only. No scene or sound available.");
+        if (visual) reopenSurface(entity, preview);
+        foreach (id; [surfaceCopy, surfaceSave])
+            cast(void) ui.setEnabled(ui.findControl(id), parts.length != 0);
         previewOpen = true;
         if (ui.openModal(ui.findControl(previewDialog)) != UiStatus.success)
             endEntityPreview();
@@ -7588,6 +7713,33 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         auto preview = cast(EntityPreview) viewport;
         if (!previewOpen || preview is null || !event.controlIdentifier.startsWith(previewDialog ~ "."))
             return false;
+        if (fillingSurface) return true;
+        string id = event.controlIdentifier;
+        if (event.kind == UiEventKind.dropdownSelectionChanged && id == surfaceSection && event.itemId)
+        {
+            surfaceGraph.section = cast(int) event.itemId - 2;
+            updateSurface(preview, id);
+        }
+        if (event.kind == UiEventKind.dropdownSelectionChanged && id == surfaceOutput &&
+            event.itemId >= 1 && event.itemId <= 3)
+        {
+            surfaceGraph.output = cast(SurfaceOutput) (event.itemId - 1);
+            if (surfaceGraph.output == SurfaceOutput.pbr) setField(surfaceTexture, "");
+            enableSurfaceInputs();
+            updateSurface(preview, id);
+        }
+        if (event.kind == UiEventKind.sliderPreviewChanged || event.kind == UiEventKind.sliderValueChanged)
+        {
+            float amount = cast(float)(event.value / 100);
+            if (id == surfaceRoughness) surfaceGraph.roughness = amount;
+            else if (id == surfaceMetallic) surfaceGraph.metallic = amount;
+            else if (id == surfaceGain) surfaceGraph.gain = amount;
+            else return true;
+            updateSurface(preview, id);
+        }
+        if (event.kind == UiEventKind.textChanged &&
+            (id == surfaceColor || id == surfaceTexture))
+            updateSurface(preview, id);
         if (event.kind == UiEventKind.collectionCheckChanged && event.controlIdentifier == previewFields &&
             event.integerValue > 0)
             preview.showPreviewPart(cast(size_t) event.integerValue - 1, event.flag);
@@ -7609,8 +7761,35 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 preview.stopPreview();
                 setField(previewStatus, "Playback stopped.");
                 break;
+            case surfaceSave:
+            case surfaceCopy: updateSurface(preview, id); break;
             case previewReset:
-                setField(previewStatus, preview.previewMaterial(null));
+                showSurface(PreviewMaterial.init);
+                auto problem = preview.previewMaterial(null);
+                setField(previewStatus, problem.length ? problem : "Original surfaces restored.");
+                break;
+            case surfaceChoose:
+                string assets = buildPath(composition.sourceRoot, "asset");
+                openSelector("Choose a project texture", UiFileSelectorMode.file, assets, imageExtensions,
+                    (string path) {
+                        import std.path : relativePath;
+                        import std.string : replace;
+                        if (!previewOpen) return;
+                        string file = relativePath(path, assets).replace("\\", "/");
+                        if (file.startsWith("../") || file.canFind(':'))
+                        {
+                            setField(previewStatus, "Choose an image under the project asset folder.");
+                            return;
+                        }
+                        if (surfaceGraph.output == SurfaceOutput.pbr)
+                        {
+                            surfaceGraph.output = SurfaceOutput.multiply;
+                            cast(void) ui.selectDropdownItem(ui.findControl(surfaceOutput), 2);
+                            enableSurfaceInputs();
+                        }
+                        setField(surfaceTexture, "content://@asset:" ~ file);
+                        updateSurface(preview, surfaceTexture);
+                    });
                 break;
             case previewLoad:
                 openSelector("Load preview material", UiFileSelectorMode.file, composition.sourceRoot, [".json"],
@@ -7619,8 +7798,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                             return;
                         PreviewMaterial material;
                         string error;
-                        setField(previewStatus, readPreviewMaterial(path, material, error) ?
-                            preview.previewMaterial(&material) ~ "  " ~ baseName(path) : error);
+                        if (!readPreviewMaterial(path, material, error)) setField(previewStatus, error);
+                        else
+                        {
+                            showSurface(material, path);
+                            auto issue = preview.previewMaterial(&material);
+                            setField(previewStatus, issue.length ? issue : "Previewing " ~ baseName(path));
+                        }
                     });
                 break;
             default: break;

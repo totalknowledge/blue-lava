@@ -128,6 +128,9 @@ struct SceneMaterialComponent
     @Editable double baseColorRed = 1;
     @Editable double baseColorGreen = 1;
     @Editable double baseColorBlue = 1;
+    /// Optional shared PBR asset. A negative section applies to every section.
+    @Editable string surface;
+    @Editable int section = -1;
 }
 
 @Component("bluelava.scene.environment")

@@ -2719,6 +2719,20 @@ final class ContentCooker
         return true;
     }
 
+    /// Compile the same source the package will use, without writing to the project.
+    static bool previewFragment(string source, out immutable(ubyte)[] code, out string error)
+    {
+        import std.file : tempDir, write, remove;
+        import std.uuid : randomUUID;
+        import std.conv : to;
+        string path = buildPath(tempDir(), "material-" ~ randomUUID().to!string ~ ".frag");
+        write(path, source);
+        scope (exit) remove(path);
+        return compileShaderToSpirv(path, ShaderStage.fragment,
+            resolveToolPath("", "", "GLSLC", "glslc"), resolveToolPath("", "", "SPIRV_VAL", "spirv-val"),
+            code, error);
+    }
+
     private static bool compileShaderToSpirv(string sourcePath, ShaderStage stage,
         string glslcPath, string spirvValPath, out immutable(ubyte)[] spvBytes, out string error)
     {
