@@ -246,6 +246,10 @@ enum modelerScaleZIdentifier = "designer.modeler.scale-z";
 enum reimportModel = "designer.modeler.reimport";
 enum reimportNote = "designer.modeler.reimport-note";
 enum modelImportDialog = "designer.dialog.model-import";
+enum previewMode = previewDialog ~ ".mode";
+enum previewMainPanel = previewDialog ~ ".main-controls";
+enum particlePanel = previewDialog ~ ".particles";
+enum fx = particlePanel ~ ".";
 enum previewEntity = "designer.modeler.preview";
 enum previewDialog = "designer.dialog.entity-preview";
 enum previewSurface = previewDialog ~ ".surface";
@@ -1915,6 +1919,45 @@ UiControlDescription entityPreviewDialog()
     output.accessibilityName = "Shader operation and output";
     foreach (i, label; ["Lit · PBR", "Multiply → Unlit", "Add → Unlit"])
         output.dropdownItems ~= UiDropdownItem(i + 1, 0, i + 1, label);
+    import bluelava.designer.particles : particleShapes;
+    UiControlDescription mode = clips;
+    mode.identifier = previewMode;
+    mode.accessibilityName = "Entity preview mode";
+    mode.dropdownItems = [UiDropdownItem(1, 0, 1, "Materials and animation"),
+        UiDropdownItem(2, 0, 2, "Particles")];
+    UiControlDescription shape = clips;
+    shape.identifier = fx ~ "shape";
+    shape.accessibilityName = "Emission shape";
+    foreach (i, label; particleShapes)
+        shape.dropdownItems ~= UiDropdownItem(i + 1, 0, i + 1, label);
+    UiControlDescription setting(string key, string caption)
+    {
+        return row([wrappedLabel(fx ~ key ~ ".label", caption), input(fx ~ key, caption)]);
+    }
+    UiControlDescription particles = {
+        kind: UiControlKind.column,
+        identifier: particlePanel,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        visible: false,
+        gap: 4,
+        children: [
+            row([shape, setting("dimension", "Shape XYZ"), setting("velocity", "Velocity XYZ")]),
+            row([setting("maxParticles", "Limit"), setting("rate", "Per sec"), setting("burst", "Burst"),
+                setting("lifetime", "Life (s)")]),
+            row([setting("speed", "Speed"), setting("angularSpread", "Spread (rad)"), setting("size", "Size")]),
+            row([setting("scale", "Size × start / mid / end"), setting("colorStart", "Start RGBA"),
+                setting("colorEnd", "End RGBA")]),
+            row([modelerButton(fx ~ "choose", "Texture…", "Choose an image from game assets"),
+                input(fx ~ "texture", "Image or mesh resource, blank for a quad"),
+                modelerButton(fx ~ "restart", "Restart", "Start the emitter from its initial state"),
+                modelerButton(fx ~ "pause", "Pause", "Pause or resume this emitter"),
+                modelerButton(fx ~ "stop", "Stop", "Remove all preview particles")]),
+            row([input(fx ~ "name", "Effect name"),
+                modelerButton(fx ~ "save", "Save effect", "Save a reusable preset in this project"),
+                modelerButton(fx ~ "load", "Load effect…", "Load a saved preset"),
+                modelerButton(fx ~ "attach", "Attach", "Apply the settings to this entity")]),
+        ],
+    };
     dialog.modal.title = "Entity preview";
     dialog.modal.blocking = true;
     dialog.modal.dimBackground = true;
@@ -1922,7 +1965,7 @@ UiControlDescription entityPreviewDialog()
     dialog.modal.contentSized = true;
     dialog.modalActions = [UiModalActionDescription(2, "Close", true, true, true)];
     dialog.modalBody = [
-        wrappedLabel(previewName, ""),
+        row([wrappedLabel(previewName, ""), mode]),
         row([surface, fields]),
         row([checkedBox(previewSolo, "Isolate", true), checkedBox(previewGrid, "Grid", false),
             checkedBox(previewLoop, "Loop", false), checkedBox(previewSound, "Sound", true),
@@ -1941,8 +1984,16 @@ UiControlDescription entityPreviewDialog()
             modelerButton(surfaceCopy, "Save a copy", "Give the selected entity a new material"),
             modelerButton(previewLoad, "Load material…", "Try a surface material from a JSON file"),
             modelerButton(previewReset, "Original material", "Restore the authored surfaces")]),
-        wrappedLabel(previewStatus, "Closing discards unsaved edits."),
     ];
+    UiControlDescription mainPanel = {
+        kind: UiControlKind.column,
+        identifier: previewMainPanel,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        gap: 4,
+        children: dialog.modalBody[2 .. $],
+    };
+    dialog.modalBody = dialog.modalBody[0 .. 2] ~ [mainPanel, particles,
+        wrappedLabel(previewStatus, "Closing discards unsaved edits.")];
     return dialog;
 }
 

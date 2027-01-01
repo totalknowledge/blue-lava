@@ -47,6 +47,7 @@ d_library(
         "source/bluelava/designer/interface_designer.d",
         "source/bluelava/designer/json_text.d",
         "source/bluelava/designer/modeling.d",
+        "source/bluelava/designer/particles.d",
         "source/bluelava/designer/tiles.d",
         "source/bluelava/designer/sprites.d",
         "source/bluelava/designer/timeline.d",
@@ -71,6 +72,25 @@ d_library(
 
 # The Domain Modeler's live viewport: one domain of the open project presented through the Sulfur
 # scene presentation provider, with the editor camera, picking and gizmos.
+VIEWPORT_DEPS = [
+    ":designer",
+    "//cooking:bluelava_cooking",
+    "//core:bluelava_core",
+    "//integrations/sulfur:bluelava_sulfur",
+    "//modules/audio:audio_api",
+    "//modules/graphics:graphics_api",
+    "//modules/graphics:graphics_sulfur",
+    "//modules/input:input_sulfur",
+    "//modules/scene:scene_api",
+    "//modules/scene:scene_entity_api",
+    "//modules/scene:scene_presentation_api",
+    "//modules/scene:scene_presentation_sulfur",
+    "//modules/scene:scene_sulfur",
+    "//modules/ui:ui_api",
+    "//modules/ui:ui_sulfur",
+    "@sulfur_sdk//:sulfur_window",
+]
+
 d_library(
     name = "designer_viewport",
     srcs = [
@@ -79,24 +99,19 @@ d_library(
         "source/bluelava/designer/viewport.d",
     ],
     imports = ["source"],
-    deps = [
-        ":designer",
-        "//cooking:bluelava_cooking",
-        "//core:bluelava_core",
-        "//integrations/sulfur:bluelava_sulfur",
-        "//modules/audio:audio_api",
-        "//modules/graphics:graphics_api",
-        "//modules/graphics:graphics_sulfur",
-        "//modules/input:input_sulfur",
-        "//modules/scene:scene_api",
-        "//modules/scene:scene_entity_api",
-        "//modules/scene:scene_presentation_api",
-        "//modules/scene:scene_presentation_sulfur",
-        "//modules/scene:scene_sulfur",
-        "//modules/ui:ui_api",
-        "//modules/ui:ui_sulfur",
-        "@sulfur_sdk//:sulfur_window",
+    deps = VIEWPORT_DEPS,
+)
+
+d_test(
+    name = "particle_preview_test",
+    srcs = [
+        "source/bluelava/designer/recorded_layer.d",
+        "source/bluelava/designer/viewport.d",
     ],
+    imports = ["source"],
+    deps = VIEWPORT_DEPS,
+    data = DESIGNER_RUNTIME_DATA,
+    linkopts = DESIGNER_LINKOPTS,
 )
 
 d_binary(

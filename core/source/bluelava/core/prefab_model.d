@@ -401,7 +401,8 @@ package Prefab mergeInheritedPrefab(const ref Prefab basePrefab, const ref Prefa
     return merged;
 }
 
-private PropertyValue coerceUntypedNumeric(const ref PrefabPropertyValue prop,
+/// Resolve JSON integer literals against the target field for both prefab and editor assignments.
+PropertyValue coerceUntypedNumeric(const ref PrefabPropertyValue prop,
     const ref TypeDescriptor desc)
 {
     if (!prop.untypedNumeric)

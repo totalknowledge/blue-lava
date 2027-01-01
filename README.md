@@ -178,6 +178,24 @@ Send `project/game/asset/localization.json` to translators. Import replaces the 
 
 In **Translation**, enter plain text or plural forms such as `{"one":"{count} life","other":"{count} lives"}`. Set **Arguments** to `{"count":3}`. The **Fonts** field accepts an ordered list like `["content://@asset:fonts/menu.ttf"]`. **Assets** maps image resources, for example `{"content://@asset:play.png":"content://@asset:jouer.png"}`. Set `"rtl":true` on a locale in the catalog to request mirrored layout. Use fonts that cover the target scripts. In gameplay scripts, `bluelava.ui_set_locale("ja")` switches open menus without saving a player preference.
 
+### Preview and reuse a particle effect
+
+Select an entity in Domain Modeler, open **Preview entity**, and switch to
+**Particles**. Choose an emission shape and enter XYZ values separated by
+spaces. For a one-shot effect, set **Per sec** to zero and give **Burst** a
+positive count. Use `#RRGGBBAA` colors and three size multipliers for the
+start, midpoint and end of each particle's lifetime.
+
+Choose **Restart** to begin isolated playback. Valid changes update the
+preview while you work. **Pause** freezes it, **Resume** continues it and
+**Stop** clears it. The preview leaves gameplay scripts and physics inactive.
+
+**Save effect** stores a named preset under `game/.bluelava/effects`.
+**Attach** writes the settings to the selected entity. On another entity,
+choose **Load effect** and **Attach** to create an independent copy.
+Playback state stays in the preview. For image textures, Designer generates
+a textured quad under `game/asset/designer/particles` on attachment.
+
 ### Playtest a level or screen
 
 **Run** and **Build and Run** use the active editor selection. In **Domain Modeler**, select a domain or anything under it to play that level or menu. In **UI Designer**, open the screen to try. Switch to **Projects** or select the manifest to run the normal startup sequence. The Build menu and the bar under the page buttons name what Run starts, and the bar lists the startup screens and timeline that a selected level or screen skips. **Run project** runs the normal startup sequence without changing the selection. The bar also shows whether the last command failed, and **Show output** opens its log. Build and Run remembers your choice while the build runs. The bundle always uses the saved startup settings.

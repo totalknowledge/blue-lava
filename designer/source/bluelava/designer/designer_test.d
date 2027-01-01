@@ -2555,8 +2555,17 @@ unittest
 {
     import bluelava.designer.modeling : DomainViewport, EntityPreview, PreviewAudio, PreviewMaterial;
 
-    static final class PreviewViewport : BlackHole!DomainViewport, EntityPreview
+    import bluelava.designer.particles;
+    static final class PreviewViewport : BlackHole!DomainViewport, EntityPreview, ParticlePreview
     {
+        ParticleAction[] commands;
+        ParticleEffect lastEffect;
+        string particles(ParticleAction action, ParticleEffect effect)
+        {
+            commands ~= action;
+            lastEffect = effect;
+            return null;
+        }
         size_t selected;
         bool open, visible, grid, isolate, loop;
         string clip;
@@ -2691,6 +2700,40 @@ unittest
     assert(viewport.material.metallic == 1 && ui.texts[previewStatus].canFind("between"));
     controller.onUiEvent(buttonEvent(previewReset));
     assert(viewport.material.metallic == 0);
+    choice.kind = UiEventKind.dropdownSelectionChanged;
+    choice.controlIdentifier = previewMode;
+    choice.itemId = 2;
+    controller.onUiEvent(choice);
+    assert(ui.visible[particlePanel] && !ui.visible[previewMainPanel]);
+    assert(!viewport.commands.length);
+    ui.texts[fx ~ "lifetime"] = "0";
+    controller.onUiEvent(buttonEvent(fx ~ "restart"));
+    assert(!viewport.commands.length && ui.texts[previewStatus].canFind("Lifetime"));
+    ui.texts[fx ~ "lifetime"] = "1.5";
+    ui.texts[fx ~ "velocity"] = "-1 2 0";
+    ui.texts[fx ~ "scale"] = "1 0.8 0";
+    ui.texts[fx ~ "colorEnd"] = "#12345600";
+    controller.onUiEvent(buttonEvent(fx ~ "restart"));
+    assert(viewport.commands == [ParticleAction.restart], ui.texts[previewStatus]);
+    controller.onUiEvent(buttonEvent(fx ~ "pause"));
+    assert(viewport.commands[$-1] == ParticleAction.pause);
+    ui.texts[fx ~ "rate"] = "44";
+    choice.kind = UiEventKind.textChanged;
+    choice.controlIdentifier = fx ~ "rate";
+    controller.onUiEvent(choice);
+    assert(viewport.commands[$-1] == ParticleAction.change && viewport.lastEffect.number("rate", 0) == 44);
+    controller.onUiEvent(buttonEvent(fx ~ "pause"));
+    assert(viewport.commands[$-1] == ParticleAction.resume);
+    ui.texts[fx ~ "name"] = "pickup";
+    controller.onUiEvent(buttonEvent(fx ~ "save"));
+    auto preset = ParticleEffect.load(game, buildPath(game, ".bluelava", "effects", "pickup.json"));
+    assert(preset.number("velocityX", 0) == -1 && preset.number("sizeMiddle", 0) == 0.8);
+    assert(preset.field("colorEnd") == "#12345600" && !("paused" in preset.properties));
+    choice.kind = UiEventKind.dropdownSelectionChanged;
+    choice.controlIdentifier = previewMode;
+    choice.itemId = 1;
+    controller.onUiEvent(choice);
+    assert(viewport.commands[$-1] == ParticleAction.stop && !ui.visible[particlePanel]);
     modal.controlIdentifier = previewDialog;
     modal.kind = UiEventKind.modalDismissed;
     controller.onUiEvent(modal);
@@ -2711,6 +2754,34 @@ unittest
     foreach (i, node; composition.nodes)
         if (node.name == "Dog") entity = i;
     assert(entity < composition.nodes.length);
+    import bluelava.designer.edit_history : FileState;
+    FileState[] before;
+    write(path, prefab[0 .. $-2] ~ `,{"localId":"cat","name":"Cat"}]}`);
+    foreach (name; ["Dog", "Cat"])
+    {
+        auto current = readProjectComposition(project);
+        foreach (i, node; current.nodes)
+            if (node.name == name) preset.attach(current, i, before);
+    }
+    auto pair = readProjectComposition(project);
+    size_t checked;
+    foreach (i, node; pair.nodes)
+        if (node.name == "Dog" || node.name == "Cat")
+        {
+            auto reopened = ParticleEffect.forEntity(pair, i);
+            assert(reopened.properties == preset.properties);
+            if (node.name == "Dog")
+            {
+                reopened.setField("burst", "7");
+                reopened.attach(pair, i, before);
+            }
+            ++checked;
+        }
+    assert(checked == 2);
+    auto saved = parseJSON(readText(path))["entities"];
+    assert(saved[0]["components"].array[$-1]["properties"]["burst"].integer == 7);
+    assert(saved[1]["components"][0]["properties"]["burst"].integer == 16);
+    write(path, prefab);
     PreviewMaterial graph;
     graph.roughness = 0.3f;
     graph.metallic = 0.9f;
