@@ -20,6 +20,7 @@ import bluelava.designer.timeline;
 import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInterpolation, sampleKeys;
 import core.time : MonoTime;
 import bluelava.designer.pages;
+import bluelava.designer.particles;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
@@ -1138,6 +1139,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private size_t selectedNode = size_t.max;
     private bool selectingFromViewport;
     private bool previewOpen;
+    private bool particleMode, particleRunning, particlePaused, fillingParticles;
+    private ParticleEffect particleDraft;
+    private string particleShape;
     private PreviewMaterial surfaceGraph;
     private string openedSurface;
     private bool fillingSurface;
@@ -7846,6 +7850,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (visual) reopenSurface(entity, preview);
         foreach (id; [surfaceCopy, surfaceSave])
             cast(void) ui.setEnabled(ui.findControl(id), parts.length != 0);
+        particleMode = particleRunning = particlePaused = false;
+        cast(void) ui.setVisible(ui.findControl(previewMainPanel), true);
+        cast(void) ui.setVisible(ui.findControl(particlePanel), false);
+        cast(void) ui.selectDropdownItem(ui.findControl(previewMode), 1);
+        cast(void) ui.setEnabled(ui.findControl(fx ~ "restart"), visual && cast(ParticlePreview) viewport !is null);
         previewOpen = true;
         if (ui.openModal(ui.findControl(previewDialog)) != UiStatus.success)
             endEntityPreview();
@@ -7855,9 +7864,172 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (!previewOpen)
             return;
-        previewOpen = false;
+        stopParticlePreview();
+        particleDraft = ParticleEffect.init;
+        previewOpen = particleMode = false;
         if (auto preview = cast(EntityPreview) viewport)
             preview.endPreview(composition);
+    }
+
+    private void showParticleDraft(ParticleEffect effect, string name)
+    {
+        fillingParticles = true;
+        scope (exit) fillingParticles = false;
+        particleDraft = effect;
+        particleShape = effect.shape;
+        foreach (i, shape; particleShapes)
+            if (shape == particleShape) cast(void) ui.selectDropdownItem(ui.findControl(fx ~ "shape"), i + 1);
+        foreach (key; particleFields) setField(fx ~ key, effect.field(key));
+        setField(fx ~ "name", name);
+        setField(fx ~ "pause", "Pause");
+        foreach (id; ["pause", "stop"]) cast(void) ui.setEnabled(ui.findControl(fx ~ id), false);
+    }
+
+    private ParticleEffect readParticleDraft()
+    {
+        auto next = ParticleEffect(parseJSON(particleDraft.properties.toString()));
+        next.properties["shape"] = particleShape;
+        foreach (key; particleFields)
+        {
+            string value = fieldText(fx ~ key).strip;
+            if (value != particleDraft.field(key)) next.setField(key, value);
+        }
+        next.validate(composition.sourceRoot);
+        return next;
+    }
+
+    private void stopParticlePreview()
+    {
+        if (particleRunning)
+            if (auto target = cast(ParticlePreview) viewport)
+                target.particles(ParticleAction.stop, ParticleEffect.init);
+        particleRunning = particlePaused = false;
+        setField(fx ~ "pause", "Pause");
+        foreach (id; ["pause", "stop"]) cast(void) ui.setEnabled(ui.findControl(fx ~ id), false);
+    }
+
+    private void runParticlePreview(ParticleAction action)
+    {
+        import std.exception : enforce;
+        auto target = cast(ParticlePreview) viewport;
+        enforce(target !is null, "A live scene viewport is required.");
+        auto effect = readParticleDraft();
+        auto error = target.particles(action, effect);
+        enforce(!error.length, error);
+        particleRunning = true;
+        if (action != ParticleAction.change) particlePaused = action == ParticleAction.pause;
+        foreach (id; ["pause", "stop"]) cast(void) ui.setEnabled(ui.findControl(fx ~ id), true);
+        setField(fx ~ "pause", particlePaused ? "Resume" : "Pause");
+        setField(previewStatus, particlePaused ? "Particles paused." :
+            "Playing particles. Attach to keep these settings on the entity.");
+    }
+
+    private void particleEvent(const UiEvent event, EntityPreview preview)
+    {
+        import std.exception : enforce;
+        string id = event.controlIdentifier;
+        try
+        {
+            if (id == previewMode && event.kind == UiEventKind.dropdownSelectionChanged)
+            {
+                if (event.itemId != 1 && event.itemId != 2) return;
+                bool particles = event.itemId == 2;
+                if (particles == particleMode) return;
+                if (particles)
+                {
+                    size_t entity = compositionEntity(composition, selectedNode);
+                    enforce(entity != size_t.max, "Select an entity.");
+                    preview.stopPreview();
+                    if (particleDraft.properties.type != JSONType.object)
+                        showParticleDraft(ParticleEffect.forEntity(composition, entity), "sparks");
+                    setField(previewStatus, "Restart to preview. Enter XYZ and size scales as three numbers.");
+                }
+                else
+                {
+                    stopParticlePreview();
+                    setField(previewStatus, "Particle preview stopped.");
+                }
+                particleMode = particles;
+                cast(void) ui.setVisible(ui.findControl(previewMainPanel), !particles);
+                cast(void) ui.setVisible(ui.findControl(particlePanel), particles);
+                return;
+            }
+            if (!particleMode || fillingParticles || !id.startsWith(fx)) return;
+            if (id == fx ~ "shape" && event.kind == UiEventKind.dropdownSelectionChanged)
+            {
+                if (!event.itemId || event.itemId > particleShapes.length) return;
+                particleShape = particleShapes[event.itemId - 1];
+                if (particleRunning) runParticlePreview(ParticleAction.change);
+            }
+            if (event.kind == UiEventKind.textChanged && id != fx ~ "name" && particleRunning)
+                runParticlePreview(ParticleAction.change);
+            if (event.kind != UiEventKind.activated) return;
+            string root = composition.sourceRoot;
+            switch (id)
+            {
+                case fx ~ "restart": runParticlePreview(ParticleAction.restart); break;
+                case fx ~ "pause":
+                    if (particleRunning)
+                        runParticlePreview(particlePaused ? ParticleAction.resume : ParticleAction.pause);
+                    break;
+                case fx ~ "stop":
+                    stopParticlePreview();
+                    setField(previewStatus, "Particle preview stopped.");
+                    break;
+                case fx ~ "choose":
+                    string assets = buildPath(root, "asset");
+                    openSelector("Choose a particle texture", UiFileSelectorMode.file, assets, imageExtensions,
+                        (string path) {
+                            import std.path : relativePath;
+                            import std.string : replace;
+                            if (!previewOpen || !particleMode) return;
+                            try
+                            {
+                                string file = relativePath(path, assets).replace("\\", "/");
+                                enforce(!file.startsWith("../") && !file.canFind(':'), "Choose an image under game/asset.");
+                                setField(fx ~ "texture", "content://@asset:" ~ file);
+                                if (particleRunning) runParticlePreview(ParticleAction.change);
+                            }
+                            catch (Exception ex) { setField(previewStatus, ex.msg); }
+                        });
+                    break;
+                case fx ~ "load":
+                    openSelector("Load an effect", UiFileSelectorMode.file,
+                        buildPath(root, ".bluelava", "effects"), [".json"], (string path) {
+                            if (!previewOpen || !particleMode) return;
+                            try
+                            {
+                                auto effect = ParticleEffect.load(root, path);
+                                stopParticlePreview();
+                                showParticleDraft(effect, stripExtension(baseName(path)));
+                                setField(previewStatus, "Loaded " ~ baseName(path) ~ ". Restart to preview.");
+                            }
+                            catch (Exception ex) { setField(previewStatus, ex.msg); }
+                        });
+                    break;
+                case fx ~ "save":
+                    FileState[] saved;
+                    auto path = readParticleDraft().save(root, fieldText(fx ~ "name").strip, saved);
+                    recordModeler("Save effect", saved);
+                    setField(previewStatus, "Saved .bluelava/effects/" ~ baseName(path));
+                    break;
+                case fx ~ "attach":
+                    FileState[] before;
+                    size_t entity = compositionEntity(composition, selectedNode);
+                    enforce(entity < composition.nodes.length, "Select an entity.");
+                    auto effect = readParticleDraft();
+                    effect.attach(composition, entity, before);
+                    recordModeler("Attach particle emitter", before);
+                    endEntityPreview();
+                    closeDialog(previewDialog);
+                    if (effect.mesh.length) viewport.refreshResources([effect.mesh]);
+                    refreshComposition();
+                    showStatus("Attached particle settings to the entity.");
+                    break;
+                default: break;
+            }
+        }
+        catch (Exception ex) { setField(previewStatus, ex.msg); }
     }
 
     private bool handlePreviewEvent(const UiEvent event)
@@ -7877,7 +8049,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         auto preview = cast(EntityPreview) viewport;
         if (!previewOpen || preview is null || !event.controlIdentifier.startsWith(previewDialog ~ "."))
             return false;
-        if (fillingSurface) return true;
+        if (event.controlIdentifier == previewMode || event.controlIdentifier.startsWith(fx))
+        {
+            particleEvent(event, preview);
+            return true;
+        }
+        if (fillingSurface || particleMode) return true;
         string id = event.controlIdentifier;
         if (event.kind == UiEventKind.dropdownSelectionChanged && id == surfaceSection && event.itemId)
         {

@@ -1732,7 +1732,7 @@ bool writeComponentProperty(string prefabPath, string localId, size_t componentI
 
 /// Update related fields together so a mount never references a clip from another scene.
 bool writeComponentProperties(string prefabPath, string localId, size_t componentIndex,
-    string[] keys, JSONValue[] values, out string error)
+    string[] keys, JSONValue[] values, out string error, bool replaceAll = false)
 {
     assert(keys.length == values.length);
     JSONValue prefab;
@@ -1760,9 +1760,16 @@ bool writeComponentProperties(string prefabPath, string localId, size_t componen
             continue;
         }
         JSONValue* properties = member(component, "properties");
+        if (replaceAll)
+        {
+            auto replacement = parseJSON("{}", JSONOptions.preserveObjectOrder);
+            foreach (i, key; keys) setMember(replacement, key, values[i]);
+            setMember(component, "properties", replacement);
+            return writeOrderedPrefab(prefabPath, prefab, error);
+        }
         if (properties is null || properties.type != JSONType.object)
         {
-            setMember(component, "properties", JSONValue(string[string].init));
+            setMember(component, "properties", parseJSON("{}", JSONOptions.preserveObjectOrder));
             properties = member(component, "properties");
         }
         foreach (i, key; keys)

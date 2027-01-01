@@ -5,6 +5,8 @@ module bluelava.designer.viewport;
 
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
+import bluelava.designer.particles;
+import bluelava.modules.scene.entity_api : SceneParticlesComponent;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import core.time : MonoTime, msecs;
@@ -89,6 +91,8 @@ private immutable string[] presentedComponents = [
 final class ProjectSourceProvider : ResourceProvider
 {
     private string sourceRoot;
+    // The unsaved billboard is only available for the duration of a particle preview.
+    private string particleId, particleDocument;
 
     void setSourceRoot(string root)
     {
@@ -116,6 +120,7 @@ final class ProjectSourceProvider : ResourceProvider
 
     bool exists(ResourceId identifier)
     {
+        if (particleId.length && identifier.value == particleId) return true;
         string path = filePath(identifier);
         try
         {
@@ -153,7 +158,8 @@ final class ProjectSourceProvider : ResourceProvider
             return result;
         try
         {
-            result.bytes = assumeUnique(cast(ubyte[]) read(filePath(identifier)));
+            result.bytes = particleId.length && identifier.value == particleId ?
+                cast(immutable(ubyte)[]) particleDocument : assumeUnique(cast(ubyte[]) read(filePath(identifier)));
         }
         catch (Exception)
         {
@@ -171,6 +177,113 @@ final class ProjectSourceProvider : ResourceProvider
     void destroy()
     {
     }
+}
+
+// Exercise the modal's emitter lifecycle on a real scene, without a window or any
+// gameplay modules. In particular the texture must work before the first save.
+unittest
+{
+    import bluelava.core.context : EngineConfig;
+    import bluelava.core.domain_types : DomainStepMode;
+    import bluelava.core.entity_model : Entity, EntityConfig, EntityStatus;
+    import bluelava.core.module_descriptors;
+    import bluelava.core.module_registry;
+    import bluelava.modules.scene.entity_api : SceneInstanceComponent;
+    import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.uuid : randomUUID;
+    import std.base64 : Base64;
+
+    auto root = buildPath(tempDir(), randomUUID().to!string);
+    mkdirRecurse(buildPath(root, "scene"));
+    scope (exit) rmdirRecurse(root);
+    mkdirRecurse(buildPath(root, "asset"));
+    write(buildPath(root, "scene", "box.x3d"),
+        `<X3D profile="Interchange" version="4.0"><Scene><Shape><Box/></Shape></Scene></X3D>`);
+    write(buildPath(root, "asset", "spark.png"), Base64.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP06jn+n4GBgQEAD9sCnsz0HKMAAAAASUVORK5CYII="));
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+    auto source = new ProjectSourceProvider();
+    source.setSourceRoot(root);
+    assert(engine.resources().add("game", source));
+    assert(engine.modules().registerDescriptor(sulfurSceneModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.initialize() == SULFUR_STATUS_SUCCESS);
+    assert(engine.modules().activateCapabilities([sceneCapability]) == ModuleActivationStatus.success);
+    auto viewport = new SulfurDomainViewport(engine, null, source);
+    DomainConfig config;
+    config.identifier = "effect";
+    config.name = "Effect";
+    config.description = "Isolated particle preview";
+    config.stepMode = DomainStepMode.manual;
+    Domain domain;
+    assert(engine.domains().create(config, domain) == DomainStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    EntityConfig description;
+    description.name = "Box";
+    description.identifier = 1;
+    Entity box;
+    assert(domain.entities().create(description, box) == EntityStatus.success);
+    auto entity = box.reference();
+    assert(domain.components().attach(entity, SceneInstanceComponent("game://@scene:box.x3d")) == ComponentStatus.success);
+    viewport.domain = domain;
+    viewport.selected = 0;
+    viewport.entities[0] = entity;
+    viewport.previewVisual = true;
+    void tick(ulong delta = 0)
+    {
+        if (delta) assert(domain.advanceManual(delta) == delta);
+        assert(engine.requestRender() == SULFUR_STATUS_SUCCESS);
+        assert(engine.tick() == SULFUR_STATUS_SUCCESS);
+    }
+    uint count()
+    {
+        SceneFailure failure;
+        uint result;
+        assert(viewport.association.particleCount(entity, result, failure) == SceneStatus.success, failure.describe());
+        return result;
+    }
+    auto effect = ParticleEffect.sparks();
+    effect.setField("texture", "content://@asset:spark.png");
+    effect.setField("rate", "0");
+    effect.setField("burst", "7");
+    tick();
+    assert(domain.components().get!SceneParticlesComponent(entity) is null);
+    void play(ParticleAction action)
+    {
+        string problem = viewport.particles(action, effect);
+        assert(!problem.length, problem);
+        tick();
+    }
+    play(ParticleAction.restart);
+    assert(count() == 7);
+    auto native = viewport.sceneAccess.nativeInstance(viewport.association.entityInstance(entity));
+    auto asset = sulfur_scene_instance_get_asset(native);
+    bool textured;
+    foreach (uint i; 0 .. asset.node_count)
+    {
+        auto mesh = sulfur_scene_node_mesh(native, i);
+        if (mesh !is null && mesh.geometry.image_count) textured = true;
+    }
+    assert(textured, "The unsaved billboard must resolve its game texture.");
+    play(ParticleAction.pause);
+    tick(2_000_000_000);
+    assert(count() == 7);
+    play(ParticleAction.resume);
+    tick(2_000_000_000);
+    assert(count() == 0);
+    effect.setField("burst", "3");
+    play(ParticleAction.restart);
+    assert(count() == 3);
+    effect.setField("rate", "20");
+    play(ParticleAction.change);
+    tick(500_000_000);
+    assert(count() > 3);
+    play(ParticleAction.stop);
+    assert(domain.components().get!SceneParticlesComponent(entity) is null);
+    assert(source.particleId.length == 0 && !exists(buildPath(root, "asset", "designer")));
 }
 
 /// Serves SVGs chosen in Button style before they are copied into the project.
@@ -255,7 +368,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, SpritePreview, TimelinePreview
+final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -606,6 +719,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         posed = null;
         closeSprites();
         closeTiles();
+        stopParticles();
         stopPreview();
         previewing = previewVisual = false;
         releasePresentation();
@@ -853,6 +967,82 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         applyCamera();
     }
 
+    private bool emittingPreview, pausedPreview;
+    private EntityReference emittingEntity;
+
+    private void stopParticles()
+    {
+        if (!emittingPreview) return;
+        SceneFailure ignored;
+        if (association.destroyParticles(emittingEntity, ignored) != SceneStatus.success)
+            cast(void) domain.components().remove!SceneParticlesComponent(emittingEntity);
+        emittingPreview = pausedPreview = false;
+        if (source.particleId.length)
+        {
+            refreshResources(["content://" ~ source.particleId]);
+            source.particleId = source.particleDocument = null;
+        }
+        cast(void) context.requestRender();
+    }
+
+    string particles(ParticleAction action, ParticleEffect effect)
+    {
+        import bluelava.core.types : TypeRegistrationStatus;
+        if (action == ParticleAction.stop)
+        {
+            stopParticles();
+            return null;
+        }
+        if (!previewVisual || domain is null || !(selected in entities))
+            return "Select an entity with a scene representation.";
+        import bluelava.core.prefab_model : coerceUntypedNumeric;
+        import bluelava.core.types : TypeDescriptor;
+        TypeDescriptor descriptor;
+        if (!context.types().lookup(emitterType, descriptor)) return "Particle emitters are unavailable.";
+        SceneParticlesComponent component;
+        foreach (key, value; effect.properties.object)
+        {
+            PrefabPropertyValue property;
+            property.identifier = key;
+            property.value = propertyValue(value);
+            property.untypedNumeric = true;
+            if (context.types().setProperty(emitterType, &component, key, coerceUntypedNumeric(property, descriptor)) !=
+                TypeRegistrationStatus.success) return "Invalid particle property: " ~ key;
+        }
+        component.emitting = true;
+        component.paused = action == ParticleAction.pause || (action == ParticleAction.change && pausedPreview);
+        auto entity = entities[selected];
+        auto pool = domain.components();
+        if (emittingPreview)
+        {
+            auto current = pool.get!SceneParticlesComponent(emittingEntity);
+            if (action == ParticleAction.restart || current is null || current.meshScene != component.meshScene)
+                stopParticles();
+        }
+        if (!emittingPreview)
+        {
+            string quad = effect.billboard();
+            if (quad.length)
+            {
+                source.particleId = component.meshScene["content://".length .. $];
+                source.particleDocument = quad;
+                refreshResources([component.meshScene]);
+            }
+            if (pool.attach(entity, component) != ComponentStatus.success)
+            {
+                source.particleId = source.particleDocument = null;
+                return "Could not attach the preview emitter.";
+            }
+            emittingEntity = entity;
+            emittingPreview = true;
+        }
+        else if (pool.set(entity, component) != ComponentStatus.success)
+            return "Could not update the preview emitter.";
+        pausedPreview = component.paused;
+        cast(void) context.requestRender();
+        return null;
+    }
+
     private immutable(ubyte)[][string] previewPrograms;
     private string previewTexture;
     private SysTime previewTimestamp;
@@ -997,6 +1187,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     {
         if (!previewing)
             return;
+        stopParticles();
         stopPreview();
         target = savedTarget;
         distance = savedDistance;
@@ -1874,6 +2065,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
     /// Presents the domain and keeps the panes over the center column.
     private void update()
     {
+        if (emittingPreview && !pausedPreview && wantVisible) cast(void) context.requestRender();
         if (reloadChangedScene())
             return;
         updateSprites();
