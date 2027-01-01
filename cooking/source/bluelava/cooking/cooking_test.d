@@ -377,6 +377,7 @@ unittest
                     "fontSize": 48, "text": "#ffffff80",
                     "textShadow": { "color": "#00000060", "offsetX": 2, "offsetY": 3, "blur": 4 } } ] } },
                 { "kind": "button", "identifier": "jump_btn", "text": "Jump", "defaultAction": true, "stackingOrder": 3,
+                  "minWidth": 40, "minHeight": 20, "maxWidth": 400, "maxHeight": 60,
                   "motion": { "startX": -30, "startY": 5, "endX": 40, "endY": -20,
                               "duration": 1.5, "repeat": "pingPong" },
                   "style": { "variant": "suggested", "states": [
@@ -709,6 +710,8 @@ void main() { values[gl_GlobalInvocationID.x] = 1.0; }
         assert(cookedUi.root.children[0].text == "Frontier Ready");
         assert(cookedUi.root.hasStackingOrder && cookedUi.root.stackingOrder == -5);
         assert(cookedUi.root.children[1].hasStackingOrder && cookedUi.root.children[1].stackingOrder == 3);
+        assert(cookedUi.root.children[1].minWidth == 40 && cookedUi.root.children[1].minHeight == 20 &&
+            cookedUi.root.children[1].maxWidth == 400 && cookedUi.root.children[1].maxHeight == 60);
         assert(!cookedUi.root.children[0].hasStackingOrder);
         auto labelStyle = cookedUi.root.children[0];
         assert(labelStyle.hasStyle && labelStyle.style.states.length == 1);

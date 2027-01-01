@@ -1072,6 +1072,39 @@ final class InterfaceDocument
         return row < nodes.length && row != 0 && controlLayout(row).absolute;
     }
 
+    /// Which dimensions of a control can be dragged, as its width and height. The screen's root fills the
+    /// screen, and a percentage, fill or stretched dimension belongs to the container. The caller measures
+    /// `size`, `startRate` and `endRate` in the laid-out preview.
+    package ResizeAxis[2] resizeAxes(size_t row)
+    {
+        ResizeAxis[2] axes;
+        auto control = controlAt(row);
+        if (control is null || row == 0)
+        {
+            return axes;
+        }
+        auto placement = readPlacement(*control);
+        size_t parent = nodes[row].parent;
+        string flow = placement.absolute ? null : nodes[parent].kind;
+        auto container = controlLayout(parent);
+        string across = flow == "column" ? (placement.horizontal.length ? placement.horizontal :
+            container.paneHorizontal) : flow == "row" ? (placement.vertical.length ? placement.vertical :
+            container.paneVertical) : null;
+        foreach (index, ref axis; axes)
+        {
+            auto size = index == 0 ? placement.width : placement.height;
+            bool stretched = size.kind == UiSizeKind.content && across == "stretch" &&
+                flow == (index == 0 ? "column" : "row");
+            double minimum = numberOr(member(*control, index == 0 ? "minWidth" : "minHeight"), 0);
+            axis.minimum = max(minimum, 1);
+            axis.maximum = numberOr(member(*control, index == 0 ? "maxWidth" : "maxHeight"), 0);
+            axis.positioned = placement.absolute;
+            axis.enabled = (size.kind == UiSizeKind.content || size.kind == UiSizeKind.fixed) && !stretched &&
+                (axis.maximum <= 0 || axis.maximum > axis.minimum);
+        }
+        return axes;
+    }
+
     /// Updates an absolutely positioned control's base X/Y without reparenting or touching siblings.
     package bool setPosition(size_t row, double x, double y, out string error)
     {
@@ -3637,6 +3670,126 @@ MotionHandle hitMotionHandle(const MotionEndpoint[] endpoints, const PreviewBox 
     return MotionHandle.none;
 }
 
+/// One dimension of a control that is resized on the canvas, in design units.
+package struct ResizeAxis
+{
+    bool enabled;
+    /// The control has its own X or Y, so either edge can move. Otherwise its container places it.
+    bool positioned;
+    double size = 0;
+    double minimum = 1;
+    /// 0 for no limit.
+    double maximum = 0;
+    /// How far the left or top edge, and the right or bottom edge, move for each unit the control grows:
+    /// 0 and 1 at the start of its container, -1 and 0 at the end, -0.5 and 0.5 in the center.
+    double startRate = 0;
+    double endRate = 1;
+
+    /// Whether the left or top edge can be dragged.
+    bool start() const
+    {
+        return enabled && (positioned || startRate < -0.01);
+    }
+
+    /// Whether the right or bottom edge can be dragged.
+    bool end() const
+    {
+        return enabled && (positioned || endRate > 0.01);
+    }
+
+    double limited(double value) const
+    {
+        value = value < minimum ? minimum : value;
+        return maximum > 0 && value > maximum ? maximum : value;
+    }
+
+    /// The size, and the change of X or Y that keeps the opposite edge in place, after an edge was dragged
+    /// by `delta`. Sizes are whole design units unless a limit is not.
+    void drag(bool startEdge, double delta, out double newSize, out double shift) const
+    {
+        import std.math : round;
+
+        newSize = size;
+        shift = 0;
+        if (delta == 0 || !(startEdge ? start() : end()))
+        {
+            return;
+        }
+        double rate = positioned ? 1 : startEdge ? -startRate : endRate;
+        newSize = limited(round(size + (startEdge ? -delta : delta) / rate));
+        if (positioned && newSize != size)
+        {
+            shift = -(startEdge ? endRate : startRate) * (newSize - size);
+        }
+    }
+}
+
+/// The edges a resize handle moves. A corner combines two.
+package enum ResizeEdge : uint { none = 0, left = 1, right = 2, top = 4, bottom = 8 }
+
+package struct ResizeHandle
+{
+    uint edges;
+    /// The center, in canvas-pane coordinates.
+    double x = 0;
+    double y = 0;
+
+    /// The direction a resize cursor points in.
+    double[2] direction() const
+    {
+        enum double diagonal = 0.7071;
+        bool across = (edges & (ResizeEdge.left | ResizeEdge.right)) != 0;
+        bool down = (edges & (ResizeEdge.top | ResizeEdge.bottom)) != 0;
+        if (across && down)
+        {
+            bool falling = ((edges & ResizeEdge.left) != 0) == ((edges & ResizeEdge.top) != 0);
+            return [diagonal, falling ? diagonal : -diagonal];
+        }
+        return across ? [1, 0] : [0, 1];
+    }
+}
+
+/// Side of a drawn resize handle in canvas-pane units, at any zoom.
+package enum double resizeHandleSize = 8;
+
+/// The handles around a control at (`x`, `y`) in canvas-pane coordinates. They sit just outside its edges, so
+/// that a press on even a small control still moves it. Only edges that can move have handles.
+package ResizeHandle[] resizeHandles(double x, double y, double width, double height, const ResizeAxis[2] axes)
+{
+    enum double outset = resizeHandleSize / 2 + 1, room = 3 * resizeHandleSize;
+    double left = x - outset, right = x + width + outset, top = y - outset, bottom = y + height + outset;
+    double centerX = x + width / 2, centerY = y + height / 2;
+    bool start = axes[0].start(), end = axes[0].end(), above = axes[1].start(), below = axes[1].end();
+    ResizeHandle[] handles;
+    if (start && above) handles ~= ResizeHandle(ResizeEdge.left | ResizeEdge.top, left, top);
+    if (end && above) handles ~= ResizeHandle(ResizeEdge.right | ResizeEdge.top, right, top);
+    if (start && below) handles ~= ResizeHandle(ResizeEdge.left | ResizeEdge.bottom, left, bottom);
+    if (end && below) handles ~= ResizeHandle(ResizeEdge.right | ResizeEdge.bottom, right, bottom);
+    // Between two corners of a small control there is no room for another handle.
+    bool tall = height >= room || !(above || below), wide = width >= room || !(start || end);
+    if (start && tall) handles ~= ResizeHandle(ResizeEdge.left, left, centerY);
+    if (end && tall) handles ~= ResizeHandle(ResizeEdge.right, right, centerY);
+    if (above && wide) handles ~= ResizeHandle(ResizeEdge.top, centerX, top);
+    if (below && wide) handles ~= ResizeHandle(ResizeEdge.bottom, centerX, bottom);
+    return handles;
+}
+
+/// The handle at a canvas-pane point; one with no edges when there is none.
+package ResizeHandle hitResizeHandle(const ResizeHandle[] handles, double x, double y)
+{
+    import std.math : abs;
+
+    enum double reach = resizeHandleSize / 2 + 1;
+    foreach (handle; handles)
+    {
+        if (abs(x - handle.x) < reach && abs(y - handle.y) < reach)
+        {
+            return handle;
+        }
+    }
+    return ResizeHandle.init;
+}
+
 /// Describes the canvas coordinates of a motion's Start and End endpoints relative to its base position.
 string motionPositionSummary(double baseX, double baseY, const UiMotion path)
 {
@@ -3762,6 +3915,11 @@ interface InterfaceCanvasListener
     void canvasMove(size_t row, double x, double y);
     /// A drag adjusted a control's motion Start or End offsets on the canvas.
     void canvasMotionChanged(size_t row, UiMotion motion);
+    /// A drag is resizing a control, which is now `width` by `height` design units. Nothing is saved yet. A
+    /// cancelled drag reports the placement and size from before it.
+    void canvasResizing(size_t row, const PreviewPlacement placement, double width, double height);
+    /// A drag resized a control.
+    void canvasResized(size_t row, const PreviewPlacement placement);
     /// A drag dropped `row` onto the container at row `container`.
     void canvasMoveInto(size_t row, size_t container);
     void canvasCommand(CanvasCommand command);
@@ -3786,6 +3944,8 @@ interface InterfaceCanvas
         size_t[] rows = null);
     void setVisible(bool visible);
     void previewMotion(bool playing);
+    /// Gives up the drag in progress and shows the document as it is. False when nothing is dragged.
+    bool cancelDrag();
     /// Returns the laid-out bounds of `row` in reference coordinates when a live preview is active.
     bool controlBounds(size_t row, out double x, out double y, out double width, out double height);
 }

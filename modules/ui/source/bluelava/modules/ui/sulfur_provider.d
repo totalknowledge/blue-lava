@@ -804,6 +804,28 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     /// Updates an absolute child's `(x, y)` inside its parent Sulfur layout pane and re-arranges.
     bool setPreviewPosition(UiControlHandle handle, double x, double y)
     {
+        return changePreviewItem(handle, (ref sulfur_layout_item item) {
+            item.x = x;
+            item.y = y;
+        });
+    }
+
+    /// Lays a control out with another placement in the same parent and re-arranges.
+    bool setPreviewPlacement(UiControlHandle handle, const UiPlacement placement)
+    {
+        return changePreviewItem(handle, (ref sulfur_layout_item item) { item = layoutItem(placement); });
+    }
+
+    /// Draws a control's icon at another size.
+    bool setPreviewIconSize(UiControlHandle handle, double width, double height)
+    {
+        SulfurControl* found = handle.value in controls;
+        return found !is null && found.icon !is null &&
+            sulfur_ui_control_set_icon(found.nativeControl(), found.icon, width, height) == SULFUR_STATUS_SUCCESS;
+    }
+
+    private bool changePreviewItem(UiControlHandle handle, scope void delegate(ref sulfur_layout_item item) change)
+    {
         SulfurControl* found = handle.value in controls;
         if (found is null || defaultPane is null)
         {
@@ -842,8 +864,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             {
                 continue;
             }
-            child.item.x = x;
-            child.item.y = y;
+            change(child.item);
             sulfur_status status = child.pane !is null
                 ? sulfur_pane_insert_pane(parentPane, child.pane, index, &child.item)
                 : sulfur_pane_insert_control(parentPane, child.control, index, &child.item);
@@ -5298,6 +5319,22 @@ unittest
     assert(preview.setPreviewPosition(disabledHandle, 220, 140));
     assert(preview.controlBounds(disabledHandle, x, y, w, h) == UiStatus.success);
     assert(x == 240 && y == 160);
+
+    // Another size keeps the place, in the container's flow and outside it.
+    auto resized = label.placement;
+    resized.width.value = 260;
+    assert(preview.setPreviewPlacement(labelHandle, resized));
+    assert(preview.controlBounds(labelHandle, x, y, w, h) == UiStatus.success);
+    assert(x == 20 && y == 20 && w == 260 && h == 40);
+    resized = disabledButton.placement;
+    resized.x = 220;
+    resized.y = 140;
+    resized.height.value = 50;
+    assert(preview.setPreviewPlacement(disabledHandle, resized));
+    assert(preview.controlBounds(disabledHandle, x, y, w, h) == UiStatus.success);
+    assert(x == 240 && y == 160 && w == 120 && h == 50);
+    resized.height.value = 36;
+    assert(preview.setPreviewPlacement(disabledHandle, resized));
 
     // Sulfur skips disabled controls during sulfur_ui_hit_test even when hit_testable is true.
     assert(sulfur_ui_hit_test(preview.nativeUi(), 260, 170, &hit) == SULFUR_STATUS_SUCCESS);
