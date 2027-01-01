@@ -577,6 +577,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             modelImportWindow(),
             entityPreviewDialog(),
             spriteEditorDialog(),
+            tileMapSettingsDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
                 wrappedLabel("designer.dialog.designer-new.hint",
                     "Creates ui/<name>.json with a full-screen root column."),
@@ -2179,6 +2180,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case spriteDialog:
                 spriteAction("save");
+                return;
+            case tileMapDialog:
+                applyTileSettings();
                 return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
@@ -7153,7 +7157,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     bool undo()
     {
         auto painter = cast(TilePainter) viewport;
-        if (shownPage == modelerPageIdentifier && painter !is null && painter.undoTileStroke())
+        if (shownPage == modelerPageIdentifier && painter !is null &&
+            (editedTiles !is null || painter.undoTileStroke()))
             return true;
         return step(true);
     }
@@ -7161,6 +7166,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Redoes the latest undone edit of the page shown.
     bool redo()
     {
+        auto painter = cast(TilePainter) viewport;
+        if (shownPage == modelerPageIdentifier && painter !is null &&
+            (editedTiles !is null || painter.redoTileStroke()))
+            return true;
         return step(false);
     }
 
@@ -8008,9 +8017,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     preview.closeSprites();
                 sprites = null;
             }
+            if (event.controlIdentifier == tileMapDialog)
+                editedTiles = null;
             updateViewportVisibility();
             return false;
         }
+        if (editedTiles !is null && handleTileSettings(event))
+            return true;
         if (sprites !is null && event.kind == UiEventKind.activated &&
             event.controlIdentifier.startsWith(spriteDialog ~ "."))
         {
@@ -8441,6 +8454,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     savedAddPosition[i] = fieldText(field);
                 setField(field, wasTiles ? savedAddPosition[i] : i == 0 ? "16" : "0");
             }
+            cast(void) ui.setVisible(ui.findControl(modelerAddDialogIdentifier ~ ".size"), !wasTiles);
+            if (!wasTiles)
+            {
+                setField(modelerAddWidthIdentifier, defaultMapWidth.to!string);
+                setField(modelerAddHeightIdentifier, defaultMapHeight.to!string);
+            }
         }
         cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
         foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
@@ -8463,7 +8482,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 : "Creates a menu domain and registers it in manifest.json.";
         }
         else if (kind == modelerAddTiles)
-            hint = "Cell size, margin, spacing (px). Choose an image or map JSON. Reopen by name.";
+            hint = "Cell size, margin, spacing (px). Map size is in cells, for a new map. " ~
+                "Choose an image or map JSON. Reopen by name.";
         else if (kind == modelerAddSelection)
             hint = "Copies selected entities and their internal relationships to a reusable prefab. Originals stay in place.";
         else if (isNewPrefab)
@@ -8499,6 +8519,164 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(modelerAddHintIdentifier, hint);
     }
 
+    private int mapSide(string field)
+    {
+        import std.exception : enforce;
+        string text = fieldText(field).strip;
+        long value = -1;
+        try
+            value = text.to!long;
+        catch (Exception) {}
+        enforce(value >= 1 && value <= maxMapSide,
+            "Enter the map width and height as whole numbers from 1 to " ~ maxMapSide.to!string ~ ".");
+        return cast(int) value;
+    }
+
+    /// The map whose size and layers are shown, and the copy of its state that the dialog edits. Nothing changes in
+    /// the map until Apply, which is a single change for undo.
+    private TileMap editedTiles;
+    private TileState tileDraft;
+    private int tileDraftLayer;
+    private TileAnchor tileDraftAnchor;
+    private size_t tileRows;
+    /// Painted cells in the layers deleted from the draft, and the loss that Apply last warned about.
+    private size_t deletedCells;
+    private string acceptedLoss;
+
+    private void openTileSettings(TileMap map)
+    {
+        editedTiles = map;
+        tileDraft = map.state.dup;
+        tileDraftLayer = map.layer;
+        tileDraftAnchor = TileAnchor.center;
+        deletedCells = 0;
+        acceptedLoss = null;
+        setField(tileMapWidth, map.state.width.to!string);
+        setField(tileMapHeight, map.state.height.to!string);
+        cast(void) ui.selectDropdownItem(ui.findControl(tileMapAnchor), tileDraftAnchor + 1);
+        openDialog(tileMapDialog);
+        showTileLayers();
+    }
+
+    private void showTileLayers()
+    {
+        auto list = ui.findControl(tileMapLayers);
+        while (tileRows)
+            cast(void) ui.removeCollectionItem(list, tileRows--);
+        foreach (i, ref layer; tileDraft.layers)
+        {
+            UiCollectionItem row;
+            row.id = ++tileRows;
+            size_t painted = layer.painted();
+            row.text = row.id.to!string ~ "  " ~ layer.name ~ "   ·   " ~
+                (painted ? painted.to!string ~ " painted" : "empty");
+            cast(void) ui.insertCollectionItem(list, row);
+        }
+        cast(void) ui.selectCollectionItem(list, tileDraftLayer + 1, true);
+        setField(tileMapName, tileDraft.layers[tileDraftLayer].name);
+        setField(tileMapStatus, "");
+    }
+
+    /// True when the event belongs to the map dialog.
+    private bool handleTileSettings(const UiEvent event)
+    {
+        if (!event.controlIdentifier.startsWith(tileMapDialog ~ "."))
+            return false;
+        // Any edit can change what Apply discards, so it warns again.
+        if (event.kind == UiEventKind.activated || event.kind == UiEventKind.textChanged ||
+            event.kind == UiEventKind.dropdownSelectionChanged)
+            acceptedLoss = null;
+        bool chosen = event.controlIdentifier == tileMapLayers &&
+            (event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated);
+        if (event.controlIdentifier == tileMapAnchor && event.kind == UiEventKind.dropdownSelectionChanged &&
+            event.itemId >= 1 && event.itemId <= TileAnchor.max + 1)
+            tileDraftAnchor = cast(TileAnchor)(event.itemId - 1);
+        else if (event.kind == UiEventKind.activated || (chosen && event.itemId >= 1 && event.itemId <= tileRows &&
+            event.itemId != tileDraftLayer + 1))
+            editTileLayers(chosen ? null : event.controlIdentifier[tileMapDialog.length + 1 .. $],
+                cast(int) event.itemId - 1);
+        return true;
+    }
+
+    /// Takes the name typed for the chosen layer, then does `action`, or chooses the layer `next` without one.
+    private void editTileLayers(string action, int next)
+    {
+        try
+        {
+            // A layer about to be deleted does not need a valid name.
+            if (action != "delete")
+                tileDraft.renameLayer(tileDraftLayer, fieldText(tileMapName));
+            switch (action)
+            {
+                case null: tileDraftLayer = next; break;
+                case "add":
+                    string name;
+                    for (size_t number = tileDraft.layers.length + 1; ; ++number)
+                    {
+                        name = "Layer " ~ number.to!string;
+                        if (!tileDraft.layers.canFind!(layer => layer.name == name))
+                            break;
+                    }
+                    tileDraftLayer = tileDraft.addLayer(name);
+                    break;
+                case "back": tileDraftLayer = tileDraft.moveLayer(tileDraftLayer, -1); break;
+                case "forward": tileDraftLayer = tileDraft.moveLayer(tileDraftLayer, 1); break;
+                case "delete":
+                    size_t painted = tileDraft.layers[tileDraftLayer].painted();
+                    tileDraft.removeLayer(tileDraftLayer);
+                    deletedCells += painted;
+                    tileDraftLayer = min(tileDraftLayer, cast(int) tileDraft.layers.length - 1);
+                    break;
+                default: return;
+            }
+            showTileLayers();
+        }
+        catch (Exception ex)
+        {
+            cast(void) ui.selectCollectionItem(ui.findControl(tileMapLayers), tileDraftLayer + 1, true);
+            failDialog(tileMapStatus, ex.msg);
+        }
+    }
+
+    private void applyTileSettings()
+    {
+        if (editedTiles is null)
+            return;
+        try
+        {
+            tileDraft.renameLayer(tileDraftLayer, fieldText(tileMapName));
+            auto next = tileDraft.resized(mapSide(tileMapWidth), mapSide(tileMapHeight), tileDraftAnchor);
+            size_t cut;
+            foreach (i, ref layer; tileDraft.layers)
+                cut += layer.painted() - next.layers[i].painted();
+            string loss;
+            if (cut)
+                loss ~= cut.to!string ~ " painted outside the new size";
+            if (deletedCells)
+                loss ~= (cut ? " and " : "") ~ deletedCells.to!string ~ " painted in deleted layers";
+            if (loss.length && loss != acceptedLoss)
+            {
+                acceptedLoss = loss;
+                failDialog(tileMapStatus, "This discards cells: " ~ loss ~
+                    ". Press Apply again to continue. Undo brings them back.");
+                return;
+            }
+            if (next != editedTiles.state)
+                editedTiles.apply(next, tileDraftLayer);
+            else
+                editedTiles.layer = tileDraftLayer;
+            editedTiles = null;
+            (cast(TilePainter) viewport).tilesChanged();
+            closeDialog(tileMapDialog);
+            showStatus("Map is " ~ next.width.to!string ~ " × " ~ next.height.to!string ~ " cells in " ~
+                next.layers.length.to!string ~ (next.layers.length == 1 ? " layer." : " layers."));
+        }
+        catch (Exception ex)
+        {
+            failDialog(tileMapStatus, ex.msg);
+        }
+    }
+
     private void openTileMap()
     {
         import bluelava.designer.projects : importProjectFile, writeTileEntities;
@@ -8521,8 +8699,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             enforce(!existing || !file.length, "Map already exists. Clear File to reopen or choose a new name.");
             string error;
             TileMap map;
+            TileState size;
+            if (!existing)
+                size = TileState.create(mapSide(modelerAddWidthIdentifier), mapSide(modelerAddHeightIdentifier));
             if (existing || extension(file) == ".json")
-                map = TileMap.decode(readText(existing ? data : file), !existing);
+            {
+                try
+                    map = TileMap.decode(readText(existing ? data : file), !existing);
+                catch (Exception ex)
+                    throw new Exception(baseName(existing ? data : file) ~ ": " ~ ex.msg);
+            }
             else
             {
                 double w, h;
@@ -8534,6 +8720,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 atlas.validate();
 
                 map = new TileMap(atlas);
+            }
+            if (!existing)
+            {
+                size.solid = map.state.solid;
+                map.state = size;
             }
             bool importAtlas = !existing && extension(file) != ".json";
             string image = importAtlas ? file : buildPath(root, "asset", map.atlas.image);
@@ -8597,12 +8788,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     bool menu = isMenuDomain(manifest, composition.nodes[prefab].domainIdentifier);
                     mkdirRecurse(dirName(data));
                     string xml = map.scene(standalone ? builtinSceneText(NewEntity.world2D) : null);
+                    enforce(xml.length <= maxLevelFile, "The painted cells make a scene of " ~
+                        (xml.length / 1_000_000).to!string ~ " MB, and a game can hold at most " ~
+                        (maxLevelFile / 1_000_000).to!string ~ " MB in one. Erase some or split the level into two maps.");
                     write(data, map.encode());
                     write(scenePath, xml);
                     if (!writeTileEntities(path, id, name, host, scene, menu, existing, map, error) ||
                         !ensureManifestCapability(manifest, "bluelava.scene.presentation", error) ||
                         (map.runs().length && !enableManifestPhysics(manifest, error)))
                         throw new Exception(error);
+                    enforce(getSize(path) <= maxLevelFile, "The map has " ~ map.runs().length.to!string ~
+                        " separate solid runs, too many for one prefab. Join solid cells in rows or split the level.");
                 }
                 catch (Exception ex)
                 {
@@ -8622,7 +8818,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 showStatus("Saved " ~ name ~ " and its collision geometry.");
                 return true;
             }
-            enforce(painter.openTiles(map, image, &save), "Cannot open atlas in the viewport.");
+            enforce(painter.openTiles(map, image, &save, () { openTileSettings(map); }), "Cannot open atlas in the viewport.");
             closeDialog(modelerAddDialogIdentifier);
             showStatus(name ~ " • Paint on the active layer. Select a rectangle to stamp it.");
         }

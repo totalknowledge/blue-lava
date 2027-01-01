@@ -181,6 +181,13 @@ enum modelerCameraUseIdentifier = "designer.modeler.camera.use";
 enum timelinePanel = "designer.modeler.timeline";
 enum tl = timelinePanel ~ ".";
 enum timelineProperty = tl ~ "property.";
+enum tileMapDialog = "designer.dialog.tile-map";
+enum tileMapWidth = tileMapDialog ~ ".width";
+enum tileMapHeight = tileMapDialog ~ ".height";
+enum tileMapAnchor = tileMapDialog ~ ".anchor";
+enum tileMapLayers = tileMapDialog ~ ".layers";
+enum tileMapName = tileMapDialog ~ ".name";
+enum tileMapStatus = tileMapDialog ~ ".status";
 enum spriteDialog = "designer.dialog.sprites";
 enum spriteSurface = spriteDialog ~ ".surface";
 enum spriteStatus = spriteDialog ~ ".status";
@@ -284,6 +291,8 @@ enum modelerAddNameIdentifier = "designer.dialog.modeler-add.name";
 enum modelerAddXIdentifier = "designer.dialog.modeler-add.x";
 enum modelerAddYIdentifier = "designer.dialog.modeler-add.y";
 enum modelerAddZIdentifier = "designer.dialog.modeler-add.z";
+enum modelerAddWidthIdentifier = "designer.dialog.modeler-add.width";
+enum modelerAddHeightIdentifier = "designer.dialog.modeler-add.height";
 enum modelerAddFileIdentifier = "designer.dialog.modeler-add.file";
 enum modelerAddBrowseIdentifier = "designer.dialog.modeler-add.browse";
 enum modelerAddHintIdentifier = "designer.dialog.modeler-add.hint";
@@ -1769,6 +1778,55 @@ private UiControlDescription timelineControls()
     return panel;
 }
 
+/// The size and the layers of the tile map being painted.
+UiControlDescription tileMapSettingsDialog()
+{
+    UiControlDescription[] fields;
+    foreach (field; [[tileMapWidth, "Width in cells"], [tileMapHeight, "Height in cells"], [tileMapName, "Layer name"]])
+    {
+        UiControlDescription input = {kind: UiControlKind.textField, identifier: field[0], minWidth: 60,
+            accessibilityName: field[1], placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+        input.textField.placeholder = field[1];
+        fields ~= input;
+    }
+    UiControlDescription anchor = {kind: UiControlKind.dropdown, identifier: tileMapAnchor,
+        accessibilityName: "Part of the map that stays in place", placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+    anchor.dropdownKind = UiDropdownKind.select;
+    foreach (i, name; ["Top left", "Top", "Top right", "Left", "Center", "Right", "Bottom left", "Bottom",
+        "Bottom right"])
+        anchor.dropdownItems ~= UiDropdownItem(i + 1, 0, i + 1, name);
+    UiControlDescription layers = {kind: UiControlKind.collection, identifier: tileMapLayers,
+        accessibilityName: "Layers, back to front", minHeight: 170, maxHeight: 170,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+    UiControlDescription button(string id, string text, string description)
+    {
+        return modelerButton(tileMapDialog ~ "." ~ id, text, description);
+    }
+    UiControlDescription dialog = {kind: UiControlKind.modal, identifier: tileMapDialog, minWidth: 520};
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.title = "Map size and layers";
+    dialog.modal.blocking = dialog.modal.dimBackground = dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [UiModalActionDescription(1, "Apply", true, false, false),
+        UiModalActionDescription(2, "Cancel", false, true, true)];
+    dialog.modalBody = [
+        inspectorRow("Map size", fields[0 .. 2]),
+        inspectorRow("Anchor", [anchor]),
+        wrappedLabel(tileMapDialog ~ ".hint",
+            "Size is in cells. The anchored part stays in place, and cells are added or cut on the other sides."),
+        wrappedLabel(tileMapDialog ~ ".order", "Layers, back to front"),
+        layers,
+        inspectorRow("Name", [fields[2]]),
+        inspectorRow("", [button("add", "Add layer", "Add an empty layer in front"),
+            button("back", "Move back", "Draw the layer further back"),
+            button("forward", "Move forward", "Draw the layer further in front"),
+            button("delete", "Delete layer", "Delete the layer and its cells")]),
+        wrappedLabel(tileMapStatus, ""),
+    ];
+    return dialog;
+}
+
 UiControlDescription spriteEditorDialog()
 {
     UiControlDescription row(UiControlDescription[] children)
@@ -2006,6 +2064,22 @@ UiControlDescription modelerAddDialog()
     };
     auto coordinates = inspectorRow("Position", position);
     coordinates.children[0].identifier = modelerAddDialogIdentifier ~ ".coordinates";
+    UiControlDescription[] sides;
+    foreach (index, identifier; [modelerAddWidthIdentifier, modelerAddHeightIdentifier])
+    {
+        UiControlDescription side = {
+            kind: UiControlKind.textField,
+            identifier: identifier,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            accessibilityName: "Map " ~ ["width", "height"][index] ~ " in cells",
+            minWidth: 48,
+        };
+        side.textField.placeholder = ["Width", "Height"][index];
+        sides ~= side;
+    }
+    auto size = inspectorRow("Map size", sides);
+    size.identifier = modelerAddDialogIdentifier ~ ".size";
+    size.visible = false;
     UiControlDescription properties = {
         kind: UiControlKind.column,
         identifier: "designer.dialog.modeler-add.properties",
@@ -2015,6 +2089,7 @@ UiControlDescription modelerAddDialog()
         children: [
             inspectorRow("Name", [name]),
             coordinates,
+            size,
             inspectorRow("File", [file, browse]),
             wrappedLabel(modelerAddHintIdentifier, ""),
             wrappedLabel(modelerAddErrorIdentifier, ""),
