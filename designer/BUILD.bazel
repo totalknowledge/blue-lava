@@ -53,6 +53,7 @@ d_library(
         "source/bluelava/designer/timeline.d",
         "source/bluelava/designer/options.d",
         "source/bluelava/designer/pages.d",
+        "source/bluelava/designer/player_link.d",
         "source/bluelava/designer/projects.d",
         "source/bluelava/designer/script_api_catalog.d",
         "source/bluelava/designer/script_assist.d",

@@ -1131,6 +1131,11 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     }
 
     bool useHeadless = options.headless || config.devHeadless;
+    if (useHeadless && options.playerArgs.canFind("--designer-overlay"))
+    {
+        stderr.writeln("bluelavacli: ", overlayNeedsWindow, " The project runs headless (devHeadless in project.json).");
+        return 1;
+    }
 
     // When forcing a full recook or using expansion/mod DB name overrides, run ContentCooker
     // explicitly before handing off to the development Player (which reuses unchanged DBs and

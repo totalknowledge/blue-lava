@@ -2839,7 +2839,7 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         {
             DebugProgram debugged;
             debugged.script = script.reference;
-            debugged.resource = program;
+            debugged.resource = programProvider ~ "://" ~ programId.value;
             debugged.language = language;
             debugged.source = script.program.bytes();
             debugged.compiled = script.definition.compiled;

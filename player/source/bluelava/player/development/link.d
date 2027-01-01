@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-/// Connects a development Player to the Designer that started it. Commands arrive on standard input and the
+/// Connects a development Player to the Designer that started it, which shows how the run stands and has the same
+/// controls. Live instances, variables and frame times stay in the overlay. Commands arrive on standard input and the
 /// state leaves on standard output, one JSON object a line. Each line of state starts with a control character,
 /// so the Designer can tell it from what the game prints.
 module bluelava.player.development.link;
 
 import bluelava.player.development.debugger : ScriptStep;
-import bluelava.player.development.inspector : InstanceKey;
-import bluelava.player.development.profile : FrameCapture;
 import bluelava.player.development.session : DevelopmentSession;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
@@ -21,8 +20,7 @@ import std.string : indexOf;
 /// Starts each line of state.
 enum char linkMark = '\x1e';
 enum linkVersion = 1;
-/// The most instances sent at once.
-private enum size_t maximumInstances = 2_000;
+/// The longest command that can arrive.
 private enum size_t maximumCommandLength = 64 * 1_024;
 
 final class DesignerLink
@@ -32,6 +30,8 @@ final class DesignerLink
     private ulong seen;
     private MonoTime refreshed;
     private bool closed;
+    /// The Designer keeps its breakpoints between runs, so it speaks first.
+    private bool breakpointsKnown;
 
     this(DevelopmentSession session)
     {
@@ -45,7 +45,8 @@ final class DesignerLink
     void refresh()
     {
         foreach (line; takeCommands())
-            execute(session, line);
+            if (execute(session, line))
+                breakpointsKnown = true;
         const now = MonoTime.currTime;
         if (closed || session.revision() == seen || now - refreshed < 50.msecs)
             return;
@@ -53,9 +54,8 @@ final class DesignerLink
         refreshed = now;
         send("run", describeRun(session));
         send("scripts", describeScripts(session));
-        send("breakpoints", describeBreakpoints(session));
-        send("instances", describeInstances(session));
-        send("instance", describeInstance(session));
+        if (breakpointsKnown)
+            send("breakpoints", describeBreakpoints(session));
         send("capture", describeCapture(session));
     }
 
@@ -152,8 +152,9 @@ private string[] takeCommands()
     }
 }
 
-/// Carries out one command of a connected Designer. Unknown and broken commands do nothing.
-void execute(DevelopmentSession session, string line)
+/// Carries out one command of a connected Designer. Unknown and broken commands do nothing. Returns whether it was
+/// the list of the Designer's breakpoints.
+bool execute(DevelopmentSession session, string line)
 {
     try
     {
@@ -182,13 +183,18 @@ void execute(DevelopmentSession session, string line)
             session.stopGame();
             break;
         case "breakpoint":
-            session.scripts().setBreakpoint(command["resource"].str, command["line"].get!int, command["set"].boolean);
+            const int wanted = command["line"].get!int;
+            if (session.scripts().setBreakpoint(command["resource"].str, wanted, command["set"].boolean) == 0)
+                session.notify("Nothing on line " ~ wanted.to!string ~ " or after it can stop.");
             session.changed();
             break;
-        case "select":
-            session.select(InstanceKey(command["domain"].get!ulong, command["entity"].get!ulong,
-                command["generation"].get!uint));
-            break;
+        case "breakpoints":
+            session.scripts().clearBreakpoints();
+            foreach (breakpoint; command["breakpoints"].array)
+                cast(void) session.scripts().setBreakpoint(breakpoint["resource"].str, breakpoint["line"].get!int,
+                    true);
+            session.changed();
+            return true;
         case "captureStart":
             session.startCapture();
             break;
@@ -198,13 +204,11 @@ void execute(DevelopmentSession session, string line)
         case "captureExport":
             session.exportCapture();
             break;
-        case "frame":
-            session.selectFrame(command["frame"].get!ulong);
-            break;
         default:
         }
     }
     catch (Exception) {}
+    return false;
 }
 
 private JSONValue describeRun(DevelopmentSession session)
@@ -216,16 +220,6 @@ private JSONValue describeRun(DevelopmentSession session)
     auto stop = &session.scripts().stop();
     run["resource"] = stop.program.resource;
     run["line"] = stop.line;
-    JSONValue[] stack, locals, script;
-    foreach (frame; stop.stack)
-        stack ~= JSONValue(["function": JSONValue(frame.functionName), "line": JSONValue(frame.line)]);
-    foreach (variable; stop.locals)
-        locals ~= JSONValue([variable.name, variable.value]);
-    foreach (variable; stop.script)
-        script ~= JSONValue([variable.name, variable.value]);
-    run["stack"] = stack;
-    run["locals"] = locals;
-    run["script"] = script;
     return run;
 }
 
@@ -246,62 +240,8 @@ private JSONValue describeBreakpoints(DevelopmentSession session)
     return JSONValue(["breakpoints": JSONValue(list)]);
 }
 
-private JSONValue describeInstances(DevelopmentSession session)
-{
-    JSONValue[] domains;
-    size_t count;
-    foreach (domain; session.domains())
-    {
-        JSONValue[] instances;
-        foreach (row; domain.instances)
-        {
-            if (++count > maximumInstances)
-                break;
-            instances ~= JSONValue(["entity": JSONValue(row.key.entity), "generation": JSONValue(row.key.generation),
-                "name": JSONValue(row.name), "prefab": JSONValue(row.prefab), "active": JSONValue(row.active)]);
-        }
-        JSONValue entry = ["domain": JSONValue(domain.id), "name": JSONValue(domain.identifier),
-            "state": JSONValue(domain.state), "total": JSONValue(domain.instances.length)];
-        entry["instances"] = instances;
-        domains ~= entry;
-    }
-    return JSONValue(["domains": JSONValue(domains)]);
-}
-
-private JSONValue describeInstance(DevelopmentSession session)
-{
-    JSONValue result = JSONValue.emptyObject;
-    auto details = session.details();
-    if (details is null)
-        return result;
-    result["domain"] = details.key.domain;
-    result["entity"] = details.key.entity;
-    result["generation"] = details.key.generation;
-    result["name"] = details.name;
-    result["prefab"] = details.prefab;
-    JSONValue[] components;
-    foreach (component; details.components)
-    {
-        JSONValue[] properties;
-        foreach (property; component.properties)
-            properties ~= JSONValue([property.name, property.value]);
-        components ~= JSONValue(["name": JSONValue(component.name), "properties": JSONValue(properties)]);
-    }
-    result["components"] = components;
-    return result;
-}
-
 private JSONValue describeCapture(DevelopmentSession session)
 {
-    JSONValue result = ["capturing": JSONValue(session.isCapturing())];
-    auto capture = session.capture();
-    result["frames"] = capture is null ? 0 : capture.length;
-    const ptrdiff_t chosen = session.selectedFrame();
-    if (chosen >= 0)
-    {
-        result["selected"] = FrameCapture.describe(capture[chosen], capture.counters);
-        if (chosen > 0)
-            result["previous"] = FrameCapture.describe(capture[chosen - 1], capture.counters);
-    }
-    return result;
+    return JSONValue(["capturing": JSONValue(session.isCapturing()),
+        "frames": JSONValue(session.capture() is null ? 0 : session.capture().length)]);
 }

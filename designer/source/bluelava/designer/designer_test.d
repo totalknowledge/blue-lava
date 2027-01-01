@@ -5,6 +5,7 @@ module bluelava.designer.designer_test;
 
 import bluelava.designer.build_command;
 import bluelava.designer.build_process : BuildProcess;
+import bluelava.designer.player_link : RunInput;
 import bluelava.designer.designer;
 import bluelava.designer.input_mapping : inputKeyCaption, inputKeys;
 import bluelava.designer.interface_designer;
@@ -490,9 +491,10 @@ unittest
     auto menu = findDescription(root, buildMenuIdentifier);
     assert(menu !is null);
     assert(menu.kind == UiControlKind.dropdown && menu.dropdownKind == UiDropdownKind.menu);
-    assert(menu.dropdownItems.length == 5);
-    string[] buildLabels = ["Run", "Build and Run", "Build", "Package...", "Clean"];
-    ulong[] buildIds = [buildRunItem, buildBuildAndRunItem, buildBuildItem, buildPackageItem, buildCleanItem];
+    assert(menu.dropdownItems.length == 6);
+    string[] buildLabels = ["Run", "Run with Designer Overlay", "Build and Run", "Build", "Package...", "Clean"];
+    ulong[] buildIds = [buildRunItem, buildRunOverlayItem, buildBuildAndRunItem, buildBuildItem, buildPackageItem,
+        buildCleanItem];
     foreach (index, label; buildLabels)
     {
         assert(menu.dropdownItems[index].id == buildIds[index], label);
@@ -1025,8 +1027,16 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
     }
 }
 
-private class FakeRunner : BuildRunner
+private class FakeRunner : BuildRunner, RunInput
 {
+    string[] sent;
+
+    bool sendLine(string line)
+    {
+        sent ~= line;
+        return true;
+    }
+
     bool running;
     bool refuse;
     string[] started;
@@ -1255,7 +1265,7 @@ unittest
             !runner.started.canFind("--interface");
     }
 
-    assert(labels() == ["Run project", "Build and Run project", "Build", "Package...", "Clean"]);
+    assert(labels() == ["Run project", "Run with Designer Overlay", "Build and Run project", "Build", "Package...", "Clean"]);
     assert(ui.texts[runTargetIdentifier] == "Run starts the whole project.");
     assert(!ui.visible[runProjectIdentifier] && !ui.visible[runLastIdentifier]);
     controller.onUiEvent(menuEvent(buildRunItem));
@@ -1281,7 +1291,7 @@ unittest
     selectRow("Domain: Cave");
     assert(labels()[0].startsWith("Run from domain Cave (cave"));
     selectRow("Domain: Trench");
-    assert(labels() == ["Run from domain Trench", "Build and Run from domain Trench", "Run project",
+    assert(labels() == ["Run from domain Trench", "Run with Designer Overlay", "Build and Run from domain Trench", "Run project",
         "Build and Run project", "Build", "Package...", "Clean"], labels().to!string);
     assert(ui.texts[runTargetIdentifier] == "Run starts from domain Trench and skips: " ~
         "startup timeline, startup screen hud.", ui.texts[runTargetIdentifier]);
@@ -1348,6 +1358,75 @@ unittest
     controller.onUiEvent(menuEvent(buildRunItem));
     assert(ui.texts[runResultIdentifier] == "Run from screen hud not started: no such program");
     assert(readText(buildPath(game, "manifest.json")) == manifest);
+}
+
+// A run with the Designer overlay is connected: its state shows in the run bar, whose buttons control it, and the
+// Script Editor sets its breakpoints.
+unittest
+{
+    string root = scratchDirectory("overlay-run");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "reef");
+    writeBareProject(project, "reef", "Reef");
+    mkdirRecurse(buildPath(project, "project", "game", "script"));
+    write(buildPath(project, "project", "game", "script", "fish.js"), "let depth = 0;\nfunction swim() {\n}\n");
+    string manifest = readText(buildPath(project, "project", "game", "manifest.json"));
+    auto ui = new FakeUi();
+    auto runner = new FakeRunner();
+    auto controller = new DesignerController(ui, runner, "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    UiEvent open;
+    open.kind = UiEventKind.collectionActivated;
+    open.controlIdentifier = scriptListIdentifier;
+    foreach (id; ui.itemsByControl[scriptListIdentifier])
+        if (ui.items[id].text.canFind("fish.js"))
+            open.itemId = id;
+    assert(open.itemId != 0);
+    controller.onUiEvent(open);
+    assert(ui.enabled[scriptBreakpointIdentifier]);
+    controller.onUiEvent(buttonEvent(scriptBreakpointIdentifier));
+    assert(ui.texts[scriptBreakpointsIdentifier].startsWith("Breakpoint on line 1. Choose Build"));
+    assert(runner.sent.length == 0);
+
+    // An ordinary run connects to nothing.
+    controller.onUiEvent(menuEvent(buildRunItem));
+    assert(!runner.started.canFind("--designer-overlay") && !runner.started.canFind("--designer-link"));
+    runner.running = false;
+    controller.buildFinished(0);
+
+    controller.onUiEvent(menuEvent(buildRunOverlayItem));
+    assert(runner.started.canFind(["--designer-overlay", "--designer-link"]));
+    assert(!ui.visible[runLiveIdentifier]);
+    controller.appendOutput("cooked\n\x1e{\"kind\":\"started\",\"version\":1,\"overlay\":true}\n");
+    assert(ui.visible[runLiveIdentifier]);
+    assert(ui.texts[logIdentifier].canFind("cooked") && !ui.texts[logIdentifier].canFind("started"));
+    assert(runner.sent.length == 1 && runner.sent[0].canFind("fish.js"));
+    controller.onUiEvent(buttonEvent(runPauseIdentifier));
+    assert(runner.sent[1].canFind("\"pause\""));
+    controller.appendOutput("\x1e{\"kind\":\"run\",\"paused\":true,\"stopped\":false,\"steps\":1,\"notice\":\"\"}\n");
+    assert(ui.texts[runStateIdentifier] == "Paused, 1 step taken" && ui.texts[runPauseIdentifier] == "Resume");
+    assert(ui.enabled[runStepIdentifier] && !ui.visible[runContinueIdentifier]);
+    controller.appendOutput("\x1e{\"kind\":\"run\",\"paused\":false,\"stopped\":true,\"steps\":1,\"notice\":\"\"," ~
+        "\"resource\":\"game://@script:fish.js\",\"line\":1}\n");
+    assert(ui.texts[runStateIdentifier] == "Stopped at fish.js:1");
+    assert(!ui.enabled[runStepIdentifier] && ui.visible[runContinueIdentifier]);
+    controller.onUiEvent(buttonEvent(runStepOverIdentifier));
+    assert(runner.sent[2].canFind("\"stepOver\""));
+    controller.onUiEvent(buttonEvent(scriptBreakpointIdentifier));
+    assert(runner.sent[3].canFind("\"set\":false"));
+    controller.appendOutput("\x1e{\"kind\":\"breakpoints\",\"breakpoints\":[]}\n");
+    assert(!ui.visible[scriptBreakpointsIdentifier]);
+
+    // The state goes with the run, and the project keeps its files.
+    runner.running = false;
+    controller.buildFinished(0);
+    assert(!ui.visible[runLiveIdentifier]);
+    ui.values[headlessIdentifier] = 1;
+    runner.started = null;
+    controller.onUiEvent(menuEvent(buildRunOverlayItem));
+    assert(runner.started.length == 0 && ui.texts[runResultIdentifier].canFind("Turn off Headless"));
+    assert(readText(buildPath(project, "project", "game", "manifest.json")) == manifest);
 }
 
 // The Edit menu offers the edits of the text field that had focus before it, and performs them there
@@ -1580,6 +1659,25 @@ unittest
     process.cancel();
     assert(!process.isRunning());
     assert(finishedStatus == int.min);
+
+    // Only a run that the Designer connects to has an input. Writing to one that ended does no harm.
+    version (Posix)
+    {
+        assert(!process.sendLine("early"));
+        output = null;
+        assert(process.start(["/bin/sh", "-c", "read line; echo got $line", "--designer-link"], error), error);
+        assert(process.sendLine("this"));
+        for (int attempt = 0; attempt < 500 && finishedStatus == int.min; ++attempt)
+        {
+            assert(sulfur_event_loop_wait_timeout(loop, 10_000_000) == SULFUR_STATUS_SUCCESS);
+            if (output.length != 0)
+            {
+                cast(void) process.sendLine("late");
+            }
+        }
+        assert(finishedStatus == 0 && output == "got this\n", output);
+        assert(!process.sendLine("later"));
+    }
 
     auto unattached = new BuildProcess(null, (const(char)[] text) {}, (int status) {});
     assert(!unattached.start(waiting, error));

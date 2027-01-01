@@ -4,6 +4,7 @@
 module bluelava.designer.build_process;
 
 import bluelava.designer.designer : BuildRunner;
+import bluelava.designer.player_link : RunInput;
 import bluelava.sulfur.native;
 import core.stdc.errno : EAGAIN, EINTR, errno;
 version (Windows)
@@ -13,9 +14,11 @@ version (Windows)
 else
 {
     import core.sys.posix.fcntl : F_GETFL, F_SETFL, O_NONBLOCK, fcntl;
-    import core.sys.posix.signal : SIGKILL;
+    import core.sys.posix.signal : pthread_sigmask, SIG_BLOCK, SIG_SETMASK, sigaddset, sigemptyset, SIGKILL, SIGPIPE,
+        sigset_t, sigtimedwait, timespec;
     import core.sys.posix.unistd : close, read;
 }
+import std.algorithm.searching : canFind;
 import std.conv : to;
 import std.process : Config, Pid, kill, pipe, Pipe, spawnProcess, tryWait, wait;
 import std.stdio : File, stderr;
@@ -59,13 +62,15 @@ bool openFolder(string path, out string error)
 /// Runs one child process on the owner thread's Sulfur event loop: its combined standard output
 /// and error arrive through `onOutput` as they are written, and `onFinished` receives its exit
 /// status once it has exited and closed its output. Nothing blocks the loop while it runs.
-final class BuildProcess : BuildRunner
+final class BuildProcess : BuildRunner, RunInput
 {
     private sulfur_event_loop* loop;
     private void delegate(const(char)[] text) onOutput;
     private void delegate(int status) onFinished;
     private Pid process;
     private File outputReader;
+    /// Open while a run that the Designer connects to waits for commands.
+    private File inputWriter;
     private int exitDescriptor = -1;
     private sulfur_event_source outputSource;
     private sulfur_event_source exitSource;
@@ -103,14 +108,22 @@ final class BuildProcess : BuildRunner
         Pipe output;
         try
         {
+            File input = File(nullDevice);
+            if (arguments.canFind("--designer-link"))
+            {
+                Pipe commands = pipe();
+                input = commands.readEnd;
+                inputWriter = commands.writeEnd;
+            }
             output = pipe();
-            process = spawnProcess(arguments, File(nullDevice), output.writeEnd, output.writeEnd, null,
+            process = spawnProcess(arguments, input, output.writeEnd, output.writeEnd, null,
                 Config.suppressConsole);
         }
         catch (Exception ex)
         {
             error = "unable to start '" ~ arguments[0] ~ "': " ~ ex.msg;
             process = null;
+            releaseInput();
             return false;
         }
         output.writeEnd.close();
@@ -170,6 +183,51 @@ final class BuildProcess : BuildRunner
         return true;
     }
 
+    /// Passes a line to the standard input of a run that the Designer connects to.
+    bool sendLine(string line)
+    {
+        if (process is null || !inputWriter.isOpen)
+        {
+            return false;
+        }
+        version (Posix)
+        {
+            // The game can end at any time, and writing to it must not end the Designer.
+            sigset_t pipeSignal, previous;
+            sigemptyset(&pipeSignal);
+            sigaddset(&pipeSignal, SIGPIPE);
+            pthread_sigmask(SIG_BLOCK, &pipeSignal, &previous);
+            scope (exit)
+            {
+                timespec none;
+                cast(void) sigtimedwait(&pipeSignal, null, &none);
+                pthread_sigmask(SIG_SETMASK, &previous, null);
+            }
+        }
+        try
+        {
+            inputWriter.rawWrite(line ~ "\n");
+            inputWriter.flush();
+            return true;
+        }
+        catch (Exception)
+        {
+            releaseInput();
+            return false;
+        }
+    }
+
+    private void releaseInput()
+    {
+        try
+        {
+            inputWriter.close();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     /// Stops a running build and releases its descriptors without reporting completion.
     void cancel()
     {
@@ -195,6 +253,7 @@ final class BuildProcess : BuildRunner
         catch (Exception)
         {
         }
+        releaseInput();
         releaseOutput();
         releaseExitWatch();
         try
@@ -321,6 +380,7 @@ final class BuildProcess : BuildRunner
             return;
         }
         process = null;
+        releaseInput();
         onFinished(exitStatus);
     }
 

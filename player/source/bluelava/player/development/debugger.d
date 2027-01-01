@@ -78,11 +78,10 @@ enum ScriptStep
     over,
 }
 
-/// The pointer part of a resource location, such as `@resource:player.js` of `game://@resource:player.js`.
-string resourcePointer(string location)
+/// The full location of a program. One without a provider, such as `@script:player.js`, is the game's.
+string programLocation(string location)
 {
-    const ptrdiff_t start = location.indexOf("@");
-    return start < 0 ? location : location[start .. $];
+    return location.indexOf("://") >= 0 || location.length == 0 ? location : "game://" ~ location;
 }
 
 final class ScriptDebugger : ScriptDebugging
@@ -162,39 +161,39 @@ final class ScriptDebugger : ScriptDebugging
 
     DebuggedProgram findProgram(string resource)
     {
-        const string pointer = resourcePointer(resource);
+        const string location = programLocation(resource);
         foreach (program; programs)
-            if (program.resource == pointer)
+            if (program.resource == location)
                 return program;
         return null;
     }
 
     bool hasBreakpoint(string resource, int line) const
     {
-        return breakpoints.canFind(Breakpoint(resourcePointer(resource), line));
+        return breakpoints.canFind(Breakpoint(programLocation(resource), line));
     }
 
     /// Sets or clears a breakpoint. One for a program that has not loaded yet waits for it. A known program
     /// moves it to the next line that can stop. Returns the line, or 0 when none can.
     int setBreakpoint(string resource, int line, bool set)
     {
-        const string pointer = resourcePointer(resource);
-        if (line < 1 || pointer.length == 0)
+        const string location = programLocation(resource);
+        if (line < 1 || location.length == 0)
             return 0;
-        if (auto program = findProgram(pointer))
+        if (auto program = findProgram(location))
         {
             if (!program.supported())
                 return 0;
             const int resolved = program.resolve(line);
             if (resolved == 0)
                 return 0;
-            if (set || !hasBreakpoint(pointer, line))
+            if (set || !hasBreakpoint(location, line))
                 line = resolved;
         }
-        const at = breakpoints.countUntil(Breakpoint(pointer, line));
+        const at = breakpoints.countUntil(Breakpoint(location, line));
         if (set == (at >= 0))
             return line;
-        breakpoints = set ? breakpoints ~ Breakpoint(pointer, line) : breakpoints[0 .. at] ~ breakpoints[at + 1 .. $];
+        breakpoints = set ? breakpoints ~ Breakpoint(location, line) : breakpoints[0 .. at] ~ breakpoints[at + 1 .. $];
         breakpoints.sort!((a, b) => a.resource == b.resource ? a.line < b.line : a.resource < b.resource);
         ++revision;
         return line;
@@ -221,7 +220,7 @@ final class ScriptDebugger : ScriptDebugging
         if (known is null)
         {
             known = new DebuggedProgram;
-            known.resource = resourcePointer(program.resource);
+            known.resource = programLocation(program.resource);
             programs ~= known;
             programs.sort!((a, b) => a.resource < b.resource);
         }
@@ -552,7 +551,7 @@ unittest
     {
         DebugProgram result;
         result.script = "test";
-        result.resource = "game://" ~ resource;
+        result.resource = programLocation(resource);
         result.language = language;
         result.source = cast(const(ubyte)[]) source;
         return result;
@@ -561,7 +560,7 @@ unittest
     // A breakpoint can wait for its program, which moves it to the next statement.
     assert(debugger.setBreakpoint("@script:a.js", 2, true) == 2);
     assert(debugger.open(program("@script:a.js", "javascript", "let a = 1;\n\nfunction f() {\n    a++;\n}\n")) !is null);
-    assert(debugger.allBreakpoints() == [Breakpoint("@script:a.js", 4)]);
+    assert(debugger.allBreakpoints() == [Breakpoint("game://@script:a.js", 4)]);
     assert(debugger.setBreakpoint("game://@script:a.js", 3, true) == 4);
     assert(debugger.setBreakpoint("@script:a.js", 5, true) == 0);
     assert(debugger.setBreakpoint("@script:a.js", 4, false) == 4 && debugger.allBreakpoints().length == 0);
