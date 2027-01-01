@@ -52,6 +52,47 @@ Designer looks for these tools on `PATH` and in the folders listed under **Setti
 
 For the Microsoft Store, copy Identity name, Publisher and Publisher name from Partner Center exactly. For Logo, choose one image and Blue Lava makes every logo size from it. To supply finished logos instead, enter a folder that holds `StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png`. The Store signs the package after you submit it. To install an `.msix` yourself, sign it first. Keep the Upgrade code that Designer generates, because Windows uses it to replace an older version of the game.
 
+### Named export presets
+
+In **Build → Package...**, type a name and choose **New** to start with blank settings.
+Choose formats, output folder, build options and content, then **Save preset**.
+To copy a preset, select it, change the name field and choose **Duplicate**.
+**Rename** uses the same field. **Delete** removes the selected preset from the
+project and leaves its files on disk. Save edits before switching presets or
+choosing **Package all**. **Package** saves and exports the current selection.
+
+For example, these entries in `project.json` give Frontier a base-game demo and
+a full release with all expansions and mods. Existing fields under `packaging`
+still belong to **Default**. The CLI uses those fields when no preset is requested.
+
+```json
+{
+  "packaging": {
+    "presets": {
+      "Demo": {"formats": ["zip", "tar.gz"], "include": ["frontier"], "output": "dist/demo"},
+      "Full": {"formats": ["zip", "tar.gz"], "includeReadme": true, "output": "dist/full"}
+    }
+  }
+}
+```
+
+```sh
+bluelavacli package my-game --preset Demo
+bluelavacli package my-game --all-presets
+```
+
+Enter comma-separated manifest IDs in Designer. Empty **Include IDs** includes
+every package. The base game always ships. **Exclude IDs** removes optional
+packages. Filters apply to whole cooked packages during bundle assembly, so
+the source project must still cook successfully. Named exports rebuild their
+own `bundle-<name>` and default to `dist/<name>`. The `headless`, `force` and
+`includeReadme` flags are per preset. The game version is shared.
+
+Batch export checks host formats, tools, required package IDs and output paths
+before building. It skips presets targeting only the other OS. Give presets
+distinct destinations or package names. Keep signing credentials outside
+`project.json` and configure local packaging tools in Designer settings.
+
 ## Application icons
 
 Choose a square PNG in Designer’s Icon field. Designer copies external images into the game’s assets and saves the resource URI in the manifest. For example, `content://@asset:icon.png` uses `project/game/asset/icon.png`. The packaged Player uses the game’s artwork when available and falls back to Blue Lava branding. Windows embeds multiple icon sizes directly into the executable.

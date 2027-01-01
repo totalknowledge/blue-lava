@@ -1468,6 +1468,12 @@ private int runBuild(const CliOptions options, const CliRuntimeLocator locator)
     bundleOpts.licenseFiles = licenseFiles;
     bundleOpts.generatedNoticeText = notices;
 
+    if (options.selectedContent.length)
+    {
+        import std.algorithm.iteration : filter;
+        cookRep.packages = cookRep.packages.filter!(p =>
+            options.selectedContent.canFind(p.packageIdentifier)).array;
+    }
     if (!ContentCooker.assembleBundle(cookRep, bundleOpts, err))
     {
         stderr.writeln("bluelavacli: bundle assembly failed: ", err);
@@ -1532,8 +1538,129 @@ string outdatedBundleReason(string bundle, string sourceRoot, string player)
     return null;
 }
 
+private struct ExportJob
+{
+    CliOptions options;
+    PackageProject project;
+    PackageFormat[] formats;
+    string destination;
+}
+
+private string outputKey(string path)
+{
+    auto key = buildNormalizedPath(absolutePath(path));
+    version (Windows) return key.toLower;
+    else return key;
+}
+
+private int exportPresets(CliOptions options, const CliRuntimeLocator locator, PackageProject project)
+{
+    import std.exception : enforce;
+    ExportJob[] jobs;
+    string[string] outputs;
+    string current;
+    try
+    {
+        enforce(!options.packageWithoutBuild, "Named exports require a rebuild for content isolation.");
+        enforce(!options.allPresets || (!options.outputDir.length && !options.packageOutputDir.length &&
+            !options.packageFormats.length), "Use per-preset paths and formats with --all-presets.");
+        ProjectConfig config;
+        SourcePackageLayout[] layouts;
+        string error;
+        if (!loadProjectConfig(project.projectRoot, config, error) ||
+            !discoverSourcePackages(project.projectRoot, config, layouts, error))
+            throw new Exception(error);
+        GameManifest[] manifests;
+        foreach (layout; layouts)
+        {
+            GameManifest manifest;
+            if (!parseManifestJson(readText(layout.manifestPath), manifest, error))
+                throw new Exception(layout.manifestPath ~ ": " ~ error);
+            if (!manifest.identifier.length) manifest.identifier = layout.packageIdentifier;
+            manifests ~= manifest;
+        }
+        auto names = options.allPresets ? project.presets.keys : [options.preset];
+        foreach (name; names.sort)
+        {
+            current = name;
+            enforce(name in project.presets, "Unknown export preset.");
+            auto settings = project.presets[name];
+            ExportJob job;
+            job.project = project;
+            job.project.settings = settings;
+            job.options = options;
+            job.options.headless |= settings.headless;
+            job.options.force |= settings.force;
+            if (options.includeReadme.isNull) job.options.includeReadme = settings.includeReadme;
+            auto formats = options.packageFormats.length ? options.packageFormats : settings.formats;
+            if (!formats.length && options.allPresets) continue;
+            enforce(formats.length, "Choose a package format.");
+            foreach (id; formats)
+            {
+                PackageFormatInfo info;
+                enforce(findPackageFormat(id, info), "Unknown format " ~ id);
+                if (info.platform != hostPackagePlatform() && !options.packageFormats.length) continue;
+                auto problem = packageFormatUnavailable(info.format, options.toolPaths);
+                if (!problem.length) problem = packageProblem(info.format, job.project);
+                enforce(!problem.length, id ~ ": " ~ problem);
+                if (!job.formats.canFind(info.format)) job.formats ~= info.format;
+            }
+            if (!job.formats.length && options.allPresets) continue;
+            enforce(job.formats.length, "No formats for this host.");
+            string player;
+            if (!locator.findPlayerExecutable(false, job.options.headless, options.playerBinaryOverride,
+                player, error)) throw new Exception(error);
+            job.options.selectedContent = exportContent(settings, manifests);
+            job.options.outputDir = options.outputDir.length ? absolutePath(options.outputDir) :
+                project.bundleDirectory ~ "-" ~ name;
+            job.project.bundleDirectory = job.options.outputDir;
+            job.destination = options.packageOutputDir.length ? absolutePath(options.packageOutputDir) :
+                resolveProjectPath(project.projectRoot, settings.outputDirectory.length ?
+                    settings.outputDirectory : buildPath(defaultPackageDirectory, name));
+            if (!isSafeCleanTarget(job.options.outputDir, project.projectRoot,
+                resolveProjectPath(project.projectRoot, config.sourceRoot), error))
+                throw new Exception(error);
+            foreach (directory; [job.options.outputDir, job.destination])
+                enforce(!exists(directory) || isDir(directory), "Output path is a file: " ~ directory);
+            string[] paths = [job.options.outputDir];
+            foreach (format; job.formats)
+                paths ~= buildPath(job.destination, packageFileName(format, job.project));
+            foreach (path; paths)
+            {
+                if (path != job.options.outputDir)
+                    enforce(!exists(path) || !isDir(path), "Output collision with directory " ~ path);
+                auto key = outputKey(path);
+                foreach (existing, owner; outputs)
+                    if (key == existing || key.startsWith(existing ~ dirSeparator) ||
+                        existing.startsWith(key ~ dirSeparator))
+                        throw new Exception("Output collision with " ~ owner ~ " at " ~ path);
+                outputs[key] = name;
+            }
+            jobs ~= job;
+        }
+        enforce(jobs.length, "No compatible presets for this host.");
+    }
+    catch (Exception ex)
+    {
+        stderr.writeln("bluelavacli: export ", current, ": ", ex.msg);
+        return 1;
+    }
+    foreach (ref job; jobs)
+    {
+        writeln("Exporting ", job.options.outputDir);
+        if (runBuild(job.options, locator)) return 1;
+        string error;
+        if (!createPackages(job.project, job.formats, job.destination, options.toolPaths, error))
+        {
+            stderr.writeln("bluelavacli: ", error);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /// Builds the bundle unless told not to, then packages it. Problems with the choices are reported before the build.
-private int runPackage(const CliOptions options, const CliRuntimeLocator locator)
+private int runPackage(CliOptions options, const CliRuntimeLocator locator)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
     PackageProject project;
@@ -1543,6 +1670,8 @@ private int runPackage(const CliOptions options, const CliRuntimeLocator locator
         stderr.writeln("bluelavacli: ", err);
         return 1;
     }
+    if (options.preset.length || options.allPresets)
+        return exportPresets(options, locator, project);
     if (options.outputDir.length != 0)
     {
         project.bundleDirectory = buildNormalizedPath(absolutePath(options.outputDir));
@@ -1744,7 +1873,7 @@ private int runReimport(const CliOptions options)
     }
 }
 
-int runCli(const CliOptions options)
+int runCli(CliOptions options)
 {
     if (options.showHelp || options.command == CliCommand.help)
     {
