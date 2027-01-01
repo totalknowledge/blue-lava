@@ -331,6 +331,32 @@ struct ScriptExecutionPolicy
 {
     sulfur_execution_policy policy;
     private sulfur_execution_grant[] grants;
+
+    /// Grants one more function of the binding space, which a development host adds beside the script's own.
+    package void grantBinding(string name)
+    {
+        import std.string : fromStringz, toStringz;
+        bool importable;
+        foreach (ref grant; grants)
+        {
+            if (grant.access == SULFUR_EXECUTION_MODULE && grant.name !is null &&
+                grant.name.fromStringz == scriptBindingSpace)
+                importable = true;
+        }
+        sulfur_execution_grant added;
+        added.access = SULFUR_EXECUTION_BINDING;
+        added.name = qualifiedScriptBindingName(name).toStringz;
+        grants ~= added;
+        if (!importable)
+        {
+            sulfur_execution_grant module_;
+            module_.access = SULFUR_EXECUTION_MODULE;
+            module_.name = scriptBindingSpace;
+            grants ~= module_;
+        }
+        policy.grants = grants.ptr;
+        policy.grant_count = grants.length;
+    }
 }
 
 /// Returns the Sulfur-qualified binding name used for policy grants.

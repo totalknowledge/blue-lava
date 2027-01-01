@@ -82,6 +82,12 @@ struct PlayerOptions
     bool noLiveReload;
     string runDomain;
     string runInterface;
+    /// Show the development tools inside the game's window.
+    bool designerOverlay;
+    /// Standard input and output connect the run to the Designer that started it.
+    bool designerLink;
+    string profileOutput;
+    uint profileFrames;
 }
 
 const(string)[] requestedCapabilities(const PlayerOptions options)
@@ -97,7 +103,11 @@ private enum playerValueOptions = ["--resources", "--size", "--project",
 enum playtestUsage = `
   --domain ID                Playtest one domain in the project.
   --interface ID             Playtest a UI definition and its declared domains.
-                             Use one selection, without save restoration or --new-game.`;
+                             Use one selection, without save restoration or --new-game.
+  --designer-overlay         Show live instances, script breakpoints and frame times inside the
+                             game's window. F10 hides and shows them. Needs --project and a window.
+  --profile-output FILE      Capture the first frames and write them to FILE as JSON. Needs --project.
+  --profile-frames N         Capture at most N frames, from 1 to 36000. The default is 3600.`;
 
 bool parsePlayerOptions(bool development = false)(const string[] arguments, out PlayerOptions options, out string error)
 {
@@ -159,6 +169,32 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
                     options.runDomain = arguments[index];
                 else
                     options.runInterface = arguments[index];
+                continue;
+            }
+            if (argument == "--designer-overlay")
+            {
+                options.designerOverlay = true;
+                continue;
+            }
+            if (argument == "--designer-link")
+            {
+                options.designerLink = true;
+                continue;
+            }
+            if (argument == "--profile-output" || argument == "--profile-frames")
+            {
+                if (++index >= arguments.length || !arguments[index].length || arguments[index][0] == '-')
+                {
+                    error = "Option '" ~ argument ~ "' requires a value.";
+                    return false;
+                }
+                if (argument == "--profile-output")
+                    options.profileOutput = arguments[index];
+                else if (!parseProfileFrames(arguments[index], options.profileFrames))
+                {
+                    error = "--profile-frames must be a number from 1 to 36000.";
+                    return false;
+                }
                 continue;
             }
         }
@@ -264,6 +300,21 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
     }
     static if (development)
     {
+        if (!options.showHelp)
+        {
+            const bool tools = options.designerOverlay || options.designerLink || options.profileOutput.length != 0;
+            if (tools && !options.projectPath.length)
+                error = "--designer-overlay and --profile-output require --project.";
+            else if (options.designerOverlay && options.headless)
+                error = "--designer-overlay needs the game's window. Remove --headless, or capture without a window " ~
+                    "with --profile-output.";
+            else if (options.designerLink && !options.designerOverlay)
+                error = "--designer-link requires --designer-overlay.";
+            else if (options.profileFrames != 0 && !options.profileOutput.length)
+                error = "--profile-frames requires --profile-output.";
+            if (error.length)
+                return false;
+        }
         if (!options.showHelp && (options.runDomain.length || options.runInterface.length))
         {
             if (!options.projectPath.length || options.gamePath.length || options.contentRoot.length)
@@ -281,4 +332,14 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
         }
     }
     return options.showHelp || finalizeNetworkOptions(options.application, error);
+}
+
+/// Reads the frame limit of a capture.
+bool parseProfileFrames(string text, out uint frames)
+{
+    try
+        frames = text.to!uint;
+    catch (ConvException)
+        return false;
+    return frames >= 1 && frames <= 36_000;
 }

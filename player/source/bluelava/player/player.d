@@ -66,6 +66,20 @@ interface DevelopmentPlaytest
     bool start(EngineContext context, out string error);
 }
 
+/// Tools that development Player builds attach to a running game, such as the Designer overlay. Production
+/// Player binaries never link them.
+interface DevelopmentTools
+{
+    /// Adjusts the Runtime before it exists.
+    void configure(ref EngineConfig config);
+    /// The game's modules are active and no script has run.
+    bool attach(EngineContext context, string gameIdentifier, out string error);
+    /// The game is about to run.
+    void started();
+    /// The game ended, or could not start. The context is still alive.
+    void finish();
+}
+
 /// Output produced by an injected development cooker hook (`bluelava-player-dev`).
 /// Production Player never links the cooking library and leaves the hook null.
 struct DevelopmentCookOutput
@@ -75,6 +89,7 @@ struct DevelopmentCookOutput
     bool developmentTrustEnabled;
     DevelopmentLiveSession liveSession;
     DevelopmentPlaytest playtest;
+    DevelopmentTools tools;
 }
 
 alias DevelopmentProjectCooker = bool function(const PlayerOptions options,
@@ -280,10 +295,11 @@ bool registerBuiltinResources(EngineContext context, BuiltinResourceRoot root, o
 
 EngineContext createPlayerContext(const PlayerOptions options, string gameTitle = null,
     LinkedProviderRegistration linkedProviders = null, string gameIcon = null,
-    BuiltinResourceMode resourceMode = BuiltinResourceMode.development)
+    BuiltinResourceMode resourceMode = BuiltinResourceMode.development, DevelopmentTools tools = null)
 {
     auto context = createApplicationContext(options.headless
-        ? ModuleExecutionEnvironment.headless : ModuleExecutionEnvironment.client);
+        ? ModuleExecutionEnvironment.headless : ModuleExecutionEnvironment.client, 16_666_667,
+        tools is null ? null : &tools.configure);
     if (context is null)
     {
         return null;
@@ -912,6 +928,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     bool effectiveDevTrust = false;
     DevelopmentLiveSession liveSession;
     DevelopmentPlaytest playtest;
+    DevelopmentTools tools;
 
     if (isDevMode)
     {
@@ -932,6 +949,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         effectiveDevTrust = cooked.developmentTrustEnabled || options.devTrust;
         liveSession = cooked.liveSession;
         playtest = cooked.playtest;
+        tools = cooked.tools;
     }
     else
     {
@@ -965,7 +983,7 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
-    EngineContext context = createPlayerContext(options);
+    EngineContext context = createPlayerContext(options, null, null, null, BuiltinResourceMode.development, tools);
     if (context is null)
     {
         if (hasGame)
@@ -1031,7 +1049,22 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         return 1;
     }
 
+    if (tools !is null)
+    {
+        GC.addRoot(cast(void*) tools);
+        if (!tools.attach(context, hasGame ? game.manifest.identifier : null, error))
+        {
+            tools.finish();
+            stderr.writeln("bluelava-player: ", error, ".");
+            return 1;
+        }
+    }
     GameplayScripting scripting;
+    scope (exit)
+    {
+        if (tools !is null)
+            tools.finish();
+    }
     bool restoreRequested = !options.newGame && (options.continueGame || options.loadSaves.length != 0);
     bool deferScripts = restoreRequested || playtest !is null;
     if (hasGame && !options.noScripts &&
@@ -1051,6 +1084,8 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
         stderr.writeln("bluelava-player: ", error);
         return 1;
     }
+    if (tools !is null)
+        tools.started();
     if (mode == AuthorityMode.remote)
         return runRemoteAuthority(context, options, game.manifest, scripting);
     return runLocalAuthority(context, options, game.manifest, scripting, liveSession, mode, playtest);
