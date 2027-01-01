@@ -236,6 +236,7 @@ final class ScriptDebugger : ScriptDebugging
             known.checked = null;
             prepare(known, program);
             moveBreakpoints(known);
+            ++revision;
             if (programsChanged !is null)
                 programsChanged();
         }
@@ -541,4 +542,43 @@ private final class CallWatch
             }
         }
     }
+}
+
+unittest
+{
+    auto debugger = new ScriptDebugger(null);
+    scope (exit) debugger.close();
+    DebugProgram program(string resource, string language, string source)
+    {
+        DebugProgram result;
+        result.script = "test";
+        result.resource = "game://" ~ resource;
+        result.language = language;
+        result.source = cast(const(ubyte)[]) source;
+        return result;
+    }
+
+    // A breakpoint can wait for its program, which moves it to the next statement.
+    assert(debugger.setBreakpoint("@script:a.js", 2, true) == 2);
+    assert(debugger.open(program("@script:a.js", "javascript", "let a = 1;\n\nfunction f() {\n    a++;\n}\n")) !is null);
+    assert(debugger.allBreakpoints() == [Breakpoint("@script:a.js", 4)]);
+    assert(debugger.setBreakpoint("game://@script:a.js", 3, true) == 4);
+    assert(debugger.setBreakpoint("@script:a.js", 5, true) == 0);
+    assert(debugger.setBreakpoint("@script:a.js", 4, false) == 4 && debugger.allBreakpoints().length == 0);
+
+    // Another language, a compiled program and a sandboxed one say why they cannot stop.
+    auto python = program("@script:b.py", "python", "def on_update():\n    pass\n");
+    auto compiled = program("@script:c.js", "javascript", "\x01\x02");
+    compiled.compiled = true;
+    auto sandboxed = program("@script:d.js", "javascript", "let d = 1;");
+    sandboxed.sandboxed = true;
+    foreach (unsupported; [python, compiled, sandboxed])
+    {
+        assert(debugger.open(unsupported) is null);
+        assert(debugger.findProgram(unsupported.resource).unsupported.length != 0);
+        assert(debugger.setBreakpoint(unsupported.resource, 1, true) == 0);
+    }
+    assert(debugger.findProgram("@script:b.py").unsupported.canFind("Python"));
+    assert(debugger.findProgram("@script:b.py").source.length == 2);
+    assert(debugger.findProgram("@script:c.js").source.length == 0);
 }
