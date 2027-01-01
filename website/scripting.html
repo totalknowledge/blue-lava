@@ -555,7 +555,11 @@ surface that the project does not allow is shown as a conflict until you choose 
 entity surfaces, and the Scene, UI, Input and Physics surfaces ticked for its language, unless the configuration already
 refuses them. A surface permission applies to all of the game's scripts in every language.
 <code>bluelavacli run</code> and <code>bluelavacli build</code> warn about requested surfaces that the project does not allow.</p>
-<p>The Script Editor suggests the functions above while you type JavaScript or Python, with their arguments. It names the
+<p>Designer’s <strong>Flow Editor</strong> shows the screens, pages, cutscenes and session states that a game moves through,
+and which button, key or script leads from one to the next. It reads JSON, JavaScript and D files without running them, and
+marks handlers it cannot follow. Click an entry to open the script at that line, or <strong>All scripts</strong> to list
+every script.</p>
+<p>The script editor suggests the functions above while you type JavaScript or Python, with their arguments. It names the
 surface each one needs, and says when the script does not request it or the project does not allow it. It changes neither.
 It recognizes calls through <code>bluelava</code>, through another name for that module such as
 <code>const api = bluelava</code> or <code>import bluelava as api</code>, and through names imported from it.
@@ -790,7 +794,7 @@ ordered within the parent's interface. Tabs, splitters and scrollbars draw above
 controls reach the interface below. Call <code>ui_interface_set_enabled</code> to turn off the interface below.</li>
 </ul>
 <h2 id="breakpoints">Breakpoints</h2>
-<p>A run with the <a href="cli.html#designer-overlay">Designer overlay</a> can stop a gameplay script at a line, show its call stack and variables, and step into or over calls. Set breakpoints in the overlay, or with <strong>Toggle breakpoint</strong> in Designer’s Script Editor.</p>
+<p>A run with the <a href="cli.html#designer-overlay">Designer overlay</a> can stop a gameplay script at a line, show its call stack and variables, and step into or over calls. Set breakpoints in the overlay, or with <strong>Toggle breakpoint</strong> in the script editor of Designer’s Flow Editor.</p>
 <ul>
 <li>Only JavaScript source that runs in the Player’s own process can stop. The overlay names the reason for Python, Java, WebAssembly, compiled and sandboxed scripts.</li>
 <li>A script stops before a statement. A breakpoint on a line without one moves to the next line that has one. Arrow functions whose body is a single expression, and expressions inside template strings, do not stop on their own.</li>

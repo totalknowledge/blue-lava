@@ -10,7 +10,7 @@ import std.path : baseName, buildNormalizedPath, buildPath, dirName, extension, 
 import std.string : indexOf, startsWith, strip, toLower;
 
 /// Project-relative folder of the script build scripts.
-private enum scriptBuildFolder = "project/game/script/src/";
+enum scriptBuildFolder = "project/game/script/src/";
 
 /// Project-relative path of the script build script Designer creates on this platform. Cook, build, and
 /// bundle run it for a trusted project (compiling WebAssembly, Java bytecode, or other compiled script

@@ -26,6 +26,20 @@ enum projectsPageIdentifier = "designer.page.projects";
 enum designerPageIdentifier = "designer.page.designer";
 enum modelerPageIdentifier = "designer.page.modeler";
 enum scriptPageIdentifier = "designer.page.script";
+enum flowPageIdentifier = "designer.page.flow";
+enum flowSurfaceIdentifier = "designer.flow.surface";
+enum flowImageIdentifier = "designer.flow.image";
+enum flowStatusIdentifier = "designer.flow.status";
+enum flowSearchIdentifier = "designer.flow.search";
+enum flowFitIdentifier = "designer.flow.fit";
+enum flowScriptsIdentifier = "designer.flow.scripts";
+enum flowStepsIdentifier = "designer.flow.steps";
+enum flowTitleIdentifier = "designer.flow.title";
+enum flowDetailsIdentifier = "designer.flow.details";
+enum flowOpenIdentifier = "designer.flow.open";
+enum flowGroupIdentifier = "designer.flow.group";
+enum flowLinksIdentifier = "designer.flow.links";
+enum scriptFlowIdentifier = "designer.script.flow";
 enum inputPageIdentifier = "designer.page.input";
 enum settingsPageIdentifier = "designer.page.settings";
 enum settingsDirectoryIdentifier = "designer.settings.directory";
@@ -576,7 +590,7 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         kind: UiControlKind.column,
         identifier: pagesIdentifier,
         placement: fill(),
-        children: [projectsPage, designerPage(), modelerPage(), scriptPage(), inputPage(), settingsPage()],
+        children: [projectsPage, designerPage(), modelerPage(), flowPage(), scriptPage(), inputPage(), settingsPage()],
     };
     UiControlDescription workspace = {
         kind: UiControlKind.column,
@@ -2507,6 +2521,85 @@ private UiControlDescription[] scriptSearchControls()
     return [row, wrappedLabel(scriptSearchStatusIdentifier, ""), results];
 }
 
+/// The graph of the game's flow, between the list of its steps and what is known about the chosen one.
+private UiControlDescription flowPage()
+{
+    UiControlDescription search = {
+        kind: UiControlKind.textField,
+        identifier: flowSearchIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Find in the flow",
+        enabled: false,
+    };
+    search.textField.placeholder = "Find a screen, button or handler";
+    designerControl(search);
+    UiControlDescription steps = {
+        kind: UiControlKind.collection,
+        identifier: flowStepsIdentifier,
+        placement: fill(),
+        accessibilityName: "Steps of the game",
+        minHeight: 120,
+    };
+    steps.collection.allowEmpty = true;
+    steps.collection.emptyText = "No steps to show.";
+    steps.collection.activation = UiCollectionActivation.singleClick;
+    UiControlDescription scripts = designerButton(flowScriptsIdentifier, "All scripts",
+        "Open the script editor with every script of the project");
+    scripts.enabled = false;
+    UiControlDescription fit = designerButton(flowFitIdentifier, "Fit to window", "Show the whole flow at once");
+    fit.enabled = false;
+    UiControlDescription stepColumn = sideColumn("designer.flow.list", null, [scripts, fit, search, steps]);
+
+    UiControlDescription image = {
+        kind: UiControlKind.label,
+        identifier: flowImageIdentifier,
+        accessibilityName: "Flow of the game",
+        hasAcceptsInput: true,
+        acceptsInput: false,
+        hasContentLayout: true,
+        contentLayout: UiContentLayout.imageOnly,
+    };
+    image.placement.absolute = true;
+    image.placement.width = UiSize(UiSizeMode.percent, 100);
+    image.placement.height = UiSize(UiSizeMode.percent, 100);
+    UiControlDescription surface = {
+        kind: UiControlKind.column,
+        identifier: flowSurfaceIdentifier,
+        placement: fill(),
+        children: [image],
+    };
+    UiControlDescription status = wrappedLabel(flowStatusIdentifier, "Open a project to see its flow.");
+    UiControlDescription center = {
+        kind: UiControlKind.column,
+        identifier: "designer.flow.center",
+        gap: 4,
+        placement: fill(),
+        children: [surface, status],
+    };
+
+    UiControlDescription open = designerButton(flowOpenIdentifier, "Open", "Open the file that this step comes from");
+    open.enabled = false;
+    UiControlDescription group = designerButton(flowGroupIdentifier, "Show each",
+        "Show the steps of this group one by one, or as one step again");
+    group.visible = false;
+    UiControlDescription links = {
+        kind: UiControlKind.collection,
+        identifier: flowLinksIdentifier,
+        placement: fill(),
+        accessibilityName: "Ways to and from this step",
+        minHeight: 120,
+    };
+    links.collection.allowEmpty = true;
+    links.collection.emptyText = "No ways to show.";
+    links.collection.activation = UiCollectionActivation.singleClick;
+    UiControlDescription details = sideColumn("designer.flow.inspector", null, [
+        wrappedLabel(flowTitleIdentifier, "Choose a step or a line"),
+        wrappedLabel(flowDetailsIdentifier, "Lines show what leads from one step to the next."),
+        open, group, links,
+    ], 380);
+    return page(flowPageIdentifier, "Flow Editor", [stepColumn, center, details]);
+}
+
 private UiControlDescription scriptPage()
 {
     UiControlDescription editor = {
@@ -2531,6 +2624,8 @@ private UiControlDescription scriptPage()
     scriptList.collection.emptyText = "No scripts yet. Choose New script to create one.";
     scriptList.collection.activation = UiCollectionActivation.singleClick;
 
+    UiControlDescription backToFlow = designerButton(scriptFlowIdentifier, "Back to flow",
+        "Return to the same place in the flow of the game");
     UiControlDescription newScript = designerButton(scriptNewIdentifier, "New script",
         "Create a new game script file in this project");
     UiControlDescription saveScript = designerButton(scriptSaveIdentifier, "Save",
@@ -2638,7 +2733,7 @@ private UiControlDescription scriptPage()
         "Create the project script build file in the scripts source folder");
     createBuild.enabled = false;
     UiControlDescription listColumn = sideColumn("designer.script.files", null,
-        [newScript, createBuild, scriptList] ~ scriptSearchControls());
+        [backToFlow, newScript, createBuild, scriptList] ~ scriptSearchControls());
     UiControlDescription settings = {
         kind: UiControlKind.column,
         identifier: "designer.script.settings.content",
@@ -3148,7 +3243,7 @@ private UiControlDescription moduleBar()
             moduleButton(moduleProjectsIdentifier, "Projects", designerIconProjects),
             moduleButton(moduleDesignerIdentifier, "UI Designer", designerIconUi),
             moduleButton(moduleModelerIdentifier, "Domain Modeler", designerIconModeler),
-            moduleButton(moduleScriptIdentifier, "Script Editor", designerIconScript),
+            moduleButton(moduleScriptIdentifier, "Flow Editor", designerIconScript),
             moduleButton(moduleInputIdentifier, "Input", designerIconInput),
         ],
     };

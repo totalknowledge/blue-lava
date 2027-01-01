@@ -16,6 +16,7 @@ import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleDescripto
     ModuleExecutionEnvironment, ModuleRegistrationStatus;
 import bluelava.core.module_registry : ModuleActivationFailure;
 import bluelava.core.standard_streams : connectStandardStreams;
+import bluelava.designer.flow_canvas : SulfurFlowCanvas;
 import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
 import bluelava.designer.viewport : ButtonSkinPreviewProvider, ProjectSourceProvider, SulfurDomainViewport;
 import bluelava.modules.audio.api : audioCapability;
@@ -293,6 +294,13 @@ private int runDesigner(const DesignerOptions options)
     {
         stderr.writeln(applicationName, ": warning: the UI Designer has no live canvas.");
     }
+    auto flowCanvas = new SulfurFlowCanvas(context, ui);
+    scope (exit) flowCanvas.close();
+    if (flowCanvas.available())
+    {
+        controller.attachFlowCanvas(flowCanvas);
+    }
+    scope (exit) controller.flow().stop();
     controller.attachEditKeys(cast(InputCapability) context.modules().capabilityProvider(inputCapability));
     scope (exit) controller.detachEditKeys();
     sulfur_runtime_hook inputHook;
