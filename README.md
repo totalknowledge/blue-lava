@@ -67,6 +67,26 @@ To animate a scene, select an entity with a gameplay transform and choose **Time
 3. To synchronize a sound, cycle through files from the project's `audio/` folder, enter 500 in the time field and set the sound duration in milliseconds. Click **Add sound**. To remove it, choose the same file and time and click **Remove sound**.
 4. Drag the playhead to inspect poses. **Play** runs the tracks with sound. **Reset** restores the authored pose. Edits save to `cutscene/designer.timeline.json` without rewriting the prefab. Choose **Use at startup** to play this timeline when a new game starts. Designer keeps an existing, different startup cutscene intact.
 
+### Paint modular rooms
+
+In the Domain Modeler's 3D view, select a prefab with a visible 3D scene. Choose **Add → Room brush**, select a project mesh and enter its X, Y and Z box dimensions in scene units. Click **Add** and drag in the viewport. The wire box previews the static collider and its thick line shows the mesh's local +X direction. Each drag is one undo step.
+
+| Key | Action |
+| --- | --- |
+| P / X / E | Paint empty space, replace a piece at its existing center, or erase |
+| R | Turn 90 degrees around the construction plane normal |
+| G | Toggle between grid cells and free strokes on the plane |
+| T | Cycle the plane normal through X, Y and Z |
+| Page Up / Page Down | Move the plane one grid step |
+| [ / ] | Halve or double free stroke spacing |
+| Esc | Cancel the current stroke and leave the brush |
+
+The brush starts on the scene's up axis (Y by default) and keeps the grid step active when you chose the mesh. Free strokes start with the box width along the first plane axis as spacing. They skip overlapping boxes. Replace and erase affect only brush pieces in the same scene. **Ctrl+Z** and **Ctrl+Y** undo and redo a stroke.
+
+Author each mesh with its origin at the center of its reference box. Dimensions control the thumbnail, collision and overlap checks without scaling the model. For `scene/kit/wall.glb`, optionally put `{"size":[1,2,0.25]}` in `.bluelava/room-kit/kit/wall.glb.json` under the game source directory and supply a thumbnail at `.bluelava/room-kit/kit/wall.glb.svg` (up to 64 KiB). Without metadata, the palette shows a unit box. Keep the mesh origin and mating edges fixed when updating a shared model. Existing instances keep their transforms and collision sizes.
+
+### Import models
+
 To import an external model, choose **Add → Mesh / 3D Asset → Model file…** in the Domain Modeler, pick a file, and click **Add**. Expand the hierarchy, meshes, animation clips and dependencies before choosing **Apply import**. Designer uses files already in the project’s `scene/` folder in place.
 
 To update every placement of a model, select one of its entities and choose **Reimport model…** in the Property Inspector. For older copies, use **Choose source…** to link the original file. The dialog lists the placements it will update. **Apply import** stays disabled until the source loads. **Reload preview** reads new edits. Review any missing node, mount parent or default animation references. **Apply import** keeps the resource ID and leaves prefab transforms and other placement settings alone. Cancel to leave the project unchanged. Built-in shapes such as spheres have no source file, so Designer does not offer to reimport them.

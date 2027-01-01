@@ -4,6 +4,7 @@
 module bluelava.designer.projects;
 
 import bluelava.designer.tiles : TileMap;
+import bluelava.designer.room_brush;
 
 import bluelava.designer.modeling : PreviewAudio;
 import bluelava.designer.timeline : timelineId;
@@ -7561,4 +7562,152 @@ bool writeTileEntities(string path, string id, string name, string host, string 
     }
     setMember(prefab, "entities", JSONValue(entities));
     return writeOrderedPrefab(path, prefab, error);
+}
+
+
+/// Only brush-owned pieces on the selected scene host participate. Keep stable IDs on replace.
+bool writeRoomStroke(string path, string host, RoomBrush brush, out string error)
+{
+    import std.math : abs;
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error)) return false;
+    auto list = member(prefab, "entities");
+    if (!list || list.type != JSONType.array)
+    {
+        error = "Choose a prefab with a 3D scene.";
+        return false;
+    }
+    struct Piece
+    {
+        size_t index;
+        RoomPoint center;
+        RoomPoint bounds;
+        bool removed;
+    }
+    Piece[] pieces;
+    bool[string] used;
+    auto entities = list.array.dup;
+    foreach (index, entity; entities)
+    {
+        string id = jsonText(entity, "localId", "");
+        used[id] = true;
+        auto tags = member(entity,"tags");
+        if (!tags || tags.type != JSONType.array ||
+            !tags.array.canFind!(t => t.type == JSONType.string && t.str == "room-kit")) continue;
+        string owner;
+        foreach (link; jsonObjects(entity, "relationships"))
+            if (jsonText(link,"name","") == sceneHostRelationshipName)
+                owner = jsonText(link,"targetLocalId","");
+        if (owner != host) continue;
+        Piece piece;
+        piece.index = index;
+        int swapAxis = -1;
+        bool mounted, box, pose;
+        foreach (component; jsonObjects(entity,"components"))
+        {
+            auto type = jsonText(component,"typeIdentifier","");
+            auto props = member(component,"properties");
+            if (!props) continue;
+            if (type == sceneMountComponentType) mounted = true;
+            if (type == physicsColliderComponentType)
+            {
+                box = true;
+                foreach (i,key; ["halfX","halfY","halfZ"])
+                    piece.bounds[i] = 2 * numberValue(*props,key,0.5);
+            }
+            if (type == transformComponentType)
+            {
+                pose = true;
+                foreach (i,key; translationKeys)
+                {
+                    piece.center[i] = numberValue(*props,key,0);
+                    double q = numberValue(*props,rotationKeys[i],0);
+                    if (abs(q*q - 0.5) < 1e-6) swapAxis = cast(int)i;
+                }
+            }
+        }
+        if (!mounted || !pose || !box) continue;
+        if (swapAxis >= 0)
+        {
+            import std.algorithm : swap;
+            swap(piece.bounds[(swapAxis+1)%3], piece.bounds[(swapAxis+2)%3]);
+        }
+        pieces ~= piece;
+    }
+
+    bool[size_t] deleted;
+    size_t serial;
+    bool changed;
+    foreach (point; brush.stroke)
+    {
+        size_t target = size_t.max;
+        foreach (ref piece; pieces)
+        {
+            if (piece.removed || !brush.occupies(point,piece.center,piece.bounds)) continue;
+            target = piece.index;
+            if (brush.action == RoomAction.erase)
+            {
+                deleted[target] = true;
+                piece.removed = changed = true;
+                continue;
+            }
+            if (brush.action == RoomAction.replace) piece.bounds = brush.extent;
+            break;
+        }
+        if (brush.action == RoomAction.erase ||
+            (brush.action == RoomAction.paint) != (target == size_t.max)) continue;
+        auto q = brush.rotation;
+        if (target != size_t.max)
+        {
+            // Modify only brush-owned fields. Preserve scripts, links, IDs, names
+            // and unrelated settings on pieces customized in the inspector.
+            foreach (component; jsonObjects(entities[target],"components"))
+            {
+                auto props = member(component,"properties");
+                if (!props || props.type != JSONType.object) continue;
+                string type = jsonText(component,"typeIdentifier","");
+                if (type == sceneMountComponentType)
+                    setMember(*props,"scene",JSONValue("content://" ~ brush.resource));
+                else if (type == physicsColliderComponentType)
+                {
+                    foreach (i,key; ["halfX","halfY","halfZ"])
+                        setNumber(*props,key,brush.size[i]/2,0.5);
+                }
+                else if (type == transformComponentType || type == physicsBodyComponentType)
+                {
+                    foreach (i,key; rotationKeys)
+                        setNumber(*props,key,q[i],i == 3 ? 1 : 0);
+                }
+            }
+            changed = true;
+            continue;
+        }
+        string id;
+        do id = "room-kit-" ~ (++serial).to!string; while (id in used);
+        used[id] = true;
+        pieces ~= Piece(entities.length, point, brush.extent);
+        ColliderComponent box;
+        box.shape = PhysicsShape.box;
+        box.halfX = brush.size[0]/2;
+        box.halfY = brush.size[1]/2;
+        box.halfZ = brush.size[2]/2;
+        auto entity = newEntity(baseName(brush.resource), [
+            newComponent(sceneMountComponentType, "scene", "content://" ~ brush.resource),
+            newRigidBody(PhysicsMotion.staticBody, point, q), newCollider(box)], point, host);
+        auto transform = member(entity,"components").array[$-1];
+        auto props = member(transform,"properties");
+        foreach (i,key; rotationKeys) setNumber(*props,key,q[i],i == 3 ? 1 : 0);
+        setMember(entity,"localId",JSONValue(id));
+        // Prefab tags survive the source parser, cooked storage and runtime instantiation.
+        setMember(entity,"tags",JSONValue(["room-kit",
+            "plane-normal-" ~ ["x","y","z"][brush.normal]]));
+        entities ~= entity;
+        changed = true;
+    }
+    if (!changed) return true;
+    JSONValue[] kept;
+    foreach (i,entity; entities)
+        if (i !in deleted) kept ~= entity;
+    setMember(prefab,"entities",JSONValue(kept));
+    return writeOrderedPrefab(path,prefab,error);
 }

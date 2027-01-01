@@ -17,6 +17,8 @@ import bluelava.designer.flow : FlowNode, FlowNodeKind;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
+import bluelava.designer.room_brush;
+import bluelava.designer.projects : writeRoomStroke;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import bluelava.designer.timeline;
@@ -1264,7 +1266,133 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The input definitions listed in the manifest by an edit here, by the manifest's path.
     private string[string] listedInputs;
     private bool[string] openModals;
+    private enum ulong roomGroup = 33;
+    private enum ulong roomBase = 1_000_000;
+    private string[] roomMeshes;
     private string[] addPrefabs;
+
+    private RoomKitItem[] roomItems;
+
+    private UiCollectionItem[] roomPalette()
+    {
+        import std.file : dirEntries, SpanMode, isDir;
+        import std.path : extension, relativePath, stripExtension;
+        import std.algorithm : canFind, sort;
+        import std.string : toLower, replace;
+        roomMeshes = null;
+        roomItems = null;
+        if (!composition.sourceRoot.length || twoDimensionalView(modelerView)) return null;
+        bool[string] sources;
+        try
+        {
+            foreach (folder; ["scene", ".bluelava/imports"])
+            {
+                auto root = buildPath(composition.sourceRoot,folder);
+                if (!exists(root) || !isDir(root)) continue;
+                foreach (file; dirEntries(root,SpanMode.depth,false))
+                {
+                    if (!file.isFile || file.isSymlink) continue;
+                    auto name = relativePath(file.name,root).replace("\\","/");
+                    if (folder != "scene")
+                    {
+                        if (extension(name) != ".json") continue;
+                        name = stripExtension(name);
+                    }
+                    if ([".x3d",".obj",".glb",".gltf",".fbx"].canFind(extension(name).toLower))
+                        sources[name] = true;
+                }
+            }
+        }
+        catch (Exception ex) { showStatus(ex.msg); }
+        roomMeshes = sources.keys;
+        roomMeshes.sort();
+        if (!roomMeshes.length) return null;
+        auto rows = [UiCollectionItem(roomGroup,0,0,"Room brush")];
+        foreach (i,name; roomMeshes)
+        {
+            auto row = UiCollectionItem(roomBase+i,roomGroup,roomBase+i,name);
+            RoomKitItem item;
+            try { item = RoomKitItem.read(composition.sourceRoot,name); }
+            catch (Exception ex) { showStatus(ex.msg); }
+            roomItems ~= item;
+            row.icon = "inline-svg:" ~ item.thumbnail();
+            rows ~= row;
+        }
+        return rows;
+    }
+
+    private void beginRoomBrush()
+    {
+        auto painter = cast(RoomPainter)viewport;
+        size_t prefab = targetPrefab();
+        auto index = cast(size_t)(addKind-roomBase);
+        if (painter is null || index >= roomMeshes.length || prefab == size_t.max ||
+            !sceneHost(prefab).length || twoDimensionalView(modelerView))
+        {
+            failDialog(modelerAddErrorIdentifier,"Select a prefab with a 3D scene in the live viewport.");
+            return;
+        }
+        auto path = composition.nodes[prefab].prefabPath;
+        auto host = sceneHost(prefab);
+        auto manifest = composition.manifestPath;
+        RoomBrush brush;
+        if (!readNumbers([modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier],brush.size) ||
+            brush.size[].canFind!(x => !(x >= 0.001 && x <= 100000)))
+        {
+            failDialog(modelerAddErrorIdentifier,"Enter positive reference dimensions (0.001 to 100000).");
+            return;
+        }
+        brush.resource = "@scene:" ~ roomMeshes[index];
+        // SceneInstanceComponent owns the coordinate basis and unit. Never bake a
+        // conversion into the mesh or overwrite the host convention on placement.
+        foreach (node; composition.nodes)
+        {
+            if (node.kind != CompositionNodeKind.component || node.name != sceneInstanceComponentType ||
+                node.prefabPath != path || node.parent >= composition.nodes.length ||
+                composition.nodes[node.parent].localId != host || node.properties.type != JSONType.object) continue;
+            auto up = "upAxis" in node.properties;
+            if (up && up.type == JSONType.integer && up.integer >= 1 && up.integer <= 6)
+            {
+                brush.normal = cast(int)((up.integer-1)/2);
+                brush.direction = up.integer % 2 ? 1 : -1;
+            }
+            break;
+        }
+        brush.spacing = brush.size[brush.u];
+        brush.commit = (RoomBrush finished) {
+            auto current = targetPrefab();
+            if (manifest != composition.manifestPath || current == size_t.max ||
+                composition.nodes[current].prefabPath != path || sceneHost(current) != host)
+            {
+                painter.startRoomBrush(RoomBrush.init);
+                showStatus("Scene changed. Choose a room brush again.");
+                return;
+            }
+            auto before = captureFiles([path,manifest]);
+            string error;
+            if (!before[0].exists || !before[1].exists)
+            {
+                showStatus("Cannot read the room or manifest.");
+                return;
+            }
+            if (!writeRoomStroke(path,host,finished,error) ||
+                (FileState.capture(path).text != before[0].text &&
+                 (!ensureManifestCapability(manifest,"bluelava.scene.presentation",error) ||
+                  !enableManifestPhysics(manifest,error))))
+            {
+                string rollback;
+                foreach (state; before)
+                    if (!state.restore(rollback)) error ~= " " ~ rollback;
+                showStatus(error);
+                return;
+            }
+            if (history(modelerHistoryKey()).record("Room " ~ finished.action.to!string,before,true))
+                reloadComposition(path,null,CompositionNodeKind.prefab);
+        };
+        closeDialog(modelerAddDialogIdentifier);
+        painter.startRoomBrush(brush);
+        showStatus("Drag to paint. P paint, X replace, E erase, R turn, G grid, T plane, PgUp/Dn level, [ ] spacing, Esc exit.");
+    }
     private enum ulong addKindIdBase = 900_000;
     private ulong[] addKindIds;
     /// The kind chosen in the Add dialog (an Add item id), or 0 for a group row.
@@ -4330,7 +4458,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.removeCollectionItem(list, id);
         }
         addKindIds = null;
-        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs, twoDimensionalView(modelerView)))
+        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs, twoDimensionalView(modelerView)) ~ roomPalette())
         {
             // Offset so the rows never share ids with the Designer's other collections.
             item.id += addKindIdBase;
@@ -9514,11 +9642,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void chooseAddKind(ulong kind)
     {
         bool wasTiles = addKind == modelerAddTiles;
-        bool prefab = kind >= modelerAddPrefabBase;
+        bool room = kind >= roomBase;
+        bool wasRoom = addKind >= roomBase;
+        bool prefab = kind >= modelerAddPrefabBase && !room;
         bool isDomain = kind == modelerAddGameplayDomain || kind == modelerAddMenuDomain;
         bool isNewPrefab = kind == modelerAddNewPrefab || kind == modelerAddSelection;
         bool isEntity = !prefab && !isDomain && !isNewPrefab;
-        string defaultName = prefab ? null : modelerAddDefaultName(kind);
+        string defaultName = room ? "Room brush" : prefab ? null : modelerAddDefaultName(kind);
         addKind = prefab || defaultName !is null ? kind : 0;
         string name = fieldText(modelerAddNameIdentifier);
         if (!prefab && defaultName !is null && (name.length == 0 || name == addDefaultName))
@@ -9527,7 +9657,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             addDefaultName = defaultName;
         }
         bool asset = kind == modelerAddAssetFile || kind == modelerAddTiles;
-        setField(modelerAddDialogIdentifier ~ ".coordinates", kind == modelerAddTiles ? "Tile set" : "Position");
+        setField(modelerAddDialogIdentifier ~ ".coordinates", room ? "Box size" : kind == modelerAddTiles ? "Tile set" : "Position");
+        if (wasRoom && !room)
+            foreach (i,field; [modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier])
+                setField(field,savedAddPosition[i]);
         if ((kind == modelerAddTiles) != wasTiles)
         {
             foreach (i, field; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
@@ -9543,7 +9676,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 setField(modelerAddHeightIdentifier, defaultMapHeight.to!string);
             }
         }
-        cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
+        if (room && kind-roomBase < roomItems.length)
+            foreach (i,field; [modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier])
+            {
+                if (!wasRoom) savedAddPosition[i] = fieldText(field);
+                setField(field,formatNumber(roomItems[cast(size_t)(kind-roomBase)].size[i]));
+            }
+        cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab && !room);
         foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
         {
             cast(void) ui.setEnabled(ui.findControl(identifier), isEntity);
@@ -9598,7 +9737,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             hint = "Choose what to add.";
         }
-        setField(modelerAddHintIdentifier, hint);
+        setField(modelerAddHintIdentifier, room ?
+            "Centered mesh. XYZ box dimensions define collision and overlap. G grid, R turn, P paint, X replace, E erase, Esc finish." : hint);
     }
 
     private int mapSide(string field)
@@ -9912,6 +10052,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void confirmAddEntity(string preparedScene = null)
     {
+        if (addKind >= roomBase)
+        {
+            beginRoomBrush();
+            return;
+        }
         if (addKind == 0)
         {
             failDialog(modelerAddErrorIdentifier, "Choose what to add.");

@@ -5,6 +5,7 @@ module bluelava.designer.viewport;
 
 import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
+import bluelava.designer.room_brush;
 import bluelava.designer.particles;
 import bluelava.modules.scene.entity_api : SceneParticlesComponent;
 import bluelava.designer.tiles;
@@ -493,7 +494,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
+final class SulfurDomainViewport : RoomPainter, DomainViewport, NavigationPainter, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -573,7 +574,93 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
     private string loadedKey;
     private string framedKey;
 
-    private enum Drag { none, brush, orbit, pan, gizmo, collider, pick }
+    private RoomBrush room;
+    private string roomDomain;
+
+    void startRoomBrush(RoomBrush brush)
+    {
+        room = brush;
+        roomDomain = loadedKey;
+        while (distance / room.step > 60) room.step *= 10;
+        redrawOverlay();
+    }
+
+    private bool paintingRoom()
+    {
+        return room.commit !is null && !flat() && !previewing && navOverlay is null && !showsGame();
+    }
+
+    private void roomPointer(double x, double y)
+    {
+        RoomPoint eye, right, up, back, ray;
+        cameraBasis(eye, right, up, back);
+        double scale = projection().unitsPerPixel(1);
+        foreach (i; 0 .. 3)
+            ray[i] = right[i]*(x - bounds.width*0.5)*scale +
+                up[i]*(bounds.height*0.5 - y)*scale - back[i];
+        room.hit(eye,ray);
+        if (drag == Drag.room) room.sample();
+        redrawOverlay();
+    }
+
+    private bool roomKey(uint code)
+    {
+        if (code == keyEscape)
+        {
+            room = RoomBrush.init;
+            if (drag == Drag.room) drag = Drag.none;
+            report("Room brush off");
+        }
+        else
+        {
+            if (drag != Drag.none) return false;
+            switch (code)
+            {
+                case keyR: room.turns = (room.turns+1)%4; break;
+                case keyE: room.action = RoomAction.erase; break;
+                case 25: room.action = RoomAction.paint; break; // P
+                case 45: room.action = RoomAction.replace; break; // X
+                case 34: room.snap = !room.snap; break; // G
+                case 20: room.normal = (room.normal+1)%3; room.direction = 1; break; // T
+                case 104: ++room.level; break;
+                case 109: --room.level; break;
+                case 26: if (room.spacing > 0.001) room.spacing /= 2; break;
+                case 27: if (room.spacing < 10000) room.spacing *= 2; break;
+                default: return false;
+            }
+            roomPointer(lastX-paneX,lastY-paneY);
+            report(room.action.to!string ~ "  " ~ ["X","Y","Z"][room.normal] ~ " level " ~
+                room.level.to!string ~ (room.snap ? "  grid " ~ room.step.to!string :
+                "  spacing " ~ room.spacing.to!string) ~ "  Esc to finish");
+        }
+        redrawOverlay();
+        return true;
+    }
+
+    private void roomPreview(sulfur_graphics_target* target, RoomPoint center)
+    {
+        auto color = sulfur_graphics_color(0.2f,0.95f,0.8f,0.85f);
+        if (room.action == RoomAction.erase) color = sulfur_graphics_color(1,0.3f,0.2f,1);
+        auto size = room.extent;
+        foreach (corner; 0 .. 8)
+        {
+            auto a = center;
+            foreach (i; 0 .. 3) a[i] += size[i]*((corner & (1<<i)) ? 0.5 : -0.5);
+            foreach (i; 0 .. 3)
+                if (!(corner & (1<<i)))
+                {
+                    auto b = a;
+                    b[i] += size[i];
+                    line(target,a,b,1,color);
+                }
+        }
+        auto tip = center;
+        int axis = room.turns%2 ? room.v : room.u;
+        tip[axis] += size[axis]*([1,-room.direction,-1,room.direction][room.turns])*0.5;
+        line(target,center,tip,4,color);
+    }
+
+    private enum Drag { none, room, brush, orbit, pan, gizmo, collider, pick }
     private Drag drag;
     private double lastX, lastY, pressX, pressY;
     private int gizmoAxis = -1;
@@ -739,6 +826,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
             return;
         domainRow = row;
         loadedKey = composition.sourceRoot ~ "\n" ~ composition.nodes[row].domainIdentifier;
+        if (roomDomain != loadedKey) room = RoomBrush.init;
         source.setSourceRoot(composition.sourceRoot);
         DomainConfig config;
         config.identifier = viewDomainIdentifier;
@@ -2743,6 +2831,13 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
                         drag = Drag.brush;
                         return;
                     }
+                    if (paintingRoom())
+                    {
+                        drag = Drag.room;
+                        room.stroke = null;
+                        roomPointer(event.x-paneX,event.y-paneY);
+                        return;
+                    }
                     additivePick = control;
                     rangePick = shift;
                     gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
@@ -2766,6 +2861,16 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
                     drag = flat() ? Drag.pan : Drag.orbit;
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
+                if ((drag == Drag.none || drag == Drag.room) && paintingRoom())
+                {
+                    paneX = area.x;
+                    paneY = area.y;
+                    lastX = event.x;
+                    lastY = event.y;
+                    roomPointer(lastX-paneX,lastY-paneY);
+                    result.consumed = drag == Drag.room;
+                    return;
+                }
                 if (drag == Drag.none)
                     return;
                 result.consumed = true;
@@ -2800,7 +2905,15 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
                 if (drag == Drag.none)
                     return;
                 result.consumed = true;
-                if (drag == Drag.brush && navOverlay !is null)
+                if (drag == Drag.room && paintingRoom())
+                {
+                    roomPointer(event.x-paneX,event.y-paneY);
+                    auto finished = room;
+                    room.stroke = null;
+                    drag = Drag.none;
+                    if (finished.stroke.length) finished.commit(finished);
+                }
+                else if (drag == Drag.brush && navOverlay !is null)
                 {
                     Cell a, b;
                     if (gridHit(pressX - paneX, pressY - paneY, a) && gridHit(event.x - paneX, event.y - paneY, b))
@@ -2854,7 +2967,20 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
                 if (!previewing && !editingText(ui))
                     handleKey(event, control, result);
                 return;
+            case sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED:
+                if (!event.focused && drag == Drag.room)
+                {
+                    room.stroke = null;
+                    drag = Drag.none;
+                    redrawOverlay();
+                }
+                return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_LEFT:
+                if (room.hovering)
+                {
+                    room.hovering = false;
+                    redrawOverlay();
+                }
                 return;
             default:
                 return;
@@ -2910,6 +3036,11 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
         if (sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &key) != SULFUR_STATUS_SUCCESS)
             return;
         uint code = key.meaning != 0 ? key.meaning : key.native_code;
+        if (!control && paintingRoom() && roomKey(code))
+        {
+            result.consumed = true;
+            return;
+        }
         GizmoTool chosen;
         bool choose;
         switch (code)
@@ -3340,15 +3471,24 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
             drawGameFrame(target, extent);
             return;
         }
-        const status = grid.draw(graphicsAccess.nativeGraphics(), target, extent, frame.scale(),
-            GridKey(this.target, distance, yaw, pitch, dimension, bounds, extent, frame.scale()),
-            (sulfur_graphics_target* layer) {
-                cast(void) sulfur_graphics_set_orthographic(layer, 0, cast(float) extent.width, 0,
-                    cast(float) extent.height);
-                drawGrid(layer);
-            });
-        if (status != SULFUR_STATUS_SUCCESS)
-            report("Could not replay the viewport's grid: " ~ status.to!string);
+        if (paintingRoom())
+        {
+            if (room.snap) drawGrid(target);
+            foreach (p; room.stroke) roomPreview(target,p);
+            if (room.hovering) roomPreview(target,room.cursor);
+        }
+        else
+        {
+            const status = grid.draw(graphicsAccess.nativeGraphics(), target, extent, frame.scale(),
+                GridKey(this.target, distance, yaw, pitch, dimension, bounds, extent, frame.scale()),
+                (sulfur_graphics_target* layer) {
+                    cast(void) sulfur_graphics_set_orthographic(layer, 0, cast(float) extent.width, 0,
+                        cast(float) extent.height);
+                    drawGrid(layer);
+                });
+            if (status != SULFUR_STATUS_SUCCESS)
+                report("Could not replay the viewport's grid: " ~ status.to!string);
+        }
         if (!previewing)
         {
             if (navOverlay !is null) drawNavigation(target);
@@ -3401,6 +3541,14 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
         double extent = step * count;
         // The grid's two axes: X and Z on the ground, or X and Y facing the 2D camera.
         int across = 0, along = dimension < 0.5 ? 1 : 2, normal = dimension < 0.5 ? 2 : 1;
+        if (paintingRoom())
+        {
+            step = room.step;
+            extent = step * count;
+            across = room.u;
+            along = room.v;
+            normal = room.normal;
+        }
         double centerA = cast(long)(this.target[across] / step) * step;
         double centerB = cast(long)(this.target[along] / step) * step;
         auto minor = sulfur_graphics_color(0.55f, 0.58f, 0.65f, 0.16f);
@@ -3410,7 +3558,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPrev
             double[3] result = 0;
             result[across] = a;
             result[along] = b;
-            result[normal] = n;
+            result[normal] = n + (paintingRoom() ? room.direction*room.level*step : 0);
             return result;
         }
         foreach (index; -count .. count + 1)

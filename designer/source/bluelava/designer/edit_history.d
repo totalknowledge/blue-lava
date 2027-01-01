@@ -16,6 +16,58 @@ struct FileState
     bool exists;
     string text;
 
+    // Room prefabs have one entity per line. Keep separate edits for distant
+    // changes so erasing two walls does not retain the entire room between them.
+    struct Splice
+    {
+        size_t offset, removed;
+        string inserted;
+    }
+    Splice[] changes;
+    ulong expected;
+
+    private static ulong fingerprint(string value)
+    {
+        ulong hash = 14695981039346656037UL;
+        foreach (char c; value) hash = (hash ^ c) * 1099511628211UL;
+        return hash;
+    }
+
+    static FileState delta(string path, string from, string to)
+    {
+        import std.string : lineSplitter;
+        import std.typecons : Yes;
+        FileState result = FileState(path,true);
+        result.expected = fingerprint(from);
+        size_t[string] locations;
+        size_t offset;
+        foreach (line; from.lineSplitter!(Yes.keepTerminator))
+        {
+            locations[line] = offset;
+            offset += line.length;
+        }
+        size_t oldStart, newStart;
+        void appendChange(size_t oldEnd, size_t newEnd)
+        {
+            if (oldStart != oldEnd || newStart != newEnd)
+                result.changes ~= Splice(oldStart,oldEnd-oldStart,to[newStart..newEnd].idup);
+        }
+        offset = 0;
+        foreach (line; to.lineSplitter!(Yes.keepTerminator))
+        {
+            auto match = line in locations;
+            if (match && *match >= oldStart)
+            {
+                appendChange(*match,offset);
+                oldStart = *match + line.length;
+                newStart = offset + line.length;
+            }
+            offset += line.length;
+        }
+        appendChange(from.length,to.length);
+        return result;
+    }
+
     /// The file at `path` as it is now.
     static FileState capture(string path)
     {
@@ -41,7 +93,27 @@ struct FileState
     {
         try
         {
-            if (exists)
+            if (changes.length)
+            {
+                auto current = readText(path);
+                if (fingerprint(current) != expected)
+                {
+                    error = "File changed outside the editor: " ~ path;
+                    return false;
+                }
+                import std.array : appender;
+                auto output = appender!string;
+                size_t start;
+                foreach (change; changes)
+                {
+                    output.put(current[start..change.offset]);
+                    output.put(change.inserted);
+                    start = change.offset + change.removed;
+                }
+                output.put(current[start..$]);
+                write(path,output.data);
+            }
+            else if (exists)
             {
                 write(path, text);
             }
@@ -98,7 +170,7 @@ final class EditHistory
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
     /// changed nothing is not recorded. A new edit clears what could be redone.
-    bool record(string label, const FileState[] before)
+    bool record(string label, const FileState[] before, bool compact = false)
     {
         EditEntry entry;
         entry.label = label;
@@ -107,7 +179,13 @@ final class EditHistory
             FileState now = FileState.capture(state.path);
             if (now.exists != state.exists || now.text != state.text)
             {
-                entry.before ~= state;
+                if (compact && state.exists && now.exists && state.path == before[0].path)
+                {
+                    entry.before ~= FileState.delta(state.path,now.text,state.text);
+                    entry.after ~= FileState.delta(state.path,state.text,now.text);
+                    continue;
+                }
+                entry.before ~= FileState(state.path,state.exists,state.text);
                 entry.after ~= now;
             }
         }
