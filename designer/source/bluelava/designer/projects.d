@@ -2463,6 +2463,161 @@ bool duplicateEntity(string prefabPath, string localId, out string copyLocalId, 
     return false;
 }
 
+/// Prefab-local links are scoped to an instance, even when two instances share a file.
+struct EntityClipboard
+{
+    struct Entry
+    {
+        size_t instanceRow;
+        string path;
+        string text;
+    }
+    Entry[] entries;
+
+    static EntityClipboard capture(const ProjectComposition project, size_t[] rows, out string error)
+    {
+        EntityClipboard clip;
+        bool[string][size_t] selected;
+        foreach (row; rows)
+        {
+            if (row >= project.nodes.length || project.nodes[row].kind != CompositionNodeKind.entity)
+                continue;
+            const node = project.nodes[row];
+            selected[node.parent][node.localId] = true;
+        }
+        // Scene hosts own their placed entities. Other relationships are links, not ownership.
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (ref node; project.nodes)
+                if (node.kind == CompositionNodeKind.entity && node.sceneHost.length &&
+                    node.parent in selected && node.sceneHost in selected[node.parent] &&
+                    !(node.localId in selected[node.parent]))
+                {
+                    selected[node.parent][node.localId] = true;
+                    changed = true;
+                }
+        } while (changed);
+        JSONValue[size_t] prefabs;
+        foreach (ref node; project.nodes)
+        {
+            if (node.kind != CompositionNodeKind.entity || !(node.parent in selected) ||
+                !(node.localId in selected[node.parent])) continue;
+            if (!(node.parent in prefabs))
+            {
+                JSONValue prefab;
+                if (!readOrderedPrefab(node.prefabPath, prefab, error)) return EntityClipboard.init;
+                prefabs[node.parent] = prefab;
+            }
+            auto entity = findEntity(prefabs[node.parent], node.localId);
+            if (entity is null)
+            {
+                error = "Cannot find " ~ node.localId;
+                return EntityClipboard.init;
+            }
+            clip.entries ~= Entry(node.parent, node.prefabPath, compactJson(*entity));
+        }
+        if (!clip.entries.length) error = "Select entities to copy.";
+        return clip;
+    }
+
+    bool paste(string path, string host, out string first, out string error)
+    {
+        import bluelava.designer.json_text : reserveCopyId;
+        JSONValue prefab;
+        if (!readOrderedPrefab(path, prefab, error)) return false;
+        auto entities = member(prefab, "entities");
+        if (!entries.length || entities is null || entities.type != JSONType.array ||
+            (host.length && findEntity(prefab, host) is null))
+        {
+            error = "Choose a prefab with a valid destination.";
+            return false;
+        }
+        bool[string] used;
+        foreach (entity; entities.array) used[jsonText(entity, "localId", "root")] = true;
+        string[string][size_t] ids;
+        JSONValue[] copies;
+        foreach (entry; entries)
+        {
+            auto copy = parseJSON(entry.text, JSONOptions.preserveObjectOrder);
+            string old = jsonText(copy, "localId", "root");
+            string fresh = reserveCopyId(old, used);
+            if (!first.length) first = fresh;
+            ids[entry.instanceRow][old] = fresh;
+            setMember(copy, "localId", JSONValue(fresh));
+            setMember(copy, "name", JSONValue(jsonText(copy, "name", old) ~ " copy"));
+            copies ~= copy;
+        }
+        string warnings;
+        foreach (i, ref copy; copies)
+        {
+            bool hasHost, changedHost;
+            JSONValue[] resolved;
+            foreach (link; jsonObjects(copy, "relationships"))
+            {
+                bool placement = jsonText(link, "name", "") == sceneHostRelationshipName;
+                hasHost |= placement;
+                string target = jsonText(link, "targetLocalId", "");
+                if (target.length)
+                {
+                    if (auto mapped = target in ids[entries[i].instanceRow])
+                        setMember(link, "targetLocalId", JSONValue(*mapped));
+                    else if (placement && host.length)
+                    {
+                        changedHost = entries[i].path != path || target != host;
+                        setMember(link, "targetLocalId", JSONValue(host));
+                    }
+                    else if (entries[i].path != path || findEntity(prefab, target) is null)
+                    {
+                        if (placement)
+                        {
+                            error = "Choose a scene for the unresolved host '" ~ target ~ "'.";
+                            return false;
+                        }
+                        warnings ~= "Skipped unresolved entity link '" ~ target ~ "'. ";
+                        continue;
+                    }
+                }
+                resolved ~= link;
+            }
+            foreach (component; jsonObjects(copy, "components"))
+            {
+                if (jsonText(component, "typeIdentifier", "") != sceneMountComponentType) continue;
+                if (!hasHost)
+                {
+                    if (!host.length)
+                    {
+                        error = "Select a scene to receive the mounted entity.";
+                        return false;
+                    }
+                    auto link = parseJSON("{}", JSONOptions.preserveObjectOrder);
+                    setMember(link, "name", JSONValue(sceneHostRelationshipName));
+                    setMember(link, "targetLocalId", JSONValue(host));
+                    resolved ~= link;
+                    changedHost = true;
+                }
+                auto properties = member(component, "properties");
+                if (changedHost && properties !is null)
+                {
+                    string parent = jsonText(*properties, "parent", "");
+                    if (parent.length)
+                    {
+                        removeMember(*properties, "parent");
+                        warnings ~= "Placed at scene root because node '" ~ parent ~ "' belongs to another scene. ";
+                    }
+                }
+            }
+            if (resolved.length || member(copy, "relationships") !is null)
+                setMember(copy, "relationships", JSONValue(resolved));
+        }
+        entities.array = entities.array ~ copies;
+        if (!writeOrderedPrefab(path, prefab, error)) return false;
+        error = warnings;
+        return true;
+    }
+}
+
 /// Removes the entity with `localId` from the prefab at `prefabPath`, and the relationships other
 /// entities of the prefab have to it.
 bool removeEntity(string prefabPath, string localId, out string error)

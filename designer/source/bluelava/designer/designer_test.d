@@ -3192,6 +3192,16 @@ unittest
     ui.focused = modelerXIdentifier;
     // Keys go to the focused field and are viewport shortcuts again after the press.
     assert(editingText(ui));
+    import bluelava.designer.modeling : ViewportCommand;
+    controller.viewportCommand(ViewportCommand.deleteSelection);
+    controller.viewportCommand(ViewportCommand.duplicateSelection);
+    InputActionState shortcut;
+    shortcut.phase = InputActionPhase.pressed;
+    shortcut.action = "designer.edit.copy";
+    controller.onInputAction(shortcut);
+    shortcut.action = "designer.edit.paste";
+    controller.onInputAction(shortcut);
+    assert(readText(prefabPath) == beforeTyping);
     controller.viewportPressed();
     assert(ui.focused.length == 0 && !editingText(ui));
     ui.focused = modelerDuplicateIdentifier;
@@ -6779,6 +6789,27 @@ unittest
     assert(controller.openInterface().nodes.length == 3);
     assert(controller.openInterface().findIdentifier("second-copy") == size_t.max);
 
+    foreach (key; ["c", "v"])
+    {
+        string name = key == "c" ? "designer.edit.copy" : "designer.edit.paste";
+        auto binding = input.registeredBindings[name ~ ".ctrl-" ~ key];
+        assert(binding.primary.control == "key." ~ key && binding.requiredModifiers == InputModifier.control);
+        assert(!input.registeredActions[name].allowDuringTextInput);
+    }
+    controller.canvasSelected(2);
+    ui.selected = ui.itemsByControl[designerTreeIdentifier][1 .. 3].dup;
+    input.dispatch("designer.edit.copy");
+    input.dispatch("designer.edit.paste");
+    assert(controller.openInterface().nodes.length == 5);
+    input.dispatch("designer.edit.paste");
+    assert(controller.openInterface().nodes.length == 7);
+    input.dispatch("designer.edit.undo");
+    assert(controller.openInterface().nodes.length == 5);
+    input.dispatch("designer.edit.redo");
+    assert(InterfaceDocument.load(menu.path, error).nodes.length == 7);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    input.dispatch("designer.edit.paste");
+    assert(ui.texts[statusIdentifier].canFind("compatible"));
     // Switching away deactivates the canvas context.
     controller.onUiEvent(buttonEvent(moduleProjectsIdentifier));
     assert(!input.active.get("designer.canvas", false));
@@ -9317,6 +9348,116 @@ private class HierarchyUi : FakeUi
     {
         return isHierarchy(control) ? chosen.dup : super.collectionSelectedItems(control);
     }
+}
+
+unittest
+{
+    string root = scratchDirectory("clipboard-controls");
+    scope (exit) rmdirRecurse(root);
+    string path = buildPath(root, "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","children":[
+        {"kind":"row","identifier":"group","children":[{"kind":"button","identifier":"play",
+        "placement":{"width":122},"text":"Go"}]},{"kind":"label","identifier":"title"}]},
+        "bindings":[{"controlIdentifier":"play","targetKind":"configuration","settingIdentifier":"game.mode"}],
+        "actions":[{"controlIdentifier":"play","kind":"showControl","target":"title"},
+        {"controlIdentifier":"play","kind":"hideControl","target":"absent"}],
+        "handlers":[{"control":"play","handler":"start"}]}`);
+    string error;
+    auto source = InterfaceDocument.load(path, error);
+    auto clip = source.copyControls([1, 2, 3]);
+    assert(clip.roots.length == 2);
+    source.setText(2, "Changed after copy");
+    string destination = buildPath(root, "destination.json");
+    write(destination, `{"identifier":"dest","root":{"kind":"column","identifier":"root"}}`);
+    auto screen = InterfaceDocument.load(destination, error);
+    foreach (suffix; ["", "-2"])
+    {
+        assert(screen.pasteControls(clip, 0, error) != size_t.max && error.canFind("absent"), error);
+        auto button = screen.findIdentifier("play-copy" ~ suffix);
+        assert(screen.text(button) == "Go" && screen.binding(button) == "setting:game.mode");
+        assert(screen.nodes[button].parent == screen.findIdentifier("group-copy" ~ suffix));
+        auto json = parseJSON(screen.source());
+        assert(json["actions"].array[$-1]["target"].str == "title-copy" ~ suffix);
+        assert(json["handlers"].array[$-1]["control"].str == "play-copy" ~ suffix);
+        assert(json["root"]["children"].array[$-2]["children"][0]["placement"]["width"].integer == 122);
+    }
+    assert(screen.save(error), error);
+    assert(InterfaceDocument.load(destination, error).nodes.length == 7);
+    write(destination, `{"identifier":"leaf","root":{"kind":"label"}}`);
+    auto leaf = InterfaceDocument.load(destination, error);
+    assert(leaf.pasteControls(clip, 0, error) == size_t.max && error.length);
+}
+
+unittest
+{
+    string root = scratchDirectory("clipboard-entities");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"yard","startupDomains":[{"identifier":"a"},
+        {"identifier":"b"}],"startupInstances":[{"domainIdentifier":"a","prefabIdentifier":"yard"},
+        {"domainIdentifier":"b","prefabIdentifier":"other"}]}`);
+    write(buildPath(game, "prefab", "yard.json"), `{"identifier":"yard","entities":[
+        {"localId":"room","name":"Room","components":[{"typeIdentifier":"bluelava.scene.instance",
+        "properties":{"scene":"content://@scene:room.x3d"}}]},
+        {"localId":"lamp","name":"Lamp","components":[{"typeIdentifier":"bluelava.scene.mount",
+        "properties":{"parent":"Shelf","scene":"content://@scene:lamp.x3d"}}],
+        "relationships":[{"name":"bluelava.scene.host","targetLocalId":"room"},
+        {"name":"linked","targetLocalId":"peer"}]},
+        {"localId":"peer","name":"Peer","scripts":["@script:game"]}]}`);
+    string path = buildPath(game, "prefab", "other.json");
+    string original = `{"identifier":"other","entities":[{"localId":"target","name":"Target",
+        "components":[{"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:two.x3d"}}]}]}`;
+    write(path, original);
+    auto ui = new HierarchyUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    auto composition = readProjectComposition(project);
+    size_t[string] rows;
+    foreach (i, node; composition.nodes) rows[node.name] = i;
+    string first, error;
+    auto lamp = EntityClipboard.capture(composition, [rows["Lamp"]], error);
+    assert(!lamp.paste(path, null, first, error) && error.canFind("room") && readText(path) == original);
+    assert(lamp.paste(path, "target", first, error) && error.canFind("Shelf") && error.canFind("peer"), error);
+    auto placed = parseJSON(readText(path))["entities"][1];
+    assert(placed["relationships"][0]["targetLocalId"].str == "target");
+    assert(!("parent" in placed["components"][0]["properties"]));
+    write(path, original);
+    auto group = EntityClipboard.capture(composition, [rows["Room"], rows["Peer"]], error);
+    assert(group.entries.length == 3, error);
+    controller.viewportPick([rows["Room"], rows["Lamp"], rows["Peer"]], false, false);
+    UiEvent menu;
+    menu.controlIdentifier = editMenuIdentifier;
+    menu.kind = UiEventKind.dropdownAction;
+    menu.itemId = editCopyItem;
+    controller.onUiEvent(menu);
+    controller.viewportSelected(rows["Target"]);
+    menu.itemId = editPasteItem;
+    controller.onUiEvent(menu);
+    auto saved = parseJSON(readText(path))["entities"];
+    assert(saved.array.length == 4, readText(path));
+    assert(saved[1]["components"][0]["properties"]["scene"].str == "content://@scene:room.x3d");
+    assert(saved[2]["relationships"][0]["targetLocalId"].str == "room-copy");
+    assert(saved[2]["relationships"][1]["targetLocalId"].str == "peer-copy");
+    assert(saved[2]["components"][0]["properties"]["parent"].str == "Shelf");
+    assert(saved[3]["scripts"][0].str == "@script:game");
+    InputActionState press;
+    press.phase = InputActionPhase.pressed;
+    press.action = "designer.edit.paste";
+    controller.onInputAction(press);
+    auto twice = readText(path);
+    assert(parseJSON(twice)["entities"][5]["relationships"][0]["targetLocalId"].str == "room-copy-2", twice);
+    press.action = "designer.edit.undo";
+    controller.onInputAction(press);
+    assert(parseJSON(readText(path))["entities"] == saved);
+    press.action = "designer.edit.redo";
+    controller.onInputAction(press);
+    assert(readText(path) == twice);
+    assert(readProjectComposition(project).nodes.length > composition.nodes.length);
 }
 
 // Edits keep the hierarchy's expanded branches, scroll position and selection, and new objects come

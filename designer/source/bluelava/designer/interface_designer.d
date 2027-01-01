@@ -18,6 +18,14 @@ import std.json : JSONException, JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, relativePath, stripExtension;
 import std.string : strip, toLower;
 
+private enum wiringGroups = ["bindings", "actions", "scriptHandlers", "handlers"];
+
+struct ControlClipboard
+{
+    string[] roots;
+    string[][string] wiring;
+}
+
 /// Empty fields inherit the theme. Weight is part of the actual font face used by Sulfur.
 struct Typography
 {
@@ -1664,6 +1672,104 @@ final class InterfaceDocument
         return find(path ~ inserted);
     }
 
+    /// Capture ordered JSON, independent of the live document and of later pastes.
+    ControlClipboard copyControls(size_t[] rows)
+    {
+        ControlClipboard clip;
+        bool[size_t] included;
+        bool[string] owners;
+        foreach (i, node; nodes)
+        {
+            if (node.parent in included)
+                included[i] = true;
+            else if (i && rows.canFind(i))
+            {
+                included[i] = true;
+                clip.roots ~= prettyJson(*controlAt(i));
+            }
+            else continue;
+            if (node.identifier.length) owners[node.identifier] = true;
+        }
+        foreach (group; wiringGroups)
+        {
+            auto entries = member(document, group);
+            if (entries is null || entries.type != JSONType.array) continue;
+            foreach (entry; entries.array)
+                if (stringOf(wiringField(entry, "controlIdentifier", "control")) in owners)
+                    clip.wiring[group] ~= prettyJson(entry);
+        }
+        return clip;
+    }
+
+    size_t pasteControls(ControlClipboard clip, size_t selected, out string error)
+    {
+        import bluelava.designer.json_text : reserveCopyId;
+        size_t parent = selected < nodes.length ? selected : 0;
+        size_t position = size_t.max;
+        if (parent < nodes.length && !nodes[parent].container && nodes[parent].parent != size_t.max)
+        {
+            position = nodes[parent].path[$ - 1] + 1;
+            parent = nodes[parent].parent;
+        }
+        if (!clip.roots.length || parent >= nodes.length || !nodes[parent].container)
+        {
+            error = "Choose a container or a control in a container to paste into.";
+            return size_t.max;
+        }
+        bool[string] used;
+        foreach (node; nodes) used[node.identifier] = true;
+        string[string] ids;
+        void rename(ref JSONValue control)
+        {
+            string old = stringOf(member(control, "identifier"));
+            string id = reserveCopyId(old.length ? old : "control", used);
+            if (old.length) ids[old] = id;
+            setMember(control, "identifier", JSONValue(id));
+            auto children = member(control, "children");
+            if (children !is null && children.type == JSONType.array)
+                foreach (ref child; children.array) rename(child);
+        }
+        size_t first = size_t.max;
+        foreach (text; clip.roots)
+        {
+            auto copy = parseJSON(text, JSONOptions.preserveObjectOrder);
+            rename(copy);
+            auto inserted = insertChild(parent, position, copy);
+            if (first == size_t.max) first = inserted;
+            position = inserted + 1;
+        }
+        // Resolve actions only after all sibling and descendant IDs are known.
+        foreach (group; wiringGroups)
+        {
+            if (!(group in clip.wiring)) continue;
+            auto entries = member(document, group);
+            JSONValue[] result;
+            if (entries !is null && entries.type == JSONType.array) result = entries.array.dup;
+            foreach (text; clip.wiring[group])
+            {
+                auto entry = parseJSON(text, JSONOptions.preserveObjectOrder);
+                auto owner = wiringField(entry, "controlIdentifier", "control");
+                *owner = JSONValue(ids[stringOf(owner)]);
+                if (group == "actions" && actionTargetsControl(stringOf(member(entry, "kind"))))
+                {
+                    auto target = member(entry, "target");
+                    string old = stringOf(target);
+                    if (auto mapped = old in ids) *target = JSONValue(*mapped);
+                    else if (old.length && findIdentifier(old) == size_t.max)
+                    {
+                        error ~= "Skipped unresolved control target '" ~ old ~ "'. ";
+                        continue;
+                    }
+                }
+                result ~= entry;
+            }
+            if (result.length) setMember(document, group, JSONValue(result));
+        }
+        auto path = nodes[parent].path ~ first;
+        reindex();
+        return find(path);
+    }
+
     /// Copies `row` with fresh identifiers and puts the copy right after it. Returns the copy's row.
     size_t duplicate(size_t row, out string error)
     {
@@ -2060,7 +2166,7 @@ final class InterfaceDocument
         {
             return;
         }
-        foreach (group; ["bindings", "actions", "scriptHandlers", "handlers"])
+        foreach (group; wiringGroups)
         {
             auto entries = member(document, group);
             if (entries is null || entries.type != JSONType.array)

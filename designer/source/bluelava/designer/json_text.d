@@ -9,6 +9,17 @@ module bluelava.designer.json_text;
 import std.conv : to;
 import std.json : JSONOptions, JSONType, JSONValue;
 
+/// Allocate against the destination and the rest of the current paste.
+string reserveCopyId(string original, ref bool[string] used)
+{
+    string stem = original ~ "-copy";
+    string id = stem;
+    for (size_t suffix = 2; id in used; ++suffix)
+        id = stem ~ "-" ~ suffix.to!string;
+    used[id] = true;
+    return id;
+}
+
 /// `value` as compact JSON, the style prefab entity lines are written in.
 string compactJson(const JSONValue value)
 {
