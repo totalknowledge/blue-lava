@@ -1,0 +1,12 @@
+{
+  "sourceIdentifier": "harbor-defaults",
+  "scopeLevel": "gameDeveloper",
+  "entries": {
+    "scripting.language.javascript": true,
+    "scripting.api.domain": true,
+    "scripting.api.entity": true,
+    "scripting.api.component": true,
+    "scripting.api.persistence": true,
+    "scripting.api.session": true
+  }
+}

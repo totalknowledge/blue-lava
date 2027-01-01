@@ -1,0 +1,56 @@
+{
+  "format_version": 1,
+  "primary_key": "_id",
+  "record_count": 1,
+  "unique_constraints": [],
+  "relationship_constraints": {
+    "entryIndex": {
+      "type": "polymorphic",
+      "target_drawers": [
+        "save_entry"
+      ]
+    },
+    "requiredResources": {
+      "type": "polymorphic",
+      "target_drawers": [
+        "script"
+      ]
+    }
+  },
+  "delete_rules": {},
+  "cascade_delete_rules": {},
+  "secondary_index_generation": 0,
+  "materialized_secondary_indexes": {},
+  "field_name_map": {
+    "A": "sequenceNumber",
+    "_": "_id",
+    "a": "activeRevision",
+    "b": "authority",
+    "c": "category",
+    "d": "complete",
+    "e": "contentDependencies",
+    "f": "createdUnixSeconds",
+    "g": "displayName",
+    "h": "entryIndex",
+    "i": "k",
+    "j": "p",
+    "k": "gameIdentifier",
+    "l": "gameVersion",
+    "m": "major",
+    "n": "minor",
+    "o": "patch",
+    "p": "instanceKey",
+    "q": "mode",
+    "r": "modifiedUnixSeconds",
+    "s": "modules",
+    "t": "id",
+    "u": "schema",
+    "v": "version",
+    "w": "persistenceSchemaVersion",
+    "x": "requiredResources",
+    "y": "saveIdentifier",
+    "z": "scopeIdentifier"
+  },
+  "hidden_fields": [],
+  "timestamps_enabled": false
+}

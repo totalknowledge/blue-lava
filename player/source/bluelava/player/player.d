@@ -505,10 +505,7 @@ bool applyGame(EngineContext context, const PlayerOptions options, GameDatabase 
 
     if (!applyGameInputDefinitions(context, options, game, error, preferences))
         return false;
-    if (normalStartup && !applyGameStartupInterfaces(context, game, error))
-        return false;
-
-    return restoreStartupSaves(context, options, game.manifest, error);
+    return !normalStartup || applyGameStartupInterfaces(context, game, error);
 }
 
 /// Loads game-defined input definitions and user-specific binding overrides before gameplay
@@ -1077,6 +1074,12 @@ int runPlayer(const PlayerOptions options, LinkedProviderRegistration linkedProv
     {
         if (scripting !is null)
             cast(void) context.modules().deactivateModule(gameplayScriptingModuleIdentifier);
+    }
+    // Restoring starts the domains that ran when the game was saved, so scripting must be active.
+    if (hasGame && !restoreStartupSaves(context, options, game.manifest, error))
+    {
+        stderr.writeln("bluelava-player: ", error);
+        return 1;
     }
     AuthorityMode mode;
     if (!selectAuthorityMode(options.application, game.manifest, hasGame, mode, error))

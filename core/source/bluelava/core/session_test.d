@@ -462,6 +462,24 @@ unittest
     assert(ctx.persistence().getGameData("world", "chapter", restoredChapter));
     assert(restoredChapter.stringValue == "citadel");
 
+    // A save that cannot be read is refused before the running game closes.
+    PersistenceSnapshot future;
+    string storeError;
+    assert(saveStore.readSnapshot("world", "", "slot-1", future, storeError) == PersistenceStatus.success,
+        storeError);
+    future.metadata.saveIdentifier = "slot-future";
+    future.metadata.saveVersion = 9;
+    assert(saveStore.writeSnapshot(future, storeError) == PersistenceStatus.success, storeError);
+    SessionResult newer = ctx.session().loadGame("slot-future");
+    assert(newer.status == SessionStatus.persistenceError);
+    assert(newer.error.canFind("newer version of the game"), newer.error);
+    assert(ctx.session().sessionGeneration() == 2);
+    assert(worldDom.state() == DomainLifecycleState.running && worldDom.entities().count() == 1);
+    assert(ctx.persistence().getGameData("world", "chapter", restoredChapter));
+    assert(restoredChapter.stringValue == "citadel");
+    assert(ctx.persistence().deleteSave("world", "slot-future", storeError) == PersistenceStatus.success,
+        storeError);
+
     // Load older save (slot-1) directly from active gameplay.
     SessionResult load1 = ctx.session().loadGame("slot-1");
     assert(load1.ok());

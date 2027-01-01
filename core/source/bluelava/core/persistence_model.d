@@ -99,6 +99,8 @@ enum PersistenceStatus : uint
     cancelled,
     contextDestroyed,
     unsupportedOperation,
+    /// A save is older than the game, and the game has no migration from that version.
+    missingMigration,
 }
 
 /// Declarative inclusion or exclusion rule matching identifiers with optional prefix wildcards.
@@ -189,6 +191,9 @@ struct PersistenceRecordMetadata
     string gameIdentifier;
     ModuleVersion gameVersion;
     uint persistenceSchemaVersion = 1;
+    /// The game's own save version (`PersistenceManifestConfig.saveVersion`) the state was written with.
+    /// Saves from before games could declare one count as version 1.
+    uint saveVersion = 1;
     PersistenceAuthority authority = PersistenceAuthority.sharedLocal;
     PersistenceOperationMode mode = PersistenceOperationMode.checkpoint;
     ulong sequenceNumber = 0;
@@ -253,6 +258,74 @@ struct PersistenceStoreCapabilities
     bool checkedClose = false;
 }
 
+/// One declarative change that a save migration makes to saved state.
+enum PersistenceMigrationOperationKind : uint
+{
+    /// Domain `from` becomes `to`, with everything saved in it and every relationship that leads into it.
+    renameDomain = 0,
+    /// Drops domain `name`, everything saved in it and the relationships that lead into it.
+    removeDomain,
+    /// Resource or prefab `from` becomes `to` wherever saved state refers to it.
+    renameResource,
+    /// Domains and entities no longer use resource or prefab `name`.
+    removeResource,
+    /// Script `from` becomes `to`, with its references and its own saved data.
+    renameScript,
+    /// Component type `from` becomes `to`.
+    renameComponent,
+    /// Drops component type `name` from every entity.
+    removeComponent,
+    /// The steps so far bring component type `name` to its schema version `schemaVersion`.
+    upgradeComponent,
+    /// Property `from` of `component` becomes `to`.
+    renameProperty,
+    /// Drops property `name` of `component`, so that it restores with its default.
+    removeProperty,
+    /// Gives property `name` of `component` the value `value`.
+    setProperty,
+    /// As `setProperty`, where the property has no saved value.
+    addProperty,
+    /// Number property `name` of `component` becomes `value * factor + offset`.
+    scaleProperty,
+    /// Game data `from` becomes `to`. With `script`, the keys are that script's own data, here and below.
+    renameData,
+    /// Drops game data `name`.
+    removeData,
+    /// Gives game data `name` the value `value`.
+    setData,
+    /// As `setData`, where there is no such data.
+    addData,
+    /// Number `name` in game data becomes `value * factor + offset`.
+    scaleData,
+}
+
+/// One change of a save migration. `PersistenceMigrationOperationKind` says which fields each kind uses.
+struct PersistenceMigrationOperation
+{
+    PersistenceMigrationOperationKind kind;
+    /// Limits the change to saves of one persistence scope. Empty means all of them.
+    string scopeIdentifier;
+    string component;
+    string script;
+    string name;
+    string from;
+    string to;
+    PropertyValue value = PropertyValue(PropertyValueKind.unsupported);
+    double factor = 1;
+    double offset = 0;
+    uint schemaVersion = 0;
+}
+
+/// A game-defined step that brings saves from version `fromVersion` to `toVersion`, the next one.
+struct PersistenceSaveMigration
+{
+    uint fromVersion;
+    uint toVersion;
+    PersistenceMigrationOperation[] operations;
+    /// The step also needs code that the game registers with `PersistenceManager.registerSaveMigration`.
+    bool requiresCode = false;
+}
+
 /// Manifest-level persistence definitions declared by a game or simulation.
 struct PersistenceManifestConfig
 {
@@ -261,10 +334,17 @@ struct PersistenceManifestConfig
     string[] defaultActiveScopes;
     string[] participants;
     string defaultSaveCategory = "save";
+    /// Version of the game's saved state, raised whenever older saves need a migration. 0 means that the
+    /// game does not version its saves: they count as version 1, and a new major version of the game
+    /// refuses them. Once it is set, this version alone decides, whatever the game version is.
+    uint saveVersion = 0;
+    /// Steps from older save versions, in order and without gaps. The last one leads to `saveVersion`.
+    PersistenceSaveMigration[] migrations;
 
     bool isEmpty() const
     {
-        return scopes.length == 0 &&
+        return saveVersion == 0 && migrations.length == 0 &&
+            scopes.length == 0 &&
             policies.length == 0 &&
             defaultActiveScopes.length == 0 &&
             participants.length == 0 &&
@@ -357,6 +437,7 @@ public PersistenceScopeDefinition cloneScopeDefinition(const PersistenceScopeDef
     copy.relatedScopes = source.relatedScopes.dup;
     copy.requiredParticipants = source.requiredParticipants.dup;
     copy.missingPolicy = source.missingPolicy;
+    copy.missingPackagePolicy = source.missingPackagePolicy;
     return copy;
 }
 
@@ -426,6 +507,7 @@ public PersistenceRecordMetadata cloneMetadata(const PersistenceRecordMetadata s
     copy.gameIdentifier = source.gameIdentifier.idup;
     copy.gameVersion = source.gameVersion;
     copy.persistenceSchemaVersion = source.persistenceSchemaVersion;
+    copy.saveVersion = source.saveVersion;
     copy.authority = source.authority;
     copy.mode = source.mode;
     copy.sequenceNumber = source.sequenceNumber;
@@ -443,6 +525,22 @@ public PersistenceRecordMetadata cloneMetadata(const PersistenceRecordMetadata s
         {
             copy.customMetadata ~= PropertyMapEntry(entry.key.idup, clonePropertyValue(entry.value));
         }
+    }
+    return copy;
+}
+
+/// Deep copy of a PersistenceSaveMigration.
+public PersistenceSaveMigration cloneSaveMigration(const PersistenceSaveMigration source)
+{
+    PersistenceSaveMigration copy;
+    copy.fromVersion = source.fromVersion;
+    copy.toVersion = source.toVersion;
+    copy.requiresCode = source.requiresCode;
+    foreach (ref op; source.operations)
+    {
+        copy.operations ~= PersistenceMigrationOperation(op.kind, op.scopeIdentifier, op.component,
+            op.script, op.name, op.from, op.to, clonePropertyValue(op.value), op.factor, op.offset,
+            op.schemaVersion);
     }
     return copy;
 }
@@ -573,6 +671,11 @@ public bool validateScopeDefinition(const PersistenceScopeDefinition scopeDef, o
         error = "Invalid missing policy on scope '" ~ scopeDef.identifier ~ "'";
         return false;
     }
+    if (scopeDef.missingPackagePolicy > PersistenceContentDependencyPolicy.warnAndPreserve)
+    {
+        error = "Invalid missing package policy on scope '" ~ scopeDef.identifier ~ "'";
+        return false;
+    }
     foreach (env; scopeDef.allowedEnvironments)
     {
         if (env < ModuleExecutionEnvironment.client ||
@@ -650,6 +753,106 @@ public bool validatePersistencePolicy(const PersistencePolicy policy, out string
     return true;
 }
 
+/// Validates one operation of a save migration.
+public bool validateMigrationOperation(const PersistenceMigrationOperation op, out string error)
+{
+    import std.conv : to;
+    import std.math : isFinite;
+
+    alias Kind = PersistenceMigrationOperationKind;
+    if (op.kind > Kind.scaleData)
+    {
+        error = "unknown migration operation " ~ (cast(uint) op.kind).to!string;
+        return false;
+    }
+    string what = op.kind.to!string;
+    bool renames = op.kind == Kind.renameDomain || op.kind == Kind.renameResource ||
+        op.kind == Kind.renameScript || op.kind == Kind.renameComponent ||
+        op.kind == Kind.renameProperty || op.kind == Kind.renameData;
+    if (renames)
+    {
+        if (!validIdentifier(op.from) || !validIdentifier(op.to) || op.from == op.to)
+        {
+            error = what ~ " needs two different identifiers, 'from' and 'to'";
+            return false;
+        }
+    }
+    else if (!validIdentifier(op.name))
+    {
+        error = what ~ " does not say what it changes";
+        return false;
+    }
+    bool property = op.kind >= Kind.renameProperty && op.kind <= Kind.scaleProperty;
+    if (property && !validIdentifier(op.component))
+    {
+        error = what ~ " needs a 'component'";
+        return false;
+    }
+    if (op.script.length != 0 && !validIdentifier(op.script))
+    {
+        error = what ~ " names an invalid 'script'";
+        return false;
+    }
+    if (op.kind == Kind.upgradeComponent && op.schemaVersion == 0)
+    {
+        error = what ~ " needs the component's new 'version'";
+        return false;
+    }
+    bool gives = op.kind == Kind.setProperty || op.kind == Kind.addProperty ||
+        op.kind == Kind.setData || op.kind == Kind.addData;
+    if (gives && op.value.kind == PropertyValueKind.unsupported)
+    {
+        error = what ~ " needs a 'value'";
+        return false;
+    }
+    if (!isFinite(op.factor) || !isFinite(op.offset))
+    {
+        error = what ~ " needs a finite 'factor' and 'offset'";
+        return false;
+    }
+    return true;
+}
+
+/// Validates that save migrations follow each other without gaps and end at `saveVersion`.
+public bool validateSaveMigrations(uint saveVersion, const PersistenceSaveMigration[] migrations,
+    out string error)
+{
+    import std.conv : to;
+
+    foreach (i, ref step; migrations)
+    {
+        string label = "Save migration from version " ~ step.fromVersion.to!string;
+        if (step.fromVersion == 0 || step.toVersion != step.fromVersion + 1)
+        {
+            error = label ~ " to " ~ step.toVersion.to!string ~
+                " is invalid: versions start at 1 and each migration leads to the next version";
+            return false;
+        }
+        if (i != 0 && step.fromVersion != migrations[i - 1].toVersion)
+        {
+            error = label ~ " does not follow the one to version " ~
+                migrations[i - 1].toVersion.to!string;
+            return false;
+        }
+        foreach (ref op; step.operations)
+        {
+            string problem;
+            if (!validateMigrationOperation(op, problem))
+            {
+                error = label ~ ": " ~ problem;
+                return false;
+            }
+        }
+    }
+    if (migrations.length != 0 && migrations[$ - 1].toVersion != saveVersion)
+    {
+        error = "The last save migration leads to version " ~ migrations[$ - 1].toVersion.to!string ~
+            ", but saveVersion is " ~ saveVersion.to!string;
+        return false;
+    }
+    return true;
+}
+
 /// Validates manifest-level persistence configuration.
 public bool validatePersistenceManifestConfig(const PersistenceManifestConfig config, out string error)
 {
@@ -718,6 +921,22 @@ public bool validatePersistenceManifestConfig(const PersistenceManifestConfig co
         {
             error = "Invalid persistence participant identifier in manifest";
             return false;
+        }
+    }
+
+    if (!validateSaveMigrations(config.saveVersion, config.migrations, error))
+    {
+        return false;
+    }
+    foreach (ref step; config.migrations)
+    {
+        foreach (ref op; step.operations)
+        {
+            if (op.scopeIdentifier.length != 0 && (op.scopeIdentifier in seenScopes) is null)
+            {
+                error = "A save migration names the unknown scope '" ~ op.scopeIdentifier ~ "'";
+                return false;
+            }
         }
     }
 

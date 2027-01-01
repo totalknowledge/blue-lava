@@ -1,0 +1,41 @@
+{
+  "identifier": "harbor",
+  "title": "Harbor",
+  "description": "Version 1.0.0 of a small game whose saves later versions have to open.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "packageKind": "game",
+  "supportedEnvironments": ["headless", "client"],
+  "requiredCapabilities": ["bluelava.scene"],
+  "startupDomains": [
+    {
+      "identifier": "harbor",
+      "name": "Harbor",
+      "stepMode": "fixed",
+      "fixedDeltaNanoseconds": 16666667
+    }
+  ],
+  "startupInstances": [
+    { "domainIdentifier": "harbor", "prefabIdentifier": "pier" }
+  ],
+  "session": {
+    "gameplayDomains": ["harbor"],
+    "sessionPersistenceScopes": ["campaign"],
+    "defaultSaveScope": "campaign",
+    "allowScriptSessionControl": true
+  },
+  "persistence": {
+    "defaultActiveScopes": ["campaign"],
+    "scopes": [
+      {
+        "identifier": "campaign",
+        "providerIdentifier": "saves",
+        "authority": "authoritativeServer",
+        "allowScriptRead": true,
+        "allowScriptWrite": true,
+        "allowScriptSave": true,
+        "allowScriptRestore": true
+      }
+    ]
+  }
+}

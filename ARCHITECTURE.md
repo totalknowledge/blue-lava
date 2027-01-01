@@ -104,7 +104,7 @@ Runtime applications consume precompiled SPIR-V rather than embedding a shader c
 
 Core coordinates game-defined persistence scopes, policies, schema compatibility, restoration and migrations over library-neutral participants and storage providers. The Wardrobe integration is the default persistent implementation. Optional modules contribute their own state and reconstruct transient native resources rather than serializing raw handles. Use one authoritative type metadata model for persistence, scripting, replication and development tooling.
 
-Storage providers own transactions, durability and checked close according to their capabilities and configured policies. Applications do not issue database flushes or checkpoints to compensate for provider behavior. Atomic checkpoints must remain atomic, and write and close errors must be reported. Persistence follows authority: a remote replica cannot write the authoritative simulation's save state.
+Storage providers own transactions, durability and checked close according to their capabilities and configured policies. Applications do not issue database flushes or checkpoints to compensate for provider behavior. Atomic checkpoints must remain atomic, and write and close errors must be reported. A game owns the version of its saved state and the ordered migrations between versions. Restoring migrates and validates a copy before it changes the running simulation, and never rewrites or overwrites a stored save that it cannot read. Persistence follows authority: a remote replica cannot write the authoritative simulation's save state.
 
 ### AD-16. Shared sessions and application coordination
 

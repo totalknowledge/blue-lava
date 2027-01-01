@@ -1,0 +1,7 @@
+{
+  "identifier": "harbormaster",
+  "resource": "game://@script:harbormaster.js",
+  "language": "javascript",
+  "entryPoints": { "update": "on_update" },
+  "requiredSurfaces": ["domain", "entity", "component", "persistence", "session"]
+}

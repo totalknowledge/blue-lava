@@ -4,6 +4,7 @@
 module bluelava.core.persistence;
 
 public import bluelava.core.persistence_model;
+public import bluelava.core.persistence_migration : applyMigrationOperation, PersistenceSaveMigrationFn;
 public import bluelava.core.persistence_storage;
 public import bluelava.core.persistence_participant;
 public import bluelava.core.persistence_core_participants;
@@ -15,8 +16,9 @@ import bluelava.core.manifest : ConfigurationScope, ConfigurationSettingPolicy,
     environmentMatchesList, GameManifest;
 import bluelava.core.module_descriptors : EngineModule, ModuleDescriptor,
     ModuleExecutionEnvironment, ModuleVersion;
+import bluelava.core.persistence_migration : convertNumber, dropUnusedResources;
 import bluelava.core.resource : ResourceId, ResourceProvider;
-import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind,
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind, TypeDescriptor,
     validIdentifier;
 import bluelava.sulfur.native;
 import core.sync.mutex : Mutex;
@@ -131,6 +133,9 @@ private final class AsyncWriteTask
     Mutex scopeMutex;
     PersistenceSnapshot snapshot;
     bool incremental;
+    /// The save adds these changes to the stored one, whether or not `incremental` writes them alone.
+    bool partial;
+    PersistenceSnapshot changes;
     string scopeIdentifier;
     string instanceKey;
     string saveIdentifier;
@@ -139,6 +144,39 @@ private final class AsyncWriteTask
     PersistenceResult result;
     sulfur_scheduler_native_job* nativeJob;
     bool finished;
+}
+
+/// Saved state that has been read, migrated and validated in memory. `PersistenceManager.restorePrepared`
+/// applies it. Until then neither the running game nor the stored save has changed.
+final class PreparedRestore
+{
+    private PersistenceScopeDefinition scopeDef;
+    private PersistencePolicy policy;
+    private PersistenceStorageProvider provider;
+    private PersistenceParticipant[] ordered;
+    private PersistenceSnapshot snapshot;
+    private string instanceKey;
+    private uint savedVersion;
+    private bool missing;
+    private bool migrated;
+
+    /// There is no such save, and the scope's missing policy lets the game go on without one.
+    bool isMissing() const { return missing; }
+
+    /// The stored save is of an older version than the state that is ready to be restored.
+    bool isMigrated() const { return migrated; }
+
+    /// The game's save version that the stored save has.
+    uint storedSaveVersion() const { return savedVersion; }
+
+    PersistenceRecordMetadata metadata() const { return cloneMetadata(snapshot.metadata); }
+}
+
+/// Entries and deletions of incremental writes that failed, so the next write includes them.
+private struct UndeliveredChanges
+{
+    PersistenceEntry[string] entries;
+    bool[string] deletedKeys;
 }
 
 extern(C) private sulfur_status executeAsyncPersistenceJob(
@@ -215,6 +253,15 @@ final class PersistenceManager
     private PersistenceParticipant[string] registeredParticipants;
     private string[] participantOrder;
     private PersistenceMigrationHandler[] migrations;
+    /// 0 while the game does not version its saves.
+    private uint declaredSaveVersion;
+    private PersistenceSaveMigration[] saveMigrations;
+    private PersistenceSaveMigrationFn[uint] codeMigrations;
+    /// Slots whose stored save is known to have the current version, or not to exist.
+    private bool[string] currentSlots;
+    /// Slots whose stored save could not be restored. Automatic saves leave them alone.
+    private bool[string] unreadableSlots;
+    private UndeliveredChanges[string] undelivered;
     private PersistedContentDependency[] installedContentDependencies;
     private string[] installedPackageOrder;
 
@@ -371,6 +418,7 @@ final class PersistenceManager
             }
         }
         providers[destinationIdentifier] = RegisteredProvider(provider, maxAuthority, takeOwnership, false);
+        currentSlots.clear();
         return PersistenceStatus.success;
     }
 
@@ -653,6 +701,16 @@ final class PersistenceManager
                 if (st != PersistenceStatus.success) return st;
             }
         }
+        if (config.saveVersion != 0)
+        {
+            declaredSaveVersion = config.saveVersion;
+            saveMigrations = null;
+            foreach (ref step; config.migrations)
+            {
+                saveMigrations ~= cloneSaveMigration(step);
+            }
+            currentSlots.clear();
+        }
         foreach (scopeId; config.defaultActiveScopes)
         {
             auto sc = scopeId in scopes;
@@ -702,7 +760,25 @@ final class PersistenceManager
         return PersistenceStatus.success;
     }
 
-    /// Registers a schema migration handler for a participant.
+    /// The version written into new saves. Saves of games that declare none are version 1.
+    uint saveVersion() const
+    {
+        return declaredSaveVersion == 0 ? 1 : declaredSaveVersion;
+    }
+
+    /// Registers the part of the game's migration from save version `fromVersion` to the next that needs
+    /// code. It changes a copy of the saved state, which is discarded when it returns false or throws.
+    PersistenceStatus registerSaveMigration(uint fromVersion, PersistenceSaveMigrationFn migrate)
+    {
+        if (fromVersion == 0 || migrate is null || (fromVersion in codeMigrations) !is null)
+        {
+            return PersistenceStatus.invalidConfiguration;
+        }
+        codeMigrations[fromVersion] = migrate;
+        return PersistenceStatus.success;
+    }
+
+    /// Registers a schema migration handler for a participant or a component type.
     void registerMigration(PersistenceMigrationHandler handler)
     {
         if (handler.participantIdentifier.length != 0 && handler.migrate !is null)
@@ -1089,10 +1165,22 @@ final class PersistenceManager
             ulong nextSeq;
             uint retentionLimit;
             PersistenceBatchOperation op;
+            bool partial;
+            PersistenceSnapshot changes;
         }
 
         PreparedScopeSave[] prepared;
         prepared.reserve(scopeIdentifiers.length);
+        void keepFailed(PreparedScopeSave[] failed)
+        {
+            foreach (ref item; failed)
+            {
+                if (item.partial)
+                {
+                    keepUndelivered(item.changes);
+                }
+            }
+        }
         PersistenceStorageProvider sharedProvider = null;
         string sharedDestId;
 
@@ -1216,6 +1304,7 @@ final class PersistenceManager
             snapshot.metadata.category = category.length == 0 ? "save" : category;
             snapshot.metadata.displayName = displayName.length == 0 ? saveIdentifier : displayName;
             snapshot.metadata.persistenceSchemaVersion = currentPersistenceSchemaVersion;
+            snapshot.metadata.saveVersion = saveVersion();
             snapshot.metadata.authority = scopeDef.authority;
             snapshot.metadata.mode = opMode;
             snapshot.metadata.sequenceNumber = nextSeq;
@@ -1261,6 +1350,20 @@ final class PersistenceManager
             snapshot.metadata.requiredResources = captureCtx.requiredResources.dup;
 
             PreparedScopeSave item;
+            item.partial = isIncremental;
+            if (item.partial)
+            {
+                includeUndelivered(snapshot);
+                item.changes = snapshot;
+            }
+            aggregate.status = reconcileStoredSave(scopeDef, policy, regProv.provider, ordered, snapshot,
+                isIncremental, aggregate.error);
+            if (!aggregate.ok())
+            {
+                aggregate.scopeIdentifier = scopeId;
+                keepFailed(prepared ~ item);
+                return aggregate;
+            }
             item.scopeId = scopeId;
             item.instanceKey = effInstance;
             item.nextSeq = nextSeq;
@@ -1279,12 +1382,17 @@ final class PersistenceManager
         }
 
         PersistenceStatus writeStatus = sharedProvider.writeBatch(batchOps, aggregate.error);
+        if (writeStatus != PersistenceStatus.success)
+        {
+            keepFailed(prepared);
+        }
 
         aggregate.status = writeStatus;
         foreach (ref item; prepared)
         {
             if (writeStatus == PersistenceStatus.success)
             {
+                unreadableSlots.remove(persistenceSlotKey(item.scopeId, item.instanceKey, saveIdentifier));
                 if (item.retentionLimit > 0)
                 {
                     enforceRetention(sharedProvider, item.scopeId, item.instanceKey,
@@ -1373,6 +1481,7 @@ final class PersistenceManager
                 category = "autosave";
             }
 
+            saveId = automaticSaveIdentifier(*sc, policy, inst, saveId);
             PersistenceResult single = performSave(scopeId, saveId, category, inst, "", "",
                 false, false, policy.mode, false);
             aggregate.scopeOutcomes ~= PersistenceScopeOutcome(
@@ -1389,8 +1498,21 @@ final class PersistenceManager
 
     // --- Restoration ---
 
+    /// Reads a save, migrates it to the current versions, validates it and applies it. The stored save
+    /// never changes, and a save that cannot be read, migrated or validated leaves the game as it is.
     PersistenceResult restoreScope(string scopeIdentifier, string saveIdentifier,
         string instanceKey = "", string policyOverride = "")
+    {
+        PreparedRestore prepared;
+        PersistenceResult result = prepareRestore(scopeIdentifier, saveIdentifier, prepared,
+            instanceKey, policyOverride);
+        return result.ok() ? applyPrepared(prepared) : result;
+    }
+
+    /// Does everything that can fail because of the save itself, without changing the game. Follow it
+    /// with `restorePrepared`, for example after the running game has been closed.
+    PersistenceResult prepareRestore(string scopeIdentifier, string saveIdentifier,
+        out PreparedRestore prepared, string instanceKey = "", string policyOverride = "")
     {
         PersistenceResult result;
         result.scopeIdentifier = scopeIdentifier;
@@ -1410,159 +1532,268 @@ final class PersistenceManager
             result.error = "Persistence scope '" ~ scopeIdentifier ~ "' is not registered";
             return finishRestoreResult(result);
         }
-        PersistenceScopeDefinition scopeDef = *scPtr;
-        string effInstance = resolveInstanceKey(scopeDef, instanceKey);
-        result.instanceKey = effInstance;
+        auto candidate = new PreparedRestore;
+        candidate.scopeDef = *scPtr;
+        candidate.instanceKey = resolveInstanceKey(candidate.scopeDef, instanceKey);
+        result.instanceKey = candidate.instanceKey;
 
-        if (!environmentMatchesList(scopeDef.allowedEnvironments, currentEnvironment()))
+        if (!environmentMatchesList(candidate.scopeDef.allowedEnvironments, currentEnvironment()))
         {
             result.status = PersistenceStatus.environmentMismatch;
             result.error = "Scope '" ~ scopeIdentifier ~ "' is not allowed in the current execution environment";
             return finishRestoreResult(result);
         }
 
-        PersistencePolicy policy;
-        PersistenceStatus polStatus = resolvePolicy(scopeDef, policyOverride, policy, result.error);
-        if (polStatus != PersistenceStatus.success)
+        result.status = resolvePolicy(candidate.scopeDef, policyOverride, candidate.policy, result.error);
+        if (!result.ok())
         {
-            result.status = polStatus;
             return finishRestoreResult(result);
         }
 
         RegisteredProvider regProv;
-        PersistenceStatus provStatus = resolveStorageProvider(scopeDef, policy, regProv, result.error);
-        if (provStatus != PersistenceStatus.success)
+        result.status = resolveStorageProvider(candidate.scopeDef, candidate.policy, regProv, result.error);
+        if (!result.ok())
         {
-            result.status = provStatus;
+            return finishRestoreResult(result);
+        }
+        candidate.provider = regProv.provider;
+
+        result.status = resolveOrderedParticipants(candidate.scopeDef, candidate.policy,
+            candidate.ordered, result.error);
+        if (!result.ok())
+        {
             return finishRestoreResult(result);
         }
 
         emitLifecycleEvent(PersistenceEventKind.restoreStarted, PersistenceStatus.success,
             0, scopeIdentifier, saveIdentifier);
 
-        // 1. Read snapshot & validate metadata and compatibility.
-        PersistenceSnapshot snapshot;
-        PersistenceStatus readStatus;
+        result.status = loadPrepared(candidate, saveIdentifier, result.error);
+        if (result.status == PersistenceStatus.notFound &&
+            (candidate.scopeDef.missingPolicy == PersistenceMissingPolicy.ignore ||
+            candidate.scopeDef.missingPolicy == PersistenceMissingPolicy.initializeDefault))
+        {
+            candidate.missing = true;
+            result.status = PersistenceStatus.success;
+            result.error = null;
+        }
+        if (!result.ok())
+        {
+            if (result.status != PersistenceStatus.notFound)
+            {
+                unreadableSlots[persistenceSlotKey(scopeIdentifier, candidate.instanceKey,
+                    saveIdentifier)] = true;
+            }
+            return finishRestoreResult(result);
+        }
+        result.sequenceNumber = candidate.snapshot.metadata.sequenceNumber;
+        prepared = candidate;
+        return result;
+    }
+
+    /// Applies state from `prepareRestore`, after checking it again against the game as it is now.
+    PersistenceResult restorePrepared(PreparedRestore prepared)
+    {
+        PersistenceResult result;
+        if (prepared is null)
+        {
+            result.status = PersistenceStatus.invalidConfiguration;
+            result.error = "No saved state has been prepared";
+            return result;
+        }
+        result.scopeIdentifier = prepared.scopeDef.identifier;
+        result.instanceKey = prepared.instanceKey;
+        result.saveIdentifier = prepared.snapshot.metadata.saveIdentifier;
+        if (destroyed || engine is null || engine.isDestroyed())
+        {
+            result.status = PersistenceStatus.contextDestroyed;
+            result.error = "Engine context is destroyed";
+            return result;
+        }
+        if (!prepared.missing)
+        {
+            result.status = validatePrepared(prepared, result.error);
+            if (!result.ok())
+            {
+                return finishRestoreResult(result);
+            }
+        }
+        return applyPrepared(prepared);
+    }
+
+    /// Migrates a stored save to the current versions and replaces it in one atomic write. When the save
+    /// cannot be migrated or validated, or the write fails, the store keeps the original. Loading a save
+    /// does not need this: it migrates in memory, and the game's next save has the current version.
+    PersistenceResult upgradeSave(string scopeIdentifier, string saveIdentifier, string instanceKey = "")
+    {
+        PersistenceResult result;
+        result.scopeIdentifier = scopeIdentifier;
+        result.saveIdentifier = saveIdentifier;
+        auto sc = scopeIdentifier in scopes;
+        if (sc !is null && !destroyed)
+        {
+            result.status = checkWriteAuthority(*sc, result.error);
+            if (!result.ok())
+            {
+                return finishSaveResult(result);
+            }
+            waitPendingAsync();
+        }
+
+        PreparedRestore prepared;
+        result = prepareRestore(scopeIdentifier, saveIdentifier, prepared, instanceKey);
+        if (!result.ok())
+        {
+            return result;
+        }
+        if (prepared.missing)
+        {
+            result.status = PersistenceStatus.notFound;
+            result.error = "Save '" ~ saveIdentifier ~ "' does not exist";
+            return finishSaveResult(result);
+        }
+        if (!prepared.migrated)
+        {
+            return finishSaveResult(result);
+        }
+
+        auto metadata = &prepared.snapshot.metadata;
+        metadata.modifiedUnixSeconds = cast(ulong) Clock.currTime().toUnixTime();
+        if (engine.configuration().hasManifest())
+        {
+            metadata.gameVersion = engine.configuration().manifest().gameVersion;
+        }
+        foreach (ref dependency; metadata.contentDependencies)
+        {
+            foreach (ref installed; installedContentDependencies)
+            {
+                if (installed.identifier == dependency.identifier && dependency.kind == "game")
+                {
+                    dependency.versionNumber = installed.versionNumber;
+                }
+            }
+        }
+        emitLifecycleEvent(PersistenceEventKind.saveStarted, PersistenceStatus.success,
+            0, scopeIdentifier, saveIdentifier);
         synchronized (scopeMutexFor(scopeIdentifier))
         {
-            readStatus = regProv.provider.readSnapshot(scopeIdentifier, effInstance,
-                saveIdentifier, snapshot, result.error);
+            result.status = prepared.provider.capabilities().readOnly
+                ? PersistenceStatus.readOnlyStore
+                : prepared.provider.writeSnapshot(prepared.snapshot, result.error);
         }
-        if (readStatus == PersistenceStatus.notFound)
+        if (result.status == PersistenceStatus.readOnlyStore && result.error.length == 0)
         {
-            if (scopeDef.missingPolicy == PersistenceMissingPolicy.ignore ||
-                scopeDef.missingPolicy == PersistenceMissingPolicy.initializeDefault)
+            result.error = "Storage destination '" ~ prepared.provider.destinationIdentifier() ~
+                "' is read-only";
+        }
+        return finishSaveResult(result);
+    }
+
+    private PersistenceStatus loadPrepared(PreparedRestore prepared, string saveIdentifier, out string error)
+    {
+        PersistenceStatus status;
+        synchronized (scopeMutexFor(prepared.scopeDef.identifier))
+        {
+            status = prepared.provider.readSnapshot(prepared.scopeDef.identifier, prepared.instanceKey,
+                saveIdentifier, prepared.snapshot, error);
+        }
+        if (status != PersistenceStatus.success)
+        {
+            return status;
+        }
+        prepared.savedVersion = prepared.snapshot.metadata.saveVersion;
+        status = validateSnapshotCompatibility(prepared.scopeDef, prepared.snapshot, error);
+        if (status == PersistenceStatus.success)
+        {
+            status = migrateSnapshot(prepared, error);
+        }
+        if (status == PersistenceStatus.success)
+        {
+            status = validateRequiredResources(prepared.snapshot, error);
+        }
+        if (status == PersistenceStatus.success)
+        {
+            status = validatePrepared(prepared, error);
+        }
+        return status;
+    }
+
+    private PersistenceRestoreContext restoreContext(PreparedRestore prepared)
+    {
+        PersistenceRestoreContext context;
+        context.engine = engine;
+        context.scopeDef = prepared.scopeDef;
+        context.policy = prepared.policy;
+        context.metadata = prepared.snapshot.metadata;
+        context.incrementalRestore =
+            (prepared.snapshot.metadata.mode == PersistenceOperationMode.incremental ||
+            prepared.snapshot.metadata.mode == PersistenceOperationMode.selectiveUpdate);
+        return context;
+    }
+
+    private static PersistenceEntry[][string] groupByParticipant(PersistenceEntry[] entries)
+    {
+        PersistenceEntry[][string] groups;
+        foreach (ref entry; entries)
+        {
+            groups[entry.participantIdentifier] ~= entry;
+        }
+        return groups;
+    }
+
+    private PersistenceStatus validatePrepared(PreparedRestore prepared, out string error)
+    {
+        auto context = restoreContext(prepared);
+        context.stagedValidationOnly = true;
+        auto groups = groupByParticipant(prepared.snapshot.entries);
+        foreach (participant; prepared.ordered)
+        {
+            auto entries = participant.participantIdentifier() in groups;
+            if (entries is null) continue;
+            PersistenceStatus status = participant.validateState(context, *entries, error);
+            if (status != PersistenceStatus.success)
             {
-                result.status = PersistenceStatus.success;
-                result.error = null;
+                return status;
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    private PersistenceResult applyPrepared(PreparedRestore prepared)
+    {
+        PersistenceResult result;
+        result.scopeIdentifier = prepared.scopeDef.identifier;
+        result.instanceKey = prepared.instanceKey;
+        result.saveIdentifier = prepared.snapshot.metadata.saveIdentifier;
+        if (prepared.missing)
+        {
+            return finishRestoreResult(result);
+        }
+        string slot = persistenceSlotKey(result.scopeIdentifier, result.instanceKey, result.saveIdentifier);
+
+        // Restore in dependency order.
+        auto restoreCtx = restoreContext(prepared);
+        auto groups = groupByParticipant(prepared.snapshot.entries);
+        foreach (participant; prepared.ordered)
+        {
+            auto entries = participant.participantIdentifier() in groups;
+            if (entries is null) continue;
+            result.status = participant.restoreState(restoreCtx, *entries, result.error);
+            if (!result.ok())
+            {
+                unreadableSlots[slot] = true;
                 return finishRestoreResult(result);
             }
-            result.status = PersistenceStatus.notFound;
-            return finishRestoreResult(result);
-        }
-        if (readStatus != PersistenceStatus.success)
-        {
-            result.status = readStatus;
-            return finishRestoreResult(result);
         }
 
-        PersistenceStatus compatStatus = validateSnapshotCompatibility(scopeDef, snapshot, result.error);
-        if (compatStatus != PersistenceStatus.success)
+        // Reconstruct transient native resources & activate restored domains.
+        foreach (participant; prepared.ordered)
         {
-            result.status = compatStatus;
-            return finishRestoreResult(result);
-        }
-
-        // 2. Discover & order participants by (restoreStage, restoreDependencies).
-        PersistenceParticipant[] ordered;
-        PersistenceStatus orderStatus = resolveOrderedParticipants(scopeDef, policy, ordered, result.error);
-        if (orderStatus != PersistenceStatus.success)
-        {
-            result.status = orderStatus;
-            return finishRestoreResult(result);
-        }
-
-        // Group entries by participant & verify unknown required participants.
-        PersistenceEntry[][string] entriesByParticipant;
-        foreach (ref entry; snapshot.entries)
-        {
-            entriesByParticipant[entry.participantIdentifier] ~= PersistenceEntry(
-                entry.participantIdentifier, entry.recordKey, entry.schemaVersion,
-                entry.deleted, clonePropertyValue(entry.payload));
-        }
-
-        // Apply registered & participant-level schema migrations before validation.
-        foreach (participant; ordered)
-        {
-            string pid = participant.participantIdentifier();
-            auto pEntries = pid in entriesByParticipant;
-            if (pEntries is null || (*pEntries).length == 0) continue;
-
-            uint savedVer = (*pEntries)[0].schemaVersion;
-            uint targetVer = participant.persistenceSchemaVersion();
-            if (savedVer != targetVer)
+            result.status = participant.reconstructTransient(restoreCtx, result.error);
+            if (!result.ok())
             {
-                PersistenceStatus migStatus = runMigrations(participant, savedVer, targetVer,
-                    *pEntries, result.error);
-                if (migStatus != PersistenceStatus.success)
-                {
-                    result.status = migStatus;
-                    return finishRestoreResult(result);
-                }
-                foreach (ref e; *pEntries)
-                {
-                    e.schemaVersion = targetVer;
-                }
-            }
-        }
-
-        // 3. Stage & validate ALL participant payloads BEFORE mutating live engine state.
-        PersistenceRestoreContext restoreCtx;
-        restoreCtx.engine = engine;
-        restoreCtx.scopeDef = scopeDef;
-        restoreCtx.policy = policy;
-        restoreCtx.metadata = snapshot.metadata;
-        restoreCtx.stagedValidationOnly = true;
-        restoreCtx.incrementalRestore = (snapshot.metadata.mode == PersistenceOperationMode.incremental ||
-            snapshot.metadata.mode == PersistenceOperationMode.selectiveUpdate);
-
-        foreach (participant; ordered)
-        {
-            string pid = participant.participantIdentifier();
-            auto pEntries = pid in entriesByParticipant;
-            PersistenceEntry[] slice = pEntries is null ? null : *pEntries;
-            if (slice.length == 0) continue;
-            PersistenceStatus valStatus = participant.validateState(restoreCtx, slice, result.error);
-            if (valStatus != PersistenceStatus.success)
-            {
-                result.status = valStatus;
-                return finishRestoreResult(result);
-            }
-        }
-
-        // 4. Restore in dependency order.
-        restoreCtx.stagedValidationOnly = false;
-        foreach (participant; ordered)
-        {
-            string pid = participant.participantIdentifier();
-            auto pEntries = pid in entriesByParticipant;
-            PersistenceEntry[] slice = pEntries is null ? null : *pEntries;
-            if (slice.length == 0) continue;
-            PersistenceStatus restStatus = participant.restoreState(restoreCtx, slice, result.error);
-            if (restStatus != PersistenceStatus.success)
-            {
-                result.status = restStatus;
-                return finishRestoreResult(result);
-            }
-        }
-
-        // 5. Reconstruct transient native resources & activate restored domains.
-        foreach (participant; ordered)
-        {
-            PersistenceStatus recStatus = participant.reconstructTransient(restoreCtx, result.error);
-            if (recStatus != PersistenceStatus.success)
-            {
-                result.status = recStatus;
+                unreadableSlots[slot] = true;
                 return finishRestoreResult(result);
             }
         }
@@ -1571,13 +1802,13 @@ final class PersistenceManager
         {
             restoredDomainSet[domId] = true;
         }
-        if (auto active = scopeIdentifier in activeScopeMap)
+        if (auto active = result.scopeIdentifier in activeScopeMap)
         {
-            active.lastSequence = snapshot.metadata.sequenceNumber;
+            active.lastSequence = prepared.snapshot.metadata.sequenceNumber;
         }
+        unreadableSlots.remove(slot);
 
-        result.status = PersistenceStatus.success;
-        result.sequenceNumber = snapshot.metadata.sequenceNumber;
+        result.sequenceNumber = prepared.snapshot.metadata.sequenceNumber;
         result.error = null;
         return finishRestoreResult(result);
     }
@@ -1669,6 +1900,10 @@ final class PersistenceManager
         }
         if (st == PersistenceStatus.success)
         {
+            string slot = persistenceSlotKey(scopeIdentifier, effInst, saveIdentifier);
+            currentSlots.remove(slot);
+            unreadableSlots.remove(slot);
+            undelivered.remove(slot);
             emitLifecycleEvent(PersistenceEventKind.scopeDeleted, PersistenceStatus.success,
                 0, scopeIdentifier, saveIdentifier);
         }
@@ -1728,11 +1963,17 @@ final class PersistenceManager
             lastScopeError[task.scopeIdentifier] = task.result.error;
             if (task.result.ok())
             {
+                unreadableSlots.remove(persistenceSlotKey(task.scopeIdentifier, task.instanceKey,
+                    task.saveIdentifier));
                 emitLifecycleEvent(PersistenceEventKind.saveCompleted, PersistenceStatus.success,
                     task.result.sequenceNumber, task.scopeIdentifier, task.saveIdentifier);
             }
             else
             {
+                if (task.partial)
+                {
+                    keepUndelivered(task.changes);
+                }
                 if (firstFailure == PersistenceStatus.success)
                 {
                     firstFailure = task.result.status;
@@ -1837,6 +2078,7 @@ final class PersistenceManager
                 string cat = (policy.mode == PersistenceOperationMode.incremental ||
                     policy.mode == PersistenceOperationMode.selectiveUpdate)
                     ? "incremental" : "autosave";
+                saveId = automaticSaveIdentifier(*sc, policy, active.instanceKey, saveId);
                 cast(void) performSave(scopeId, saveId, cat, active.instanceKey,
                     "", "", false, false, policy.mode, false);
             }
@@ -2315,6 +2557,7 @@ final class PersistenceManager
         snapshot.metadata.category = category.length == 0 ? "save" : category;
         snapshot.metadata.displayName = displayName.length == 0 ? saveIdentifier : displayName;
         snapshot.metadata.persistenceSchemaVersion = currentPersistenceSchemaVersion;
+        snapshot.metadata.saveVersion = saveVersion();
         snapshot.metadata.authority = scopeDef.authority;
         snapshot.metadata.mode = opMode;
         snapshot.metadata.sequenceNumber = nextSeq;
@@ -2364,6 +2607,25 @@ final class PersistenceManager
         }
         snapshot.metadata.requiredResources = captureCtx.requiredResources.dup;
 
+        // What the participants counted as saved, kept for the next write if this one fails.
+        bool partial = isIncremental;
+        PersistenceSnapshot changes;
+        if (partial)
+        {
+            includeUndelivered(snapshot);
+            changes = snapshot;
+        }
+        result.status = reconcileStoredSave(scopeDef, policy, regProv.provider, ordered, snapshot,
+            isIncremental, result.error);
+        if (!result.ok())
+        {
+            if (partial)
+            {
+                keepUndelivered(changes);
+            }
+            return finishSaveResult(result);
+        }
+
         uint retentionLimit = effectiveRetentionLimit(policy, snapshot.metadata.category);
 
         if (asynchronous)
@@ -2374,6 +2636,11 @@ final class PersistenceManager
             task.scopeMutex = scopeMutexFor(scopeIdentifier);
             task.snapshot = cloneSnapshot(snapshot);
             task.incremental = isIncremental;
+            task.partial = partial;
+            if (partial)
+            {
+                task.changes = isIncremental ? task.snapshot : cloneSnapshot(changes);
+            }
             task.scopeIdentifier = scopeIdentifier;
             task.instanceKey = effInstance;
             task.saveIdentifier = saveIdentifier;
@@ -2406,6 +2673,10 @@ final class PersistenceManager
                     }
                 }
                 GC.removeRoot(cast(void*) task);
+                if (partial)
+                {
+                    keepUndelivered(changes);
+                }
                 result.status = PersistenceStatus.storageError;
                 result.error = "Failed to schedule asynchronous persistence write";
                 return finishSaveResult(result);
@@ -2441,9 +2712,14 @@ final class PersistenceManager
 
         if (writeStatus != PersistenceStatus.success)
         {
+            if (partial)
+            {
+                keepUndelivered(changes);
+            }
             result.status = writeStatus;
             return finishSaveResult(result);
         }
+        unreadableSlots.remove(persistenceSlotKey(scopeIdentifier, effInstance, saveIdentifier));
 
         if (auto active = scopeIdentifier in activeScopeMap)
         {
@@ -2565,6 +2841,11 @@ final class PersistenceManager
                 snapshot.metadata.persistenceSchemaVersion.to!string;
             return PersistenceStatus.incompatibleVersion;
         }
+        if (snapshot.metadata.saveVersion == 0)
+        {
+            error = "Saved state '" ~ snapshot.metadata.saveIdentifier ~ "' has no valid save version";
+            return PersistenceStatus.corruptedData;
+        }
 
         if (engine !is null && engine.configuration().hasManifest())
         {
@@ -2577,7 +2858,12 @@ final class PersistenceManager
                     "', not active game '" ~ manifest.identifier ~ "'";
                 return PersistenceStatus.incompatibleVersion;
             }
-            if (snapshot.metadata.gameVersion.isValid() &&
+            if (!checkSaveVersion(snapshot.metadata, error))
+            {
+                return PersistenceStatus.incompatibleVersion;
+            }
+            // A game that versions its saves decides with that version which ones it opens.
+            if (declaredSaveVersion == 0 && snapshot.metadata.gameVersion.isValid() &&
                 manifest.gameVersion.isValid() &&
                 snapshot.metadata.gameVersion.major != manifest.gameVersion.major)
             {
@@ -2585,6 +2871,11 @@ final class PersistenceManager
                     " is incompatible with active major version " ~ manifest.gameVersion.major.to!string;
                 return PersistenceStatus.incompatibleVersion;
             }
+        }
+
+        else if (!checkSaveVersion(snapshot.metadata, error))
+        {
+            return PersistenceStatus.incompatibleVersion;
         }
 
         // Validate expansion/mod content dependencies under the scope's package policy.
@@ -2599,7 +2890,8 @@ final class PersistenceManager
             {
                 if (installed.identifier == reqDep.identifier)
                 {
-                    if (reqDep.versionNumber.isValid() && installed.versionNumber.isValid())
+                    bool versioned = reqDep.kind == "game" && declaredSaveVersion != 0;
+                    if (!versioned && reqDep.versionNumber.isValid() && installed.versionNumber.isValid())
                     {
                         if (installed.versionNumber.major != reqDep.versionNumber.major)
                         {
@@ -2636,7 +2928,24 @@ final class PersistenceManager
             }
         }
 
-        // Validate required resources exist in registered providers without elevating trust.
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    private bool checkSaveVersion(const PersistenceRecordMetadata metadata, out string error)
+    {
+        if (metadata.saveVersion <= saveVersion())
+        {
+            return true;
+        }
+        error = "Save '" ~ metadata.saveIdentifier ~ "' comes from a newer version of the game: it has save version " ~
+            metadata.saveVersion.to!string ~ ", and this version of the game reads up to " ~ saveVersion().to!string;
+        return false;
+    }
+
+    /// Validates that required resources exist in registered providers, without elevating trust.
+    private PersistenceStatus validateRequiredResources(const PersistenceSnapshot snapshot, out string error)
+    {
         if (engine !is null)
         {
             foreach (resRef; snapshot.metadata.requiredResources)
@@ -2657,35 +2966,207 @@ final class PersistenceManager
         return PersistenceStatus.success;
     }
 
-    private PersistenceStatus runMigrations(PersistenceParticipant participant,
+    /// Brings a snapshot to the current versions in memory: first the participants' formats, then the
+    /// game's steps in order, and last the component types, which those steps may have renamed.
+    private PersistenceStatus migrateSnapshot(PreparedRestore prepared, out string error)
+    {
+        auto snapshot = &prepared.snapshot;
+        foreach (participant; prepared.ordered)
+        {
+            if (participant is componentParticipant) continue;
+            string pid = participant.participantIdentifier();
+            PersistenceStatus status = migrateSchema(prepared, pid, participant.persistenceSchemaVersion(),
+                participant, (const ref PersistenceEntry entry) => entry.participantIdentifier == pid, error);
+            if (status != PersistenceStatus.success)
+            {
+                return status;
+            }
+        }
+
+        for (uint from = snapshot.metadata.saveVersion; from < saveVersion(); ++from)
+        {
+            PersistenceStatus status = applySaveMigration(*snapshot, from, error);
+            if (status != PersistenceStatus.success)
+            {
+                return status;
+            }
+            snapshot.metadata.saveVersion = from + 1;
+            prepared.migrated = true;
+        }
+
+        uint[string] componentVersions;
+        foreach (ref entry; snapshot.entries)
+        {
+            TypeDescriptor descriptor;
+            string type = propMapString(entry.payload, "typeIdentifier");
+            if (entry.participantIdentifier == coreComponentsParticipantId &&
+                engine.types().lookup(type, descriptor))
+            {
+                componentVersions[type] = descriptor.schemaVersion;
+            }
+        }
+        foreach (type, target; componentVersions)
+        {
+            PersistenceStatus status = migrateSchema(prepared, type, target, null,
+                (const ref PersistenceEntry entry) =>
+                    entry.participantIdentifier == coreComponentsParticipantId &&
+                    propMapString(entry.payload, "typeIdentifier") == type, error);
+            if (status != PersistenceStatus.success)
+            {
+                return status;
+            }
+        }
+
+        if (prepared.migrated)
+        {
+            componentParticipant.convertProperties(engine.types(), snapshot.entries);
+            dropUnusedResources(*snapshot);
+            foreach (ref saved; snapshot.metadata.modules)
+            {
+                foreach (participant; prepared.ordered)
+                {
+                    if (participant.participantIdentifier() == saved.identifier)
+                    {
+                        saved.schemaVersion = participant.persistenceSchemaVersion();
+                    }
+                }
+            }
+        }
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    /// Runs the game's migration from save version `from` to the next one.
+    private PersistenceStatus applySaveMigration(ref PersistenceSnapshot snapshot, uint from, out string error)
+    {
+        string label = "Save '" ~ snapshot.metadata.saveIdentifier ~ "': migration from save version " ~
+            from.to!string ~ " to " ~ (from + 1).to!string;
+        const(PersistenceSaveMigration)* step;
+        foreach (ref candidate; saveMigrations)
+        {
+            if (candidate.fromVersion == from)
+            {
+                step = &candidate;
+            }
+        }
+        auto code = from in codeMigrations;
+        if ((step is null && code is null) || (step !is null && step.requiresCode && code is null))
+        {
+            error = label ~ (step is null ? " is missing" : " needs code that the game has not registered");
+            return PersistenceStatus.missingMigration;
+        }
+        string problem;
+        if (step !is null)
+        {
+            foreach (i, ref operation; step.operations)
+            {
+                if (!applyMigrationOperation(snapshot, operation, problem))
+                {
+                    error = label ~ " failed at operation " ~ (i + 1).to!string ~ ", " ~ problem;
+                    return PersistenceStatus.migrationFailed;
+                }
+            }
+        }
+        if (code !is null)
+        {
+            bool done;
+            try
+            {
+                done = (*code)(snapshot, problem);
+            }
+            catch (Exception ex)
+            {
+                problem = ex.msg;
+            }
+            if (!done)
+            {
+                error = label ~ " failed" ~ (problem.length != 0 ? ": " ~ problem : "");
+                return PersistenceStatus.migrationFailed;
+            }
+        }
+        return PersistenceStatus.success;
+    }
+
+    /// Brings the entries that `belongs` selects to schema version `target`. Entries saved with different
+    /// versions, such as those of an incremental save, each start from their own.
+    private PersistenceStatus migrateSchema(PreparedRestore prepared, string identifier, uint target,
+        PersistenceParticipant participant, scope bool delegate(const ref PersistenceEntry) belongs,
+        out string error)
+    {
+        PersistenceEntry[][uint] outdated;
+        PersistenceEntry[] others;
+        foreach (ref entry; prepared.snapshot.entries)
+        {
+            if (entry.schemaVersion != target && !entry.deleted && belongs(entry))
+            {
+                outdated[entry.schemaVersion] ~= entry;
+            }
+            else
+            {
+                others ~= entry;
+            }
+        }
+        if (outdated.length == 0)
+        {
+            return PersistenceStatus.success;
+        }
+        foreach (savedVersion; outdated.keys.sort!((a, b) => a < b))
+        {
+            auto entries = outdated[savedVersion];
+            PersistenceStatus status = runMigrations(identifier, participant, savedVersion, target,
+                entries, error);
+            if (status != PersistenceStatus.success)
+            {
+                return status;
+            }
+            foreach (ref entry; entries)
+            {
+                entry.schemaVersion = target;
+            }
+            others ~= entries;
+        }
+        prepared.snapshot.entries = others;
+        prepared.migrated = true;
+        return PersistenceStatus.success;
+    }
+
+    private PersistenceStatus runMigrations(string identifier, PersistenceParticipant participant,
         uint fromVersion, uint toVersion, ref PersistenceEntry[] entries, out string error)
     {
+        string subject = participant is null ? "component '" : "participant '";
         if (fromVersion > toVersion)
         {
-            error = "Cannot downgrade participant '" ~ participant.participantIdentifier() ~
+            error = "Cannot downgrade " ~ subject ~ identifier ~
                 "' from schema version " ~ fromVersion.to!string ~ " to " ~ toVersion.to!string;
             return PersistenceStatus.incompatibleVersion;
         }
 
+        // Chained registered migration handlers come first.
         uint current = fromVersion;
-        string pid = participant.participantIdentifier();
-
-        // Attempt chained registered migration handlers first.
         while (current < toVersion)
         {
             bool stepped = false;
             foreach (ref handler; migrations)
             {
-                if (handler.participantIdentifier == pid &&
+                if (handler.participantIdentifier == identifier &&
                     handler.fromVersion == current &&
                     handler.toVersion > current &&
                     handler.toVersion <= toVersion)
                 {
-                    if (!handler.migrate(handler.fromVersion, handler.toVersion, entries, error))
+                    bool done;
+                    try
+                    {
+                        done = handler.migrate(handler.fromVersion, handler.toVersion, entries, error);
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.msg;
+                    }
+                    if (!done)
                     {
                         if (error.length == 0)
                         {
-                            error = "Registered migration handler failed for '" ~ pid ~ "'";
+                            error = "Registered migration handler failed for '" ~ identifier ~ "'";
                         }
                         return PersistenceStatus.migrationFailed;
                     }
@@ -2699,19 +3180,236 @@ final class PersistenceManager
 
         if (current < toVersion)
         {
-            PersistenceStatus st = participant.migrateState(current, toVersion, entries, error);
-            if (st != PersistenceStatus.success)
+            PersistenceStatus status = participant is null
+                ? PersistenceStatus.migrationFailed
+                : participant.migrateState(current, toVersion, entries, error);
+            if (status != PersistenceStatus.success)
             {
                 if (error.length == 0)
                 {
-                    error = "No migration path for '" ~ pid ~ "' from version " ~
+                    error = "No migration path for " ~ subject ~ identifier ~ "' from schema version " ~
                         current.to!string ~ " to " ~ toVersion.to!string;
+                    return PersistenceStatus.missingMigration;
                 }
-                return st;
+                return status;
             }
         }
         error = null;
         return PersistenceStatus.success;
+    }
+
+    // --- Protection of stored saves ---
+
+    /// Checks the save that a write is about to replace or extend. A save from a newer version of the game
+    /// stays as it is. Changes to a save of an older version are added to a migrated copy of it, and the
+    /// whole replaces the original in one write, so that a save never mixes versions.
+    private PersistenceStatus reconcileStoredSave(const PersistenceScopeDefinition scopeDef,
+        const PersistencePolicy policy, PersistenceStorageProvider provider,
+        PersistenceParticipant[] ordered, ref PersistenceSnapshot snapshot, ref bool incremental,
+        out string error)
+    {
+        string scopeId = snapshot.metadata.scopeIdentifier;
+        string saveId = snapshot.metadata.saveIdentifier;
+        string slot = persistenceSlotKey(scopeId, snapshot.metadata.instanceKey, saveId);
+        if (slot in currentSlots)
+        {
+            return PersistenceStatus.success;
+        }
+
+        PersistenceRecordMetadata stored;
+        PersistenceStatus status = provider.readMetadata(scopeId, snapshot.metadata.instanceKey, saveId,
+            stored, error);
+        if (status == PersistenceStatus.success)
+        {
+            if (!checkSaveVersion(stored, error))
+            {
+                error ~= ". It was not overwritten.";
+                return PersistenceStatus.incompatibleVersion;
+            }
+            bool outdated = stored.saveVersion < saveVersion();
+            foreach (ref saved; stored.modules)
+            {
+                foreach (participant; ordered)
+                {
+                    outdated = outdated || (participant.participantIdentifier() == saved.identifier &&
+                        participant.persistenceSchemaVersion() != saved.schemaVersion);
+                }
+            }
+            if (incremental && outdated)
+            {
+                waitPendingAsync();
+                auto existing = new PreparedRestore;
+                existing.scopeDef = cloneScopeDefinition(scopeDef);
+                existing.policy = clonePolicy(policy);
+                existing.provider = provider;
+                existing.ordered = ordered;
+                existing.instanceKey = snapshot.metadata.instanceKey;
+                status = loadPrepared(existing, saveId, error);
+                if (status != PersistenceStatus.success)
+                {
+                    return status;
+                }
+                mergeChanges(existing.snapshot.entries, snapshot);
+                snapshot.metadata.createdUnixSeconds = existing.snapshot.metadata.createdUnixSeconds;
+                incremental = false;
+                // The write may still fail, so the next one looks at the stored save again.
+                return PersistenceStatus.success;
+            }
+        }
+        else if (status != PersistenceStatus.notFound && incremental)
+        {
+            return status;
+        }
+        currentSlots[slot] = true;
+        error = null;
+        return PersistenceStatus.success;
+    }
+
+    /// Turns the changes in `snapshot` into a complete snapshot based on `base`.
+    private static void mergeChanges(PersistenceEntry[] base, ref PersistenceSnapshot snapshot)
+    {
+        bool[string] replaced;
+        foreach (key; snapshot.deletedKeys)
+        {
+            replaced[key] = true;
+        }
+        PersistenceEntry[] merged;
+        foreach (ref entry; snapshot.entries)
+        {
+            replaced[persistenceEntryCompositeKey(entry.participantIdentifier, entry.recordKey)] = true;
+        }
+        foreach (ref entry; base)
+        {
+            if (persistenceEntryCompositeKey(entry.participantIdentifier, entry.recordKey) !in replaced)
+            {
+                merged ~= entry;
+            }
+        }
+        foreach (ref entry; snapshot.entries)
+        {
+            if (!entry.deleted)
+            {
+                merged ~= entry;
+            }
+        }
+        snapshot.entries = merged;
+        snapshot.deletedKeys = null;
+    }
+
+    /// Keeps the changes of a failed incremental write. The participants count them as saved.
+    private void keepUndelivered(const PersistenceSnapshot changes)
+    {
+        string slot = persistenceSlotKey(changes.metadata.scopeIdentifier, changes.metadata.instanceKey,
+            changes.metadata.saveIdentifier);
+        auto kept = slot in undelivered;
+        if (kept is null)
+        {
+            undelivered[slot] = UndeliveredChanges.init;
+            kept = slot in undelivered;
+        }
+        foreach (ref entry; changes.entries)
+        {
+            string key = persistenceEntryCompositeKey(entry.participantIdentifier, entry.recordKey);
+            kept.entries[key] = PersistenceEntry(entry.participantIdentifier, entry.recordKey,
+                entry.schemaVersion, entry.deleted, clonePropertyValue(entry.payload));
+            kept.deletedKeys.remove(key);
+        }
+        foreach (key; changes.deletedKeys)
+        {
+            kept.entries.remove(key);
+            kept.deletedKeys[key] = true;
+        }
+    }
+
+    /// Adds the changes of failed writes that `snapshot` does not supersede, with their present values.
+    private void includeUndelivered(ref PersistenceSnapshot snapshot)
+    {
+        string scopeIdentifier = snapshot.metadata.scopeIdentifier;
+        string slot = persistenceSlotKey(scopeIdentifier, snapshot.metadata.instanceKey,
+            snapshot.metadata.saveIdentifier);
+        auto kept = slot in undelivered;
+        if (kept is null)
+        {
+            return;
+        }
+        bool[string] superseded;
+        foreach (ref entry; snapshot.entries)
+        {
+            superseded[persistenceEntryCompositeKey(entry.participantIdentifier, entry.recordKey)] = true;
+        }
+        foreach (key; snapshot.deletedKeys)
+        {
+            superseded[key] = true;
+        }
+        foreach (key, ref entry; kept.entries)
+        {
+            if (key in superseded) continue;
+            PropertyValue present;
+            if (entry.participantIdentifier == coreGameDataParticipantId)
+            {
+                if (entry.recordKey.length > 5 &&
+                    gameDataParticipant.getValue(scopeIdentifier, entry.recordKey[5 .. $], present))
+                {
+                    snapshot.entries ~= PersistenceEntry(entry.participantIdentifier, entry.recordKey,
+                        entry.schemaVersion, false, present);
+                }
+                else
+                {
+                    snapshot.deletedKeys ~= key;
+                }
+            }
+            else if (entry.participantIdentifier == coreDomainsParticipantId ||
+                entry.participantIdentifier == coreEntitiesParticipantId ||
+                entry.participantIdentifier == coreComponentsParticipantId ||
+                entry.participantIdentifier == coreRelationshipsParticipantId)
+            {
+                // These list everything that exists in every write.
+                snapshot.deletedKeys ~= key;
+            }
+            else
+            {
+                snapshot.entries ~= entry;
+            }
+        }
+        foreach (key; kept.deletedKeys.byKey)
+        {
+            if (key !in superseded)
+            {
+                snapshot.deletedKeys ~= key;
+            }
+        }
+        undelivered.remove(slot);
+    }
+
+    /// The save that an automatic trigger writes: `saveIdentifier`, or a numbered variant of it while that
+    /// name holds a save that could not be opened or that a newer version of the game wrote.
+    private string automaticSaveIdentifier(const PersistenceScopeDefinition scopeDef,
+        const PersistencePolicy policy, string instanceKey, string saveIdentifier)
+    {
+        RegisteredProvider regProv;
+        string ignored;
+        if (resolveStorageProvider(scopeDef, policy, regProv, ignored) != PersistenceStatus.success)
+        {
+            return saveIdentifier;
+        }
+        string effInstance = resolveInstanceKey(scopeDef, instanceKey);
+        string candidate = saveIdentifier;
+        for (uint suffix = 2;; ++suffix)
+        {
+            string slot = persistenceSlotKey(scopeDef.identifier, effInstance, candidate);
+            if (slot in currentSlots && slot !in unreadableSlots)
+            {
+                return candidate;
+            }
+            PersistenceRecordMetadata stored;
+            bool newer = regProv.provider.readMetadata(scopeDef.identifier, effInstance, candidate,
+                stored, ignored) == PersistenceStatus.success && stored.saveVersion > saveVersion();
+            if (!newer && slot !in unreadableSlots)
+            {
+                return candidate;
+            }
+            candidate = saveIdentifier ~ "-" ~ suffix.to!string;
+        }
     }
 
     private PersistenceResult finishSaveResult(PersistenceResult res)

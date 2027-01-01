@@ -61,11 +61,160 @@
 <ol>
 <li>Read and validate snapshot metadata (<code>complete == true</code>, game identity/version, schema version, content dependencies, required resources).</li>
 <li>Resolve active and registered participants sorted by <code>(restoreStage, restoreDependencies)</code>, rejecting cycles (<code>dependencyCycle</code>) and missing required participants (<code>missingDependency</code>).</li>
-<li>Run chained <code>PersistenceMigrationHandler</code>s and participant <code>migrateState(from, to, entries)</code>.</li>
+<li>Migrate a copy in memory: participants with <code>PersistenceMigrationHandler</code>s and <code>migrateState(from, to, entries)</code>, then the <a href="#save-versions-and-migrations">game's own steps</a>, then component types.</li>
 <li>Stage-validate all participant payloads via <code>validateState(...)</code> <strong>before</strong> mutating live engine state.</li>
 <li>Restore in stage order: <code>configuration</code> (domains) → <code>entities</code> → <code>components</code> → <code>relationships</code> → <code>systemsAndCapabilities</code> (systems, Scene, ScenePresentation, Physics, Audio, Math, Graphics, Shader, Input, UI) → <code>scriptsAndGameData</code> → <code>activation</code> (<code>reconstructTransient</code>).</li>
 <li>Mark restored domains so new-game startup prefab instantiation does not duplicate restored entities.</li>
 </ol>
+<h2 id="save-versions-and-migrations">Save Versions and Migrations</h2>
+<p>A game declares the version of its saved state in <code>manifest.json</code> and lists the steps that bring older saves up to date. Raise <code>saveVersion</code> whenever a release could no longer open the saves before it. Saves of a game that declares no version are version 1, including all saves from before Blue Lava had save versions.</p>
+<pre><code>"persistence": {
+  "saveVersion": 3,
+  "migrations": [
+    {
+      "from": 1, "to": 2,
+      "description": "Positions are in metres, and coins are called money.",
+      "operations": [
+        { "op": "scaleProperty", "component": "bluelava.scene.transform", "property": "translationX", "factor": 0.01 },
+        { "op": "renameData", "from": "coins", "to": "money" }
+      ]
+    },
+    {
+      "from": 2, "to": 3,
+      "operations": [
+        { "op": "renameDomain", "from": "harbor", "to": "bay" },
+        { "op": "addData", "key": "reputation", "value": 10 }
+      ]
+    }
+  ]
+}
+</code></pre>
+<p>Each step leads to the next version, and the last one to <code>saveVersion</code>. Cooking stops at a gap, an unknown operation or an unknown field. A save passes through every step between its version and the current one, in order. Any operation can name a <code>scope</code> to change only that scope's saves. The data operations take a <code>script</code> for values saved with <code>persistence_script_set_*</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Fields</th>
+<th>Changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>renameDomain</code></td>
+<td><code>from</code>, <code>to</code></td>
+<td>A domain, with its entities, components and relationships.</td>
+</tr>
+<tr>
+<td><code>removeDomain</code></td>
+<td><code>domain</code></td>
+<td>A domain and everything in it.</td>
+</tr>
+<tr>
+<td><code>renameResource</code></td>
+<td><code>from</code>, <code>to</code></td>
+<td>A prefab, script record or other resource that the save refers to. A plain name, such as <code>pier</code>, is replaced only where an entity names its prefab.</td>
+</tr>
+<tr>
+<td><code>removeResource</code></td>
+<td><code>resource</code></td>
+<td>A prefab or script that no longer exists. Entities keep the rest of their state.</td>
+</tr>
+<tr>
+<td><code>renameScript</code></td>
+<td><code>from</code>, <code>to</code></td>
+<td>A script, where it is attached and the data it saved for itself.</td>
+</tr>
+<tr>
+<td><code>renameComponent</code></td>
+<td><code>from</code>, <code>to</code></td>
+<td>A component type.</td>
+</tr>
+<tr>
+<td><code>removeComponent</code></td>
+<td><code>component</code></td>
+<td>A component type, from every entity.</td>
+</tr>
+<tr>
+<td><code>upgradeComponent</code></td>
+<td><code>component</code>, <code>version</code></td>
+<td>Marks a component as being of schema <code>version</code> after the operations before it changed its properties.</td>
+</tr>
+<tr>
+<td><code>renameProperty</code></td>
+<td><code>component</code>, <code>from</code>, <code>to</code></td>
+<td>A property of a component type.</td>
+</tr>
+<tr>
+<td><code>removeProperty</code></td>
+<td><code>component</code>, <code>property</code></td>
+<td>A property that is no longer used.</td>
+</tr>
+<tr>
+<td><code>setProperty</code>, <code>addProperty</code></td>
+<td><code>component</code>, <code>property</code>, <code>value</code></td>
+<td>Sets a property always, or only where the save lacks it.</td>
+</tr>
+<tr>
+<td><code>scaleProperty</code></td>
+<td><code>component</code>, <code>property</code>, <code>factor</code>, <code>offset</code></td>
+<td>Multiplies a number by <code>factor</code> and adds <code>offset</code>. Whole numbers stay whole and are rounded.</td>
+</tr>
+<tr>
+<td><code>renameData</code></td>
+<td><code>from</code>, <code>to</code></td>
+<td>A value that scripts or the game saved with <code>persistence_set_*</code>.</td>
+</tr>
+<tr>
+<td><code>removeData</code></td>
+<td><code>key</code></td>
+<td>Such a value.</td>
+</tr>
+<tr>
+<td><code>setData</code>, <code>addData</code></td>
+<td><code>key</code>, <code>value</code></td>
+<td>Sets such a value always, or only where the save lacks it.</td>
+</tr>
+<tr>
+<td><code>scaleData</code></td>
+<td><code>key</code>, <code>factor</code>, <code>offset</code></td>
+<td>Like <code>scaleProperty</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>For changes that operations cannot express, a native game registers code with <code>PersistenceManager.registerSaveMigration(fromVersion, migrate)</code> before it loads a save. It runs after the operations of the same step. Set <code>"requiresCode": true</code> on that step, so that a build without the code refuses the save instead of skipping the change. A component type with a new <code>@SchemaVersion</code> needs <code>upgradeComponent</code> or a <code>PersistenceMigrationHandler</code> registered under its type identifier.</p>
+<p>Loading migrates and checks a copy of the save in memory before it changes the running game. The stored save stays as it was, and the game's next save has the current version. <code>PersistenceManager.upgradeSave(scope, save)</code> replaces a stored save with its migrated form in one atomic write.</p>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th><code>PersistenceStatus</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No step leads on from the save's version, or its code is not registered</td>
+<td><code>missingMigration</code></td>
+</tr>
+<tr>
+<td>A step failed. The message names the step and the operation</td>
+<td><code>migrationFailed</code></td>
+</tr>
+<tr>
+<td>A newer version of the game wrote the save</td>
+<td><code>incompatibleVersion</code></td>
+</tr>
+<tr>
+<td>A record is missing, unreadable or fails its checksum</td>
+<td><code>corruptedData</code></td>
+</tr>
+<tr>
+<td>The migrated state does not fit the current game</td>
+<td><code>validationFailed</code> or <code>missingDependency</code></td>
+</tr>
+</tbody>
+</table>
+<p>In all of these cases the running game and the stored save keep their state. A game never overwrites a save that a newer version wrote: an explicit save under that name fails, and an automatic one goes to <code>shutdown-2</code> or the next free number. The same applies to an automatic save whose name holds a save that could not be loaded.</p>
+<p>Once a game declares <code>saveVersion</code>, this version alone decides whether a save can be loaded. Without one, a new major version of the game refuses the saves of the previous major version.</p>
 <h2 id="capability-participants">Capability Participants</h2>
 <ul>
 <li><strong>Scene (<code>bluelava.scene.sulfur</code>)</strong>: Domain conventions, standalone instances/root transforms, entity animations (clip, time, loop, weight, paused), and light color overrides.</li>
@@ -85,7 +234,7 @@
 <p>The Player supports:</p>
 <ul>
 <li><code>--save-store ID=PATH</code> — Mounts a writable Wardrobe persistence store for destination <code>ID</code>.</li>
-<li><code>--load-save SCOPE=SAVE</code> — Restores saved state at startup and skips duplicate startup prefab instantiation for restored domains.</li>
+<li><code>--load-save SCOPE=SAVE</code> — Restores saved state at startup, migrating an older save, and skips duplicate startup prefab instantiation for restored domains.</li>
 <li><code>--continue-game</code> — Continues the most recent applicable complete saved game at startup through <code>GameSessionManager</code>.</li>
 <li><code>--new-game</code> — Starts fresh without loading saves.</li>
 <li><code>--no-local-authority</code> — Disables local authoritative persistence (default <code>true</code> for single-player local play).</li>
@@ -105,6 +254,7 @@
 <li><a href="#authority-and-security">Authority and Security</a></li>
 <li><a href="#persistence-metadata">Persistence Metadata</a></li>
 <li><a href="#participants-and-dependency-ordered-restoration">Participants and Dependency-Ordered Restoration</a></li>
+<li><a href="#save-versions-and-migrations">Save Versions and Migrations</a></li>
 <li><a href="#capability-participants">Capability Participants</a></li>
 <li><a href="#scripting-surface-scriptingapipersistence">Scripting Surface (scripting.api.persistence)</a></li>
 <li><a href="#simulation-configuration-domainconfig">Simulation Configuration (DomainConfig)</a></li>

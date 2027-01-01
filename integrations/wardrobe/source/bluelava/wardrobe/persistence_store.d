@@ -7,14 +7,17 @@ import bluelava.core.module_descriptors : ModuleVersion;
 import bluelava.core.persistence_model;
 import bluelava.core.persistence_storage : PersistenceStorageProvider,
     persistenceEntryCompositeKey;
-import bluelava.core.types : PropertyMapEntry, PropertyValue;
-import bluelava.wardrobe.manifest_store : decodePropertyValue, decodeStringList,
+import bluelava.core.types : PropertyMapEntry, PropertyValue, PropertyValueKind;
+import bluelava.wardrobe.manifest_store : checkPropertyValue, decodePropertyValue, decodeStringList,
     encodePropertyValue, encodeStringList;
 import bluelava.wardrobe.native;
 import core.sync.mutex : Mutex;
 import std.algorithm.searching : startsWith;
 import std.algorithm.sorting : sort;
+import std.array : replace;
+import std.bitmanip : littleEndianToNative, nativeToLittleEndian;
 import std.conv : to;
+import std.digest.crc : CRC64ECMA;
 
 enum string persistenceManifestDrawer = "save_manifest";
 enum string persistenceEntryDrawer = "save_entry";
@@ -84,6 +87,112 @@ private ModuleVersion decodeModVersion(const BsonValue doc)
         cast(uint) bsonInt(doc, "major"),
         cast(uint) bsonInt(doc, "minor"),
         cast(uint) bsonInt(doc, "patch"));
+}
+
+/// Checksum of a record, to notice damage that still decodes. Saves from before it have none.
+private struct RecordChecksum
+{
+    private CRC64ECMA crc;
+
+    void put(ulong number)
+    {
+        crc.put(nativeToLittleEndian(number)[]);
+    }
+
+    void put(const(char)[] text)
+    {
+        put(text.length);
+        crc.put(cast(const(ubyte)[]) text);
+    }
+
+    /// The database may store the fields of a map in another order, so they count sorted.
+    void put(const PropertyValue value)
+    {
+        put(cast(ulong) value.kind);
+        final switch (value.kind)
+        {
+        case PropertyValueKind.boolean:
+            put(value.booleanValue ? 1UL : 0UL);
+            break;
+        case PropertyValueKind.signedInteger:
+            put(cast(ulong) value.signedValue);
+            break;
+        case PropertyValueKind.unsignedInteger:
+            put(value.unsignedValue);
+            break;
+        case PropertyValueKind.enumeration:
+            put(value.signedValue != 0 ? cast(ulong) value.signedValue : value.unsignedValue);
+            break;
+        case PropertyValueKind.floatingPoint:
+            put(*cast(const(ulong)*) &value.floatingValue);
+            break;
+        case PropertyValueKind.string:
+            put(value.stringValue);
+            break;
+        case PropertyValueKind.bytes:
+            put(cast(const(char)[]) value.bytesValue);
+            break;
+        case PropertyValueKind.array:
+            put(value.arrayValue.length);
+            foreach (ref item; value.arrayValue)
+            {
+                put(item);
+            }
+            break;
+        case PropertyValueKind.map:
+            put(value.mapValue.length);
+            auto order = new size_t[value.mapValue.length];
+            foreach (i, ref index; order)
+            {
+                index = i;
+            }
+            order.sort!((a, b) => value.mapValue[a].key < value.mapValue[b].key);
+            foreach (index; order)
+            {
+                put(value.mapValue[index].key);
+                put(value.mapValue[index].value);
+            }
+            break;
+        case PropertyValueKind.unsupported:
+            break;
+        }
+    }
+
+    long finish()
+    {
+        return littleEndianToNative!long(crc.finish());
+    }
+}
+
+private long entryChecksum(const PersistenceEntry entry)
+{
+    RecordChecksum checksum;
+    checksum.put(entry.participantIdentifier);
+    checksum.put(entry.recordKey);
+    checksum.put(entry.schemaVersion);
+    checksum.put(entry.payload);
+    return checksum.finish();
+}
+
+/// Covers what identifies the save and which records belong to it.
+private long manifestChecksum(const PersistenceRecordMetadata meta, const string[] order,
+    const string[string] pointers)
+{
+    RecordChecksum checksum;
+    checksum.put(meta.scopeIdentifier);
+    checksum.put(meta.instanceKey);
+    checksum.put(meta.saveIdentifier);
+    checksum.put(meta.saveVersion);
+    checksum.put(meta.sequenceNumber);
+    foreach (key; order)
+    {
+        if (auto pointer = key in pointers)
+        {
+            checksum.put(key);
+            checksum.put(*pointer);
+        }
+    }
+    return checksum.finish();
 }
 
 private bool isLocalWardrobeTarget(string target)
@@ -326,7 +435,7 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         string[string] oldEntryMap;
         BsonValue existingManifest;
         string ignoredErr;
-        if (readPointerInTransaction(txId, manPtr, existingManifest, ignoredErr))
+        if (readPointerInTransaction(txId, manPtr, existingManifest, ignoredErr) == PersistenceStatus.success)
         {
             existingRev = cast(ulong) bsonInt(existingManifest, "activeRevision", 0);
             decodeEntryIndex(existingManifest, oldEntryMap);
@@ -396,12 +505,20 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         string[string] activeEntryMap;
         string[] activeOrder;
         BsonValue existingManifest;
-        string ignoredErr;
-        if (readPointerInTransaction(txId, manPtr, existingManifest, ignoredErr))
+        PersistenceStatus existing = readPointerInTransaction(txId, manPtr, existingManifest, error);
+        if (existing == PersistenceStatus.success)
         {
             existingRev = cast(ulong) bsonInt(existingManifest, "activeRevision", 0);
             existingCreated = cast(ulong) bsonInt(existingManifest, "createdUnixSeconds", 0);
-            activeOrder = decodeEntryIndexOrdered(existingManifest, activeEntryMap);
+            if (!decodeEntryIndexOrdered(existingManifest, activeOrder, activeEntryMap))
+            {
+                error = "The record index of save '" ~ saveId ~ "' is damaged";
+                return PersistenceStatus.corruptedData;
+            }
+        }
+        else if (existing != PersistenceStatus.notFound)
+        {
+            return existing;
         }
 
         ulong nextRev = existingRev + 1;
@@ -501,12 +618,14 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             }
             string manPtr = manifestPointer(scopeIdentifier, instanceKey, saveIdentifier);
             BsonValue manDoc;
-            if (!readPointer(manPtr, manDoc, error))
+            PersistenceStatus found = readPointer(manPtr, manDoc, error);
+            if (found != PersistenceStatus.success)
             {
-                return PersistenceStatus.notFound;
+                return found;
             }
             PersistenceRecordMetadata meta;
-            if (!decodeManifestRecord(manDoc, meta, error))
+            if (!decodeManifestRecord(manDoc, meta, error) ||
+                !isRequestedSave(meta, scopeIdentifier, instanceKey, saveIdentifier, error))
             {
                 return PersistenceStatus.corruptedData;
             }
@@ -517,7 +636,14 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             }
 
             string[string] entryMap;
-            string[] order = decodeEntryIndexOrdered(manDoc, entryMap);
+            string[] order;
+            BsonValue checksum;
+            if (!decodeEntryIndexOrdered(manDoc, order, entryMap) || (manDoc.tryGet("checksum", checksum) &&
+                checksum.intValue != manifestChecksum(meta, order, entryMap)))
+            {
+                error = "The record index of save '" ~ saveIdentifier ~ "' is damaged";
+                return PersistenceStatus.corruptedData;
+            }
             PersistenceEntry[] entries;
             entries.reserve(order.length);
             foreach (k; order)
@@ -525,14 +651,19 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
                 auto ptr = k in entryMap;
                 if (ptr is null) continue;
                 BsonValue entryDoc;
-                if (!readPointer(*ptr, entryDoc, error))
-                {
-                    error = "Missing persistence entry '" ~ *ptr ~ "': " ~ error;
-                    return PersistenceStatus.corruptedData;
-                }
                 PersistenceEntry decoded;
-                if (!decodeEntryRecord(entryDoc, decoded, error))
+                string problem;
+                PersistenceStatus read = readPointer(*ptr, entryDoc, problem);
+                if (read == PersistenceStatus.storageError)
                 {
+                    error = problem;
+                    return read;
+                }
+                if (read != PersistenceStatus.success || !decodeEntryRecord(entryDoc, decoded, problem) ||
+                    persistenceEntryCompositeKey(decoded.participantIdentifier, decoded.recordKey) != k)
+                {
+                    error = "Record '" ~ k.replace("\x1f", " ") ~ "' of save '" ~ saveIdentifier ~
+                        "' is damaged" ~ (problem.length != 0 ? ": " ~ problem : "");
                     return PersistenceStatus.corruptedData;
                 }
                 entries ~= decoded;
@@ -557,11 +688,13 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             }
             string manPtr = manifestPointer(scopeIdentifier, instanceKey, saveIdentifier);
             BsonValue manDoc;
-            if (!readPointer(manPtr, manDoc, error))
+            PersistenceStatus found = readPointer(manPtr, manDoc, error);
+            if (found != PersistenceStatus.success)
             {
-                return PersistenceStatus.notFound;
+                return found;
             }
-            if (!decodeManifestRecord(manDoc, metadata, error))
+            if (!decodeManifestRecord(manDoc, metadata, error) ||
+                !isRequestedSave(metadata, scopeIdentifier, instanceKey, saveIdentifier, error))
             {
                 return PersistenceStatus.corruptedData;
             }
@@ -599,7 +732,7 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             {
                 BsonValue doc;
                 string readErr;
-                if (!readPointer(ptr, doc, readErr)) continue;
+                if (readPointer(ptr, doc, readErr) != PersistenceStatus.success) continue;
                 PersistenceRecordMetadata meta;
                 if (!decodeManifestRecord(doc, meta, readErr)) continue;
                 if (!meta.complete) continue;
@@ -654,9 +787,10 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
 
             string manPtr = manifestPointer(scopeIdentifier, instanceKey, saveIdentifier);
             BsonValue manDoc;
-            if (!readPointer(manPtr, manDoc, error))
+            PersistenceStatus found = readPointer(manPtr, manDoc, error);
+            if (found != PersistenceStatus.success)
             {
-                return PersistenceStatus.notFound;
+                return found;
             }
             string[string] entryMap;
             decodeEntryIndex(manDoc, entryMap);
@@ -695,6 +829,7 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             BsonEntry("recordKey", BsonValue.fromString(entry.recordKey)),
             BsonEntry("schemaVersion", BsonValue.fromInt64(entry.schemaVersion)),
             BsonEntry("payload", encodePropertyValue(entry.payload)),
+            BsonEntry("checksum", BsonValue.fromInt64(entryChecksum(entry))),
         ]);
     }
 
@@ -707,7 +842,13 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         }
         entry.participantIdentifier = bsonStr(doc, "participant");
         entry.recordKey = bsonStr(doc, "recordKey");
-        entry.schemaVersion = cast(uint) bsonInt(doc, "schemaVersion", 1);
+        long schemaVersion = bsonInt(doc, "schemaVersion", 1);
+        if (schemaVersion < 1 || schemaVersion > uint.max)
+        {
+            error = "Persistence entry has an invalid schema version";
+            return false;
+        }
+        entry.schemaVersion = cast(uint) schemaVersion;
         entry.deleted = false;
         BsonValue payloadVal;
         if (!doc.tryGet("payload", payloadVal))
@@ -715,10 +856,21 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             error = "Persistence entry missing payload";
             return false;
         }
+        if (!checkPropertyValue(payloadVal))
+        {
+            error = "Persistence entry has an invalid payload";
+            return false;
+        }
         entry.payload = decodePropertyValue(payloadVal);
         if (entry.participantIdentifier.length == 0 || entry.recordKey.length == 0)
         {
             error = "Persistence entry missing participant or recordKey";
+            return false;
+        }
+        BsonValue saved;
+        if (doc.tryGet("checksum", saved) && saved.intValue != entryChecksum(entry))
+        {
+            error = "Persistence entry does not match its checksum";
             return false;
         }
         error = null;
@@ -772,6 +924,7 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             BsonEntry("gameIdentifier", BsonValue.fromString(meta.gameIdentifier)),
             BsonEntry("gameVersion", encodeModVersion(meta.gameVersion)),
             BsonEntry("persistenceSchemaVersion", BsonValue.fromInt64(meta.persistenceSchemaVersion)),
+            BsonEntry("saveVersion", BsonValue.fromInt64(meta.saveVersion)),
             BsonEntry("authority", BsonValue.fromInt32(cast(int) meta.authority)),
             BsonEntry("mode", BsonValue.fromInt32(cast(int) meta.mode)),
             BsonEntry("sequenceNumber", BsonValue.fromInt64(cast(long) meta.sequenceNumber)),
@@ -783,6 +936,7 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             BsonEntry("contentDependencies", BsonValue.fromArray(contentDepsArr)),
             BsonEntry("requiredResources", encodeStringList(meta.requiredResources)),
             BsonEntry("entryIndex", BsonValue.fromArray(indexArr)),
+            BsonEntry("checksum", BsonValue.fromInt64(manifestChecksum(meta, entryOrder, entryMap))),
         ]);
 
         if (meta.packageActivationOrder.length != 0)
@@ -817,8 +971,18 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         meta.displayName = bsonStr(doc, "displayName");
         meta.gameIdentifier = bsonStr(doc, "gameIdentifier");
         meta.persistenceSchemaVersion = cast(uint) bsonInt(doc, "persistenceSchemaVersion", 1);
-        meta.authority = cast(PersistenceAuthority) bsonInt(doc, "authority");
-        meta.mode = cast(PersistenceOperationMode) bsonInt(doc, "mode", cast(long) PersistenceOperationMode.checkpoint);
+        long saveVersion = bsonInt(doc, "saveVersion", 1);
+        long authority = bsonInt(doc, "authority");
+        long mode = bsonInt(doc, "mode", PersistenceOperationMode.checkpoint);
+        if (saveVersion < 1 || saveVersion > uint.max || authority < 0 || authority > PersistenceAuthority.max ||
+            mode < 0 || mode > PersistenceOperationMode.max)
+        {
+            error = "Manifest record has an invalid version, authority or mode";
+            return false;
+        }
+        meta.saveVersion = cast(uint) saveVersion;
+        meta.authority = cast(PersistenceAuthority) authority;
+        meta.mode = cast(PersistenceOperationMode) mode;
         meta.sequenceNumber = cast(ulong) bsonInt(doc, "sequenceNumber");
         meta.createdUnixSeconds = cast(ulong) bsonInt(doc, "createdUnixSeconds");
         meta.modifiedUnixSeconds = cast(ulong) bsonInt(doc, "modifiedUnixSeconds");
@@ -884,6 +1048,18 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         return true;
     }
 
+    private static bool isRequestedSave(const PersistenceRecordMetadata meta, string scopeIdentifier,
+        string instanceKey, string saveIdentifier, out string error)
+    {
+        if (meta.scopeIdentifier == scopeIdentifier && meta.instanceKey == instanceKey &&
+            meta.saveIdentifier == saveIdentifier)
+        {
+            return true;
+        }
+        error = "The manifest of save '" ~ saveIdentifier ~ "' describes another save";
+        return false;
+    }
+
     private static void decodeEntryIndex(const BsonValue doc, out string[string] map)
     {
         BsonValue arr;
@@ -899,25 +1075,24 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
         }
     }
 
-    private static string[] decodeEntryIndexOrdered(const BsonValue doc, out string[string] map)
+    /// Returns false when the index is missing or any item of it is damaged.
+    private static bool decodeEntryIndexOrdered(const BsonValue doc, out string[] order,
+        out string[string] map)
     {
-        string[] order;
         BsonValue arr;
-        if (!doc.tryGet("entryIndex", arr) || arr.kind != BsonKind.array) return order;
+        if (!doc.tryGet("entryIndex", arr) || arr.kind != BsonKind.array) return false;
         foreach (ref item; arr.arrayValues)
         {
             string k = bsonStr(item, "k");
             string p = bsonStr(item, "p");
-            if (k.length != 0 && p.length != 0)
+            if (k.length == 0 || p.length == 0 || (k in map) !is null)
             {
-                if ((k in map) is null)
-                {
-                    order ~= k;
-                }
-                map[k] = p;
+                return false;
             }
+            order ~= k;
+            map[k] = p;
         }
-        return order;
+        return true;
     }
 
     // --- Low-Level Wardrobe BSON Commands ---
@@ -994,16 +1169,18 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             makeUpsertPointerCommand(pointer, payload), response, error);
     }
 
-    private bool readPointerInTransaction(string txId, string pointer,
+    /// `notFound` when the record does not exist. A local database that cannot read one is damaged.
+    private PersistenceStatus readPointerInTransaction(string txId, string pointer,
         out BsonValue record, out string error)
     {
         BsonValue response;
         if (!client.executeInTransactionDocument(txId,
             makeReadPointerCommand(pointer), response, error))
         {
-            return false;
+            return readFailure();
         }
-        return extractReadRecord(pointer, response, record, error);
+        return extractReadRecord(pointer, response, record, error)
+            ? PersistenceStatus.success : PersistenceStatus.notFound;
     }
 
     private bool deletePointerInTransaction(string txId, string pointer, out string error)
@@ -1013,14 +1190,20 @@ final class WardrobePersistenceStorageProvider : PersistenceStorageProvider
             makeDeletePointerCommand(pointer), response, error);
     }
 
-    private bool readPointer(string pointer, out BsonValue record, out string error)
+    private PersistenceStatus readFailure() const
+    {
+        return isLocalWardrobeTarget(targetPath) ? PersistenceStatus.corruptedData : PersistenceStatus.storageError;
+    }
+
+    private PersistenceStatus readPointer(string pointer, out BsonValue record, out string error)
     {
         BsonValue response;
         if (!client.executeBsonDocument(makeReadPointerCommand(pointer), response, error))
         {
-            return false;
+            return readFailure();
         }
-        return extractReadRecord(pointer, response, record, error);
+        return extractReadRecord(pointer, response, record, error)
+            ? PersistenceStatus.success : PersistenceStatus.notFound;
     }
 
     private bool listDrawerPointers(string drawer, out string[] pointers, out string error)
