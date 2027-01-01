@@ -130,6 +130,7 @@ final class DevelopmentSession : DevelopmentTools
         scriptDebugger = new ScriptDebugger(clock);
         scriptDebugger.hold = &holdForScript;
         scriptDebugger.programsChanged = &changed;
+        scriptDebugger.breakpointDropped = &reportDroppedBreakpoint;
         context.development().scripts = scriptDebugger;
         if (request.overlay)
         {
@@ -179,6 +180,19 @@ final class DevelopmentSession : DevelopmentTools
             cast(void) context.removeRuntimeHook(beginHook);
         if (endHook != 0)
             cast(void) context.removeRuntimeHook(endHook);
+    }
+
+    /// Sets or clears a breakpoint and says when that is not possible.
+    void setBreakpoint(string resource, int line, bool set)
+    {
+        if (scriptDebugger.setBreakpoint(resource, line, set) == 0)
+            reportDroppedBreakpoint(Breakpoint(resource, line));
+        changed();
+    }
+
+    private void reportDroppedBreakpoint(Breakpoint breakpoint)
+    {
+        notify("The breakpoint on line " ~ breakpoint.line.to!string ~ " was removed. No statement there can stop.");
     }
 
     // --- Simulation ---

@@ -531,8 +531,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         case UiEventKind.collectionCheckChanged:
             if (event.controlIdentifier == "overlay.scripts.source")
             {
-                cast(void) session.scripts().setBreakpoint(shownProgram, cast(int) event.itemId, event.flag);
-                session.changed();
+                session.setBreakpoint(shownProgram, cast(int) event.itemId, event.flag);
             }
             break;
         default:

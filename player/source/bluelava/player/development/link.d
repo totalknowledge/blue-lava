@@ -183,17 +183,12 @@ bool execute(DevelopmentSession session, string line)
             session.stopGame();
             break;
         case "breakpoint":
-            const int wanted = command["line"].get!int;
-            if (session.scripts().setBreakpoint(command["resource"].str, wanted, command["set"].boolean) == 0)
-                session.notify("Nothing on line " ~ wanted.to!string ~ " or after it can stop.");
-            session.changed();
+            session.setBreakpoint(command["resource"].str, command["line"].get!int, command["set"].boolean);
             break;
         case "breakpoints":
             session.scripts().clearBreakpoints();
             foreach (breakpoint; command["breakpoints"].array)
-                cast(void) session.scripts().setBreakpoint(breakpoint["resource"].str, breakpoint["line"].get!int,
-                    true);
-            session.changed();
+                session.setBreakpoint(breakpoint["resource"].str, breakpoint["line"].get!int, true);
             return true;
         case "captureStart":
             session.startCapture();

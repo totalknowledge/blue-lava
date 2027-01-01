@@ -112,6 +112,8 @@ final class ScriptDebugger : ScriptDebugging
     void delegate(scope bool delegate() released) hold;
     /// Called when the list of programs changed.
     void delegate() programsChanged;
+    /// Called with a breakpoint that was dropped because its program loaded and cannot stop there.
+    void delegate(Breakpoint breakpoint) breakpointDropped;
 
     this(DevelopmentClock clock)
     {
@@ -299,9 +301,14 @@ final class ScriptDebugger : ScriptDebugging
         {
             if (breakpoint.resource == program.resource)
             {
-                breakpoint.line = program.supported() ? program.resolve(breakpoint.line) : 0;
-                if (breakpoint.line == 0)
+                const int line = program.supported() ? program.resolve(breakpoint.line) : 0;
+                if (line == 0)
+                {
+                    if (breakpointDropped !is null)
+                        breakpointDropped(breakpoint);
                     continue;
+                }
+                breakpoint.line = line;
             }
             if (!moved.canFind(breakpoint))
                 moved ~= breakpoint;
