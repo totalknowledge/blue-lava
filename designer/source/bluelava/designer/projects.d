@@ -3,6 +3,8 @@
 
 module bluelava.designer.projects;
 
+import bluelava.designer.room;
+
 import bluelava.designer.tiles : TileMap;
 
 import bluelava.designer.modeling : PreviewAudio;
@@ -7558,6 +7560,179 @@ bool writeTileEntities(string path, string id, string name, string host, string 
             newCollider(box)], center, null);
         setMember(body, "localId", JSONValue(key));
         entities ~= body;
+    }
+    setMember(prefab, "entities", JSONValue(entities));
+    return writeOrderedPrefab(path, prefab, error);
+}
+
+/// Only brush-owned mounts are eligible for removal. Use the actual saved transform
+/// so moving a piece with the gizmo also moves its occupied cell.
+bool applyRoomStroke(string path, string host, RoomStroke stroke, out string error)
+{
+    import std.math : sin, cos, PI;
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
+    auto list = member(prefab, "entities");
+    if (list is null || list.type != JSONType.array)
+    {
+        error = "Missing prefab entities.";
+        return false;
+    }
+    JSONValue[] entities = list.array.dup;
+    Point[size_t] positions, sizes;
+    bool[string] used;
+    foreach (i, entity; entities)
+    {
+        string id = jsonText(entity, "localId", "");
+        used[id] = true;
+        auto tags = member(entity, "tags");
+        if (!tags || tags.type != JSONType.array || !tags.array.canFind(JSONValue("room-kit")))
+            continue;
+        auto components = member(entity, "components");
+        if (!components || components.type != JSONType.array)
+            continue;
+        auto relationships = member(entity, "relationships");
+        if (!relationships || relationships.type != JSONType.array)
+            continue;
+        bool hosted;
+        foreach (relationship; relationships.array)
+            hosted |= jsonText(relationship, "name", "") == sceneHostRelationshipName &&
+                jsonText(relationship, "targetLocalId", "") == host;
+        if (!hosted)
+            continue;
+        Point dimensions = [1,1,1];
+        foreach (component; components.array)
+            if (jsonText(component, "typeIdentifier", "") == physicsColliderComponentType)
+                if (auto properties = member(component, "properties"))
+                    foreach (axis, key; ["halfX","halfY","halfZ"])
+                        dimensions[axis] = 2 * numberValue(*properties, key, 0.5);
+        foreach (component; components.array)
+            if (jsonText(component, "typeIdentifier", "") == transformComponentType)
+            {
+                Point p = 0;
+                double[4] rotation = [0, 0, 0, 1];
+                if (auto properties = member(component, "properties"))
+                {
+                    foreach (axis, key; translationKeys)
+                        p[axis] = numberValue(*properties, key, 0);
+                    foreach (axis, key; rotationKeys)
+                        rotation[axis] = numberValue(*properties, key, rotation[axis]);
+                }
+                positions[i] = p;
+                sizes[i] = rotatedRoomSize(dimensions, rotation);
+            }
+    }
+
+    double angle = stroke.turns * PI / 4;
+    double[4] rotation = [0,0,0,cos(angle)];
+    rotation[stroke.normal] = sin(angle);
+    bool[size_t] touched;
+    size_t serial;
+    foreach (point; stroke.points)
+    {
+        size_t hit = size_t.max;
+        double nearest = double.infinity;
+        foreach (i, p; positions)
+        {
+            if (!stroke.occupied(point, p, sizes[i]))
+                continue;
+            double distance = 0;
+            foreach (axis, v; point)
+                distance += (v - p[axis]) * (v - p[axis]);
+            if (distance < nearest || (distance == nearest && i < hit))
+            {
+                nearest = distance;
+                hit = i;
+            }
+        }
+        bool empty = hit == size_t.max;
+        if (empty != (stroke.mode == RoomMode.paint) || hit in touched)
+            continue;
+        // Replacement keeps the original pivot. Test the new footprint there,
+        // not at the pointer, and leave neighboring pieces undisturbed.
+        if (!stroke.snap && stroke.mode == RoomMode.replace)
+        {
+            bool blocked;
+            foreach (i, other; positions)
+                if (i != hit && stroke.occupied(positions[hit], other, sizes[i]))
+                {
+                    blocked = true;
+                    break;
+                }
+            if (blocked)
+                continue;
+        }
+        if (stroke.mode == RoomMode.erase)
+        {
+            touched[hit] = true;
+            continue;
+        }
+        string id;
+        if (hit == size_t.max)
+        {
+            do id = "room-kit-" ~ (++serial).to!string;
+            while (id in used);
+            hit = entities.length;
+            entities.length++;
+            positions[hit] = point;
+        }
+        else
+        {
+            id = jsonText(entities[hit], "localId", "");
+            point = positions[hit];
+        }
+        touched[hit] = true;
+        ColliderComponent box;
+        box.shape = PhysicsShape.box;
+        sizes[hit] = stroke.extent();
+        box.halfX = stroke.size[0] / 2;
+        box.halfY = stroke.size[1] / 2;
+        box.halfZ = stroke.size[2] / 2;
+        auto entity = newEntity(baseName(stroke.scene), [
+            newComponent(sceneMountComponentType, "scene", stroke.scene),
+            newRigidBody(PhysicsMotion.staticBody, point, rotation), newCollider(box)], point, host);
+        auto transform = &member(entity, "components").array[$-1];
+        foreach (axis, key; rotationKeys)
+            setNumber(*member(*transform, "properties"), key, rotation[axis], axis == 3 ? 1 : 0);
+        setMember(entity, "localId", JSONValue(id));
+        setMember(entity, "tags", JSONValue(["room-kit"]));
+        if (empty)
+            entities[hit] = entity;
+        else
+        {
+            // Keep scripts, extra components, tags and relationships attached
+            // to this local ID. Only the kit components belong to the brush.
+            auto original = entities[hit];
+            auto components = member(original, "components").array.dup;
+            foreach (replacement; member(entity, "components").array)
+            {
+                string type = jsonText(replacement, "typeIdentifier", "");
+                size_t index;
+                while (index < components.length && jsonText(components[index], "typeIdentifier", "") != type)
+                    ++index;
+                if (index == components.length)
+                    components ~= replacement;
+                else
+                    components[index] = replacement;
+            }
+            setMember(original, "components", JSONValue(components));
+            setMember(original, "name", JSONValue(baseName(stroke.scene)));
+            entities[hit] = original;
+        }
+    }
+    if (!touched.length)
+    {
+        error = "No room pieces changed.";
+        return false;
+    }
+    if (stroke.mode == RoomMode.erase)
+    {
+        JSONValue[] kept;
+        foreach (i, entity; entities)
+            if (i !in touched)
+                kept ~= entity;
+        entities = kept;
     }
     setMember(prefab, "entities", JSONValue(entities));
     return writeOrderedPrefab(path, prefab, error);

@@ -369,6 +369,7 @@ enum modelerAddErrorIdentifier = "designer.dialog.modeler-add.error";
 enum modelerSelectToolIdentifier = "designer.modeler.tool.select";
 enum modelerMoveToolIdentifier = "designer.modeler.tool.move";
 enum modelerRotateToolIdentifier = "designer.modeler.tool.rotate";
+enum modelerRoomToolIdentifier = "designer.modeler.tool.room";
 enum modelerScaleToolIdentifier = "designer.modeler.tool.scale";
 enum modelerFrameIdentifier = "designer.modeler.frame";
 /// The Domain Modeler's view slider, from 0 (2D) to 100 (3D).
@@ -1439,6 +1440,7 @@ private UiControlDescription modelerPage()
             modelerButton(modelerMoveToolIdentifier, "Move", "Move tool (W)"),
             modelerButton(modelerRotateToolIdentifier, "Rotate", "Rotate tool (E)"),
             modelerButton(modelerScaleToolIdentifier, "Scale", "Scale tool (R)"),
+            modelerButton(modelerRoomToolIdentifier, "Room", "Paint rooms or choose next mesh (B)"),
         ],
     };
     // How 2D or 3D the viewport is: flat and front-on at 2D, a little depth and tilt at Mostly 2D,

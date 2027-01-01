@@ -17,6 +17,7 @@ import bluelava.designer.flow : FlowNode, FlowNodeKind;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
+import bluelava.designer.room;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import bluelava.designer.timeline;
@@ -1156,7 +1157,7 @@ private UiControlDescription dialogShell(string identifier, string title, string
 }
 
 /// Drives the project list and the Build menu.
-final class DesignerController : UiEventListener, InputListener, DomainViewportListener, InterfaceCanvasListener
+final class DesignerController : UiEventListener, InputListener, DomainViewportListener, RoomEditor, InterfaceCanvasListener
 {
     private UiCapability ui;
     private FlowPanel flowPanel;
@@ -9222,6 +9223,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 showGameCamera(!gameCameraShown);
                 showStatus(gameCameraShown ? "Showing the game camera." : "Showing the editor view.");
                 return true;
+            case modelerRoomToolIdentifier:
+                showGameCamera(false);
+                auto painter = cast(RoomPainter) viewport;
+                if (painter !is null)
+                    painter.nextRoomPiece();
+                return true;
             case modelerFrameIdentifier:
                 showGameCamera(false);
                 if (viewport !is null)
@@ -13664,6 +13671,77 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         recordModeler("Edit the collider of " ~ composition.nodes[entity].name, before);
         showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
+    }
+
+    RoomPiece[] roomPalette()
+    {
+        import std.file : dirEntries, SpanMode;
+        import std.path : extension, relativePath;
+        import std.algorithm : canFind;
+        import std.path : dirName;
+        import std.math : isFinite;
+        import std.json : parseJSON;
+        RoomPiece[] scenes;
+        string root = buildPath(composition.sourceRoot, "scene");
+        string kit = buildPath(dirName(composition.sourceRoot), "room-kit.json");
+        JSONValue dimensions;
+        if (composition.sourceRoot.length && exists(kit) && isFile(kit))
+            dimensions = parseJSON(readText(kit));
+        if (composition.sourceRoot.length && exists(root))
+            foreach (entry; dirEntries(root, SpanMode.depth))
+                if (entry.isFile && modelerAssetExtensions.canFind(extension(entry.name).toLower))
+                {
+                    string key = relativePath(entry.name, root).replace("\\", "/");
+                    RoomPiece item;
+                    item.scene = "content://@scene:" ~ key;
+                    item.thumbnail = entry.name ~ ".png";
+                    if (dimensions.type == JSONType.object)
+                        if (auto size = key in dimensions)
+                        {
+                            if (size.type != JSONType.array || size.array.length != 3)
+                                throw new Exception("Expected [width, height, depth] for " ~ key);
+                            foreach (i, value; size.array)
+                            {
+                                double length = value.toString.to!double;
+                                if (!isFinite(length) || length <= 0)
+                                    throw new Exception("Invalid room dimensions for " ~ key);
+                                item.size[i] = length;
+                            }
+                        }
+                    scenes ~= item;
+                }
+        scenes.sort!"a.scene < b.scene";
+        return scenes;
+    }
+
+    void commitRoom(RoomStroke stroke)
+    {
+        import bluelava.designer.projects : applyRoomStroke;
+        auto prefab = targetPrefab();
+        if (prefab == size_t.max || !sceneHost(prefab).length)
+        {
+            showStatus("Select a prefab with a scene instance before painting.");
+            return;
+        }
+        string path = composition.nodes[prefab].prefabPath;
+        auto before = captureFiles([path, composition.manifestPath]);
+        string error;
+        if (!applyRoomStroke(path, sceneHost(prefab), stroke, error))
+        {
+            showStatus(error);
+            return;
+        }
+        if (stroke.mode != RoomMode.erase && !enableManifestPhysics(composition.manifestPath, error))
+        {
+            string restoreError;
+            foreach (state; before)
+                if (!state.restore(restoreError))
+                    error ~= " " ~ restoreError;
+            showStatus(error);
+            return;
+        }
+        history(modelerHistoryKey()).recordStroke("Room " ~ stroke.mode.to!string, before);
+        reloadComposition(path, null, CompositionNodeKind.prefab);
     }
 
     void viewportToolChanged(GizmoTool tool)
