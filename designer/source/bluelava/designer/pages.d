@@ -495,6 +495,7 @@ enum ulong scriptModAccessAllowed = 3;
 enum ulong scriptModFilesystemNone = 1;
 enum ulong scriptModFilesystemDataDir = 2;
 enum ulong scriptModFilesystemReadOnly = 3;
+enum openProjectOnNewAddIdentifier = "designer.settings.open-project-on-new-add";
 enum naturalScrollingIdentifier = "designer.settings.natural-scrolling";
 enum packagingToolsIdentifier = "designer.settings.packaging-tools";
 enum designerUiRootIdentifier = "designer.ui.ui-root";
@@ -3373,6 +3374,8 @@ private UiControlDescription moduleButton(string identifier, string text, string
 
 private UiControlDescription settingsPage()
 {
+    auto autoOpen = checkbox(openProjectOnNewAddIdentifier, "Open Project on New/Add");
+    autoOpen.value = 1;
     UiControlDescription scrolling = checkbox(naturalScrollingIdentifier, "Natural scrolling");
     scrolling.accessibilityDescription = "Invert scroll direction. Off uses traditional scrolling.";
     auto tools = designerField(packagingToolsIdentifier, "Packaging tool folders",
@@ -3386,6 +3389,7 @@ private UiControlDescription settingsPage()
         children: [
             wrappedLabel("designer.settings.heading", "Settings"),
             scrolling,
+            autoOpen,
             wrappedLabel(settingsDirectoryIdentifier, "Projects directory: not set"),
             tools,
         ],

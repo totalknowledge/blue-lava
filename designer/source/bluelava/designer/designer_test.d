@@ -551,6 +551,8 @@ unittest
     assert(findDescription(root, projectIconBrowseIdentifier).text == "Browse");
     assert(findDescription(root, "designer.project.heading") is null);
     assert(findDescription(root, outputBrowseIdentifier).text == "Browse");
+    assert(findDescription(root, openProjectOnNewAddIdentifier).text == "Open Project on New/Add");
+    assert(findDescription(root, openProjectOnNewAddIdentifier).value == 1);
     assert(findDescription(root, naturalScrollingIdentifier).text == "Natural scrolling");
     assert(findDescription(root, naturalScrollingIdentifier).value == 0);
     assert(findDescription(root, "designer.ui.inspector.title").text == "Property Inspector");
@@ -1955,6 +1957,45 @@ unittest
     assert(restored.isListed(buildPath(sdk, "projects", "tide-pool")));
 }
 
+unittest
+{
+    string root = scratchDirectory("open-new-add");
+    scope (exit) rmdirRecurse(root);
+    string settings = buildPath(root, "settings.json");
+    write(settings, "{}");
+    auto projects = new ProjectCatalog(settings, root);
+    assert(projects.openProjectOnNewAdd());
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(null);
+    controller.onUiEvent(projectMenuEvent(projectNewItem));
+    ui.texts[newNameIdentifier] = "First";
+    controller.onUiEvent(dialogEvent(newDialogIdentifier));
+    string first = projects.openProjectPath();
+    assert(first.length);
+    UiEvent toggle;
+    toggle.kind = UiEventKind.checkboxChanged;
+    toggle.controlIdentifier = openProjectOnNewAddIdentifier;
+    toggle.value = 0;
+    controller.onUiEvent(toggle);
+    assert(!(new ProjectCatalog(settings, root)).openProjectOnNewAdd());
+
+    controller.onUiEvent(projectMenuEvent(projectNewItem));
+    ui.texts[newNameIdentifier] = "Second";
+    controller.onUiEvent(dialogEvent(newDialogIdentifier));
+    assert(projects.isListed(buildPath(root, "projects", "second")));
+    assert(projects.openProjectPath() == first);
+    string outside = buildPath(root, "dock");
+    writeBareProject(outside, "dock", "Dock", "cooked");
+    controller.onUiEvent(projectMenuEvent(projectAddItem));
+    closeSelector(ui, controller, outside);
+    assert(projects.isListed(outside));
+    assert(projects.openProjectPath() == first);
+    toggle.value = 1;
+    controller.onUiEvent(toggle);
+    assert((new ProjectCatalog(settings, root)).openProjectOnNewAdd());
+}
+
 // Project commands in the window update the list and the open project used by Build bundle
 unittest
 {
@@ -1977,8 +2018,8 @@ unittest
     string created = buildPath(root, "projects", "harbor");
     assert(isFile(buildPath(created, "project", "game", "manifest.json")));
     assert(ui.itemsByControl[projectListIdentifier].length == 1);
-    assert(ui.texts[statusIdentifier].canFind("Created harbor"));
-    assert(projects.openProjectPath().length == 0);
+    assert(ui.texts[statusIdentifier].canFind("Created harbor and opened it."));
+    assert(projects.openProjectPath() == created);
 
     ui.selectProject(created);
     UiEvent opened;
@@ -1988,7 +2029,7 @@ unittest
     controller.onUiEvent(opened);
     assert(projects.openProjectPath() == created);
     assert(ui.texts[openProjectIdentifier].canFind("Harbor"));
-    assert(ui.items[ui.itemOrder[0]].text.canFind("(open)"));
+    assert(ui.items[ui.itemsByControl[projectListIdentifier][0]].text.canFind("(open)"));
     ulong[] composed = ui.itemsByControl[modelerHierarchyIdentifier];
     assert(composed.length != 0 && ui.items[composed[0]].text == "Manifest: Harbor");
     UiEvent modelerSelection;
@@ -2023,8 +2064,11 @@ unittest
     controller.onUiEvent(projectMenuEvent(projectAddItem));
     closeSelector(ui, controller, outside);
     assert(projects.isListed(outside));
-    assert(projects.openProjectPath() == created);
-    assert(ui.texts[statusIdentifier].canFind("Added dock"));
+    assert(projects.openProjectPath() == outside);
+    assert(ui.texts[statusIdentifier].canFind("Added dock and opened it."));
+    ui.selectProject(created);
+    opened.itemId = ui.selected[0];
+    controller.onUiEvent(opened);
     controller.onUiEvent(projectMenuEvent(projectAddItem));
     closeSelector(ui, controller, outside);
     assert(ui.texts[statusIdentifier].canFind("already in the list"));

@@ -1409,6 +1409,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string listError = refresh();
         installModuleBar();
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
+        setChecked(openProjectOnNewAddIdentifier, projects.openProjectOnNewAdd());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
         setField(packagingToolsIdentifier, projects.packagingToolDirectories());
         if (!opened)
@@ -1565,6 +1566,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.splitterResized && event.controlIdentifier.length != 0)
         {
             saveSplitterPosition(event);
+            return;
+        }
+        if (event.kind == UiEventKind.checkboxChanged &&
+            event.controlIdentifier == openProjectOnNewAddIdentifier)
+        {
+            projects.setOpenProjectOnNewAdd(event.value == 1);
             return;
         }
         if (event.kind == UiEventKind.checkboxChanged &&
@@ -2962,16 +2969,33 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void openPath(string path)
+    private void openPath(string path, string action = null)
     {
         string error;
         if (!projects.open(path, error))
         {
+            if (action.length)
+            {
+                cast(void) refresh();
+                error = action ~ " " ~ baseName(path) ~ " but could not open it. " ~ error;
+            }
             showStatus(error);
             return;
         }
         cast(void) refresh();
-        showStatus(withWarning("Opened " ~ nameOf(path) ~ "."));
+        showStatus(withWarning(action.length ? action ~ " " ~ baseName(path) ~ " and opened it."
+            : "Opened " ~ nameOf(path) ~ "."));
+    }
+
+    private void finishNewOrAdd(string path, string action)
+    {
+        if (projects.openProjectOnNewAdd())
+        {
+            openPath(path, action);
+            return;
+        }
+        cast(void) refresh();
+        showStatus(withWarning(action ~ " " ~ baseName(path) ~ "."));
     }
 
     private void beginCreate()
@@ -2994,8 +3018,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         closeDialog(newDialogIdentifier);
-        cast(void) refresh();
-        showStatus(withWarning("Created " ~ baseName(created) ~ "."));
+        finishNewOrAdd(created, "Created");
     }
 
     private void addProject(string path)
@@ -3006,8 +3029,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(error);
             return;
         }
-        cast(void) refresh();
-        showStatus(withWarning("Added " ~ baseName(path) ~ "."));
+        finishNewOrAdd(path, "Added");
     }
 
     private void beginImport()
