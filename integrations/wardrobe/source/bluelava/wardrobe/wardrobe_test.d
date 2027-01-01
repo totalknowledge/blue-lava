@@ -1058,6 +1058,30 @@ unittest
         sc.policyIdentifiers = ["checkpoint-policy"];
         m.persistence.scopes = [sc];
         m.persistence.defaultActiveScopes = ["world"];
+        m.persistence.scopes[0].missingPackagePolicy = PersistenceContentDependencyPolicy.warnAndPreserve;
+        m.persistence.saveVersion = 3;
+        PersistenceMigrationOperation scaled;
+        scaled.kind = PersistenceMigrationOperationKind.scaleProperty;
+        scaled.scopeIdentifier = "world";
+        scaled.component = "game.body";
+        scaled.name = "mass";
+        scaled.factor = 2;
+        scaled.offset = 0.5;
+        PersistenceMigrationOperation added;
+        added.kind = PersistenceMigrationOperationKind.addData;
+        added.script = "guide";
+        added.name = "greeting";
+        added.value = propArray([propString("hello"), propInt(2)]);
+        PersistenceMigrationOperation renamed;
+        renamed.kind = PersistenceMigrationOperationKind.renameDomain;
+        renamed.from = "lab";
+        renamed.to = "physics-sim";
+        PersistenceMigrationOperation upgraded;
+        upgraded.kind = PersistenceMigrationOperationKind.upgradeComponent;
+        upgraded.name = "game.body";
+        upgraded.schemaVersion = 4;
+        m.persistence.migrations = [PersistenceSaveMigration(1, 2, [scaled, added]),
+            PersistenceSaveMigration(2, 3, [renamed, upgraded], true)];
 
         assert(writer.upsertManifest(m, err), err);
         writer.destroy();
@@ -1079,6 +1103,21 @@ unittest
     assert(game.manifest.persistence.scopes[0].identifier == "world");
     assert(game.manifest.persistence.policies.length == 1);
     assert(game.manifest.persistence.policies[0].maxRetainedSaves == 4);
+    assert(game.manifest.persistence.scopes[0].missingPackagePolicy == PersistenceContentDependencyPolicy.warnAndPreserve);
+    assert(game.manifest.persistence.saveVersion == 3);
+    auto steps = game.manifest.persistence.migrations;
+    assert(steps.length == 2 && steps[0].operations.length == 2 && steps[1].operations.length == 2);
+    assert(steps[0].fromVersion == 1 && steps[0].toVersion == 2 && !steps[0].requiresCode);
+    assert(steps[1].fromVersion == 2 && steps[1].toVersion == 3 && steps[1].requiresCode);
+    auto scale = steps[0].operations[0];
+    assert(scale.kind == PersistenceMigrationOperationKind.scaleProperty && scale.scopeIdentifier == "world" &&
+        scale.component == "game.body" && scale.name == "mass" && scale.factor == 2 && scale.offset == 0.5);
+    auto add = steps[0].operations[1];
+    assert(add.kind == PersistenceMigrationOperationKind.addData && add.script == "guide" &&
+        add.name == "greeting" && add.value.arrayValue[0].stringValue == "hello" &&
+        add.value.arrayValue[1].signedValue == 2);
+    assert(steps[1].operations[0].from == "lab" && steps[1].operations[0].to == "physics-sim");
+    assert(steps[1].operations[1].name == "game.body" && steps[1].operations[1].schemaVersion == 4);
 
     // 2. WardrobePersistenceStorageProvider full checkpoint, binary BSON, incremental tombstone,
     //    and interrupted write preserving prior valid state!
@@ -1725,4 +1764,126 @@ unittest
     record = discover("unsigned-missing", null, a, null, id, 2);
     assert(!record.integrityVerified && record.state == ContentPackageState.invalid);
     assert(record.verificationStatus == ContentVerificationStatus.missingContent);
+}
+
+// Every kind of value reads back unchanged, the save version is kept, and damage is reported instead of restored.
+unittest
+{
+    import bluelava.core.persistence;
+    import bluelava.core.types : PropertyMapEntry;
+    import bluelava.wardrobe.game_database : openPersistenceDatabase;
+    import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
+    import std.conv : to;
+    import std.file : tempDir;
+    import std.uuid : randomUUID;
+
+    string path = buildPath(tempDir(), "bluelava-save-damage-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(path);
+    string error;
+    WardrobePersistenceStorageProvider store;
+    assert(openPersistenceDatabase(path, PersistenceAccessMode.readWrite, "saves", store, error), error);
+    scope (exit) store.destroy();
+
+    PersistenceSnapshot snapshot;
+    snapshot.metadata.scopeIdentifier = "s";
+    snapshot.metadata.saveIdentifier = "a";
+    snapshot.metadata.saveVersion = 7;
+    snapshot.metadata.persistenceSchemaVersion = currentPersistenceSchemaVersion;
+    PropertyValue[] values = [propBool(true), propInt(-5), propInt(long.min), propUint(ulong.max), propFloat(1.0),
+        propFloat(-0.1), propString("h\u00e4fen"), propBytes([0, 255]), propArray([propInt(1), propFloat(2)]),
+        // A database may order the fields of a map itself.
+        propMap([PropertyMapEntry("z", propInt(1)), PropertyMapEntry("a", propFloat(3.0))])];
+    foreach (i, value; values)
+    {
+        snapshot.entries ~= PersistenceEntry("game", "value-" ~ i.to!string, 2, false, value);
+    }
+    void save()
+    {
+        assert(store.writeSnapshot(snapshot, error) == PersistenceStatus.success, error);
+    }
+    save();
+
+    PersistenceSnapshot loaded;
+    assert(store.readSnapshot("s", "", "a", loaded, error) == PersistenceStatus.success, error);
+    assert(loaded.metadata.saveVersion == 7);
+    assert(loaded.entries.length == values.length);
+    foreach (i, ref entry; loaded.entries)
+    {
+        assert(entry.recordKey == "value-" ~ i.to!string && entry.schemaVersion == 2);
+        assert(entry.payload.kind == values[i].kind, entry.recordKey);
+    }
+    assert(loaded.entries[2].payload.signedValue == long.min);
+    assert(loaded.entries[3].payload.unsignedValue == ulong.max);
+    assert(loaded.entries[5].payload.floatingValue == -0.1);
+
+    BsonValue execute(string operation, BsonEntry[] arguments)
+    {
+        BsonValue response;
+        assert(store.nativeClient().executeBsonDocument(BsonValue.makeDocument([
+            BsonEntry(operation, BsonValue.makeDocument(arguments))]), response, error), error);
+        return response;
+    }
+    BsonEntry[] at(string pointer)
+    {
+        return [BsonEntry("filter", BsonValue.makeDocument([BsonEntry("Pointer", BsonValue.fromString(pointer))])),
+            BsonEntry("options", BsonValue.makeDocument([BsonEntry("hydrate", BsonValue.fromBool(false))]))];
+    }
+    BsonValue field(const BsonValue document, string name)
+    {
+        BsonValue found;
+        assert(document.tryGet(name, found), name);
+        return found;
+    }
+    BsonValue record(string pointer)
+    {
+        return field(field(execute("read", at(pointer)), "read"), "Record");
+    }
+    void damages(string pointer, void delegate(ref BsonValue) change, string reason)
+    {
+        BsonValue document = record(pointer);
+        change(document);
+        cast(void) execute("upsert", BsonEntry("payload", document) ~ at(pointer));
+        PersistenceSnapshot unread;
+        auto status = store.readSnapshot("s", "", "a", unread, error);
+        assert(status == PersistenceStatus.corruptedData, status.to!string ~ " " ~ error);
+        assert(error.indexOf(reason) >= 0, error);
+        assert(unread.entries.length == 0);
+        save();
+    }
+
+    enum string manifest = "@save_manifest:73--61";
+    string firstRecord()
+    {
+        return field(field(record(manifest), "entryIndex").arrayValues[0], "p").textValue;
+    }
+    damages(firstRecord(), (ref BsonValue document) {
+        BsonValue payload = field(document, "payload").clone();
+        payload.set("value", BsonValue.fromBool(false));
+        document.set("payload", payload);
+    }, "value-0");
+    damages(firstRecord(), (ref BsonValue document) {
+        document.set("payload", BsonValue.fromString("nonsense"));
+    }, "value-0");
+    damages(firstRecord(), (ref BsonValue document) {
+        document.set("recordKey", BsonValue.fromString("value-1"));
+    }, "value-0");
+    damages(manifest, (ref BsonValue document) {
+        document.set("saveVersion", BsonValue.fromInt64(3));
+    }, "damaged");
+    damages(manifest, (ref BsonValue document) {
+        document.set("entryIndex", BsonValue.fromArray(field(document, "entryIndex").arrayValues[1 .. $].dup));
+    }, "damaged");
+    cast(void) execute("delete", at(firstRecord()));
+    PersistenceSnapshot incomplete;
+    assert(store.readSnapshot("s", "", "a", incomplete, error) == PersistenceStatus.corruptedData, error);
+    assert(error.indexOf("value-0") >= 0, error);
+
+    // A write cut off before its last step leaves the save before it.
+    save();
+    auto next = snapshot;
+    next.entries = [PersistenceEntry("game", "value-0", 2, false, propInt(9))];
+    store.failAfterEntriesBeforeManifestCommit = true;
+    assert(store.writeSnapshot(next, error) == PersistenceStatus.storageError);
+    assert(store.readSnapshot("s", "", "a", loaded, error) == PersistenceStatus.success, error);
+    assert(loaded.entries.length == values.length && loaded.entries[0].payload.booleanValue);
 }

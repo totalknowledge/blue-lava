@@ -1,0 +1,34 @@
+{
+  "identifier": "quay",
+  "displayName": "Quay",
+  "entities": [
+    {
+      "localId": "keeper",
+      "name": "Keeper",
+      "tags": ["person"],
+      "scripts": ["@script:harbormaster"],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": { "authority": "gameplay", "translationX": 1.0 }
+        }
+      ],
+      "relationships": [{ "name": "owns", "targetLocalId": "boat" }]
+    },
+    {
+      "localId": "boat",
+      "name": "Boat",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": { "authority": "gameplay", "translationX": 2.5, "translationY": -0.5 }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.material",
+          "properties": { "baseColorRed": 0.5, "baseColorBlue": 0.0 }
+        }
+      ]
+    },
+    { "localId": "crate", "name": "Crate" }
+  ]
+}

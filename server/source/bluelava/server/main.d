@@ -307,10 +307,6 @@ private int runServer(const ServerOptions options, out string error)
     }
 
     reportUnavailableOptionalModules(context, game.manifest, applicationName);
-    if (!restoreStartupSaves(context, app, game.manifest, error))
-    {
-        return 1;
-    }
 
     AuthorityService authority;
     NetworkParticipantBridge bridge;
@@ -395,6 +391,12 @@ private int runServer(const ServerOptions options, out string error)
     bool restoring = app.continueGame || app.loadSaves.length != 0;
     if (!app.noScripts &&
         !GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error, restoring))
+    {
+        return 1;
+    }
+
+    // Restoring starts the domains that ran when the game was saved, so scripting must be active.
+    if (!restoreStartupSaves(context, app, game.manifest, error))
     {
         return 1;
     }

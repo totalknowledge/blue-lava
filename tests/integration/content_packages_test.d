@@ -678,6 +678,119 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     assert(computed.kind == PropertyValueKind.signedInteger && computed.signedValue == 41);
 }
 
+// Version 3 of a game opens a save that version 1 wrote with the released Blue Lava 0.26.1231 and plays on.
+// Its script checks the migrated state and saves `morning`; fixtures/save_upgrade has both versions.
+version (BlueLavaWebTransportLoopback) {} else unittest
+{
+    import bluelava.core.persistence;
+    import bluelava.wardrobe.game_database : openPersistenceDatabase;
+    import bluelava.wardrobe.persistence_store : WardrobePersistenceStorageProvider;
+    import std.file : readText;
+    import std.string : replace;
+
+    string work = buildPath(tempDir(), "bluelava-save-upgrade-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(work);
+    string fixtures = runfilePath("tests/integration/fixtures/save_upgrade");
+    string player = runfilePath("player/bluelava-player-headless" ~ executableSuffix);
+    string error;
+
+    string cook(string source, string name, string removed = null)
+    {
+        string project = buildPath(work, name);
+        copyTree(buildPath(fixtures, source), project);
+        if (removed.length != 0)
+        {
+            string manifest = buildPath(project, "project", "game", "manifest.json");
+            string text = readText(manifest);
+            auto begin = text.indexOf(removed);
+            auto end = text.indexOf(`"from": 2`);
+            assert(begin >= 0 && end > begin);
+            write(manifest, text[0 .. begin] ~ text[end .. $]);
+        }
+        auto report = new ContentCooker().cookProject(project);
+        assert(report.ok, report.to!string);
+        string bundle = buildPath(work, name ~ "-bundle");
+        assert(ContentCooker.assembleBundle(report, bundle, error), error);
+        return buildPath(bundle, "content");
+    }
+    string copySaves(string name)
+    {
+        string saves = buildPath(work, name);
+        copyTree(buildPath(fixtures, "release", "save"), saves);
+        return saves;
+    }
+    auto play(string content, string saves, string[] start...)
+    {
+        return execute([player, "--content-root", content, "--save-store", "saves=" ~ saves, "--frames", "3"] ~
+            start);
+    }
+    PersistenceSnapshot stored(string saves, string save)
+    {
+        WardrobePersistenceStorageProvider store;
+        assert(openPersistenceDatabase(saves, PersistenceAccessMode.readOnly, "saves", store, error), error);
+        scope (exit) store.destroy();
+        PersistenceSnapshot snapshot;
+        assert(store.readSnapshot("campaign", "", save, snapshot, error) == PersistenceStatus.success, error);
+        return snapshot;
+    }
+    long money(const PersistenceSnapshot snapshot, string key)
+    {
+        foreach (ref entry; snapshot.entries)
+        {
+            if (entry.recordKey == "data:" ~ key)
+            {
+                return entry.payload.signedValue;
+            }
+        }
+        assert(false, key);
+    }
+
+    string current = cook("current", "current");
+    foreach (i, start; [["--continue-game"], ["--load-save", "campaign=evening"]])
+    {
+        string saves = copySaves("saves-" ~ i.to!string);
+        string original = stored(saves, "evening").to!string;
+        auto upgraded = play(current, saves, start);
+        assert(upgraded.status == 0, upgraded.output);
+
+        auto evening = stored(saves, "evening");
+        assert(evening.to!string == original);
+        assert(evening.metadata.saveVersion == 1 && money(evening, "coins") == 120);
+        auto morning = stored(saves, "morning");
+        assert(morning.metadata.saveVersion == 3 && money(morning, "money") == 125);
+
+        // The new save continues as well.
+        auto continued = play(current, saves, i == 0 ? start : ["--load-save", "campaign=morning"]);
+        assert(continued.status == 0, continued.output);
+        assert(money(stored(saves, "morning"), "money") == 130);
+
+        if (i == 0)
+        {
+            // Version 1 of the game refuses the save of version 3 and leaves it alone.
+            string newer = stored(saves, "morning").to!string;
+            auto refused = play(cook("release", "release"), saves, "--load-save", "campaign=morning");
+            assert(refused.status != 0);
+            assert(refused.output.indexOf("newer version of the game") >= 0, refused.output);
+            assert(stored(saves, "morning").to!string == newer);
+        }
+    }
+
+    // So does the dedicated server, whose real-time steps need more frames.
+    string served = copySaves("saves-server");
+    auto server = execute([runfilePath("server/bluelava-server" ~ executableSuffix), "--content-root", current,
+        "--save-store", "saves=" ~ served, "--load-save", "campaign=evening", "--tick-rate", "250", "--frames", "60"]);
+    assert(server.status == 0, server.output);
+    assert(money(stored(served, "morning"), "money") == 125);
+
+    // Without the first step there is no way to version 3. The Player names the gap and keeps the save.
+    string saves = copySaves("saves-gap");
+    string original = stored(saves, "evening").to!string;
+    auto gap = play(cook("current", "gap", `"from": 1`), saves, "--load-save", "campaign=evening");
+    assert(gap.status != 0);
+    assert(gap.output.indexOf("migration from save version 1 to 2 is missing") >= 0, gap.output);
+    assert(stored(saves, "evening").to!string == original);
+}
+
 version (BlueLavaWebTransportLoopback)
 unittest
 {
