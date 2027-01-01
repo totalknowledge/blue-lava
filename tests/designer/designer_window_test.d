@@ -321,6 +321,150 @@ private string testDirectory(string name)
     return directory;
 }
 
+/// Paints a map of 101 × 37 cells in five layers with the pointer, and reopens what was saved. The names of the
+/// controls are text here because tools/designer_frame_times.py builds this file against older sources too.
+private void paintLargeMap(ref Fixture fixture, DesignerController controller, string game)
+{
+    import std.file : copy, readText;
+    import std.json : JSONValue, parseJSON;
+    enum int columns = 101, rows = 37;
+    enum header = 110, footer = 34, buttons = 11;
+    enum dialog = "designer.dialog.tile-map";
+    string atlas = buildPath(game, "asset", "tiles.png");
+    mkdirRecurse(buildPath(game, "asset"));
+    copy(buildPath(environment["TEST_SRCDIR"], "_main", "resources", "branding", "icon.png"), atlas);
+    string text;
+
+    void accept(string identifier)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.modalResult;
+        event.controlIdentifier = identifier;
+        event.actionId = 1;
+        controller.onUiEvent(event);
+        fixture.run(5);
+    }
+    void set(string identifier, string value)
+    {
+        assert(fixture.ui.setText(fixture.find(identifier), value) == UiStatus.success, identifier);
+    }
+    void open(string file)
+    {
+        fixture.click(modelerAddButtonIdentifier);
+        fixture.run(5);
+        assert(fixture.ui.isModalOpen(fixture.find(modelerAddDialogIdentifier)));
+        UiEvent pick;
+        pick.kind = UiEventKind.collectionSelectionChanged;
+        pick.controlIdentifier = modelerAddKindsIdentifier;
+        pick.itemId = 900_000 + modelerAddTiles;
+        controller.onUiEvent(pick);
+        set(modelerAddNameIdentifier, "Large");
+        set(modelerAddFileIdentifier, file);
+        if (file.length)
+        {
+            set(modelerAddXIdentifier, "64");
+            set("designer.dialog.modeler-add.width", columns.to!string);
+            set("designer.dialog.modeler-add.height", rows.to!string);
+        }
+        fixture.run(5);
+        accept(modelerAddDialogIdentifier);
+        cast(void) fixture.ui.text(fixture.find(modelerAddErrorIdentifier), text);
+        assert(!fixture.ui.isModalOpen(fixture.find(modelerAddDialogIdentifier)), text);
+        fixture.run(10);
+    }
+    double left, top, width, height;
+    /// Presses `index` at a point of the painter, and releases it at another.
+    void stroke(size_t index, double x, double y, double toX, double toY)
+    {
+        fixture.point(modelerSurfaceIdentifier, x - width / 2, y - height / 2);
+        fixture.button(index, true);
+        fixture.point(modelerSurfaceIdentifier, toX - width / 2, toY - height / 2);
+        fixture.button(index, false);
+        fixture.run(3);
+    }
+    void press(size_t index)
+    {
+        immutable x = (index + 0.5) * width / buttons;
+        stroke(leftButton, x, 15, x, 15);
+    }
+    // Where the painter shows all of the map: as large as fits, in the middle.
+    double size, mapX, mapY;
+    void paint(int column, int row, int toColumn, int toRow)
+    {
+        stroke(leftButton, mapX + (column + 0.5) * size, mapY + (row + 0.5) * size,
+            mapX + (toColumn + 0.5) * size, mapY + (toRow + 0.5) * size);
+    }
+
+    open(atlas);
+    assert((cast(UiControlGeometry) fixture.ui).controlBounds(fixture.find(modelerSurfaceIdentifier), left, top, width,
+        height) == UiStatus.success);
+    width = cast(int) width;
+    height = cast(int) height;
+    immutable double wide = (width - 12) / columns, high = (height - header - footer - 12) / rows;
+    size = wide < high ? wide : high;
+    assert(size > 4, "the painter is too small to show the whole map");
+    mapX = (width - size * columns) / 2;
+    mapY = header + (height - header - footer - size * rows) / 2;
+
+    press(8);
+    assert(fixture.ui.isModalOpen(fixture.find(dialog)), "Map… does not open the map's dialog");
+    fixture.click(dialog ~ ".add");
+    fixture.run(3);
+    fixture.click(dialog ~ ".add");
+    fixture.run(3);
+    accept(dialog);
+    assert(!fixture.ui.isModalOpen(fixture.find(dialog)));
+    fixture.run(10);
+
+    fixture.expectView("painting a map", {
+        stroke(leftButton, 32 + 36 * 1.5, 80, 32 + 36 * 1.5, 80);
+        press(4);
+        foreach (corner; [[0, 0], [columns - 1, 0], [0, rows - 1], [columns - 1, rows - 1]])
+            paint(corner[0], corner[1], corner[0], corner[1]);
+        paint(28, 20, 40, 20);
+    });
+    // Zoomed in and moved, a click still paints the cell under the pointer. Fit then shows all of the map.
+    fixture.point(modelerSurfaceIdentifier, mapX + 50.5 * size - width / 2, mapY + 18.5 * size - height / 2);
+    sulfur_input_event wheel;
+    wheel.kind = sulfur_input_event_kind.SULFUR_INPUT_SCROLLED;
+    wheel.value = 12;
+    fixture.send(wheel);
+    fixture.run(3);
+    immutable double x = mapX + 50.5 * size, y = mapY + 18.5 * size;
+    stroke(rightButton, x, y, x + 60, y + 40);
+    stroke(leftButton, x + 60, y + 40, x + 60, y + 40);
+    press(7);
+    paint(50, 30, 50, 30);
+    press(5);
+    press(6);
+    press(5);
+    fixture.expectIdle("The tile painter");
+    press(9);
+    fixture.run(30);
+    JSONValue saved = parseJSON(readText(buildPath(game, "asset", "tiles", "tiles-large.json")));
+    assert(saved["size"].array[0].integer == columns && saved["size"].array[1].integer == rows);
+    assert(saved["layers"].array.length == 5);
+    int[] painted;
+    foreach (layer, entry; saved["layers"].array)
+        foreach (cell, tile; entry["cells"].array)
+            if (tile.integer)
+            {
+                assert(layer == 4 && tile.integer == 2);
+                painted ~= cast(int) cell;
+            }
+    int[] expected = [0, columns - 1, 18 * columns + 50];
+    foreach (column; 28 .. 41)
+        expected ~= 20 * columns + column;
+    expected ~= [(rows - 1) * columns, rows * columns - 1];
+    assert(painted == expected, painted.to!string);
+
+    open(null);
+    assert(fixture.ui.text(fixture.find(statusIdentifier), text) == UiStatus.success);
+    assert(text.length >= 5 && text[0 .. 5] == "Large", text);
+    press(10);
+    fixture.run(10);
+}
+
 // Left alone, the Designer draws and presents nothing on any page. Each kind of input and change still
 // shows, and then the Designer is idle again.
 unittest
@@ -500,6 +644,8 @@ unittest
     fixture.expectView("looking through the game camera", { fixture.click(modelerGameCameraIdentifier); });
     fixture.expectIdle("The game camera");
     fixture.expectView("saving a scene file", { write(buildPath(game, "scene", "box.x3d"), boxScene("0 1 0")); }, 400);
+    fixture.click(modelerGameCameraIdentifier);
+    paintLargeMap(fixture, controller, game);
 }
 
 // The program itself leaves its window alone too, once the project is open.

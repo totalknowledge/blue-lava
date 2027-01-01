@@ -8165,7 +8165,7 @@ unittest
     assertThrown(new TileMap(TileSet("bad.png", 10, 10, 0, 1, 1)));
     sample.tool = TileTool.fill;
     sample.begin(0);
-    assert(sample.state.layers[0][mapCells-1] == 1);
+    assert(sample.state.layers[0].cells[$-1] == 1);
     sample.layer = 1;
     sample.choose(4);
     sample.toggleSolid();
@@ -8174,7 +8174,7 @@ unittest
     sample.paint(3);
     assert(sample.runs() == [SolidRun(-15, 8, 3)]);
     sample.undo();
-    assert(!sample.blocked(1) && !sample.blocked(3) && sample.state.layers[0][1] == 1);
+    assert(!sample.blocked(1) && !sample.blocked(3) && sample.state.layers[0].cells[1] == 1);
     sample.begin(1);
     sample.tool = TileTool.select;
     sample.begin(1);
@@ -8184,26 +8184,31 @@ unittest
     assert(sample.blocked(4) && !sample.blocked(5));
     sample.tool = TileTool.erase;
     sample.begin(4);
-    assert(!sample.blocked(4) && sample.state.layers[0][4] == 1);
+    assert(!sample.blocked(4) && sample.state.layers[0].cells[4] == 1);
     auto decoded = TileMap.decode(sample.encode());
     assert(decoded.scene() == sample.scene() && decoded.runs() == sample.runs());
     auto palette = TileMap.decode(sample.encode(), true);
     assert(palette.state.solid[4] && !palette.runs().length);
     auto invalid = parseJSON(sample.encode());
-    invalid["Floor"].array[0] = 9;
+    invalid["layers"].array[0]["cells"].array[0] = 9;
     assertThrown(TileMap.decode(invalid.toString()));
 
     static final class Painter : BlackHole!DomainViewport, TilePainter
     {
         TileMap active;
         bool delegate() save;
-        bool openTiles(TileMap map, string path, bool delegate() commit)
+        void delegate() settings;
+        int changes;
+        bool openTiles(TileMap map, string path, bool delegate() commit, void delegate() edit)
         {
             active = map;
             save = commit;
+            settings = edit;
             return exists(path);
         }
-        bool undoTileStroke() { return false; }
+        void tilesChanged() { ++changes; }
+        bool undoTileStroke() { return active !is null && active.undo(); }
+        bool redoTileStroke() { return active !is null && active.redo(); }
         override size_t loadedDomain() { return size_t.max; }
     }
     string root = scratchDirectory("tile-level");
@@ -8258,14 +8263,386 @@ unittest
     assert(readText(scene).canFind("OrthoViewpoint") && readText(scene).canFind("/@asset:atlases/garden.png"));
     painter.active = null;
     openMap("");
-    assert(painter.active.runs() == map.runs() && painter.active.scene() == map.scene());
+    assert(painter.active.state == map.state && painter.active.runs() == map.runs() && painter.active.scene() == map.scene());
     painter.active.layer = 1;
     painter.active.tool = TileTool.erase;
     painter.active.begin(273);
     assert(painter.save());
     assert(parseJSON(readText(prefab))["entities"].array.length == 2);
+    painter.active = null;
     assert(controller.undo());
     assert(parseJSON(readText(prefab))["entities"].array == entities);
+
+    // The map's dialog: size, layers, the warning before painted cells go, and one undo for all of it.
+    openMap("");
+    map = painter.active;
+    void press(string key) { controller.onUiEvent(buttonEvent(tileMapDialog ~ "." ~ key)); }
+    void accept() { controller.onUiEvent(dialogEvent(tileMapDialog)); }
+    void choose(ulong item)
+    {
+        UiEvent pick;
+        pick.kind = UiEventKind.collectionSelectionChanged;
+        pick.controlIdentifier = tileMapLayers;
+        pick.itemId = item;
+        controller.onUiEvent(pick);
+    }
+    void anchor(TileAnchor part)
+    {
+        UiEvent pick;
+        pick.kind = UiEventKind.dropdownSelectionChanged;
+        pick.controlIdentifier = tileMapAnchor;
+        pick.itemId = part + 1;
+        controller.onUiEvent(pick);
+    }
+    auto original = map.state.dup;
+    painter.settings();
+    assert(ui.modals[tileMapDialog] && ui.texts[tileMapWidth] == "32" && ui.texts[tileMapHeight] == "18");
+    foreach (bad; ["0", "-4", "1.5", "wide", "", "5000", "99999999999999999999"])
+    {
+        ui.texts[tileMapWidth] = bad;
+        accept();
+        assert(ui.modals[tileMapDialog] && ui.texts[tileMapStatus].length && map.state == original, bad);
+    }
+    ui.texts[tileMapWidth] = "4096";
+    ui.texts[tileMapHeight] = "4096";
+    accept();
+    assert(ui.modals[tileMapDialog] && ui.texts[tileMapStatus].canFind("262144") && map.state == original);
+    ui.texts[tileMapWidth] = "101";
+    ui.texts[tileMapHeight] = "37";
+    anchor(TileAnchor.topLeft);
+    press("add");
+    ui.texts[tileMapName] = "Walls";
+    press("add");
+    assert(ui.texts[tileMapStatus].canFind("already named"));
+    ui.texts[tileMapName] = "Sky";
+    press("back");
+    press("back");
+    press("back");
+    choose(3);
+    assert(ui.texts[tileMapName] == "Walls");
+    press("add");
+    accept();
+    assert(!ui.modals[tileMapDialog] && map.state.width == 101 && map.state.height == 37);
+    string[] names;
+    foreach (layer; map.state.layers)
+        names ~= layer.name;
+    assert(names == ["Sky", "Floor", "Walls", "Decor", "Layer 5"] && map.layer == 4);
+    assert(map.state.layers[1].painted == 32 * 18 && map.runs() == [SolidRun(0, 0, 2)]);
+    auto large = map.state.dup;
+    // Reopening after this starts from the map as it is, and Cancel leaves it alone.
+    painter.settings();
+    choose(2);
+    press("delete");
+    UiEvent closed;
+    closed.kind = UiEventKind.modalClosed;
+    closed.controlIdentifier = tileMapDialog;
+    controller.onUiEvent(closed);
+    accept();
+    assert(map.state == large);
+    painter.settings();
+    choose(2);
+    press("delete");
+    ui.texts[tileMapWidth] = "16";
+    anchor(TileAnchor.topLeft);
+    accept();
+    assert(ui.modals[tileMapDialog] && map.state == large);
+    assert(ui.texts[tileMapStatus].canFind("2 painted outside the new size and 576 painted in deleted layers"),
+        ui.texts[tileMapStatus]);
+    // While the dialog is open, undo belongs to neither the map nor the project's files.
+    assert(controller.undo() && map.state == large);
+    accept();
+    assert(!ui.modals[tileMapDialog] && map.state.width == 16 && map.state.layers.length == 4);
+    auto cut = map.state.dup;
+    assert(controller.undo() && map.state == large);
+    assert(controller.undo() && map.state == original);
+    assert(controller.redo() && map.state == large);
+    assert(controller.redo() && map.state == cut);
+    assert(controller.undo() && map.state == large);
+    assert(painter.save(), ui.texts.get(statusIdentifier, ""));
+    painter.active = null;
+    openMap("");
+    assert(painter.active.state == large);
+
+    // A level that a game package cannot hold is refused before any file changes, and stays open.
+    map = painter.active;
+    auto files = [buildPath(game, "asset", "tiles", "tiles-garden.json"), scene, prefab];
+    string[] contents;
+    foreach (file; files)
+        contents ~= readText(file);
+    map.apply(map.state.resized(220, 220, TileAnchor.center), 0);
+    foreach (layer; 0 .. 3)
+    {
+        map.layer = layer;
+        map.choose(1);
+        map.state.layers[layer].cells[] = 1;
+    }
+    assert(!painter.save() && ui.texts[statusIdentifier].canFind("split the level"), ui.texts[statusIdentifier]);
+    foreach (i, file; files)
+        assert(readText(file) == contents[i], file);
+}
+
+// Map sizes, layers and anchors, and that the generated scene and the colliders describe the same cells.
+unittest
+{
+    import bluelava.designer.tiles;
+    import std.algorithm.iteration : map;
+    import std.array : split;
+    import std.exception : assertThrown, collectExceptionMsg;
+
+    /// The solid cells by world position, from the scene's quads and from the collision runs.
+    static void checkAlignment(TileMap tiles)
+    {
+        bool[int[2]] drawn, hit;
+        auto state = tiles.state;
+        string scene = tiles.scene();
+        size_t layer;
+        foreach (part; scene.split(`<Coordinate point="`)[1 .. $])
+        {
+            while (!state.layers[layer].painted)
+                ++layer;
+            auto points = part.split(`"`)[0].split().map!(to!int).array;
+            size_t quad;
+            foreach (i, id; state.layers[layer].cells)
+            {
+                if (!id)
+                    continue;
+                int[2] corner = [points[quad * 12], points[quad * 12 + 1]];
+                assert(points[quad * 12 + 6] == corner[0] + 1 && points[quad * 12 + 7] == corner[1] + 1);
+                assert(corner == [state.left + cast(int) i % state.width, state.top - 1 - cast(int) i / state.width]);
+                if (state.solid[id])
+                    drawn[corner] = true;
+                ++quad;
+            }
+            assert(quad * 12 == points.length);
+            ++layer;
+        }
+        foreach (run; tiles.runs())
+            foreach (x; run.x .. run.x + run.length)
+            {
+                assert([x, run.y] !in hit);
+                hit[[x, run.y]] = true;
+            }
+        assert(drawn == hit);
+    }
+
+    auto atlas = TileSet("atlas.png", 64, 64, 16, 0, 0);
+
+    // A map as Designer saved it before sizes and layers could change.
+    JSONValue legacy;
+    legacy["version"] = 1;
+    legacy["image"] = atlas.image;
+    legacy["grid"] = [64, 64, 16, 0, 0];
+    legacy["solid"] = [2];
+    foreach (name; ["Floor", "Walls", "Decor"])
+    {
+        auto cells = new int[576];
+        cells[0] = name == "Floor" ? 1 : 0;
+        cells[31] = name == "Walls" ? 2 : 0;
+        cells[544] = name == "Walls" ? 2 : 0;
+        cells[575] = name == "Decor" ? 3 : 0;
+        legacy[name] = cells;
+    }
+    auto old = TileMap.decode(legacy.toString());
+    assert(old.state.width == 32 && old.state.height == 18 && old.state.left == -16 && old.state.top == 9);
+    assert(old.runs() == [SolidRun(15, 8, 1), SolidRun(-16, -9, 1)]);
+    assert(old.scene().canFind(`<Coordinate point="-16 8 0 -15 8 0 -15 9 0 -16 9 0 "/>`));
+    assert(old.scene().canFind(`<Transform translation="0 0 0.020">`));
+    checkAlignment(old);
+    auto resaved = TileMap.decode(old.encode());
+    assert(resaved.state == old.state && resaved.scene() == old.scene());
+
+    auto dot = new TileMap(atlas, 1, 1);
+    dot.choose(2);
+    dot.toggleSolid();
+    dot.tool = TileTool.fill;
+    dot.begin(0);
+    assert(dot.runs() == [SolidRun(0, -1, 1)]);
+    checkAlignment(dot);
+    assert(TileMap.decode(dot.encode()).state == dot.state);
+
+    // Fill stays inside narrow maps.
+    foreach (size; [[1, 5], [2, 5], [5, 1]])
+    {
+        auto narrow = new TileMap(atlas, size[0], size[1]);
+        int middle = size[0] == 2 ? 4 : 2;
+        narrow.begin(middle);
+        narrow.tool = TileTool.fill;
+        narrow.begin(0);
+        assert(narrow.state.layers[0].painted == size[0] * size[1] - (size[0] == 2 ? 0 : 2));
+    }
+
+    auto big = new TileMap(atlas, 101, 37);
+    auto five = big.state.dup;
+    five.addLayer("Roof");
+    five.addLayer("Sky");
+    big.apply(five, 1);
+    int[4] corners = [0, 100, 36 * 101, 37 * 101 - 1];
+    big.choose(2);
+    big.toggleSolid();
+    foreach (corner; corners)
+        big.begin(corner);
+    // A solid run over the old right edge, with its parts in different layers.
+    foreach (column; 28 .. 40)
+    {
+        big.layer = column % 5;
+        big.begin(5 * 101 + column);
+    }
+    assert(big.runs() == [SolidRun(-50, 17, 1), SolidRun(50, 17, 1), SolidRun(-22, 12, 12), SolidRun(-50, -19, 1),
+        SolidRun(50, -19, 1)]);
+    checkAlignment(big);
+    assert(TileMap.decode(big.encode()).state == big.state);
+
+    // What a resize keeps stays at its place in the world, whichever part is anchored.
+    foreach (anchor; 0 .. TileAnchor.max + 1)
+        foreach (size; [[150, 60], [64, 20], [102, 36], [1, 1], [100, 38]])
+        {
+            auto next = big.state.resized(size[0], size[1], cast(TileAnchor) anchor);
+            auto moved = new TileMap(atlas);
+            moved.apply(next, 0);
+            checkAlignment(moved);
+            foreach (layer, ref kept; next.layers)
+                foreach (row; 0 .. next.height)
+                    foreach (column; 0 .. next.width)
+                    {
+                        int x = next.left + column - big.state.left, y = big.state.top - next.top + row;
+                        bool inside = x >= 0 && x < 101 && y >= 0 && y < 37;
+                        assert(kept.cells[row * next.width + column] ==
+                            (inside ? big.state.layers[layer].cells[y * 101 + x] : 0));
+                    }
+            int edge = anchor % 3 == 0 ? next.left - big.state.left : anchor % 3 == 2 ?
+                next.left + next.width - big.state.left - 101 : 0;
+            assert(edge == 0);
+        }
+
+    // Later changes never reach the snapshots that undo and redo return to.
+    auto before = big.state.dup;
+    big.apply(big.state.resized(40, 37, TileAnchor.topLeft), 4);
+    auto shrunk = big.state.dup;
+    auto reordered = big.state.dup;
+    assert(reordered.moveLayer(4, -4) == 0 && reordered.layers[0].name == "Sky" && reordered.layers[1].name == "Floor");
+    big.apply(reordered, 0);
+    big.choose(3);
+    big.begin(7);
+    big.paint(8);
+    big.toggleSolid();
+    auto last = big.state.dup;
+    foreach (_; 0 .. 2)
+    {
+        assert(big.undo() && big.undo() && big.undo() && big.state == shrunk && big.layer == 4);
+        assert(big.undo() && big.state == before);
+        assert(big.redo() && big.state == shrunk && big.redo() && big.redo() && big.redo() && big.state == last);
+        assert(!big.redo());
+    }
+    assert(big.undo());
+    big.begin(9);
+    assert(!big.redo());
+    checkAlignment(big);
+
+    // A copied rectangle stops at the edges of any map.
+    auto stamped = new TileMap(atlas, 7, 3);
+    stamped.choose(2);
+    stamped.begin(0);
+    stamped.begin(8);
+    stamped.tool = TileTool.select;
+    stamped.begin(0);
+    stamped.paint(8);
+    stamped.finish();
+    stamped.begin(20);
+    assert(stamped.state.layers[0].cells == [2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+
+    // Sizes and layers are checked before anything is allocated.
+    foreach (size; [[0, 1], [1, 0], [-1, 5], [maxMapSide + 1, 1], [maxMapSide, maxMapSide]])
+    {
+        assertThrown(TileState.create(size[0], size[1]));
+        assertThrown(big.state.resized(size[0], size[1], TileAnchor.center));
+    }
+    auto layers = TileState.create(2, 2, ["Only"]);
+    assertThrown(layers.removeLayer(0));
+    assertThrown(layers.addLayer(" Only "));
+    assertThrown(layers.addLayer("  "));
+    assertThrown(layers.addLayer("two\nlines"));
+    assertThrown(layers.renameLayer(0, ""));
+    while (layers.layers.length < maxMapLayers)
+        layers.addLayer("Layer " ~ layers.layers.length.to!string);
+    assertThrown(layers.addLayer("One more"));
+
+    // What is wrong with a file is named, along with what would be right.
+    string problem(scope void delegate(ref JSONValue) damage, bool first = false)
+    {
+        auto doc = first ? parseJSON(legacy.toString()) : parseJSON(dot.encode());
+        damage(doc);
+        return collectExceptionMsg(TileMap.decode(doc.toString()));
+    }
+    void expect(string message, string[] parts...)
+    {
+        foreach (part; parts)
+            assert(message.canFind(part), message);
+    }
+    expect(collectExceptionMsg(TileMap.decode("{")), "not valid JSON");
+    expect(collectExceptionMsg(TileMap.decode("[]")), "JSON object");
+    expect(problem((ref doc) { doc["version"] = 3; }), "version 3", "versions 1 and 2");
+    expect(problem((ref doc) { doc.object.remove("size"); }), `no "size"`);
+    expect(problem((ref doc) { doc["size"] = [0, 4]; }), "1 to 4096", "0 × 4");
+    expect(problem((ref doc) { doc["size"] = [4096, 4096]; }), "at most 262144");
+    expect(problem((ref doc) { doc["size"] = [1.5, 2.0]; }), `"size"`, "whole numbers");
+    expect(problem((ref doc) { doc["size"] = [1, 2]; }), `"Floor" has 1 cells`, "1 × 2 map needs 2");
+    expect(problem((ref doc) { doc["origin"] = [1]; }), `"origin" must hold 2 numbers`);
+    expect(problem((ref doc) { doc["layers"] = JSONValue.emptyArray; }), "at least one layer");
+    expect(problem((ref doc) { doc["layers"].array[1]["name"] = "Floor"; }), "layers[1]", "already named");
+    expect(problem((ref doc) { doc["layers"].array[1].object.remove("cells"); }), "layers[1]", `"cells"`);
+    expect(problem((ref doc) { doc["layers"].array[2]["cells"] = [17]; }), `"Decor", column 1, row 1`, "17", "1 to 16");
+    expect(problem((ref doc) { doc["solid"] = [0]; }), `"solid"`, "1 to 16");
+    expect(problem((ref doc) { doc["Walls"] = [1, 2]; }, true), `"Walls" has 2 cells`, "32 × 18", "576");
+    expect(problem((ref doc) { doc.object.remove("Decor"); }, true), `no "Decor"`);
+}
+
+// Every cell of a map can be brought into sight and is the one picked there, whatever the map's size.
+unittest
+{
+    import bluelava.designer.tiles;
+    enum double width = 640, height = 420;
+    enum bottom = height - TileView.footerHeight;
+    foreach (size; [[32, 18], [1, 1], [101, 37], [maxMapSide, 1], [1, maxMapSide], [500, 130]])
+        foreach (steps; [0, 6, -40])
+        {
+            auto state = TileState.create(size[0], size[1]);
+            TileView view;
+            view.update(width, height, state);
+            if (steps)
+                view.zoom(steps, width / 2, height / 2);
+            foreach (index; [0, size[0] - 1, size[0] * (size[1] - 1), size[0] * size[1] - 1, size[0] * size[1] / 2])
+            {
+                int column = index % size[0], row = index / size[0];
+                view.pan(width / 2 - (view.x + (column + 0.5) * view.size),
+                    height / 2 - (view.y + (row + 0.5) * view.size));
+                double x = view.x + (column + 0.5) * view.size, y = view.y + (row + 0.5) * view.size;
+                assert(x > 0 && x < width && y > TileView.headerHeight && y < bottom);
+                assert(view.cell(x, y) == index);
+                assert(view.columns[0] <= column && column < view.columns[1]);
+                assert(view.rows[0] <= row && row < view.rows[1]);
+            }
+            // Nothing is picked beneath the rows of buttons or past the map.
+            assert(view.cell(width / 2, TileView.headerHeight - 1) == -1 && view.cell(width / 2, bottom) == -1);
+            assert(view.cell(-1, height / 2) == -1);
+        }
+    // Zooming keeps the cell at the pointer.
+    auto state = TileState.create(500, 130);
+    TileView view;
+    view.update(width, height, state);
+    view.zoom(8, 200, 200);
+    int at = view.cell(300, 250);
+    view.zoom(3, 300, 250);
+    assert(at >= 0 && view.cell(300, 250) == at);
+
+    // Every layer has a tab in some position of the row.
+    foreach (count; [1, 3, 5, maxMapLayers])
+        foreach (pane; [200f, 640f, 1400f])
+        {
+            auto tabs = TileTabs(pane, count, int.max);
+            assert(tabs.first + tabs.shown == count && tabs.shown >= 1);
+            assert(tabs.x * 2 + tabs.width * tabs.shown <= pane + 1);
+            assert(TileTabs(pane, count, 0).first == 0);
+        }
 }
 
 unittest

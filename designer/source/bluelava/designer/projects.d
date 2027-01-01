@@ -7302,15 +7302,17 @@ bool writeTileEntities(string path, string id, string name, string host, string 
         setMember(entity, "localId", JSONValue(id));
         entities ~= entity;
     }
+    bool[string] taken;
+    foreach (entity; entities)
+        taken[jsonText(entity, "localId", "")] = true;
     foreach (i, run; map.runs())
     {
         string key = prefix ~ i.to!string;
-        foreach (entity; entities)
-            if (jsonText(entity, "localId", "") == key)
-            {
-                error = "Map collider identifier already in use: " ~ key;
-                return false;
-            }
+        if (key in taken)
+        {
+            error = "Map collider identifier already in use: " ~ key;
+            return false;
+        }
         ColliderComponent box;
         box.shape = PhysicsShape.box;
         box.halfX = run.length / 2.0;
