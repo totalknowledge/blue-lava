@@ -262,6 +262,10 @@ ui_create_with_range(parent: integer, kind: text, identifier: text, text: text, 
 ui_destroy(control: integer) -> integer
 ui_find(identifier: text) -> integer
 ui_set_locale(locale: text) -> integer
+ui_locale() -> text
+ui_localize(key: text, arguments?: map) -> text
+ui_set_message(control: integer, key: text, arguments?: map)
+ui_localized_resource(resource: text) -> text
 ui_set_text(control: integer, text: text)
 ui_set_value(control: integer, value: number)
 ui_value(control: integer) -> number

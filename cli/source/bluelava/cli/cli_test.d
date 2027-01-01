@@ -753,6 +753,7 @@ cp bootstrap.input ../bootstrap.js
         assert(entry.isFile, entry.name);
     }
     assert(exists(buildPath(headlessBundle, "licenses", "BLUE-LAVA-MIT.txt")));
+    assert(exists(buildPath(headlessBundle, "licenses", "UNICODE-LICENSE.txt")));
     assert(!exists(buildPath(headlessBundle, "licenses", "GPL-3.0-or-later.txt")));
     assert(!exists(buildPath(headlessBundle, "project")));
     assert(!exists(buildPath(headlessBundle, ".cook-state")));

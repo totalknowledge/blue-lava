@@ -14,6 +14,7 @@ import bluelava.modules.ui.events;
 import bluelava.modules.ui.manager : UiInstantiateOptions, UiInterfaceManager;
 import bluelava.sulfur.native;
 import std.conv : ConvException, to;
+import std.json : JSONValue;
 import std.math : trunc;
 
 private enum stackingOrderError = "a stacking order must be a whole number from " ~
@@ -39,12 +40,18 @@ final class ScriptUiApi
         ui = capability;
         bindings = uiBindings;
         manager = uiManager;
+        if (manager !is null && bindings !is null)
+            manager.addBoundTexts(bindings);
     }
 
     void release()
     {
         if (bindings !is null)
+        {
+            if (manager !is null)
+                manager.removeBoundTexts(bindings);
             bindings.destroy();
+        }
         if (manager !is null)
         {
             foreach_reverse (iface; ownedInterfaces)
@@ -83,6 +90,19 @@ final class ScriptUiApi
             ScriptFunction(ScriptApiSurface.ui, "ui_set_locale",
                 new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptUiApi, "setLocale", "ui_set_locale"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_locale",
+                new ScriptSignature([], SULFUR_EMBED_STRING),
+                &scriptCallTrampoline!(ScriptUiApi, "locale", "ui_locale"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_localize",
+                new ScriptSignature([SULFUR_EMBED_STRING, SULFUR_EMBED_MAP], SULFUR_EMBED_STRING, 1),
+                &scriptCallTrampoline!(ScriptUiApi, "localize", "ui_localize"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_set_message",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_MAP],
+                    SULFUR_EMBED_NULL, 1),
+                &scriptCallTrampoline!(ScriptUiApi, "setMessage", "ui_set_message"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_localized_resource",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_STRING),
+                &scriptCallTrampoline!(ScriptUiApi, "localizedResource", "ui_localized_resource"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_set_text",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptUiApi, "setText", "ui_set_text"), self),
@@ -373,6 +393,83 @@ final class ScriptUiApi
         if (!call.expectArguments(1) || !call.text(0, locale))
             return SULFUR_STATUS_INVALID_ARGUMENT;
         return call.returnInteger(manager !is null && manager.setLocale(locale) ? 1 : 0);
+    }
+
+    sulfur_status locale(ref ScriptCall call)
+    {
+        if (!call.expectArguments(0))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return returnString(call, manager !is null ? manager.locale() : "");
+    }
+
+    sulfur_status localize(ref ScriptCall call)
+    {
+        string key;
+        JSONValue[string] arguments;
+        if (!messageArguments(call, 0, key, arguments))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (manager is null)
+            return call.failRuntime("UI interface manager is unavailable");
+        return returnString(call, manager.localize(key, arguments));
+    }
+
+    sulfur_status setMessage(ref ScriptCall call)
+    {
+        UiControlHandle control;
+        string key;
+        JSONValue[string] arguments;
+        if (!messageArguments(call, 1, key, arguments) || !controlArgument(call, 0, control))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (manager is null)
+            return call.failRuntime("UI interface manager is unavailable");
+        return uiResult(call, manager.setMessage(control, key, arguments));
+    }
+
+    sulfur_status localizedResource(ref ScriptCall call)
+    {
+        string resource;
+        if (!call.expectArguments(1) || !call.text(0, resource))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return returnString(call, manager !is null ? manager.localizedResource(resource) : resource);
+    }
+
+    /// Reads a message key at `first` and an optional map of text and numbers after it.
+    private static bool messageArguments(ref ScriptCall call, size_t first, out string key,
+        out JSONValue[string] arguments)
+    {
+        if (call.arguments.length != first + 1 && !call.expectArguments(first + 2))
+            return false;
+        if (!call.text(first, key))
+            return false;
+        if (call.arguments.length == first + 1 || call.arguments[first + 1].kind == SULFUR_EMBED_NULL)
+            return true;
+        const values = call.arguments[first + 1];
+        if (values.kind != SULFUR_EMBED_MAP)
+        {
+            cast(void) call.fail(SULFUR_EMBED_ERROR_CONVERSION, "message arguments must be a map");
+            return false;
+        }
+        foreach (i; 0 .. values.as.map.count)
+        {
+            const pair = values.as.map.items[i];
+            string name = pair.key !is null ? pair.key[0 .. pair.key_size].idup : "";
+            const value = pair.value;
+            switch (value.kind)
+            {
+            case SULFUR_EMBED_STRING:
+                arguments[name] = value.as.string.data !is null
+                    ? value.as.string.data[0 .. value.as.string.size].idup : "";
+                break;
+            case SULFUR_EMBED_I64: arguments[name] = cast(long) value.as.i64; break;
+            case SULFUR_EMBED_U64: arguments[name] = cast(ulong) value.as.u64; break;
+            case SULFUR_EMBED_F64: arguments[name] = cast(double) value.as.f64; break;
+            default:
+                cast(void) call.fail(SULFUR_EMBED_ERROR_CONVERSION,
+                    "message argument '" ~ name ~ "' must be text or a number");
+                return false;
+            }
+        }
+        return true;
     }
 
     sulfur_status setText(ref ScriptCall call)

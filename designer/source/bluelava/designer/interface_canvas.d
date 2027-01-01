@@ -20,9 +20,11 @@ import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.ui.api;
+import bluelava.modules.ui.localization : UiCatalog;
 import bluelava.modules.ui.sulfur_provider : SulfurUiModule;
 import bluelava.sulfur.native;
 import core.time : MonoTime;
+import std.algorithm.searching : canFind;
 import std.conv : to;
 import std.math : abs, round;
 import std.path : baseName;
@@ -223,6 +225,9 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         return previewUi.controlBounds(rowHandles[row], x, y, width, height) == UiStatus.success;
     }
 
+    /// The catalog whose fonts the rest of Designer uses for translations.
+    private string fontCatalog;
+
     private bool ensurePreviewUi()
     {
         if (previewUi !is null)
@@ -276,6 +281,20 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         }
         previewUi.clearPreview();
         previewUi.setAnimationsEnabled(motionPlaying);
+        if (document.previewCatalog != fontCatalog)
+        {
+            fontCatalog = document.previewCatalog;
+            string[] fonts;
+            if (fontCatalog.length)
+            {
+                auto translations = UiCatalog(fontCatalog);
+                foreach (name; translations.locales)
+                    if (auto chain = "fonts" in translations.data["locales"][name])
+                        foreach (font; chain.array)
+                            if (!fonts.canFind(font.str)) fonts ~= font.str;
+            }
+            previewUi.setHostFonts(fonts);
+        }
 
         UiDefinition definition;
         string parseError;
@@ -285,7 +304,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             redraw();
             return;
         }
-        import bluelava.modules.ui.localization : UiCatalog;
         document.localizationWarning = null;
         if (document.previewLocale.length && document.previewCatalog.length)
         {
@@ -425,11 +443,24 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         previewUi.arrangePreview(reference[0], reference[1]);
         if (document.previewLocale.length)
         {
+            foreach (font; previewUi.unusableFonts)
+                document.localizationWarning ~= " · Font not loaded: " ~ font;
             foreach (row, description; descriptions)
             {
-                if (!rowShown[row] || description is null || !description.text.length) continue;
+                if (!rowShown[row] || description is null) continue;
                 double x, y, w, h;
                 if (!controlBounds(row, x, y, w, h)) continue;
+                // A longer text can push a control past the end of a parent that cuts it off.
+                size_t parent = document.nodes[row].parent;
+                double left, top, width, height;
+                if (parent < descriptions.length && descriptions[parent] !is null && !description.placement.absolute &&
+                    descriptions[parent].overflow == UiOverflow.clip && controlBounds(parent, left, top, width, height) &&
+                    cutOff(*descriptions[parent], x - left, y - top, left + width - x - w, top + height - y - h))
+                {
+                    document.localizationWarning ~= " · Cut off by " ~ previewIds[parent] ~ ": " ~ previewIds[row];
+                    continue;
+                }
+                if (!description.text.length) continue;
                 if (x < 0 || y < 0 || x + w > reference[0] || y + h > reference[1])
                     document.localizationWarning ~= " · Outside viewport: " ~ previewIds[row];
                 else
@@ -444,6 +475,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         }
         syncPreviewRegion();
         redraw();
+    }
+
+    /// True when a child that is this far from the edges of its parent crosses the parent's padding.
+    private static bool cutOff(const ref UiControlDescription parent, double left, double top, double right, double bottom)
+    {
+        auto inset = parent.hasPaddingInsets ? parent.paddingInsets :
+            UiInsets(parent.padding, parent.padding, parent.padding, parent.padding);
+        return left < inset.left - 1 || top < inset.top - 1 || right < inset.right - 1 || bottom < inset.bottom - 1;
     }
 
     private void syncPreviewRegion()

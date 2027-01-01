@@ -40,6 +40,27 @@ enum designerIconSettings = "builtin://branding/designer/settings.svg";
 enum designerSelectionIdentifier = "designer.ui.selection";
 enum languageSelector = "designer.ui.locale";
 enum languageExtract = "designer.ui.extract";
+enum languageManage = "designer.ui.languages";
+enum languageFind = "designer.ui.find-translation";
+enum languageDialog = "designer.dialog.languages";
+enum languageLocale = languageDialog ~ ".locale";
+enum languageNew = languageDialog ~ ".new";
+enum languageAdd = languageDialog ~ ".add";
+enum languageRemove = languageDialog ~ ".remove";
+enum languageProjectDefault = languageDialog ~ ".default";
+enum languageRtl = languageDialog ~ ".rtl";
+enum languageFilter = languageDialog ~ ".filter";
+enum languageUntranslated = languageDialog ~ ".untranslated";
+enum languageMessages = languageDialog ~ ".messages";
+enum languageSummary = languageDialog ~ ".summary";
+enum languageMessage = languageDialog ~ ".message";
+enum languageMessageKey = languageDialog ~ ".key";
+enum languageText = languageDialog ~ ".text";
+enum languageGo = languageDialog ~ ".go";
+enum languageFontChain = languageDialog ~ ".fonts";
+enum languageAssetMap = languageDialog ~ ".assets";
+enum languageWidgets = languageDialog ~ ".widgets";
+enum languageError = languageDialog ~ ".error";
 enum languageSave = "designer.ui.save-language";
 enum languageName = "designer.ui.language";
 enum languageDefault = "designer.ui.default-language";
@@ -654,7 +675,8 @@ private UiControlDescription designerPage()
         identifier: "designer.ui.language-row",
         gap: 4,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [languages, designerButton(languageExtract, "Extract text", "Update the project translation catalog")],
+        children: [languages, designerButton(languageExtract, "Extract text", "Update the project translation catalog"),
+            designerButton(languageManage, "Languages", "Edit every language and message of the project")],
     };
     UiControlDescription canvas = {
         kind: UiControlKind.column,
@@ -811,7 +833,9 @@ private UiControlDescription designerPage()
         designerField(languageArguments, "Arguments", "Named values as JSON, including count"),
         designerField(languageFonts, "Fonts", "Ordered font resource array (JSON)"),
         designerField(languageAssets, "Assets", "Resource overrides (JSON)"),
-        designerButton(languageSave, "Save translation", "Save the locale and selected message"),
+        pair("designer.ui.translation.actions",
+            designerButton(languageSave, "Save translation", "Save the locale and selected message"),
+            designerButton(languageFind, "Show in list", "Open this message in the list of translations")),
         imageSource,
         appearance,
         pair("designer.ui.motionRow", designerButton(motionButton, "Motion", "Edit motion for this control"),
@@ -1076,6 +1100,58 @@ UiControlDescription[] typographyFields()
         pair(typographySurface, designerField(typographyBackground, "Label background", "Transparent"), midnight),
         designerButton(typographyReset, "Restore defaults", "Reset all four text properties"),
         wrappedLabel(typographyError, ""),
+    ];
+}
+
+/// The language manager: the project's locales and every message of one of them.
+UiControlDescription[] languageFields()
+{
+    // Beside a field and its label, a button or checkbox lines up with the field.
+    static UiControlDescription low(UiControlDescription control)
+    {
+        control.placement.vertical = UiAlignment.end;
+        control.placement.alignVertical = true;
+        return control;
+    }
+    static UiControlDescription row(string name, UiControlDescription[] children)
+    {
+        UiControlDescription control = {
+            kind: UiControlKind.row,
+            identifier: languageDialog ~ name,
+            gap: 8,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            children: children,
+        };
+        return control;
+    }
+    UiControlDescription rtl = checkbox(languageRtl, "Right to left");
+    smallText(rtl);
+    UiControlDescription untranslated = checkbox(languageUntranslated, "Only messages that need work");
+    smallText(untranslated);
+    UiControlDescription messages = {
+        kind: UiControlKind.collection,
+        identifier: languageMessages,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 160)),
+        accessibilityName: "Messages",
+    };
+    messages.collection.allowEmpty = true;
+    messages.collection.emptyText = "No messages. Use Extract text, or enter a key and its text below.";
+    return [
+        row(".locales", [select(languageLocale, "Language"), select(languageProjectDefault, "Project default"),
+            designerField(languageNew, "New language", "fr-CA, ja, ar"),
+            low(designerButton(languageAdd, "Add", "Add the language to the project")),
+            low(designerButton(languageRemove, "Remove", "Remove the language and its translations"))]),
+        row(".search", [designerField(languageFilter, "Find", "Key or text"), low(untranslated)]),
+        wrappedLabel(languageSummary, ""),
+        messages,
+        wrappedLabel(languageMessage, ""),
+        row(".selected", [designerField(languageMessageKey, "Message key", "menu.new_game"),
+            designerField(languageText, "Translation", "Text or plural forms as JSON"),
+            low(designerButton(languageGo, "Go to control", "Open the interface that shows this message"))]),
+        row(".resources", [designerField(languageFontChain, "Fonts", "Ordered font list (JSON)"),
+            designerField(languageAssetMap, "Assets", "Resource overrides (JSON)"),
+            designerField(languageWidgets, "Built-in labels", `{"Cancel":"Annuler"}`), low(rtl)]),
+        wrappedLabel(languageError, ""),
     ];
 }
 

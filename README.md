@@ -212,7 +212,13 @@ Lit materials live in `asset/materials`. Unlit graphs and generated fragment sha
 
 ### Translate and preview a menu
 
-In **UI Designer**, save the interface and choose **Extract text**. Give each label and button a unique identifier first. Select a control to see its message key, translation and fallback source in the inspector. Enter a locale such as `fr`, edit the translation and choose **Save translation**. The **Default** field sets the project fallback. Select a language above the canvas to preview it, **Pseudo (+30%)** to stress the layout or **Source** to return to the original. Previewing leaves saved preferences and UI files alone.
+In **UI Designer**, save the interface and choose **Extract text**. Give each control with text a unique identifier first. Choose **Languages** to open every message of the project:
+
+- **Add** or **Remove** a language and choose the **Project default**.
+- The list shows what a player sees in the chosen language and marks a message that is missing, comes from another language or has wrong placeholders. **Only messages that need work** hides the rest.
+- Choose a message to edit its **Translation**, or enter a new **Message key** for text that only scripts show. **Go to control** opens the interface that uses it. **Show in list** in the inspector leads back from a control to its message.
+
+Select a language above the canvas to preview it, **Pseudo (+30%)** to stress the layout or **Source** to return to the original. The inspector names controls that are cut off and fonts that cannot be read. Previewing leaves saved preferences and UI files alone.
 
 ```sh
 bluelavacli extract my-game
@@ -221,9 +227,31 @@ bluelavacli validate my-game
 bluelavacli run my-game --locale fr-CA
 ```
 
-Send `project/game/asset/localization.json` to translators. Import replaces the whole catalog. Re-extracting updates source locations and keeps translations keyed by interface and control ID. Validation reports missing translations even when fallback can supply them. A missing regional translation falls back to the parent language, then the project default and finally the source label. Existing projects need no catalog.
+Send `project/game/asset/localization.json` to translators. Import replaces the whole catalog. Re-extracting updates source locations and keeps translations keyed by interface and control ID. Validation reports missing translations even when fallback can supply them. Existing projects need no catalog.
 
-In **Translation**, enter plain text or plural forms such as `{"one":"{count} life","other":"{count} lives"}`. Set **Arguments** to `{"count":3}`. The **Fonts** field accepts an ordered list like `["content://@asset:fonts/menu.ttf"]`. **Assets** maps image resources, for example `{"content://@asset:play.png":"content://@asset:jouer.png"}`. Set `"rtl":true` on a locale in the catalog to request mirrored layout. Use fonts that cover the target scripts. In gameplay scripts, `bluelava.ui_set_locale("ja")` switches open menus without saving a player preference.
+The game uses the first of these that applies:
+
+1. The language that a script set with `bluelava.ui_set_locale("ja")`, for this run only. An empty text ends it.
+2. The player's saved choice, the setting `ui.language`. Save it with `bluelava.settings_set("ui.language", "fr-CA")`. `run --locale` replaces it until the player chooses again.
+3. The languages of the operating system, in the player's order, that the project has.
+4. The project default.
+
+A missing regional translation falls back to the parent language, then the project default and finally the source label. The Player reports it once on the console, and shows `[key]` when nothing supplies the text. Open menus, dialogs and score displays change at once and keep their focus and typed text.
+
+A message can hold named arguments with a format, and plural forms with the categories of the language:
+
+| In a message | Example in `en` and `de` |
+| --- | --- |
+| `{name}` | the argument as it is |
+| `{points, number}`, `{ratio, number, 2}` | `1,234.5` and `1.234,5` |
+| `{done, percent}` | `45%` and `45 %` |
+| `{price, currency, EUR}` | `€9.50` and `9,50 €` |
+| `{day, date, long}`, `{day, datetime}`, `{day, time}` | `January 1, 2027` and `1. Januar 2027` |
+| `{"one":"{count} life","other":"{count} lives"}` | the form that `count` needs |
+
+Dates are ISO text such as `2027-01-01T18:05:00Z` or seconds since 1970, and use the Gregorian calendar. Set **Arguments** of a control to sample values such as `{"count":3}` for the preview. A label with a data binding can use `{value}` or `{count}` in its message, as in `Score: {value, number}`. Scripts show a message with `ui_set_message(control, "lives", {count: 2})`, which follows later changes of language, or read it with `ui_localize("lives", {count: 2})`.
+
+**Fonts** accepts an ordered list like `["content://@asset:fonts/menu.ttf"]`. Use TrueType fonts that cover the script. **Assets** maps images and icons, for example `{"content://@asset:play.png":"content://@asset:jouer.png"}`. For other resources, such as a sound, ask `ui_localized_resource` for the one to use. **Built-in labels** replaces the text of Sulfur's own buttons, as in `{"Cancel":"Annuler"}`. **Right to left** mirrors the layout. It starts checked for Arabic, Hebrew and similar languages.
 
 ### Preview and reuse a particle effect
 

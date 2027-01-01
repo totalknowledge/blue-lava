@@ -3,7 +3,7 @@
 
 module bluelava.modules.ui.sulfur_provider;
 
-import bluelava.modules.ui.localization : UiLanguageAccess;
+import bluelava.modules.ui.localization : UiLanguageAccess, UiLanguagePart;
 
 import bluelava.core.context : EngineContext, EventBatchSubscription;
 import bluelava.core.module_descriptors;
@@ -171,6 +171,7 @@ private struct SulfurControl
     sulfur_ui_switch* toggleSwitch;
     sulfur_ui_slider* slider;
     sulfur_ui_text_field* textField;
+    UiTextFieldConfig textConfiguration;
     bool textReadOnly;
     bool textHidden;
     sulfur_ui_dropdown* dropdown;
@@ -193,6 +194,9 @@ private struct SulfurControl
     sulfur_svg*[] ownedSvgs;
     sulfur_graphics_texture*[] ownedTextures;
     ulong[] collectionItemIds;
+    /// The items a definition gave a dropdown, until a script replaces them.
+    UiDropdownItem[] authoredItems;
+    sulfur_ui_control*[ulong] modalActions;
     UiControlHandle[] ownedContentPanes;
     /// The splitters beside this pane and the scrollbars that scroll it. Sulfur frees them with the pane.
     UiControlHandle[] attachedControls;
@@ -345,6 +349,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         config.height = logicalHeight;
         config.invalidate = &interfaceChanged;
         config.invalidate_user = cast(void*) this;
+        config.widget_label = &widgetLabel;
+        config.widget_label_user = cast(void*) this;
         if (sulfur_ui_context_create(&config, &ui) != SULFUR_STATUS_SUCCESS)
             return false;
         // Keep the drawn interface in a texture, so a frame that does not change it, such as one that
@@ -530,6 +536,8 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         config.context_id = contextId;
         config.width = logicalWidth;
         config.height = logicalHeight;
+        config.widget_label = &widgetLabel;
+        config.widget_label_user = cast(void*) this;
         if (sulfur_ui_context_create(&config, &ui) != SULFUR_STATUS_SUCCESS)
         {
             shutdownModule();
@@ -1802,6 +1810,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = control.value in controls;
         if (found is null || found.dropdown is null)
             return UiStatus.controlNotFound;
+        found.authoredItems = null;
         sulfur_ui_dropdown_item[] nativeItems = buildDropdownItems(*found, items);
         return result(sulfur_ui_dropdown_set_items(found.dropdown,
             nativeItems.length != 0 ? nativeItems.ptr : null, nativeItems.length));
@@ -1812,6 +1821,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = control.value in controls;
         if (found is null || found.dropdown is null)
             return UiStatus.controlNotFound;
+        foreach (ref item; found.authoredItems)
+            if (item.id == itemId)
+                item.flags = checked ? item.flags | UiDropdownItemFlag.checked
+                    : item.flags & ~UiDropdownItemFlag.checked;
         return result(sulfur_ui_dropdown_set_item_checked(found.dropdown, itemId, checked));
     }
 
@@ -1884,6 +1897,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         auto found = control.value in controls;
         if (found is null || found.dropdown is null)
             return UiStatus.controlNotFound;
+        found.authoredItems = null;
         sulfur_ui_dropdown_item[] nativeItems = buildDropdownItems(*found, items);
         return result(sulfur_ui_dropdown_supply(found.dropdown, requestId,
             nativeItems.length != 0 ? nativeItems.ptr : null, nativeItems.length));
@@ -2582,21 +2596,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             status = sulfur_ui_text_field_create(ui, &control.textField);
             if (status == SULFUR_STATUS_SUCCESS)
             {
-                sulfur_ui_text_field_configuration tfCfg;
-                tfCfg.multiline = description.textField.multiline;
-                tfCfg.read_only = description.textField.readOnly;
-                tfCfg.insert_tab = description.textField.insertTab;
-                tfCfg.min_lines = description.textField.minLines;
-                tfCfg.max_lines = description.textField.maxLines;
-                tfCfg.max_characters = description.textField.maxCharacters;
-                tfCfg.line_height = description.textField.lineHeight;
-                tfCfg.wrap = cast(sulfur_ui_text_wrap) description.textField.wrap;
-                tfCfg.password = description.textField.password;
-                tfCfg.placeholder = description.textField.placeholder.length != 0
-                    ? description.textField.placeholder.toStringz : null;
-                status = sulfur_ui_text_field_configure(control.textField, &tfCfg);
-                control.textReadOnly = tfCfg.read_only;
-                control.textHidden = tfCfg.password;
+                control.textConfiguration = description.textField;
+                status = configureTextField(control.textField, description.textField);
+                control.textReadOnly = description.textField.readOnly;
+                control.textHidden = description.textField.password;
             }
             if (status == SULFUR_STATUS_SUCCESS && description.text.length != 0)
                 status = sulfur_ui_text_field_set_text(control.textField, description.text.toStringz);
@@ -2617,6 +2620,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             {
                 auto nativeItems = buildDropdownItems(control, description.dropdownItems);
                 status = sulfur_ui_dropdown_set_items(control.dropdown, nativeItems.ptr, nativeItems.length);
+                control.authoredItems = description.dropdownItems.dup;
             }
             if (status == SULFUR_STATUS_SUCCESS && description.selectedItemId != 0)
                 status = sulfur_ui_dropdown_select(control.dropdown, description.selectedItemId, false);
@@ -3094,6 +3098,22 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return (cast(const(UiFileSelector)*) user).acceptsFile(name.fromStringz);
     }
 
+    private static sulfur_status configureTextField(sulfur_ui_text_field* field, const UiTextFieldConfig config)
+    {
+        sulfur_ui_text_field_configuration native;
+        native.multiline = config.multiline;
+        native.read_only = config.readOnly;
+        native.insert_tab = config.insertTab;
+        native.min_lines = config.minLines;
+        native.max_lines = config.maxLines;
+        native.max_characters = config.maxCharacters;
+        native.line_height = config.lineHeight;
+        native.wrap = cast(sulfur_ui_text_wrap) config.wrap;
+        native.password = config.password;
+        native.placeholder = config.placeholder.length != 0 ? config.placeholder.toStringz : null;
+        return sulfur_ui_text_field_configure(field, &native);
+    }
+
     private sulfur_status configureModal(ref SulfurControl control, const UiControlDescription desc)
     {
         const m = desc.modal;
@@ -3204,6 +3224,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 act.defaultAction, act.cancel, act.closes, &actCtrl);
             if (status != SULFUR_STATUS_SUCCESS)
                 return status;
+            control.modalActions[act.id] = actCtrl;
         }
         return SULFUR_STATUS_SUCCESS;
     }
@@ -3395,8 +3416,107 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         return style;
     }
 
-    /// The font created from the font resource `identifier`, or null when it cannot be read.
-    void setLanguageImage(UiControlHandle handle, string resource, double width, double height)
+    // Sulfur asks for these while it builds a widget, so the text has to outlive the call.
+    private immutable(char)*[string] widgetLabels;
+
+    private static extern(C) const(char)* widgetLabel(const(char)* label, void* user) nothrow
+    {
+        auto found = label.fromStringz in (cast(SulfurUiModule) user).widgetLabels;
+        return found ? *found : null;
+    }
+
+    void setLanguageWidgets(string[string] labels)
+    {
+        widgetLabels = null;
+        foreach (label, text; labels)
+            widgetLabels[label] = text.toStringz;
+    }
+
+    void setLanguageParts(UiControlHandle handle, const UiLanguagePart[] parts)
+    {
+        auto found = handle.value in controls;
+        if (found is null) return;
+        bool items;
+        foreach (part; parts)
+        {
+            switch (part.part)
+            {
+                case "title", "message", "":
+                    if (found.modal !is null)
+                        setModalText(found.modal, part.part == "message", part.after);
+                    else if (found.dropdown !is null && !part.part.length)
+                    {
+                        // A dropdown shows its own text until something is chosen.
+                        sulfur_ui_dropdown_choice choice;
+                        found.cachedText = part.after;
+                        if (sulfur_ui_dropdown_get_selection(found.dropdown, &choice) == SULFUR_STATUS_SUCCESS &&
+                            choice.label is null)
+                            sulfur_ui_control_set_text(found.nativeControl(), part.after.toStringz);
+                    }
+                    break;
+                case "placeholder":
+                    // Sulfur ends typing when it configures a password field.
+                    if (found.textField is null || (found.textHidden && textEntryControl == found.nativeIdentifier))
+                        break;
+                    found.textConfiguration.placeholder = part.after;
+                    configureTextField(found.textField, found.textConfiguration);
+                    break;
+                case "name", "description":
+                    UiAccessibilityInfo info;
+                    if (getAccessibility(handle, info) != UiStatus.success) break;
+                    if (part.part == "name" && info.name == part.before)
+                        setAccessibility(handle, part.after, info.description);
+                    else if (part.part == "description" && info.description == part.before)
+                        setAccessibility(handle, info.name, part.after);
+                    break;
+                case "item":
+                    foreach (ref item; found.authoredItems)
+                        if (item.id == part.id)
+                        {
+                            item.label = part.after;
+                            items = true;
+                        }
+                    break;
+                case "action":
+                    if (auto action = part.id in found.modalActions)
+                        sulfur_ui_control_set_text(*action, part.after.toStringz);
+                    break;
+                case "row":
+                    sulfur_ui_collection_item row;
+                    if (found.collection is null || sulfur_ui_collection_get_item(found.collection, part.id, &row) !=
+                        SULFUR_STATUS_SUCCESS || row.text is null || row.text.fromStringz != part.before) break;
+                    row.text = part.after.toStringz;
+                    sulfur_ui_collection_update(found.collection, &row);
+                    break;
+                case "tab":
+                    if (found.tabs is null || part.id > found.children.length) break;
+                    auto page = found.children[cast(size_t) part.id - 1].value in controls;
+                    if (page is null || page.pane is null) break;
+                    if (auto tab = sulfur_ui_tabs_control(found.tabs, sulfur_pane_id(page.pane)))
+                        sulfur_ui_control_set_text(tab, part.after.toStringz);
+                    break;
+                default: break;
+            }
+        }
+        if (items)
+        {
+            auto native = buildDropdownItems(*found, found.authoredItems);
+            sulfur_ui_dropdown_set_items(found.dropdown, native.ptr, native.length);
+        }
+    }
+
+    /// Sulfur puts the title first in a dialog's header and the message first in its body.
+    private static void setModalText(sulfur_ui_modal* modal, bool message, string text)
+    {
+        sulfur_pane* header, body_, footer;
+        sulfur_pane_child first;
+        if (sulfur_ui_modal_get_regions(modal, &header, &body_, &footer) == SULFUR_STATUS_SUCCESS &&
+            sulfur_pane_get_child(message ? body_ : header, 0, &first) == SULFUR_STATUS_SUCCESS &&
+            first.control !is null)
+            sulfur_ui_control_set_text(first.control, text.toStringz);
+    }
+
+    void setLanguageImage(UiControlHandle handle, string resource, double width, double height, bool icon = false)
     {
         auto found = handle.value in controls;
         if (!found || !found.nativeControl() || context.resourceCache() is null) return;
@@ -3414,8 +3534,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             sulfur_visual_destroy(visual);
             return;
         }
-        if (found.image !is null) sulfur_visual_destroy(found.image);
-        found.image = visual;
+        auto previous = icon ? found.icon : found.image;
+        if (previous !is null) sulfur_visual_destroy(previous);
+        (icon ? found.icon : found.image) = visual;
     }
 
     // The canvas borrows Designer's graphics context. Limit its font chain and
@@ -3425,16 +3546,45 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 
     void usePreviewFonts(bool active)
     {
-        if (previewGraphics !is null && (previewFonts.length || previewRtl))
-            sulfur_graphics_set_text_preferences(previewGraphics,
-                active ? previewFonts.ptr : null, active ? previewFonts.length : 0, active && previewRtl);
+        if (previewGraphics is null || (!previewFonts.length && !previewRtl && !hostFonts.length)) return;
+        auto chain = active ? previewFonts : hostFonts;
+        sulfur_graphics_set_text_preferences(previewGraphics, chain.ptr, chain.length, active && previewRtl);
     }
 
-    void setLanguageFonts(string[] fonts, bool rtl)
+    private sulfur_graphics_font*[] hostFonts;
+
+    /// Lets Designer's own fields show translations. Its usual font still comes first.
+    void setHostFonts(string[] fonts)
     {
         sulfur_graphics_font*[] chain;
         foreach (resource; fonts)
             if (auto font = styleFont(resource)) chain ~= font;
+        sulfur_graphics_font* usual;
+        if (chain.length && sulfur_graphics_get_default_font(previewGraphics, &usual) == SULFUR_STATUS_SUCCESS)
+            chain = usual ~ chain;
+        if (chain == hostFonts) return;
+        hostFonts = chain;
+        sulfur_graphics_set_text_preferences(previewGraphics, chain.ptr, chain.length, false);
+    }
+
+    /// The fonts of the language that are missing or in a format that Sulfur cannot read.
+    string[] unusableFonts;
+
+    void setLanguageFonts(string[] fonts, bool rtl)
+    {
+        sulfur_graphics_font*[] chain;
+        string[] failed;
+        foreach (resource; fonts)
+            if (auto font = styleFont(resource)) chain ~= font;
+            else failed ~= resource;
+        // Without the font its text can show as question marks. Say so once, not at each refresh.
+        if (!previewMode && failed.length && failed != unusableFonts)
+        {
+            import std.array : join;
+            import std.stdio : stderr;
+            stderr.writeln(sulfurUiModuleIdentifier, ": cannot load language font ", failed.join(", "));
+        }
+        unusableFonts = failed;
         if (previewMode)
         {
             previewFonts = chain;
@@ -3443,6 +3593,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         sulfur_ui_set_text_preferences(ui, chain.ptr, chain.length, rtl);
     }
 
+    /// The font created from the font resource `identifier`, or null when it cannot be read.
     private sulfur_graphics_font* styleFont(string identifier)
     {
         if (auto existing = identifier in styleFonts)
@@ -4801,6 +4952,105 @@ unittest
     }
     assert(provider.destroyControl(parent));
     assert(provider.openBlockingModals == 0);
+}
+
+// An open dialog, a tab, a dropdown, a text field and built-in buttons follow the language.
+unittest
+{
+    auto provider = new SulfurUiModule(null);
+    assert(provider.initializePreview(null, 800, 600));
+    scope (exit) provider.shutdownModule();
+    provider.setLanguageWidgets(["Cancel": "Annuler"]);
+    assert(SulfurUiModule.widgetLabel("Cancel", cast(void*) provider).fromStringz == "Annuler");
+    assert(SulfurUiModule.widgetLabel("Open", cast(void*) provider) is null);
+
+    UiControlHandle create(UiControlDescription description)
+    {
+        UiControlHandle handle;
+        UiFailure failure;
+        assert(provider.createControl(UiControlHandle.init, description, handle, failure) == UiStatus.success,
+            failure.describe());
+        return handle;
+    }
+    // Sulfur reports a label's text as its accessible name.
+    string textOf(sulfur_ui_control* control)
+    {
+        sulfur_ui_accessibility info;
+        assert(control !is null && sulfur_ui_control_get_accessibility(control, &info) == SULFUR_STATUS_SUCCESS);
+        return info.name.fromStringz.idup;
+    }
+
+    auto dialog = UiControlDescription(UiControlKind.modal, "ask");
+    dialog.modal.title = "Quit?";
+    dialog.modal.text = "Progress is lost";
+    dialog.modalActions = [UiModalActionDescription(1, "Yes")];
+    auto ask = create(dialog);
+    assert(provider.openModal(ask) == UiStatus.success);
+    provider.setLanguageParts(ask, [UiLanguagePart("title", 0, "Quit?", "Quitter ?"),
+        UiLanguagePart("message", 0, "Progress is lost", "La partie est perdue"), UiLanguagePart("action", 1, "Yes", "Oui")]);
+    sulfur_pane* header, content, footer;
+    sulfur_pane_child first;
+    auto modal = provider.controls[ask.value].modal;
+    assert(sulfur_ui_modal_get_regions(modal, &header, &content, &footer) == SULFUR_STATUS_SUCCESS);
+    foreach (i, pane; [header, content, footer])
+    {
+        assert(sulfur_pane_get_child(pane, 0, &first) == SULFUR_STATUS_SUCCESS);
+        assert(textOf(first.control) == ["Quitter ?", "La partie est perdue", "Oui"][i]);
+    }
+    assert(provider.isModalOpen(ask));
+    assert(provider.closeModal(ask) == UiStatus.success);
+
+    auto size = UiControlDescription(UiControlKind.dropdown, "size");
+    size.dropdownItems = [UiDropdownItem(1, 0, 0, "Small"), UiDropdownItem(2, 0, 0, "Big")];
+    size.selectedItemId = 2;
+    auto sizes = create(size);
+    provider.setLanguageParts(sizes, [UiLanguagePart("item", 2, "Big", "Grand")]);
+    UiDropdownChoice choice;
+    assert(provider.dropdownSelection(sizes, choice) == UiStatus.success);
+    assert(choice.itemId == 2 && choice.label == "Grand");
+    // Items that a script supplied are the script's to translate.
+    assert(provider.setDropdownItems(sizes, [UiDropdownItem(2, 0, 0, "XL")]) == UiStatus.success);
+    provider.setLanguageParts(sizes, [UiLanguagePart("item", 2, "Grand", "Groß")]);
+    assert(provider.dropdownSelection(sizes, choice) == UiStatus.success && choice.label == "XL");
+
+    auto field = UiControlDescription(UiControlKind.textField, "pilot");
+    field.text = "Zoë";
+    field.textField.placeholder = "Name";
+    field.textField.maxCharacters = 12;
+    field.accessibilityName = "Pilot name";
+    auto pilot = create(field);
+    assert(provider.focusControl(pilot) == UiStatus.success);
+    assert(provider.setTextSelection(pilot, 1, 2) == UiStatus.success);
+    provider.setLanguageParts(pilot, [UiLanguagePart("placeholder", 0, "Name", "Nom"),
+        UiLanguagePart("name", 0, "Pilot name", "Nom du pilote")]);
+    string typed;
+    size_t anchor, caret;
+    UiControlHandle focused;
+    UiAccessibilityInfo info;
+    assert(provider.text(pilot, typed) == UiStatus.success && typed == "Zoë");
+    assert(provider.getTextSelection(pilot, anchor, caret) == UiStatus.success && anchor == 1 && caret == 2);
+    assert(provider.focusedControl(focused) == UiStatus.success && focused == pilot);
+    assert(provider.getAccessibility(pilot, info) == UiStatus.success && info.name == "Nom du pilote");
+
+    auto tabs = UiControlDescription(UiControlKind.tabs, "tabs");
+    tabs.tabItems = [UiTabItemConfig("Sound"), UiTabItemConfig("Video")];
+    tabs.children = [UiControlDescription(UiControlKind.pane, "a"), UiControlDescription(UiControlKind.pane, "b")];
+    auto pages = create(tabs);
+    provider.setLanguageParts(pages, [UiLanguagePart("tab", 2, "Video", "Vidéo")]);
+    auto second = provider.controls[provider.findControl("b").value].pane;
+    assert(textOf(sulfur_ui_tabs_control(provider.controls[pages.value].tabs, sulfur_pane_id(second))) == "Vidéo");
+
+    auto list = UiControlDescription(UiControlKind.collection, "list");
+    UiCollectionItem row;
+    row.id = 5;
+    row.text = "Sword";
+    list.collectionItems = [row];
+    auto rows = create(list);
+    sulfur_ui_collection_item item;
+    provider.setLanguageParts(rows, [UiLanguagePart("row", 5, "Sword", "Épée")]);
+    provider.setLanguageParts(rows, [UiLanguagePart("row", 5, "Sword", "Schwert")]);
+    assert(sulfur_ui_collection_get_item(provider.controls[rows.value].collection, 5, &item) == SULFUR_STATUS_SUCCESS);
+    assert(item.text.fromStringz == "Épée");
 }
 
 unittest

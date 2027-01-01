@@ -22,6 +22,8 @@ The following components are licensed under the MIT License:
 
 The complete MIT text is in `LICENSES/MIT.txt`.
 
+The plural rules and the number, date and currency formats in `modules/ui/source/bluelava/modules/ui/locale_data.d` are generated from the Unicode CLDR under the Unicode License v3. Its text is in `LICENSES/Unicode-3.0.txt`.
+
 ## GPL-3.0-or-later components
 
 The following development-only components are licensed under GNU GPL version 3 or later:

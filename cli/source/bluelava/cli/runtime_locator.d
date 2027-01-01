@@ -1271,27 +1271,23 @@ struct CliRuntimeLocator
             workers ~= BundleAssetEntry(companions.worker, baseName(companions.worker), true);
         }
 
-        // Collect Blue Lava MIT runtime license notices (never GPL development-tool license).
-        bool foundMit = false;
-        foreach (root; candidateMainRoots())
+        // Collect the license notices of the runtime itself (never the GPL development-tool license):
+        // Blue Lava's own, and the one of the Unicode locale data in its UI module.
+        bool addNotice(string name, string destination)
         {
-            string mitPath = buildPath(root, "LICENSES", "MIT.txt");
-            if (exists(mitPath) && isFile(mitPath))
+            string path;
+            foreach (root; candidateMainRoots())
             {
-                licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
-                foundMit = true;
-                break;
+                path = buildPath(root, "LICENSES", name);
+                if (exists(path) && isFile(path)) break;
+                path = null;
             }
+            if (!path.length && !findManifestPath("_main/LICENSES/" ~ name, path)) return false;
+            licenseFiles ~= BundleAssetEntry(path, destination, false);
+            return true;
         }
-        if (!foundMit)
-        {
-            string mitPath;
-            if (findManifestPath("_main/LICENSES/MIT.txt", mitPath))
-            {
-                licenseFiles ~= BundleAssetEntry(mitPath, "BLUE-LAVA-MIT.txt", false);
-                foundMit = true;
-            }
-        }
+        bool foundMit = addNotice("MIT.txt", "BLUE-LAVA-MIT.txt");
+        bool foundUnicode = addNotice("Unicode-3.0.txt", "UNICODE-LICENSE.txt");
 
         // Include project-level license or notice files when present.
         if (projectRoot.length != 0)
@@ -1313,11 +1309,17 @@ struct CliRuntimeLocator
             "Third-party notices\n===================\n\n" ~
             "Game Identifier: " ~ gameIdentifier ~ "\n" ~
             "Game Declared License: " ~ (gameLicense.length != 0 ? gameLicense : "Unspecified") ~ "\n" ~
-            "Blue Lava Engine Runtime: " ~ verStr ~ " (MIT License, Copyright (c) 2026 Bryan Patrick Coleman)\n";
+            "Blue Lava Engine Runtime: " ~ verStr ~ " (MIT License, Copyright (c) 2026 Bryan Patrick Coleman)\n" ~
+            "Unicode CLDR locale data: see licenses/UNICODE-LICENSE.txt\n";
 
         if (!foundMit)
         {
             error = "The Blue Lava MIT runtime license could not be located.";
+            return false;
+        }
+        if (!foundUnicode)
+        {
+            error = "The license of the Unicode locale data could not be located.";
             return false;
         }
 
