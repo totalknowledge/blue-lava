@@ -214,6 +214,8 @@ enum modelerStaticBodyIdentifier = "designer.modeler.static-body";
 /// Adds a dynamic body and a compatible collider to the selected entity, or removes the body.
 enum modelerDynamicBodyIdentifier = "designer.modeler.dynamic-body";
 /// Adds a compatible collider to the selected entity, or removes the collider.
+enum navPrefix = "designer.modeler.nav.";
+enum navSettings = ["basis", "unitMeters", "step", "elevation", "radius", "height", "value"];
 enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum editEffects = "designer.modeler.effects";
@@ -1274,6 +1276,30 @@ private UiControlDescription modelerPage()
         "Select a domain, prefab, entity, or component to inspect it.");
     inspectorLabel(selection, 22);
     UiControlDescription details = inspectorMessage(modelerDetailsIdentifier, "Details");
+    UiControlDescription navigationPanel = {
+        identifier: navPrefix ~ "panel", kind: UiControlKind.column, visible: false, gap: 3,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    foreach (i, key; navSettings)
+    {
+        UiControlDescription input = {
+            kind: UiControlKind.textField, identifier: navPrefix ~ key,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        };
+        compactField(input);
+        navigationPanel.children ~= inspectorRow(
+            ["Basis", "m/unit", "Cell", "Plane", "Radius", "Height", "Value"][i], [input]);
+    }
+    foreach (pair; [["Walk", "Block"], ["Cost", "Ceiling"], ["Link", "Unlink"], ["Start", "End"],
+                    ["Undo stroke", "Cook & save"]])
+    {
+        UiControlDescription row = {
+            kind: UiControlKind.row, gap: 2, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        };
+        foreach (label; pair) row.children ~= modelerButton(navPrefix ~ label, label, label);
+        navigationPanel.children ~= row;
+    }
+    navigationPanel.children ~= wrappedLabel(navPrefix ~ "status", "Drag to paint a walkable region.");
     UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
         "Add an audio source to the selection, or remove the selected one");
     audioSource.visible = false;
@@ -1479,6 +1505,8 @@ private UiControlDescription modelerPage()
         sceneView,
         modelerButton(editEffects, "Fog and post-processing", "Edit scene fog, occlusion, bloom, tone mapping and color"),
         modelerButton(editLight, "Light settings", "Edit the type, color, intensity, range and shadows of this light"),
+        modelerButton(navPrefix ~ "toggle", "Paint navigation", "Paint a grid on the selected geometry"),
+        navigationPanel,
         audioSource,
         staticBody,
         dynamicBody,

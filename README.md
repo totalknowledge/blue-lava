@@ -212,6 +212,48 @@ Each paste assigns new IDs and takes one undo step. Designer reports skipped
 links to missing targets. Selecting both a parent and its child copies the
 child once.
 
+### Paint and test a navigation surface
+
+Select one scene or mounted mesh in Domain Modeler and choose **Paint navigation**.
+The grid follows the selected entity. Paint the walkable footprint yourself,
+including walls and openings. The tool does not infer slopes, collisions or
+clearance from triangles. Each entity supports one plane of up to 16,384 cells.
+
+1. Set **Basis** to the two local grid axes followed by the normal. Use `xzy`
+   for a floor at constant Y or `xyz` for a floor at constant Z. **Plane** sets
+   the coordinate along the normal. Set **m/unit** to the length of one local
+   unit in meters. Cell spacing, radius, height and clearance use local units.
+2. Drag **Walk** to fill a rectangle or **Block** to remove cells. Both ends
+   snap to the nearest cell center. Repainting with Walk clears cost and ceiling.
+   Use **Value** with **Cost** for a positive entry cost (default travel cost 1)
+   or **Ceiling** for available headroom. Drag **Link** from one walkable cell
+   to another for a one-way shortcut. **Unlink** removes links by their origin.
+3. Place **Start** and **End**, enter actor radius and height, then choose
+   **Cook & save** before changing selection or closing. **Undo stroke** removes
+   the last brush operation. The saved prefab participates in Designer undo.
+   Green cells fit the actor. Red cells have insufficient clearance and red
+   crosses are obstacles. Cyan shows the route. Amber cells indicate stale data.
+   Review the paint and cook again after changing the mesh or grid settings.
+4. To test a doorway at spacing 1, paint from (-4,-3) to (4,3), block the column
+   at 0 and reopen (0,0) with Walk. Set Start and End to (-2,0) and (2,0).
+   Radius 0.25 gives five waypoints. Radius 0.6 gives `unreachable`.
+
+Run `bluelavacli cook <project>` or `bluelavacli build <project>` to compile
+the strokes into cells and links in the Wardrobe prefab. Gameplay can call
+`SceneNavigationComponent.query` or use the scene script surface on the entity
+that owns the grid. Queries take entity-local coordinates, project onto the
+plane and snap to cell centers. They return local waypoints, including both ends.
+
+```js
+const route = JSON.parse(bluelava.scene_path(domain, entity, -2, 0, 0, 2, 0, 0, 0.25, 1.8));
+if (route.status === "ok") follow(route.waypoints);
+```
+
+An endpoint outside the painted area or invalid dimensions give `invalid`.
+A blocked route or insufficient clearance gives `unreachable`. The search uses
+four neighbors plus explicit links. A link tests clearance at its ends and
+charges the destination cost. The maximum supported radius is 64 cells.
+
 ### Adjust lighting, fog and post-processing
 
 In Domain Modeler, select the entity that owns the scene and choose

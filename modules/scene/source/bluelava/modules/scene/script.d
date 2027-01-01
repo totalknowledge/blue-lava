@@ -33,6 +33,11 @@ final class ScriptSceneApi
     {
         void* self = cast(void*) this;
         return [
+            ScriptFunction(ScriptApiSurface.scene, "scene_path",
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64, SULFUR_EMBED_F64, SULFUR_EMBED_F64,
+                    SULFUR_EMBED_F64, SULFUR_EMBED_F64, SULFUR_EMBED_F64, SULFUR_EMBED_F64,
+                    SULFUR_EMBED_F64, SULFUR_EMBED_F64], SULFUR_EMBED_STRING),
+                &scriptCallTrampoline!(ScriptSceneApi, "findPath", "scene_path"), self),
             ScriptFunction(ScriptApiSurface.scene, "scene_play_animation", null,
                 &scriptCallTrampoline!(ScriptSceneApi, "playAnimation", "scene_play_animation"), self,
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_I64,
@@ -190,6 +195,31 @@ final class ScriptSceneApi
     }
 
     /// The live entity named by the domain and entity identifiers in arguments 0 and 1.
+    private string pathResult;
+
+    sulfur_status findPath(ref ScriptCall call)
+    {
+        EntityReference entity;
+        if (!call.expectArguments(10) || !entityArgument(call, entity)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        double[8] args;
+        foreach (i, ref v; args)
+            if (!call.floating(i + 2, v)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        Route route;
+        foreach (domain; engine.domains().enumerate())
+            if (domain.id() == entity.domainIdentifier)
+                if (auto nav = domain.components().get!SceneNavigationComponent(entity))
+                    route = nav.query(args[0 .. 3], args[3 .. 6], args[6], args[7]);
+        pathResult = route.json();
+        if (call.result !is null)
+        {
+            *call.result = sulfur_embed_value.init;
+            call.result.kind = SULFUR_EMBED_STRING;
+            call.result.as.string.data = pathResult.ptr;
+            call.result.as.string.size = pathResult.length;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
     private bool entityArgument(ref ScriptCall call, out EntityReference entity)
     {
         ulong domainId, entityId;

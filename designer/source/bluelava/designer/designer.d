@@ -4098,6 +4098,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// another domain shows that domain in the viewport.
     private void selectNode(size_t index, bool fromViewport, size_t[] rows = null)
     {
+        if (navigationDraft !is null) closeNavigation();
         selectingFromViewport = true;
         scope (exit) selectingFromViewport = false;
         scope (exit) showRunTarget();
@@ -7364,6 +7365,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void pollInput()
     {
         tickTimeline();
+        checkNavigationSource();
         bool menuOpen = ui.isDropdownOpen(ui.findControl(buildMenuIdentifier));
         if (menuOpen != buildMenuOpen)
         {
@@ -7809,6 +7811,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (edit.transform)
         {
             node.hasTransform = true;
+            if (navigationDraft !is null) invalidateNavigation();
             node.translation = transform.translation;
             node.rotation = transform.rotation;
             node.scale = transform.scale;
@@ -8520,8 +8523,211 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// Handles the Domain Modeler's toolbar, Add menu and Property Inspector. True when handled.
+    private NavigationOverlay navigationDraft;
+    private JSONValue navData;
+    private string navTool;
+    private bool fillingNavigation;
+
+    private void closeNavigation()
+    {
+        if (auto painter = cast(NavigationPainter) viewport) painter.navigation(null);
+        navigationDraft = null;
+        cast(void) ui.setVisible(ui.findControl(navPrefix ~ "panel"), false);
+        setField(navPrefix ~ "toggle", "Paint navigation");
+    }
+
+    private MonoTime lastNavigationCheck;
+    private long sourceTime;
+
+    private string navigationFile()
+    {
+        import std.array : replace;
+        return contentPath(composition.sourceRoot, selectedModelResource().replace("game://@", "@"));
+    }
+
+    private long navigationTime()
+    {
+        import std.file : timeLastModified;
+        auto file = navigationFile();
+        return file.length && exists(file) ? timeLastModified(file).stdTime : 0;
+    }
+
+    private void invalidateNavigation()
+    {
+        navigationDraft.cooked = false;
+        navigationDraft.route = Route.init;
+        (cast(NavigationPainter) viewport).navigation(navigationDraft);
+        setField(navPrefix ~ "status", "Geometry changed · Stale · Review and cook again");
+    }
+
+    private void checkNavigationSource()
+    {
+        if (navigationDraft is null || !navigationDraft.cooked) return;
+        auto now = MonoTime.currTime;
+        if ((now - lastNavigationCheck).total!"msecs" < 500) return;
+        lastNavigationCheck = now;
+        try
+        {
+            if (sourceTime != navigationTime()) invalidateNavigation();
+        }
+        catch (Exception) { invalidateNavigation(); }
+    }
+
+    private string geometryStamp(size_t row)
+    {
+        import std.digest.sha : sha256Of;
+        import std.digest : toHexString;
+        import std.file : read;
+        auto node = composition.nodes[row];
+        auto path = navigationFile();
+        auto mesh = path.length && exists(path) ? toHexString(sha256Of(read(path))).idup : "";
+        return mesh ~ selectedModelResource() ~ node.translation.to!string ~
+            node.rotation.to!string ~ node.scale.to!string;
+    }
+
+    private void paintNavigation(Cell a, Cell b)
+    {
+        auto old = navData["strokes"].array;
+        try
+        {
+            auto value = fieldText(navPrefix ~ "value").strip.to!double;
+            navData["strokes"] = old ~ JSONValue([JSONValue(navTool), JSONValue(a[]), JSONValue(b[]), JSONValue(value)]);
+            refreshNavigation(false);
+        }
+        catch (Exception ex)
+        {
+            navData["strokes"] = old;
+            setField(navPrefix ~ "status", "Invalid stroke: " ~ ex.msg);
+        }
+    }
+
+    private void refreshNavigation(bool cook)
+    {
+        import std.exception : enforce;
+        import std.math : isFinite;
+        auto draft = navigationDraft;
+        draft.cooked = false;
+        draft.route = Route.init;
+        draft.allowed = null;
+        auto painter = cast(NavigationPainter) viewport;
+        scope (exit) painter.navigation(draft);
+        foreach (key; navSettings)
+        {
+            string text = fieldText(navPrefix ~ key).strip;
+            if (key == "basis") navData[key] = text;
+            else
+            {
+                auto number = text.to!double;
+                enforce(isFinite(number), "Expected a finite number for " ~ key);
+                navData[key] = number;
+            }
+        }
+        auto grid = Navigation.paint(navData);
+        draft.grid = grid;
+        if (cook)
+        {
+            auto radius = navData["radius"].get!double, height = navData["height"].get!double;
+            enforce(radius >= 0 && radius <= grid.step * 64 && height > 0,
+                "Use a positive height and a radius of 0 to 64 cells.");
+            auto surface = Navigation.load(grid.cook());
+            foreach (c; surface.tiles.byKey)
+                if (surface.fits(c, radius, height)) draft.allowed[c] = true;
+            if (grid.hasStart && grid.hasGoal)
+                draft.route = surface.path(grid.start, grid.goal, radius, height);
+            sourceTime = navigationTime();
+            draft.cooked = true;
+        }
+        setField(navPrefix ~ "status", navTool ~ " · " ~ (!cook ? "Stale · Cook & save before leaving" :
+            grid.hasStart && grid.hasGoal ? "Route " ~ draft.route.status : "Cooked · Set Start and End"));
+    }
+
+    private void navigationAction(string action)
+    {
+        import std.exception : enforce;
+        auto row = compositionEntity(composition, selectedNode);
+        if (action == "toggle" && navigationDraft !is null) { closeNavigation(); return; }
+        enforce(row < composition.nodes.length && selectedEntities.length == 1 && selectedModelResource().length,
+            "Select one placed scene mesh first.");
+        auto node = composition.nodes[row];
+        size_t index;
+        bool existing = entityComponent(composition, row, navigationType, index);
+        if (action == "toggle")
+        {
+            enforce(cast(NavigationPainter) viewport !is null, "Open the live viewport to paint.");
+            navData = existing ? parseJSON(composition.nodes[index].properties["surface"].str) :
+                parseJSON(`{"basis":"xzy","unitMeters":1,"step":1,"elevation":0,"radius":0.25,
+                    "height":1.8,"value":2,"strokes":[]}`);
+            fillingNavigation = true;
+            scope (exit) fillingNavigation = false;
+            foreach (key; navSettings)
+                setField(navPrefix ~ key, key == "basis" ? navData[key].str : navData[key].toString());
+            navigationDraft = new NavigationOverlay;
+            navigationDraft.stroke = &paintNavigation;
+            navTool = "Walk";
+            cast(void) ui.setVisible(ui.findControl(navPrefix ~ "panel"), true);
+            setField(navPrefix ~ "toggle", "Close navigation");
+            refreshNavigation(existing && "geometry" in navData && navData["geometry"].str == geometryStamp(row));
+            return;
+        }
+        if (navigationDraft is null) return;
+        if (action == "Cook & save")
+        {
+            refreshNavigation(true);
+            navData["geometry"] = geometryStamp(row);
+            auto before = modelerSnapshot();
+            string error;
+            auto source = JSONValue(navData.toString());
+            if (existing)
+            {
+                enforce(writeComponentProperty(node.prefabPath, node.localId, composition.nodes[index].componentIndex,
+                    "surface", source, error), error);
+                composition.nodes[index].properties["surface"] = source;
+            }
+            else
+            {
+                auto component = parseJSON(`{"typeIdentifier":"bluelava.scene.navigation","properties":{"surface":""}}`,
+                    JSONOptions.preserveObjectOrder);
+                component["properties"]["surface"] = source;
+                enforce(appendComponent(node.prefabPath, node.localId, component, index, error), error);
+            }
+            recordModeler("Cook navigation", before);
+            if (!existing)
+            {
+                reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+                if (navigationDraft is null) navigationAction("toggle");
+            }
+            return;
+        }
+        if (action == "Undo stroke")
+        {
+            auto strokes = navData["strokes"].array;
+            if (strokes.length) navData["strokes"] = strokes[0 .. $-1];
+            refreshNavigation(false);
+            return;
+        }
+        navTool = action;
+        setField(navPrefix ~ "status", action ~ " · Drag on the grid" ~
+            (navigationDraft.cooked ? "" : " · Stale"));
+    }
+
     private bool handleModelerEvent(const UiEvent event)
     {
+        if (event.controlIdentifier.startsWith(navPrefix))
+        {
+            try
+            {
+                if (event.kind == UiEventKind.activated && !navSettings.canFind(event.controlIdentifier[navPrefix.length .. $]))
+                    navigationAction(event.controlIdentifier[navPrefix.length .. $]);
+                else if (event.kind == UiEventKind.textChanged && !fillingNavigation && navigationDraft !is null)
+                    refreshNavigation(false);
+            }
+            catch (Exception ex)
+            {
+                setField(navPrefix ~ "status", "Invalid: " ~ ex.msg);
+                showStatus(ex.msg);
+            }
+            return true;
+        }
         if (event.controlIdentifier.startsWith(tl))
         {
             if (event.kind == UiEventKind.activated && event.controlIdentifier.startsWith(timelineProperty))

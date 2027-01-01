@@ -6,6 +6,23 @@ module bluelava.modules.scene.entity_api;
 import bluelava.core.entity_model : EntityReference;
 import bluelava.core.types : Component, Editable, Property, PropertyValue;
 import bluelava.modules.scene.api;
+public import bluelava.core.navigation;
+
+@Component(navigationType)
+struct SceneNavigationComponent
+{
+    @Property("surface") string surface;
+
+    Route query(NavPoint from, NavPoint destination, double radius, double height)
+    {
+        try
+        {
+            auto map = Navigation.load(surface);
+            return map.path(map.snap(from), map.snap(destination), radius, height);
+        }
+        catch (Exception) { return Route.init; }
+    }
+}
 
 /// Relationship from an entity placed in another entity's scene, through `SceneNodeComponent` or
 /// `SceneMountComponent`, to that entity, which holds the scene instance.

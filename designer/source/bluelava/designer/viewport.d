@@ -493,7 +493,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
+final class SulfurDomainViewport : DomainViewport, NavigationPainter, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -573,7 +573,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePrevie
     private string loadedKey;
     private string framedKey;
 
-    private enum Drag { none, orbit, pan, gizmo, collider, pick }
+    private enum Drag { none, brush, orbit, pan, gizmo, collider, pick }
     private Drag drag;
     private double lastX, lastY, pressX, pressY;
     private int gizmoAxis = -1;
@@ -2738,6 +2738,11 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePrevie
                 {
                     paneX = area.x;
                     paneY = area.y;
+                    if (navOverlay !is null && !showsGame())
+                    {
+                        drag = Drag.brush;
+                        return;
+                    }
                     additivePick = control;
                     rangePick = shift;
                     gizmoAxis = tool == GizmoTool.select ? -1 : gizmoHandleAt(event.x - area.x, event.y - area.y);
@@ -2795,7 +2800,14 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePrevie
                 if (drag == Drag.none)
                     return;
                 result.consumed = true;
-                if (drag == Drag.pick && abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4)
+                if (drag == Drag.brush && navOverlay !is null)
+                {
+                    Cell a, b;
+                    if (gridHit(pressX - paneX, pressY - paneY, a) && gridHit(event.x - paneX, event.y - paneY, b))
+                        navOverlay.stroke(a, b);
+                    else report("Invalid grid hit. Tilt the view toward the painted plane.");
+                }
+                else if (drag == Drag.pick && abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4)
                     pickAt(event.x, event.y);
                 else if (drag == Drag.gizmo && selected != size_t.max && listener !is null)
                 {
@@ -3144,6 +3156,122 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePrevie
         }
     }
 
+    private NavigationOverlay navOverlay;
+
+    void navigation(NavigationOverlay value)
+    {
+        navOverlay = value;
+        redrawOverlay();
+    }
+
+    // Transform the local painting plane by the same evaluated node matrix as the selection.
+    private bool navigationFrame(out NavPoint origin, out NavPoint u, out NavPoint v)
+    {
+        auto reference = selected in entities;
+        SceneInstanceHandle owner;
+        SceneNode node;
+        sulfur_mat4d world, geometry;
+        if (!reference || instance is null) return false;
+        if (!association.entityNode(*reference, owner, node))
+        {
+            owner = association.entityInstance(*reference);
+            if (!owner.isValid() || sceneAccess.nativeInstance(owner) !is instance) return false;
+            origin = navOverlay.grid.point([0,0]);
+            u[] = 0;
+            v[] = 0;
+            u[navOverlay.grid.axis(0)] = navOverlay.grid.step;
+            v[navOverlay.grid.axis(1)] = navOverlay.grid.step;
+            return true;
+        }
+        if (sceneAccess.nativeInstance(owner) !is instance ||
+            sulfur_scene_instance_get_world_f64(instance, node.value, &world, &geometry) != SULFUR_STATUS_SUCCESS)
+            return false;
+        NavPoint[3] points;
+        Cell[3] axes = [[0,0], [1,0], [0,1]];
+        foreach (i, c; axes)
+        {
+            auto p = navOverlay.grid.point(c);
+            sulfur_vec3d q;
+            if (sulfur_transform_point_f64(world, sulfur_vec3d(p[0], p[1], p[2]), &q) != SULFUR_STATUS_SUCCESS)
+                return false;
+            points[i] = [q.x, q.y, q.z];
+        }
+        origin = points[0];
+        u[] = points[1][] - origin[];
+        v[] = points[2][] - origin[];
+        return true;
+    }
+
+    private bool gridHit(double x, double y, out Cell c)
+    {
+        import std.math : round;
+        NavPoint origin, u, v, eye, right, up, back, ray, offset;
+        if (!navigationFrame(origin, u, v)) return false;
+        cameraBasis(eye, right, up, back);
+        double scale = projection().unitsPerPixel(1);
+        foreach (i; 0 .. 3)
+            ray[i] = right[i] * (x - bounds.width * 0.5) * scale +
+                up[i] * (bounds.height * 0.5 - y) * scale - back[i];
+        offset[] = eye[] - origin[];
+        auto normal = cross(u, v);
+        double denom = dot(normal, ray);
+        if (denom == 0 || -dot(normal, offset) / denom <= 0) return false;
+        double a = round(dot(cross(offset, v), ray) / denom);
+        double b = round(dot(cross(u, offset), ray) / denom);
+        if (!(abs(a) <= 1000000 && abs(b) <= 1000000)) return false;
+        c = [cast(int)a, cast(int)b];
+        return true;
+    }
+
+    private void drawNavigation(sulfur_graphics_target* target)
+    {
+        NavPoint origin, u, v;
+        if (!navigationFrame(origin, u, v)) return;
+        NavPoint at(double a, double b)
+        {
+            NavPoint p;
+            p[] = origin[] + u[] * a + v[] * b;
+            return p;
+        }
+        auto green = sulfur_graphics_color(0.15f, 1, 0.5f, 0.8f);
+        auto red = sulfur_graphics_color(1, 0.2f, 0.1f, 0.85f);
+        auto amber = sulfur_graphics_color(1, 0.7f, 0.1f, 0.85f);
+        auto cyan = sulfur_graphics_color(0.1f, 0.85f, 1, 1);
+        auto grid = navOverlay.grid;
+        foreach (c, tile; grid.tiles)
+        {
+            double x = c[0], y = c[1];
+            auto tint = !navOverlay.cooked ? amber : c !in navOverlay.allowed ? red : green;
+            line(target, at(x-0.44,y-0.44), at(x+0.44,y-0.44), 1, tint);
+            line(target, at(x+0.44,y-0.44), at(x+0.44,y+0.44), 1, tint);
+            line(target, at(x+0.44,y+0.44), at(x-0.44,y+0.44), 1, tint);
+            line(target, at(x-0.44,y+0.44), at(x-0.44,y-0.44), 1, tint);
+            if (tile.cost != 1 || tile.headroom > 0)
+                line(target, at(x-0.3,y-0.3), at(x+0.3,y+0.3), 2, amber);
+        }
+        foreach (c; grid.blocked.byKey)
+        {
+            line(target, at(c[0]-0.4,c[1]-0.4), at(c[0]+0.4,c[1]+0.4), 2, red);
+            line(target, at(c[0]-0.4,c[1]+0.4), at(c[0]+0.4,c[1]-0.4), 2, red);
+        }
+        foreach (a, b; grid.links)
+            line(target, at(a[0],a[1]), at(b[0],b[1]), 2, amber);
+        foreach (i, c; [grid.start, grid.goal])
+            if (i ? grid.hasGoal : grid.hasStart)
+            {
+                line(target, at(c[0]-0.4,c[1]), at(c[0]+0.4,c[1]), 5, i ? red : cyan);
+                line(target, at(c[0],c[1]-0.4), at(c[0],c[1]+0.4), 5, i ? red : cyan);
+            }
+        NavPoint last;
+        foreach (i, p; navOverlay.route.waypoints)
+        {
+            auto c = grid.snap(p);
+            auto current = at(c[0],c[1]);
+            if (i) line(target, last, current, 4, cyan);
+            last = current;
+        }
+    }
+
     // --- Overlay ---
 
     /// Projects a point of the scene to the pane, as the editor camera sees it.
@@ -3223,6 +3351,7 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, ParticlePrevie
             report("Could not replay the viewport's grid: " ~ status.to!string);
         if (!previewing)
         {
+            if (navOverlay !is null) drawNavigation(target);
             drawColliders(target);
             drawSelection(target);
             if (selection.length == 1)

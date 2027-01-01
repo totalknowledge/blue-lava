@@ -7,6 +7,22 @@ import bluelava.designer.projects : ProjectComposition;
 import bluelava.designer.edit_history : FileState;
 import bluelava.modules.ui.api : UiCapability, UiControlHandle, UiControlKind, UiStatus;
 
+public import bluelava.core.navigation : Navigation, NavPoint, Cell, Route, navigationType;
+
+final class NavigationOverlay
+{
+    Navigation grid;
+    Route route;
+    bool[Cell] allowed;
+    bool cooked;
+    void delegate(Cell, Cell) stroke;
+}
+
+interface NavigationPainter
+{
+    void navigation(NavigationOverlay overlay);
+}
+
 /// What a press and drag in the Domain Modeler's viewport does to the selected entity.
 enum GizmoTool
 {
