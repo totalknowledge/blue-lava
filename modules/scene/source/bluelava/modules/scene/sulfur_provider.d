@@ -3790,9 +3790,40 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             if (record is null || !record.colored || !validColor(record.material))
                 continue;
             record.materialFailure = SceneFailure.init;
+            auto color = record.material;
+            float roughness = -1, metallic = -1;
+            if (color.surface.length)
+            {
+                import std.json : parseJSON;
+                import std.exception : enforce;
+                try
+                {
+                    ResourceHandle bytes;
+                    enforce(context.resourceCache().acquireBytes(color.surface, bytes) == SULFUR_STATUS_SUCCESS,
+                        "Missing material " ~ color.surface);
+                    scope (exit) bytes.release();
+                    auto graph = parseJSON(cast(string) bytes.bytes());
+                    auto rgb = graph["baseColor"].array;
+                    enforce(rgb.length == 3, "Expected three base color channels");
+                    color.baseColorRed = rgb[0].get!double;
+                    color.baseColorGreen = rgb[1].get!double;
+                    color.baseColorBlue = rgb[2].get!double;
+                    roughness = cast(float) graph["roughness"].get!double;
+                    metallic = cast(float) graph["metallic"].get!double;
+                    enforce(validColor(color) && roughness >= 0 && roughness <= 1 && metallic >= 0 && metallic <= 1,
+                        "Material values must be between 0 and 1");
+                }
+                catch (Exception ex)
+                {
+                    fail(record.materialFailure, SceneStatus.failed, ex.msg);
+                    reportEntityFailure(record.entity, record.materialFailure);
+                    continue;
+                }
+            }
             foreach (uint section; 0 .. mesh.geometry.section_count)
             {
-                sulfur_status status = colorSection(instance, occurrence, section, record.material);
+                if (color.section >= 0 && section != color.section) continue;
+                sulfur_status status = colorSection(instance.native, occurrence, section, color, roughness, metallic);
                 if (status != SULFUR_STATUS_SUCCESS)
                 {
                     fail(record.materialFailure, SceneStatus.failed, "a surface cannot be colored: " ~ statusText(status));
@@ -3805,14 +3836,14 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         return SULFUR_STATUS_SUCCESS;
     }
 
-    private static sulfur_status colorSection(Instance instance, uint occurrence, uint section,
-        const SceneMaterialComponent color)
+    public static sulfur_status colorSection(sulfur_scene_instance* instance, uint occurrence, uint section,
+        const SceneMaterialComponent color, float roughness, float metallic)
     {
         import std.math : pow;
 
         uint shared_;
         sulfur_mesh_material* current;
-        sulfur_status status = sulfur_scene_instance_resolve_material(instance.native, occurrence, section, &shared_,
+        sulfur_status status = sulfur_scene_instance_resolve_material(instance, occurrence, section, &shared_,
             &current);
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
@@ -3833,7 +3864,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (material.ambient_uses_diffuse)
             material.ambient = sulfur_vec3f(base.x * material.ambient_intensity, base.y * material.ambient_intensity,
                 base.z * material.ambient_intensity);
-        return sulfur_scene_instance_set_occurrence_material(instance.native, occurrence, section, &material);
+        if (roughness >= 0)
+        {
+            material.shading = sulfur_shading_model.SULFUR_SHADING_PBR;
+            material.pbr.roughness = roughness;
+            material.pbr.metallic = metallic;
+        }
+        return sulfur_scene_instance_set_occurrence_material(instance, occurrence, section, &material);
     }
 
     /// Drops every association with an instance that is being destroyed. Placements wait for their

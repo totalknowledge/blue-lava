@@ -70,6 +70,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ScenePresentationDescription description;
         bool prepared;
         bool cameraChanged;
+        bool previewChanged;
         bool inputActive;
         version (BlueLavaScenePaneInput)
             SulfurSceneDocumentAccess documentInput;
@@ -101,6 +102,10 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         bool sceneVariantsChanged;
         bool meshBuffersReplaced;
         sulfur_graphics_shader*[] retiredVariants;
+        sulfur_graphics_shader* previewShader;
+        sulfur_graphics_texture* previewTexture;
+        immutable(ubyte)[] previewCode, previewPixels;
+        OccurrenceSection[] previewSections;
     }
 
     private static struct BoundEntityShader
@@ -693,6 +698,78 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             : camera.value;
     }
 
+    /// An editor preview owns its program separately from game shader bindings.
+    /// Updating parameters reuses the compiled pipeline. Retire replaced programs
+    /// with the other variants, after outstanding frames have released them.
+    public bool previewFragment(ScenePresentationHandle handle, const(uint)[] meshes, int section,
+        immutable(ubyte)[] code, immutable(ubyte)[] pixels, float[4] parameters)
+    {
+        auto p = find(handle);
+        if (p is null || p.renderer is null) return !code.length;
+        auto shader = p.previewShader;
+        auto texture = p.previewTexture;
+        bool replace = code !is p.previewCode || pixels != p.previewPixels;
+        if (replace)
+        {
+            shader = null;
+            texture = null;
+            if (pixels.length)
+            {
+                sulfur_image* image;
+                if (sulfur_image_decode_memory_with_limits(pixels.ptr, pixels.length, null, &image) !=
+                    SULFUR_STATUS_SUCCESS) return false;
+                scope (exit) sulfur_image_destroy(image);
+                if (sulfur_graphics_texture_create_from_image(graphicsAccess.nativeGraphics(), image, &texture) !=
+                    SULFUR_STATUS_SUCCESS) return false;
+            }
+            if (code.length)
+            {
+                sulfur_graphics_shader_description desc;
+                desc.kind = sulfur_graphics_shader_kind.SULFUR_GRAPHICS_SHADER_GEOMETRY;
+                desc.texture_count = texture is null ? 0 : 1;
+                desc.fragment = sulfur_graphics_spirv(code.ptr, code.length, "main".ptr);
+                if (sulfur_graphics_shader_create(graphicsAccess.nativeGraphics(), &desc, &shader) !=
+                    SULFUR_STATUS_SUCCESS)
+                {
+                    if (texture !is null) sulfur_graphics_texture_release(texture);
+                    return false;
+                }
+            }
+        }
+        foreach (entry; p.previewSections)
+            sulfur_graphics_scene_renderer_set_occurrence_shader(p.renderer, entry.occurrence, entry.section, null);
+        p.previewSections = null;
+        if (replace)
+        {
+            if (p.previewShader !is null) p.retiredVariants ~= p.previewShader;
+            if (p.previewTexture !is null) sulfur_graphics_texture_release(p.previewTexture);
+            p.previewTexture = texture;
+            p.previewShader = shader;
+            p.previewCode = code;
+            p.previewPixels = pixels;
+        }
+        p.previewChanged = true;
+        if (shader is null) return true;
+        sulfur_graphics_shader_material material;
+        material.shader = shader;
+        material.color = sulfur_graphics_color(1, 1, 1, 1);
+        material.inputs.parameters = parameters;
+        material.inputs.textures[0].texture = texture;
+        foreach (index; meshes)
+        {
+            auto mesh = sulfur_scene_node_mesh(p.nativeInstance, index);
+            if (mesh is null) continue;
+            foreach (uint i; 0 .. mesh.geometry.section_count)
+            {
+                if (section >= 0 && i != section) continue;
+                if (sulfur_graphics_scene_renderer_set_occurrence_shader(p.renderer, index, i, &material) !=
+                    SULFUR_STATUS_SUCCESS) return false;
+                p.previewSections ~= OccurrenceSection(index, i);
+            }
+        }
+        return p.previewSections.length != 0;
+    }
+
     private Presentation find(ScenePresentationHandle handle)
     {
         foreach (presentation; presentations)
@@ -739,6 +816,10 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             sulfur_graphics_target_destroy(target);
             target = null;
         }
+        if (presentation.previewShader !is null)
+            presentation.retiredVariants ~= presentation.previewShader;
+        if (presentation.previewTexture !is null)
+            sulfur_graphics_texture_release(presentation.previewTexture);
         bool held = presentation.postProcess.length != 0 || presentation.sceneShaders.length != 0;
         foreach (ref shader; presentation.postProcess)
             shader.release();
@@ -841,7 +922,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         // surface showing them is drawn again, and once more after the effects complete.
         bool particlesLive = sulfur_scene_instance_particles_pending(instance);
         bool readsLive = graphicsAccess.nativePane(presentation.surface) !is null && readsLiveResources(presentation);
-        if (!presentation.prepared || presentation.cameraChanged || readsLive || revision != presentation.revision ||
+        if (!presentation.prepared || presentation.previewChanged || presentation.cameraChanged || readsLive || revision != presentation.revision ||
             materialRevision != presentation.materialRevision ||
             lightingRevision != presentation.lightingRevision || viewpoint != presentation.viewpoint ||
             cameraPose != presentation.cameraPose ||
@@ -865,6 +946,7 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             return status;
         collectVariants(presentation);
         presentation.prepared = true;
+        presentation.previewChanged = false;
         presentation.cameraChanged = false;
         presentation.revision = revision;
         presentation.materialRevision = materialRevision;

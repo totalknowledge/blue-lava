@@ -4,6 +4,7 @@
 module bluelava.designer.modeling;
 
 import bluelava.designer.projects : ProjectComposition;
+import bluelava.designer.edit_history : FileState;
 import bluelava.modules.ui.api : UiCapability, UiControlHandle, UiControlKind, UiStatus;
 
 /// What a press and drag in the Domain Modeler's viewport does to the selected entity.
@@ -124,12 +125,84 @@ interface DomainViewportListener
     void viewportStatus(string text);
 }
 
-/// Temporary overrides belong to the editor instance only.
+/// The two graph inputs feed a math operation and a fragment output. The standard
+/// PBR output instead keeps the mesh's authored maps and lighting.
+enum SurfaceOutput { pbr, multiply, add }
+
 struct PreviewMaterial
 {
-    float[3] color;
+    float[3] color = [1, 1, 1];
+    SurfaceOutput output;
+    string texture;
+    float gain = 1;
+    int section = -1;
     float metallic = 0;
     float roughness = 0.5f;
+
+    string fragment() const
+    {
+        import std.exception : enforce;
+        enforce(output != SurfaceOutput.pbr, "PBR uses the mesh's material shader.");
+        string source = "#version 450\n";
+        if (texture.length)
+            source ~= "layout(location=1) in vec2 uv;\nlayout(set=0,binding=0) uniform sampler2D albedo;\n";
+        source ~= `layout(location=0) out vec4 result;
+layout(push_constant) uniform SulfurDraw {
+    mat4 transform; vec4 tint; vec4 viewport; vec4 parameters; uvec4 metadata;
+} draw;
+void main() {
+    vec3 tint = draw.parameters.rgb * draw.parameters.w;
+`;
+        if (texture.length)
+            source ~= "    tint = texture(albedo, uv).rgb " ~ (output == SurfaceOutput.add ? "+" : "*") ~ " tint;\n";
+        return source ~ "    result = vec4(tint, 1.0);\n}\n";
+    }
+
+    void validate() const
+    {
+        import std.exception : enforce;
+        import std.algorithm : startsWith, canFind;
+        enforce(section >= -1, "Surface section must be -1 (all) or a zero-based index.");
+        enforce(gain >= 0 && gain <= 1 && roughness >= 0 && roughness <= 1 && metallic >= 0 && metallic <= 1,
+            "Gain, roughness and metallic must be between 0 and 1.");
+        foreach (c; color) enforce(c >= 0 && c <= 1, "Invalid base color.");
+        enforce(!texture.length || output != SurfaceOutput.pbr, "Connect the texture to Multiply or Add.");
+        enforce(output != SurfaceOutput.add || texture.length, "Add requires a texture input.");
+        enforce(!texture.length || (texture.startsWith("content://@asset:") && texture.length > 17 &&
+            !texture.canFind("..") && !texture.canFind('\\') && !texture[17 .. $].canFind(':') && texture[17] != '/'), "Texture must be a content://@asset: resource.");
+    }
+
+    string graphJson() const
+    {
+        import std.json : JSONValue, parseJSON;
+        import std.conv : to;
+        auto graph = parseJSON("{}");
+        graph["baseColor"] = JSONValue([color[0], color[1], color[2]]);
+        graph["metallic"] = metallic;
+        graph["roughness"] = roughness;
+        graph["gain"] = gain;
+        graph["texture"] = texture.length ? texture : "";
+        graph["output"] = output.to!string;
+        return graph.toPrettyString() ~ "\n";
+    }
+
+    string shaderJson(string name) const
+    {
+        import std.json : JSONValue, parseJSON;
+        auto shader = parseJSON(`{"kind":"geometry","stages":[{"stage":"fragment"}],
+            "parameters":[{"name":"tint","type":"float32","offset":0,"count":4}]}`);
+        foreach (key, value; parseJSON(graphJson()).object) shader[key] = value;
+        shader["parameterBlockSize"] = 16;
+        shader["identifier"] = name;
+        shader["stages"][0]["source"] = name ~ ".frag";
+        shader["parameters"][0]["defaultValues"] = JSONValue([color[0], color[1], color[2], gain]);
+        if (texture.length)
+        {
+            shader["textures"] = parseJSON(`[{"name":"albedo","slot":0}]`);
+            shader["textures"][0]["defaultTexture"] = texture;
+        }
+        return shader.toPrettyString() ~ "\n";
+    }
 }
 
 struct PreviewAudio
@@ -140,7 +213,7 @@ struct PreviewAudio
     bool looping;
 }
 
-/// A small, preview-only metallic/roughness swatch. Reject malformed files before changing a surface.
+/// Also accepts the original baseColor, roughness and metallic JSON swatches.
 bool readPreviewMaterial(string path, out PreviewMaterial material, out string error)
 {
     import std.file : getSize, readText;
@@ -169,6 +242,11 @@ bool readPreviewMaterial(string path, out PreviewMaterial material, out string e
             material.metallic = channel(*value);
         if (auto value = "roughness" in json)
             material.roughness = channel(*value);
+        import std.conv : to;
+        if (auto value = "gain" in json) material.gain = channel(*value);
+        if (auto value = "output" in json) material.output = value.str.to!SurfaceOutput;
+        if (auto value = "texture" in json) material.texture = value.str;
+        material.validate();
         return true;
     }
     catch (Exception ex)
@@ -178,6 +256,105 @@ bool readPreviewMaterial(string path, out PreviewMaterial material, out string e
     }
 }
 
+enum surfaceShaderType = "bluelava.shader.material";
+enum surfaceAssetPrefix = "content://@asset:materials/";
+enum surfaceShaderPrefix = "game://surface-";
+
+/// A named graph is shared. A copy gets a fresh resource and only the selected
+/// entity's binding changes. Sections are properties of the binding, not the graph.
+string saveSurface(const ProjectComposition composition, size_t entity, PreviewMaterial graph,
+    string name, bool copy, string opened = null, scope void delegate(FileState[]) saved = null)
+{
+    import bluelava.designer.projects : entityComponent, sceneMaterialComponentType, appendComponent,
+        writeComponentProperties;
+    import std.algorithm : startsWith;
+    import std.ascii : isAlphaNum;
+    import std.conv : to;
+    import std.exception : enforce;
+    import std.file : exists, mkdirRecurse, readText, write;
+    import std.json : JSONValue, parseJSON;
+    import std.path : buildPath, dirName;
+    import std.uuid : randomUUID;
+
+    graph.validate();
+    enforce(name.length && name.length <= 100, "Enter a material name.");
+    foreach (c; name) enforce(isAlphaNum(c) || c == '-' || c == '_', "Use letters, digits, - or _ for the name.");
+    if (copy) name ~= "-" ~ randomUUID().to!string[0 .. 8];
+    bool shader = graph.output != SurfaceOutput.pbr;
+    string program = "surface-" ~ name;
+    string path = shader ? buildPath(composition.sourceRoot, "shader", program ~ ".json") :
+        buildPath(composition.sourceRoot, "asset", "materials", name ~ ".json");
+    string fragment = buildPath(composition.sourceRoot, "shader", program ~ ".frag");
+    string resource = shader ? surfaceShaderPrefix ~ name : surfaceAssetPrefix ~ name ~ ".json";
+    string type = shader ? surfaceShaderType : sceneMaterialComponentType;
+    string field = shader ? "shader" : "surface";
+    auto node = composition.nodes[entity];
+    size_t component;
+    bool existing = entityComponent(composition, entity, type, component);
+    import std.path : buildNormalizedPath;
+    bool loaded = opened.length && buildNormalizedPath(opened) == buildNormalizedPath(path);
+    enforce(!exists(path) || (!copy && loaded), "Name already exists. Load it to share or save a copy.");
+    enforce(!shader || !exists(fragment) || (loaded && exists(path)),
+        "A different shader source already exists.");
+    size_t clearShader = size_t.max;
+    if (!shader)
+    {
+        size_t bound;
+        if (entityComponent(composition, entity, surfaceShaderType, bound))
+        {
+            auto properties = composition.nodes[bound].properties;
+            if ("shader" in properties && properties["shader"].str.length)
+            {
+                enforce(properties["shader"].str.startsWith(surfaceShaderPrefix),
+                    "Remove the custom shader component before saving a lit material.");
+                clearShader = composition.nodes[bound].componentIndex;
+            }
+        }
+    }
+    string[] files = [path, node.prefabPath];
+    if (shader) files ~= [fragment, composition.manifestPath];
+    FileState[] before;
+    foreach (file; files)
+        before ~= FileState(file, exists(file), exists(file) ? readText(file) : null);
+    mkdirRecurse(dirName(path));
+    scope (failure)
+    {
+        string problem;
+        foreach_reverse (state; before) state.restore(problem);
+    }
+    string error;
+    if (shader)
+    {
+        import bluelava.designer.projects : ensureManifestCapability;
+        enforce(ensureManifestCapability(composition.manifestPath, "bluelava.shader", error), error);
+        write(fragment, graph.fragment());
+    }
+    write(path, shader ? graph.shaderJson(program) : graph.graphJson());
+    if (clearShader != size_t.max)
+        enforce(writeComponentProperties(node.prefabPath, node.localId, clearShader,
+            ["shader"], [JSONValue("")], error), error);
+    if (existing)
+    {
+        enforce(writeComponentProperties(node.prefabPath, node.localId, composition.nodes[component].componentIndex,
+            [field, "section"], [JSONValue(resource), JSONValue(graph.section)], error), error);
+    }
+    else
+    {
+        import bluelava.designer.json_text : setMember;
+        import std.json : JSONOptions;
+        auto entry = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        auto properties = parseJSON("{}", JSONOptions.preserveObjectOrder);
+        setMember(properties, field, JSONValue(resource));
+        setMember(properties, "section", JSONValue(graph.section));
+        setMember(entry, "typeIdentifier", JSONValue(type));
+        setMember(entry, "properties", properties);
+        size_t index;
+        enforce(appendComponent(node.prefabPath, node.localId, entry, index, error), error);
+    }
+    if (saved !is null) saved(before);
+    return resource;
+}
+
 interface EntityPreview
 {
     bool beginPreview(out string[] clips, out string[] parts);
@@ -185,6 +362,8 @@ interface EntityPreview
     void previewOptions(bool isolate, bool grid, bool sound);
     string playPreview(string clip, bool loop, PreviewAudio audio);
     void stopPreview();
+    size_t previewSectionCount();
+    /// Returns an error, or null after a successful change.
     string previewMaterial(const(PreviewMaterial)* material);
     void endPreview(const ProjectComposition composition);
 }

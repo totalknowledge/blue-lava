@@ -853,35 +853,91 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
         applyCamera();
     }
 
+    private immutable(ubyte)[][string] previewPrograms;
+    private string previewTexture;
+    private SysTime previewTimestamp;
+    private immutable(ubyte)[] previewPixels;
+
+    size_t previewSectionCount()
+    {
+        size_t maximum;
+        foreach (index; previewMeshes)
+        {
+            auto mesh = sulfur_scene_node_mesh(instance, index);
+            if (mesh !is null && mesh.geometry.section_count > maximum)
+                maximum = mesh.geometry.section_count;
+        }
+        return maximum;
+    }
+
     string previewMaterial(const(PreviewMaterial)* material)
     {
+        import bluelava.modules.scene.presentation_sulfur_provider : SulfurScenePresentationModule;
+        import bluelava.modules.scene.sulfur_provider : SulfurSceneModule;
+        import bluelava.modules.scene.entity_api : SceneMaterialComponent;
+        import bluelava.cooking.cooker : ContentCooker;
         if (!previewVisual || !previewMeshes.length)
             return "This entity has no mesh surfaces.";
-        auto surface = sulfur_mesh_material_default(sulfur_shading_model.SULFUR_SHADING_PBR);
-        if (material !is null)
+        int section = material is null ? -1 : material.section;
+        bool exists;
+        foreach (index; previewMeshes)
         {
-            surface.diffuse = sulfur_vec3f(material.color[0], material.color[1], material.color[2]);
-            surface.pbr.metallic = material.metallic;
-            surface.pbr.roughness = material.roughness;
+            auto mesh = sulfur_scene_node_mesh(instance, index);
+            if (mesh !is null && (section < 0 || section < mesh.geometry.section_count)) exists = true;
         }
+        if (!exists) return "No mesh has that section.";
+        immutable(ubyte)[] code, pixels;
+        float[4] parameters = 0;
+        if (material !is null && material.output != SurfaceOutput.pbr)
+        {
+            auto fragment = material.fragment();
+            if (auto compiled = fragment in previewPrograms) code = *compiled;
+            else
+            {
+                string error;
+                if (!ContentCooker.previewFragment(fragment, code, error))
+                    return "Fragment output: " ~ error;
+                previewPrograms[fragment] = code;
+            }
+            if (material.texture.length)
+            {
+                auto id = ResourceId(material.texture["content://".length .. $]);
+                if (!source.exists(id)) return "Texture input not found: " ~ material.texture;
+                auto modified = source.modified(material.texture);
+                if (material.texture != previewTexture || modified != previewTimestamp)
+                {
+                    previewPixels = source.retrieve(id).bytes;
+                    previewTimestamp = modified;
+                    previewTexture = material.texture;
+                }
+                pixels = previewPixels;
+                if (!pixels.length) return "Empty texture input.";
+            }
+            parameters = [material.color[0], material.color[1], material.color[2], material.gain];
+        }
+        auto provider = cast(SulfurScenePresentationModule) presentation;
+        if (provider is null || !provider.previewFragment(presented, previewMeshes, section, code, pixels, parameters))
+            return "Could not bind the fragment output. Check the texture and shader support.";
         bool failed;
         foreach (index; previewMeshes)
         {
             auto mesh = sulfur_scene_node_mesh(instance, index);
-            if (mesh is null)
-                continue;
-            foreach (uint section; 0 .. mesh.geometry.section_count)
-                if (sulfur_scene_instance_set_occurrence_material(instance, index, section,
-                        material is null ? null : &surface) != SULFUR_STATUS_SUCCESS)
-                    failed = true;
+            if (mesh is null) continue;
+            foreach (uint i; 0 .. mesh.geometry.section_count)
+            {
+                if (changedMaterial)
+                    sulfur_scene_instance_set_occurrence_material(instance, index, i, null);
+                if (material is null || code.length || (section >= 0 && section != i)) continue;
+                auto color = SceneMaterialComponent(material.color[0], material.color[1], material.color[2]);
+                if (SulfurSceneModule.colorSection(instance, index, i, color, material.roughness,
+                    material.metallic) != SULFUR_STATUS_SUCCESS) failed = true;
+            }
         }
-        if (material is null)
-            sceneAccess.restoreMaterials(previewInstance);
+        if (material is null) sceneAccess.restoreMaterials(previewInstance);
         changedMaterial = material !is null || failed;
         applyCamera();
-        if (failed)
-            return "Some surfaces could not be changed.";
-        return material is null ? "Original surfaces restored." : "Previewing material.";
+        if (failed) return "Some surfaces could not be changed.";
+        return null;
     }
 
     string playPreview(string clip, bool loop, PreviewAudio source)
@@ -954,6 +1010,8 @@ final class SulfurDomainViewport : DomainViewport, EntityPreview, TilePainter, S
             if (changedMaterial)
                 previewMaterial(null);
         }
+        previewTexture = null;
+        previewPixels = null;
         previewing = previewVisual = false;
         previewMeshes = surroundingMeshes = null;
         if (rebuildAfterPreview)

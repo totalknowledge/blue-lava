@@ -183,6 +183,7 @@ private EngineContext sceneContext()
     memory.add("scenes/level.x3d", levelX3d);
     memory.add("scenes/unlit.x3d", unlitX3d);
     memory.add("scenes/pearl.x3d", pearlX3d);
+    memory.add("surface.json", `{"baseColor":[0,0.5,1],"roughness":0.3,"metallic":0.8}`);
     memory.add("scenes/camera.x3d", `<X3D profile="Interchange" version="4.0"><Scene>` ~
         `<Viewpoint position="0 0 0" description="Camera"/></Scene></X3D>`);
     memory.add("scenes/viewpoint.x3d", `<X3D profile="Interchange" version="4.0"><Scene>` ~
@@ -970,6 +971,16 @@ unittest
         sulfur_vec3f(1, 0, 0));
     assert(baseColor(association, native, pearls[2]) == white);
 
+    auto material = domain.components().get!SceneMaterialComponent(pearls[1]);
+    material.surface = "memory://surface.json";
+    material.section = 0;
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == halfway);
+    material.section = 100;
+    frame(context);
+    assert(baseColor(association, native, pearls[1]) == white);
+    material.surface = null;
+    material.section = -1;
     domain.components().get!SceneMaterialComponent(pearls[1]).baseColorGreen = 0.5;
     frame(context);
     assert(baseColor(association, native, pearls[1]) == halfway);

@@ -250,6 +250,18 @@ enum previewPlay = previewDialog ~ ".play";
 enum previewStop = previewDialog ~ ".stop";
 enum previewFrame = previewDialog ~ ".frame";
 enum previewLoad = previewDialog ~ ".load";
+enum surfaceFlow = previewDialog ~ ".flow";
+enum surfaceName = previewDialog ~ ".material-name";
+enum surfaceColor = previewDialog ~ ".color";
+enum surfaceSection = previewDialog ~ ".section";
+enum surfaceOutput = previewDialog ~ ".output";
+enum surfaceChoose = previewDialog ~ ".choose-texture";
+enum surfaceTexture = previewDialog ~ ".texture";
+enum surfaceRoughness = previewDialog ~ ".roughness";
+enum surfaceMetallic = previewDialog ~ ".metallic";
+enum surfaceGain = previewDialog ~ ".gain";
+enum surfaceSave = previewDialog ~ ".save";
+enum surfaceCopy = previewDialog ~ ".copy";
 enum previewReset = previewDialog ~ ".reset";
 
 /// The column the Domain Modeler's live viewport covers.
@@ -1839,6 +1851,37 @@ UiControlDescription entityPreviewDialog()
     dialog.placement.absolute = true;
     dialog.modal.variant = UiModalVariant.dialog;
     dialog.modal.tone = UiModalTone.information;
+    UiControlDescription slider(string id, string label)
+    {
+        UiControlDescription control = {
+            kind: UiControlKind.slider,
+            identifier: id,
+            accessibilityName: label,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+            minimum: 0, maximum: 100,
+            keyboardIncrement: 1, pageIncrement: 10, wheelIncrement: 1,
+        };
+        return row([wrappedLabel(id ~ ".caption", label), control]);
+    }
+    UiControlDescription input(string id, string caption)
+    {
+        UiControlDescription control = {
+            kind: UiControlKind.textField,
+            identifier: id,
+            accessibilityName: caption,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        };
+        control.textField.placeholder = caption;
+        return control;
+    }
+    UiControlDescription sections = clips;
+    sections.identifier = surfaceSection;
+    sections.accessibilityName = "Surface section";
+    UiControlDescription output = clips;
+    output.identifier = surfaceOutput;
+    output.accessibilityName = "Shader operation and output";
+    foreach (i, label; ["Lit · PBR", "Multiply → Unlit", "Add → Unlit"])
+        output.dropdownItems ~= UiDropdownItem(i + 1, 0, i + 1, label);
     dialog.modal.title = "Entity preview";
     dialog.modal.blocking = true;
     dialog.modal.dimBackground = true;
@@ -1853,9 +1896,19 @@ UiControlDescription entityPreviewDialog()
             modelerButton(previewFrame, "Frame", "Frame the entity")]),
         row([clips, modelerButton(previewPlay, "Play", "Play animation and attached audio"),
             modelerButton(previewStop, "Stop", "Stop animation and audio")]),
-        row([modelerButton(previewLoad, "Load material…", "Try a surface material from a JSON file"),
+        wrappedLabel(surfaceFlow, "Color → PBR"),
+        row([wrappedLabel(surfaceColor ~ ".caption", "Color"), input(surfaceColor, "#RRGGBB"),
+            sections, output]),
+        row([slider(surfaceRoughness, "Roughness"), slider(surfaceMetallic, "Metallic"),
+            slider(surfaceGain, "Gain")]),
+        row([modelerButton(surfaceChoose, "Texture…", "Choose an image from the game asset folder"),
+            input(surfaceTexture, "content://@asset:image.png")]),
+        row([input(surfaceName, "Material name"),
+            modelerButton(surfaceSave, "Save shared", "Update this named graph for all its users"),
+            modelerButton(surfaceCopy, "Save a copy", "Give the selected entity a new material"),
+            modelerButton(previewLoad, "Load material…", "Try a surface material from a JSON file"),
             modelerButton(previewReset, "Original material", "Restore the authored surfaces")]),
-        wrappedLabel(previewStatus, "Preview only. Closing restores the scene."),
+        wrappedLabel(previewStatus, "Closing discards unsaved edits."),
     ];
     return dialog;
 }
