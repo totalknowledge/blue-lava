@@ -319,6 +319,11 @@ unittest
     assert(!parseCliOptions(["build", "--designer-overlay"], opts, err));
     assert(!parseCliOptions(["package", "--profile-output", "a.json"], opts, err));
     assert(!parseCliOptions(["package", "--interface", "options"], opts, err));
+    assert(parseCliOptions(["package", "--preset", "Demo"], opts, err) && opts.preset == "Demo");
+    assert(parseCliOptions(["package", "--all-presets"], opts, err) && opts.allPresets);
+    assert(!parseCliOptions(["package", "--preset"], opts, err));
+    assert(!parseCliOptions(["package", "--all-presets", "--preset", "Full"], opts, err));
+    assert(!parseCliOptions(["run", "--preset", "Demo"], opts, err));
     assert(!parseCliOptions(["run", ".", "--icon", "game://@asset:icon.png"], opts, err));
     assert(!parseCliOptions(["run", ".", "--title", "Game"], opts, err));
 
@@ -525,6 +530,47 @@ unittest
     {
         assert(!readElfNeededLibraries(tmpText, badNeeded, err));
     }
+}
+
+// A batch must validate every preset before replacing the first game's artifacts.
+unittest
+{
+    auto cli = runfilePath("cli/bluelavacli");
+    auto root = buildPath(tempDir(), "bluelava-exports-" ~ randomUUID().toString());
+    copyTree(runfileDir("tests/integration/fixtures/frontier"), root);
+    scope (exit) rmdirRecurse(root);
+    auto path = buildPath(root, "project.json");
+    auto config = parseJSON(readText(path));
+    config["packaging"] = parseJSON(`{"presets":{
+        "Demo":{"headless":true,"formats":["zip","tar.gz"],"include":["frontier"]},
+        "Full":{"headless":true,"formats":["zip","tar.gz"]}
+    }}`);
+    write(path, config.toString());
+    auto command = [cli, "package", root, "--all-presets"];
+    auto result = execute(command);
+    assert(result.status == 0, result.output);
+    foreach (name; ["Demo", "Full"])
+    {
+        auto bundle = buildPath(root, "bundle-" ~ name);
+        assert(exists(buildPath(bundle, "content", "game", "frontier")));
+        assert(exists(buildPath(bundle, "content", "expansion", "northern-reaches")) == (name == "Full"));
+        assert(exists(buildPath(bundle, "mod", "enhanced-weather")) == (name == "Full"));
+        assert(exists(buildPath(root, "dist", name)));
+    }
+    auto marker = buildPath(root, "bundle-Demo", "keep.txt");
+    write(marker, "original");
+    config["packaging"]["presets"]["Full"]["output"] = "dist/Demo";
+    write(path, config.toString());
+    result = execute(command);
+    assert(result.status != 0 && result.output.canFind("collision"), result.output);
+    assert(readText(marker) == "original");
+    auto game = buildPath(root, "project", "game", "manifest.json");
+    auto manifest = parseJSON(readText(game));
+    manifest["packageDependencies"] = parseJSON(`[{"identifier":"northern-reaches"}]`);
+    write(game, manifest.toString());
+    result = execute([cli, "package", root, "--preset", "Demo"]);
+    assert(result.status != 0 && result.output.canFind("requires missing package northern-reaches"), result.output);
+    assert(readText(marker) == "original");
 }
 
 // 4. End-to-end integration test executing the real `bluelavacli` binary across all commands,

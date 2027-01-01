@@ -59,6 +59,9 @@ struct CliOptions
     string[string] scriptRuntimes;
     string[] playerArgs;
     string[] packageFormats;
+    string preset;
+    bool allPresets;
+    string[] selectedContent;
     string packageOutputDir;
     string[] toolPaths;
     bool packageWithoutBuild;
@@ -213,6 +216,8 @@ Formats and the tools they need:
   appimage   appimagetool
 
 Options:
+  --preset NAME                 Export a named preset from packaging.presets.
+  --all-presets                 Export every preset for this host after checking all outputs.
   --format NAME                 Package format to make. Repeatable. Defaults to the saved formats.
   -o, --output PATH             Folder for finished packages (default: the saved folder, or dist).
   --bundle PATH                 Bundle folder to build and package (default: the project's bundle folder).
@@ -558,6 +563,23 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             if (arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority")
                 otherStartup = true;
             options.playerArgs ~= arg;
+            continue;
+        }
+
+        if (arg == "--preset" || arg == "--all-presets")
+        {
+            if (options.command != CliCommand.package_ || options.preset.length || options.allPresets)
+            {
+                error = "Choose one --preset NAME or --all-presets for package.";
+                return false;
+            }
+            if (arg == "--all-presets") options.allPresets = true;
+            else if (++i >= arguments.length || !arguments[i].length || arguments[i][0] == '-')
+            {
+                error = "--preset requires a name.";
+                return false;
+            }
+            else options.preset = arguments[i];
             continue;
         }
 

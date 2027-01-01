@@ -186,6 +186,8 @@ struct DesignerCommandRequest
     string packageOutputPath;
     string[] toolDirectories;
     bool packageWithoutBuild;
+    string preset;
+    bool allPresets;
     string runDomain;
     string runInterface;
     /// Run with the overlay and connect this Designer to it.
@@ -234,14 +236,17 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
     }
     if (request.command == DesignerCommand.package_)
     {
-        foreach (format; request.packageFormats)
+        if (request.allPresets)
+            arguments ~= "--all-presets";
+        else if (request.preset.length)
+            arguments ~= ["--preset", request.preset];
+        else
         {
-            arguments ~= ["--format", format];
-        }
-        arguments ~= ["--output", buildNormalizedPath(absolutePath(request.packageOutputPath))];
-        if (output.length != 0)
-        {
-            arguments ~= ["--bundle", buildNormalizedPath(absolutePath(output))];
+            foreach (format; request.packageFormats)
+                arguments ~= ["--format", format];
+            arguments ~= ["--output", buildNormalizedPath(absolutePath(request.packageOutputPath))];
+            if (output.length != 0)
+                arguments ~= ["--bundle", buildNormalizedPath(absolutePath(output))];
         }
         foreach (directory; request.toolDirectories)
         {

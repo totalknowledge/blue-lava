@@ -6,6 +6,7 @@ module bluelava.cooking.packaging;
 import bluelava.cooking.cooker : desktopInstaller, removeGeneratedDirectory;
 import bluelava.cooking.desktop : squareIcons;
 import bluelava.cooking.project_model;
+import bluelava.core.manifest : GameManifest, ContentPackageKind;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
 import bluelava.wardrobe.native : WARDROBE_READ_WRITE;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
@@ -118,6 +119,11 @@ struct PackagingSettings
     string outputDirectory;
     /// Values by `PackageField.key`. A missing one uses `packageFieldDefault`.
     string[string] fields;
+    bool headless;
+    bool force;
+    bool includeReadme;
+    string[] includePackages;
+    string[] excludePackages;
 }
 
 /// What packaging reads from the project and its game manifest.
@@ -133,6 +139,92 @@ struct PackageProject
     string author;
     string license;
     PackagingSettings settings;
+    PackagingSettings[string] presets;
+    string selectedPreset;
+}
+
+/// Resolve filters against manifest IDs, before replacing any bundle or installer.
+string[] exportContent(const PackagingSettings settings, const GameManifest[] manifests)
+{
+    import std.exception : enforce;
+    string[] selected;
+    foreach (id; settings.includePackages ~ settings.excludePackages)
+        enforce(manifests.canFind!(m => m.identifier == id), "Unknown content package " ~ id);
+    foreach (ref manifest; manifests)
+    {
+        auto id = manifest.identifier;
+        bool base = manifest.packageKind == ContentPackageKind.game;
+        bool excluded = settings.excludePackages.canFind(id);
+        enforce(!excluded || !base, "Cannot exclude the base game " ~ id);
+        enforce(!excluded || !settings.includePackages.canFind(id), "Conflicting filters for " ~ id);
+        if (!excluded && (base || !settings.includePackages.length || settings.includePackages.canFind(id)))
+            selected ~= id;
+    }
+    enforce(selected.length, "No game content selected.");
+    foreach (ref manifest; manifests)
+        if (selected.canFind(manifest.identifier))
+            foreach (ref dependency; manifest.packageDependencies)
+                enforce(!dependency.required || selected.canFind(dependency.identifier),
+                    manifest.identifier ~ " requires missing package " ~ dependency.identifier);
+    return selected;
+}
+
+bool validPresetName(string name)
+{
+    return name.length && name[0] != '-' && name.length <= 64 && name == name.strip &&
+        name.all!(c => isAlphaNum(c) || c == '-' || c == '_' || c == ' ') &&
+        name.toLower != "default";
+}
+
+/// Serialize only known export fields. Tool locations and signing credentials stay local.
+JSONValue packageConfiguration(const PackageProject project)
+{
+    auto root = packagingSettingsJson(project.settings, project);
+    if (project.presets.length)
+    {
+        auto presets = JSONValue.emptyOrderedObject;
+        foreach (name; project.presets.keys.sort)
+        {
+            auto settings = project.presets[name];
+            auto entry = packagingSettingsJson(settings, project);
+            entry["headless"] = settings.headless;
+            entry["force"] = settings.force;
+            entry["includeReadme"] = settings.includeReadme;
+            entry["include"] = JSONValue(settings.includePackages.dup);
+            entry["exclude"] = JSONValue(settings.excludePackages.dup);
+            presets[name] = entry;
+        }
+        root["presets"] = presets;
+        if (project.selectedPreset.length) root["selectedPreset"] = project.selectedPreset;
+    }
+    return root;
+}
+
+private void readPresets(JSONValue config, ref PackageProject project, bool readme)
+{
+    import std.exception : enforce;
+    auto block = "packaging" in config;
+    if (block is null || block.type != JSONType.object) return;
+    auto presets = "presets" in *block;
+    if (presets is null) return;
+    foreach (name, entry; presets.object)
+    {
+        enforce(validPresetName(name) && entry.type == JSONType.object, "Invalid export preset " ~ name);
+        auto settings = parsePackagingSettings(JSONValue(["packaging": entry]));
+        if (auto formats = "formats" in entry)
+            enforce(formats.array.length == settings.formats.length, "Unknown format in " ~ name);
+        if (auto value = "headless" in entry) settings.headless = value.boolean;
+        if (auto value = "force" in entry) settings.force = value.boolean;
+        settings.includeReadme = readme;
+        if (auto value = "includeReadme" in entry) settings.includeReadme = value.boolean;
+        if (auto values = "include" in entry)
+            foreach (value; values.array) settings.includePackages ~= value.str;
+        if (auto values = "exclude" in entry)
+            foreach (value; values.array) settings.excludePackages ~= value.str;
+        project.presets[name] = settings;
+    }
+    auto selected = jsonString(*block, "selectedPreset");
+    if (selected in project.presets) project.selectedPreset = selected;
 }
 
 PackagePlatform hostPackagePlatform()
@@ -255,7 +347,9 @@ bool loadPackageProject(string projectRoot, out PackageProject project, out stri
         {
             if (exists(path) && isFile(path))
             {
-                project.settings = parsePackagingSettings(parseJSON(readText(path)));
+                auto document = parseJSON(readText(path));
+                project.settings = parsePackagingSettings(document);
+                readPresets(document, project, config.includeReadme);
                 break;
             }
         }

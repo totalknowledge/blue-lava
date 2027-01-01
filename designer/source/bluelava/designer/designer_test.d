@@ -1505,6 +1505,64 @@ unittest
     assert(ui.dropdownEnabled[editMenuIdentifier].length == 0);
 }
 
+unittest
+{
+    string root = scratchDirectory("export-presets");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string created, error;
+    assert(projects.createProject("Reef", null, null, created, error), error);
+    assert(projects.open(created, error), error);
+    auto runner = new FakeRunner();
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, runner, "bluelavacli", projects);
+    void reopen()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, runner, "bluelavacli", projects);
+        controller.startup(created);
+        controller.onUiEvent(menuEvent(buildPackageItem));
+        assert(ui.modals[packageDialogIdentifier]);
+    }
+    void action(string name)
+    {
+        controller.onUiEvent(buttonEvent(presetControl ~ "." ~ name));
+    }
+    reopen();
+    ui.texts[presetControl ~ ".name"] = "Demo";
+    action("new");
+    ui.texts[packageOutputIdentifier] = "dist/demo";
+    ui.texts[presetControl ~ ".exclude"] = "bonus, winter";
+    ui.values[presetControl ~ ".headless"] = 1;
+    version (Windows) enum format = "zip";
+    else enum format = "tar.gz";
+    ui.values[packageFormatControl(format)] = 1;
+    action("save");
+    ui.texts[presetControl ~ ".name"] = "Release";
+    action("copy");
+    ui.texts[presetControl ~ ".name"] = "Full";
+    ui.texts[packageOutputIdentifier] = "dist/full";
+    ui.texts[presetControl ~ ".exclude"] = "";
+    action("rename");
+    reopen();
+    assert(ui.texts[presetControl ~ ".name"] == "Full");
+    assert(ui.texts[packageOutputIdentifier] == "dist/full");
+    assert(ui.values[presetControl ~ ".headless"] == 1);
+    assert(ui.dropdownLabels[presetControl] == ["Default", "Demo", "Full"]);
+    action("delete");
+    reopen();
+    assert(ui.dropdownLabels[presetControl] == ["Default", "Demo"]);
+    UiEvent select;
+    select.kind = UiEventKind.dropdownSelectionChanged;
+    select.controlIdentifier = presetControl;
+    select.itemId = 2;
+    controller.onUiEvent(select);
+    assert(ui.texts[packageOutputIdentifier] == "dist/demo");
+    assert(ui.texts[presetControl ~ ".exclude"] == "bonus, winter");
+    action("all");
+    assert(runner.started.canFind("--all-presets") && !runner.started.canFind("--output"));
+}
+
 // The Package dialog shows what the checked formats need, saves it, packages, and offers the folder
 version (linux) unittest
 {

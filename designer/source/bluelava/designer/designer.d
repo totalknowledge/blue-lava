@@ -7,7 +7,7 @@ import bluelava.cooking.cooker : ModelImport;
 import bluelava.cooking.localization : UiCatalog;
 import bluelava.cooking.packaging : packageFormats, defaultPackageDirectory, hostPackagePlatform,
     loadPackageProject, packageExecutable, packageFields, packageFieldValue, packageFileName, packageFormatUnavailable,
-    PackageFormat, PackagePlatform, packageProblem, PackageProject, packageVersion, packagingSettingsJson;
+    PackageFormat, PackagePlatform, packageProblem, PackageProject, packageVersion, packageConfiguration, PackagingSettings, validPresetName;
 import bluelava.cooking.project_model : resolveProjectPath;
 import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
@@ -71,7 +71,7 @@ import std.algorithm.comparison : min;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, startsWith;
 import std.algorithm.sorting : sort;
-import std.array : join, replace;
+import std.array : array, join, replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText, write;
 import std.json : JSONOptions, JSONType, JSONValue, parseJSON;
@@ -174,6 +174,7 @@ enum directoryErrorIdentifier = "designer.dialog.directory.error";
 /// Images that can become an application icon or Store logo.
 private immutable string[] iconExtensions = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
 
+enum presetControl = "designer.dialog.package.preset";
 enum packageDialogIdentifier = "designer.dialog.package";
 enum packagePlatformIdentifier = "designer.dialog.package.platform";
 enum packageVersionIdentifier = "designer.dialog.package.version";
@@ -745,7 +746,38 @@ private UiControlDescription packageDialog()
             fieldColumn("designer.dialog.package.fields.right", fields[1]),
         ],
     };
+    UiControlDescription picker = {
+        kind: UiControlKind.dropdown, identifier: presetControl,
+        dropdownKind: UiDropdownKind.select, accessibilityName: "Export preset",
+        dropdownItems: [UiDropdownItem(1, 0, 1, "Default")], selectedItemId: 1,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    UiControlDescription presetRow = {
+        kind: UiControlKind.row, gap: 6, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [picker, inlineField(presetControl ~ ".name", "Name", "Demo"),
+            actionButton(presetControl ~ ".new", "New", "Create a blank preset", true),
+            actionButton(presetControl ~ ".copy", "Duplicate", "Copy current settings to the new name", true),
+            actionButton(presetControl ~ ".rename", "Rename", "Rename the selected preset", true),
+            actionButton(presetControl ~ ".delete", "Delete", "Remove the selected preset", true)],
+    };
+    UiControlDescription filters = {
+        kind: UiControlKind.row, identifier: presetControl ~ ".filters", gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [inlineField(presetControl ~ ".include", "Include IDs", "All packages by default"),
+            inlineField(presetControl ~ ".exclude", "Exclude IDs", "Comma-separated package IDs")],
+    };
+    UiControlDescription flags = {
+        kind: UiControlKind.row, gap: 8, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [checkbox(presetControl ~ ".headless", "Headless"),
+            checkbox(presetControl ~ ".force", "Force cook"),
+            checkbox(presetControl ~ ".readme", "Include README"),
+            actionButton(presetControl ~ ".save", "Save preset", "Save without exporting", true),
+            actionButton(presetControl ~ ".all", "Package all", "Build saved presets for this host", true)],
+    };
     auto dialog = dialogShell(packageDialogIdentifier, "Package game", "Package", UiModalTone.information, [
+        presetRow,
+        filters,
+        flags,
         target,
         formatList,
         fieldList,
@@ -1301,6 +1333,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The viewport draws over menus. The Build menu names its target, so it can reach over it.
     private bool buildMenuOpen;
     private PackageProject packaging;
+    private PackagingSettings defaultPackaging;
+    private string[] presetNames;
+    private bool exportingAll;
     private string[] requestedPackages;
     private string packageOutput;
     private bool delegate(string path, out string error) folderOpener;
@@ -1487,6 +1522,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.checkboxChanged && event.controlIdentifier == headlessIdentifier)
         {
             showRunTarget();
+            return;
+        }
+        if (event.kind == UiEventKind.dropdownSelectionChanged && event.controlIdentifier == presetControl)
+        {
+            if (event.itemId && event.itemId <= presetNames.length)
+                selectPreset(presetNames[cast(size_t) event.itemId - 1]);
             return;
         }
         if ((event.kind == UiEventKind.dropdownSelectionChanged &&
@@ -2320,10 +2361,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         request.denyMods = scriptPolicy.deniedMods;
         if (command == DesignerCommand.package_)
         {
+            request.preset = packaging.selectedPreset;
+            request.allPresets = exportingAll;
+            if (exportingAll || request.preset.length)
+            {
+                request.headless = false;
+                request.forceRecook = false;
+            }
             request.packageFormats = requestedPackages;
             request.packageOutputPath = packageOutput;
             request.toolDirectories = packagingTools();
-            request.packageWithoutBuild = !packaging.settings.rebuild;
+            request.packageWithoutBuild = !exportingAll && !request.preset.length && !packaging.settings.rebuild;
         }
         string[] arguments;
         if (!designerCommandArguments(cliExecutable, request, arguments, error))
@@ -2606,6 +2654,44 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus("The project cannot be packaged: " ~ error);
             return;
         }
+        defaultPackaging = packaging.settings;
+        exportingAll = false;
+        refreshPresets();
+        openDialog(packageDialogIdentifier);
+    }
+
+    private void refreshPresets()
+    {
+        presetNames = [""] ~ packaging.presets.keys.sort.array;
+        UiDropdownItem[] items;
+        ulong selected = 1;
+        foreach (i, name; presetNames)
+        {
+            items ~= UiDropdownItem(i + 1, 0, i + 1, i ? name : "Default");
+            if (name == packaging.selectedPreset) selected = i + 1;
+        }
+        auto picker = ui.findControl(presetControl);
+        cast(void) ui.setDropdownItems(picker, items);
+        cast(void) ui.selectDropdownItem(picker, selected);
+        selectPreset(presetNames[cast(size_t) selected - 1]);
+    }
+
+    private void selectPreset(string name)
+    {
+        packaging.selectedPreset = name;
+        packaging.settings = name.length ? packaging.presets[name] : defaultPackaging;
+        packaging.settings.fields = packaging.settings.fields.dup;
+        setField(presetControl ~ ".name", name);
+        setField(presetControl ~ ".include", packaging.settings.includePackages.join(", "));
+        setField(presetControl ~ ".exclude", packaging.settings.excludePackages.join(", "));
+        setChecked(presetControl ~ ".headless", packaging.settings.headless);
+        setChecked(presetControl ~ ".force", packaging.settings.force);
+        setChecked(presetControl ~ ".readme", packaging.settings.includeReadme);
+        foreach (suffix; [".rename", ".delete", ".save", ".headless", ".force", ".readme"])
+            cast(void) ui.setEnabled(ui.findControl(presetControl ~ suffix), name.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(presetControl ~ ".all"), packaging.presets.length != 0);
+        cast(void) ui.setVisible(ui.findControl(presetControl ~ ".filters"), name.length != 0);
+        cast(void) ui.setVisible(ui.findControl(packageRebuildIdentifier), name.length == 0);
         if (packageFieldValue(packaging, "upgradeCode").length == 0)
         {
             packaging.settings.fields["upgradeCode"] = randomUUID().toString().toUpper;
@@ -2627,7 +2713,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(packageOutputIdentifier, packaging.settings.outputDirectory);
         setField(packageErrorIdentifier, "");
         showPackageChoices();
-        openDialog(packageDialogIdentifier);
     }
 
     private PackagePlatform packagePlatform()
@@ -2661,6 +2746,93 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 chosen.canFind!(format => field.formats.canFind(format)));
         }
         cast(void) ui.setVisible(ui.findControl(packageFieldsIdentifier), chosen.length != 0);
+    }
+
+    private PackagingSettings editedPreset()
+    {
+        PackagingSettings settings;
+        foreach (ref format; packageFormats)
+        {
+            auto id = format.identifier;
+            bool available = !packageFormatUnavailable(format.format, packagingTools()).length;
+            if (available ? isChecked(packageFormatControl(id)) : packaging.settings.formats.canFind(id))
+                settings.formats ~= id;
+        }
+        foreach (ref field; packageFields)
+            settings.fields[field.key] = fieldText(packageFieldControl(field.key)).strip;
+        settings.outputDirectory = fieldText(packageOutputIdentifier).strip;
+        settings.headless = isChecked(presetControl ~ ".headless");
+        settings.force = isChecked(presetControl ~ ".force");
+        settings.includeReadme = isChecked(presetControl ~ ".readme");
+        foreach (value; fieldText(presetControl ~ ".include").split(","))
+            if (value.strip.length) settings.includePackages ~= value.strip;
+        foreach (value; fieldText(presetControl ~ ".exclude").split(","))
+            if (value.strip.length) settings.excludePackages ~= value.strip;
+        return settings;
+    }
+
+    private void storePresets(PackageProject next)
+    {
+        string error;
+        next.settings = defaultPackaging;
+        if (!writePackagingSettings(projects.openProjectPath(), packageConfiguration(next), error))
+        {
+            failDialog(packageErrorIdentifier, error);
+            return;
+        }
+        packaging = next;
+        refreshPresets();
+    }
+
+    private void presetAction(string action)
+    {
+        if (buildInProgress()) return;
+        auto next = packaging;
+        next.presets = packaging.presets.dup;
+        auto old = packaging.selectedPreset;
+        auto name = fieldText(presetControl ~ ".name").strip;
+        if (action == "all")
+        {
+            exportingAll = true;
+            closeDialog(packageDialogIdentifier);
+            startDesignerCommand(DesignerCommand.package_);
+            return;
+        }
+        if (action == "delete")
+        {
+            if (!old.length) return;
+            next.presets.remove(old);
+            next.selectedPreset = null;
+        }
+        else if (action == "save")
+        {
+            if (!old.length) return;
+            next.presets[old] = editedPreset();
+        }
+        else if (action == "new" || action == "copy" || action == "rename")
+        {
+            if (!validPresetName(name) || name in next.presets)
+            {
+                failDialog(packageErrorIdentifier, "Enter a unique name using letters, numbers, spaces, - or _.");
+                return;
+            }
+            if (action == "rename")
+            {
+                if (!old.length) return;
+                next.presets.remove(old);
+            }
+            auto settings = action == "new" ? PackagingSettings.init : editedPreset();
+            if (action == "new" || !old.length)
+            {
+                settings.headless = isChecked(headlessIdentifier);
+                settings.force = isChecked(forceRecookIdentifier);
+                settings.includeReadme = readIncludeReadme(projects.openProjectPath());
+            }
+            next.presets[name] = settings;
+            next.selectedPreset = name;
+        }
+        else return;
+        storePresets(next);
     }
 
     private void confirmPackage()
@@ -2737,21 +2909,37 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             next.versionText = details.versionName;
             setField(projectVersionIdentifier, details.versionName);
         }
-        if (!writePackagingSettings(path, packagingSettingsJson(next.settings, next), error))
+        if (next.selectedPreset.length)
+        {
+            next.settings = editedPreset();
+            next.presets = packaging.presets.dup;
+            next.presets[next.selectedPreset] = next.settings;
+        }
+        auto savedProject = next;
+        if (next.selectedPreset.length) savedProject.settings = defaultPackaging;
+        if (!writePackagingSettings(path, packageConfiguration(savedProject), error))
         {
             failDialog(packageErrorIdentifier, error);
             return;
         }
         packaging = next;
         requestedPackages = names;
-        packageOutput = resolveProjectPath(path, next.settings.outputDirectory.length != 0
-            ? next.settings.outputDirectory : defaultPackageDirectory);
+        string destination = next.settings.outputDirectory;
+        if (!destination.length)
+            destination = next.selectedPreset.length ? buildPath(defaultPackageDirectory, next.selectedPreset)
+                : defaultPackageDirectory;
+        packageOutput = resolveProjectPath(path, destination);
         closeDialog(packageDialogIdentifier);
         startDesignerCommand(DesignerCommand.package_);
     }
 
     private void showPackages()
     {
+        if (exportingAll)
+        {
+            showRunResult("Packaged all compatible presets. See output for file paths.");
+            return;
+        }
         string[] files;
         foreach (ref format; packageFormats)
         {
@@ -3611,6 +3799,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (identifier == outputBrowseIdentifier)
         {
             openBrowser(outputFieldIdentifier, UiFileSelectorMode.directory, "Select Folder", null);
+            return true;
+        }
+        if (identifier.startsWith(presetControl ~ "."))
+        {
+            presetAction(identifier[presetControl.length + 1 .. $]);
             return true;
         }
         if (identifier == packageBrowseIdentifier)
