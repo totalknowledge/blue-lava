@@ -104,7 +104,14 @@ private void writeProject(string game)
         `"properties":{"authority":"gameplay"}}]}]}`);
     write(buildPath(game, "scene", "box.x3d"), boxScene("1 0 0"));
     write(buildPath(game, "ui", "hud.json"), `{"identifier":"hud","root":{"kind":"column","identifier":"hud-root",` ~
-        `"children":[{"kind":"label","identifier":"score","text":"Score"}]}}`);
+        `"children":[{"kind":"label","identifier":"score","text":"Score"},` ~
+        `{"kind":"button","identifier":"free","text":"Free","minWidth":80,"maxWidth":400,` ~
+        `"placement":{"absolute":true,"x":400,"y":200,"width":200,"height":100}},` ~
+        `{"kind":"column","identifier":"menu","paneHorizontal":"center",` ~
+        `"placement":{"width":600,"height":300},"children":[` ~
+        `{"kind":"button","identifier":"centered","text":"Centered","placement":{"width":200,"height":60}},` ~
+        `{"kind":"button","identifier":"start","text":"Start",` ~
+        `"placement":{"width":200,"height":60,"horizontal":"start"}}]}]}}`);
     write(buildPath(game, "input", "play.json"), `{"identifier":"play","contexts":[{"identifier":"gameplay",` ~
         `"displayName":"Gameplay","activeByDefault":true}],"actions":[{"identifier":"jump","displayName":"Jump",` ~
         `"valueKind":"button","contextIdentifier":"gameplay"}],"bindings":[]}`);
@@ -465,6 +472,166 @@ private void paintLargeMap(ref Fixture fixture, DesignerController controller, s
     fixture.run(10);
 }
 
+/// Resizes controls of `hud.json` by their handles with the pointer.
+private void resizeControls(ref Fixture fixture, DesignerController controller, SulfurInterfaceCanvas canvas,
+    string game)
+{
+    import bluelava.designer.interface_designer : CanvasTransform, computeCanvasTransform;
+    import bluelava.modules.input.api : InputActionPhase, InputActionState;
+    import std.algorithm.searching : canFind;
+    import std.file : readText;
+    import std.math : abs;
+    enum size_t free = 2, centered = 4, start = 5;
+    immutable file = buildPath(game, "ui", "hud.json");
+    double left, top, width, height;
+    assert((cast(UiControlGeometry) fixture.ui).controlBounds(fixture.find(designerCanvasIdentifier), left, top,
+        width, height) == UiStatus.success);
+    CanvasTransform view = computeCanvasTransform(cast(int) width, cast(int) height, 1280, 720, 24, 20);
+
+    double[4] bounds(size_t row)
+    {
+        double[4] box;
+        assert(canvas.controlBounds(row, box[0], box[1], box[2], box[3]));
+        return box;
+    }
+    void expect(size_t row, double[4] wanted)
+    {
+        auto box = bounds(row);
+        foreach (index; 0 .. 4)
+            assert(abs(box[index] - wanted[index]) < 1.5, box.to!string ~ " instead of " ~ wanted.to!string);
+    }
+    void move(double x, double y)
+    {
+        fixture.point(designerCanvasIdentifier, x - width / 2, y - height / 2);
+        fixture.run(2);
+    }
+    /// Presses the handle on a side of the control (-1, 0 or 1 on each axis) and drags it this far in design units.
+    void grab(size_t row, int sideX, int sideY, double x, double y)
+    {
+        auto box = bounds(row);
+        auto corner = view.toScreen(box[0] + box[2] * (sideX + 1) / 2, box[1] + box[3] * (sideY + 1) / 2);
+        corner[0] += 5 * sideX;
+        corner[1] += 5 * sideY;
+        move(corner[0], corner[1]);
+        fixture.button(leftButton, true);
+        fixture.run(2);
+        move(corner[0] + x * view.scaleX, corner[1] + y * view.scaleY);
+    }
+    void release()
+    {
+        fixture.button(leftButton, false);
+        fixture.run(3);
+    }
+    string label(string identifier)
+    {
+        string text;
+        assert(fixture.ui.text(fixture.find(identifier), text) == UiStatus.success);
+        return text;
+    }
+    void escape()
+    {
+        InputActionState key;
+        key.action = "designer.canvas.clear";
+        key.phase = InputActionPhase.pressed;
+        controller.onInputAction(key);
+        fixture.run(3);
+    }
+
+    controller.canvasSelected(free);
+    fixture.run(5);
+    string before = readText(file);
+    immutable double[4] original = bounds(free);
+    immutable double[4] larger = [original[0] - 60, original[1] - 40, original[2] + 60, original[3] + 40];
+    fixture.expectInterface("hovering a resize handle", {
+        auto edge = view.toScreen(original[0] + original[2], original[1] + original[3] / 2);
+        move(edge[0] + 5, edge[1]);
+    });
+
+    // The opposite corner stays, and the inspector follows before anything is saved.
+    grab(free, -1, -1, -60, -40);
+    expect(free, larger);
+    assert(label("designer.ui.size").canFind("Size: 2"), label("designer.ui.size"));
+    assert(label("designer.ui.size") != "Size: 200 × 100 px\nPosition: 400, 200 px");
+    assert(readText(file) == before);
+    escape();
+    expect(free, original);
+    assert(label("designer.ui.size") == "Size: 200 × 100 px\nPosition: 400, 200 px", label("designer.ui.size"));
+    release();
+    assert(readText(file) == before, "a cancelled drag was saved");
+    assert(controlSelected(fixture), "a cancelled drag lost the selection");
+
+    // Losing the window cancels too.
+    grab(free, 1, 1, 50, 50);
+    sulfur_input_event away;
+    away.kind = sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED;
+    fixture.send(away);
+    fixture.run(3);
+    release();
+    expect(free, original);
+    assert(readText(file) == before);
+
+    grab(free, -1, -1, -60, -40);
+    release();
+    expect(free, larger);
+    string after = readText(file);
+    assert(after != before);
+    assert(controller.undo() && readText(file) == before);
+    fixture.run(3);
+    expect(free, original);
+    assert(controller.redo() && readText(file) == after);
+    fixture.run(3);
+    expect(free, larger);
+    assert(controller.undo());
+
+    // The size limits hold, also with the other edge in place.
+    grab(free, -1, 0, 250, 30);
+    expect(free, [original[0] + 120, original[1], 80, 100]);
+    escape();
+    release();
+    grab(free, 1, 0, 300, 30);
+    expect(free, [original[0], original[1], 400, 100]);
+    escape();
+    release();
+
+    // A press inside the control still moves it.
+    auto middle = view.toScreen(original[0] + 20, original[1] + 20);
+    move(middle[0], middle[1]);
+    fixture.button(leftButton, true);
+    move(middle[0] + 30 * view.scaleX, middle[1]);
+    release();
+    expect(free, [original[0] + 30, original[1], 200, 100]);
+    assert(controller.undo());
+
+    // At the start of its container only the far edge moves. In the center, both do.
+    controller.canvasSelected(start);
+    fixture.run(3);
+    immutable double[4] managed = bounds(start);
+    before = readText(file);
+    grab(start, 1, 1, 50, 20);
+    release();
+    expect(start, [managed[0], managed[1], 250, 80]);
+    after = readText(file);
+    assert(controller.undo() && readText(file) == before && controller.redo() && readText(file) == after);
+    assert(controller.undo());
+    fixture.run(3);
+    controller.canvasSelected(centered);
+    fixture.run(3);
+    immutable double[4] middleOfMenu = bounds(centered);
+    grab(centered, 1, 0, 30, 0);
+    expect(centered, [middleOfMenu[0] - 30, middleOfMenu[1], 260, 60]);
+    release();
+    assert(readText(file) != before && controller.undo() && readText(file) == before);
+    fixture.settle("resizing controls");
+}
+
+/// Whether a control is still selected in the UI Designer.
+private bool controlSelected(ref Fixture fixture)
+{
+    string text;
+    return fixture.ui.text(fixture.find(designerSelectionIdentifier), text) == UiStatus.success &&
+        text != "No control selected.";
+}
+
 // Left alone, the Designer draws and presents nothing on any page. Each kind of input and change still
 // shows, and then the Designer is idle again.
 unittest
@@ -614,6 +781,8 @@ unittest
 
     fixture.expectView("opening the UI Designer", { fixture.click(moduleDesignerIdentifier); });
     fixture.expectIdle("The UI Designer");
+    resizeControls(fixture, controller, canvas, game);
+    fixture.expectIdle("The UI Designer after resizing");
     fixture.expectInterface("opening the Input page", { fixture.click(moduleInputIdentifier); });
     fixture.expectIdle("The Input page");
 

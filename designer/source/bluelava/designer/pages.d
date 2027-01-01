@@ -42,6 +42,8 @@ enum groupFlags = "designer.ui.common";
 enum groupVisible = groupFlags ~ ".visible";
 enum groupEnabled = groupFlags ~ ".enabled";
 enum designerSelectionIdentifier = "designer.ui.selection";
+/// The selected control's size and position, live while it is resized.
+enum designerSizeIdentifier = "designer.ui.size";
 enum themeNameField = "designer.ui.theme.name";
 enum themeVariantField = "designer.ui.theme.variant";
 enum themeApply = "designer.ui.theme.apply";
@@ -732,6 +734,9 @@ private UiControlDescription designerPage()
         designerField(designerAmbientMaxField, "Max (s)", "15"));
     ambientInterval.visible = false;
     UiControlDescription selection = wrappedLabel(designerSelectionIdentifier, "No control selected.");
+    UiControlDescription size = wrappedLabel(designerSizeIdentifier, "");
+    designerLabel(size);
+    size.visible = false;
     designerLabel(selection);
     UiControlDescription location = wrappedLabel(designerUiRootIdentifier, "Open a project to edit its interface.");
     designerLabel(location);
@@ -857,6 +862,7 @@ private UiControlDescription designerPage()
         ambientSound,
         ambientInterval,
         selection,
+        size,
         common,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,
