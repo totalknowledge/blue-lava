@@ -12,6 +12,7 @@ import bluelava.cooking.project_model : resolveProjectPath;
 import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
+import bluelava.designer.assets;
 import bluelava.designer.input_mapping;
 import bluelava.designer.flow : FlowNode, FlowNodeKind;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
@@ -1231,6 +1232,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private InputCapability editInput;
     /// Undo and redo: one history for the Domain Modeler's project, one for each interface file.
     private EditHistory[string] histories;
+    private AssetPlan pendingAsset;
+    private AssetPlan[] assetPast, assetFuture;
     /// The Property Inspector's component property editors, in the order of `propertyKeys`.
     private UiControlHandle[] propertyRows;
     private string[] propertyKeys;
@@ -3320,6 +3323,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handlePageAction(string identifier)
     {
+        if (identifier == assetFind || identifier == assetMove || identifier == assetDelete)
+        {
+            pendingAsset = previewAsset(interfaceSourceRoot(), fieldText(assetQuery).strip,
+                identifier == assetMove ? fieldText(assetDestination).strip : "", identifier == assetDelete);
+            setField(assetReport, pendingAsset.report);
+            return true;
+        }
+        if (identifier == assetApply || identifier == assetUndo || identifier == assetRedo)
+        {
+            changeAsset(identifier);
+            return true;
+        }
         if (handleLiveRunAction(identifier))
         {
             return true;
@@ -3377,7 +3392,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 foreach (identifier; [moduleProjectsIdentifier, moduleDesignerIdentifier,
-                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier])
+                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier, moduleAssetsIdentifier])
                 {
                     cast(void) ui.addToSelectionGroup(moduleGroup, ui.findControl(identifier));
                 }
@@ -3392,6 +3407,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool showModule(string identifier)
     {
+        if (identifier == moduleAssetsIdentifier)
+        {
+            showPage(assetsPageIdentifier);
+            if (assetPast.length && assetPast[$-1].root != interfaceSourceRoot() ||
+                assetFuture.length && assetFuture[$-1].root != interfaceSourceRoot())
+            {
+                assetPast = null;
+                assetFuture = null;
+            }
+            return handlePageAction(assetFind);
+        }
         if (identifier == moduleProjectsIdentifier)
         {
             showPage(projectsPageIdentifier);
@@ -3451,7 +3477,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
         }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
-            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
+            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier, assetsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
@@ -7863,8 +7889,59 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return step(false);
     }
 
+    private bool changeAsset(string action)
+    {
+        bool back = action == assetUndo;
+        bool again = action == assetRedo;
+        AssetPlan plan = back ? (assetPast.length ? assetPast[$-1] : AssetPlan.init) :
+            again ? (assetFuture.length ? assetFuture[$-1] : AssetPlan.init) : pendingAsset;
+        if (!plan.ready || plan.root != interfaceSourceRoot() || (!back && !again &&
+            (plan.query != fieldText(assetQuery).strip ||
+             (!plan.deleting && plan.destination != fieldText(assetDestination).strip))))
+        {
+            setField(assetReport, back || again ? "No matching edit." : "Preview the change first.");
+            return false;
+        }
+        if (uiDirty || scriptDirty || timelineOpen)
+        {
+            setField(assetReport, "Save pending edits and close the timeline first.");
+            return false;
+        }
+        string error;
+        if (!applyAsset(plan, back, error))
+        {
+            setField(assetReport, error);
+            return false;
+        }
+        pendingAsset = AssetPlan.init;
+        foreach (edits; histories) plan.protectHistory(edits);
+        if (back)
+        {
+            assetPast = assetPast[0 .. $-1];
+            assetFuture ~= plan;
+        }
+        else
+        {
+            assetFuture = again ? assetFuture[0 .. $-1] : null;
+            assetPast ~= plan;
+            if (assetPast.length > EditHistory.limit) assetPast = assetPast[1 .. $].dup;
+        }
+        string path = back ? plan.source : plan.destination;
+        setField(assetQuery, path);
+        setField(assetDestination, "");
+        refreshComposition();
+        if (uiDocument !is null) reloadInterface();
+        refreshInterfaces();
+        refreshInput();
+        setField(assetReport, (back ? "Undid " : again ? "Redid " : "Applied ") ~
+            (plan.deleting ? "deletion of " ~ plan.source : plan.source ~ " → " ~ plan.destination) ~ error);
+        return true;
+    }
+
     private bool step(bool backward)
     {
+        if (shownPage == assetsPageIdentifier)
+            return changeAsset(backward ? assetUndo : assetRedo);
         // A field being typed in keeps Ctrl+Z for itself, and the Modeler's fields write when they
         // lose focus; the UI Designer's are written here, so the undo starts from what is shown.
         if (shownPage == designerPageIdentifier)

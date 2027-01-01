@@ -94,6 +94,32 @@ final class EditHistory
 
     private EditEntry[] undoStack;
     private EditEntry[] redoStack;
+    private bool[string] assetPaths;
+
+    /// A different editor may have moved a resource since this snapshot was made.
+    /// Retain the history so it is usable again after the move is undone.
+    void protectAssetPath(string path)
+    {
+        import std.path : buildNormalizedPath;
+        assetPaths[buildNormalizedPath(path)] = true;
+    }
+
+    private bool matchesAssets(const FileState[] expected, out string error)
+    {
+        import std.path : buildNormalizedPath;
+        if (!assetPaths.length) return true;
+        foreach (state; expected)
+        {
+            if (buildNormalizedPath(state.path) !in assetPaths) continue;
+            auto now = FileState.capture(state.path);
+            if (now.exists != state.exists || now.text != state.text)
+            {
+                error = "Asset references changed. Check the Assets page before restoring " ~ state.path;
+                return false;
+            }
+        }
+        return true;
+    }
 
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
@@ -156,7 +182,7 @@ final class EditHistory
             return false;
         }
         EditEntry entry = undoStack[$ - 1];
-        if (!apply(entry.before, error))
+        if (!matchesAssets(entry.after, error) || !apply(entry.before, error))
         {
             return false;
         }
@@ -175,7 +201,7 @@ final class EditHistory
             return false;
         }
         EditEntry entry = redoStack[$ - 1];
-        if (!apply(entry.after, error))
+        if (!matchesAssets(entry.before, error) || !apply(entry.after, error))
         {
             return false;
         }
