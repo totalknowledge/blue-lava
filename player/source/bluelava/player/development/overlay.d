@@ -18,6 +18,7 @@ import std.algorithm.comparison : max, min;
 import std.algorithm.searching : canFind;
 import std.array : replace, split;
 import std.conv : ConvException, to;
+import std.string : strip;
 
 /// The key that hides and shows the overlay, as a Linux input event code.
 enum uint overlayKey = 68;
@@ -503,7 +504,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         case UiEventKind.textChanged:
             if (event.controlIdentifier == "overlay.instances.filter")
             {
-                filter = event.text;
+                filter = event.text.strip();
                 seen = 0;
             }
             else if (event.controlIdentifier == "overlay.scripts.find")
