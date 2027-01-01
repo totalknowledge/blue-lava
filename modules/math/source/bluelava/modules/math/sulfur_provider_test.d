@@ -97,6 +97,30 @@ private ShaderDefinition scaleOffsetDefinition()
     return definition;
 }
 
+import bluelava.core.development;
+
+private final class WorkProbe : FrameProfiler, SimulationProfiler
+{
+    WorkMetrics metrics;
+    WorkTicket completed;
+    ulong submitted;
+    string status;
+    void enter(ProfileSection section) {}
+    void leave() {}
+    ulong cpuNow() { return 0; }
+    void invocation(SystemOrigin origin, ulong wall, ulong before, ulong after, bool parallel) {}
+    WorkTicket submit(SystemOrigin origin, string kind, string name)
+    {
+        return WorkTicket(1, ++submitted, 1, origin, kind, name);
+    }
+    void complete(WorkTicket ticket, string status, WorkMetrics metrics)
+    {
+        completed = ticket;
+        this.status = status;
+        this.metrics = metrics;
+    }
+}
+
 private enum domainIdentifier = "bluelava.test.compute";
 
 unittest
@@ -116,6 +140,15 @@ unittest
     assert(math.waitArrayOperation(workload, values, failure) == ComputeStatus.success, failure.describe());
     assert(values == [11.0, 22.0]);
     assert(math.waitArrayOperation(workload, values, failure) == ComputeStatus.workloadNotFound);
+    auto observer = new WorkProbe;
+    context.development().profiler = observer;
+    assert(math.submitArrayOperation(MathArrayOperation.add, [1.0, 2.0], [10.0, 20.0], workload, failure) ==
+        ComputeStatus.success);
+    assert(observer.submitted == 1 && !observer.completed.id);
+    assert(math.waitArrayOperation(workload, values, failure) == ComputeStatus.success);
+    assert(values == [11.0, 22.0]);
+    assert(observer.completed.kind == "Math" && observer.metrics.path.length && observer.status.length);
+    assert(observer.metrics.elapsed != WorkMetrics.unknown);
 }
 
 /// A headless context with the compute provider active and no graphics module. The `memory` provider
@@ -254,12 +287,17 @@ unittest
     assert(domain.start() == DomainStatus.success);
     frame(context);
     assert(readValues(compute, buffer, 4) == [5, 5, 5, 5]);
+    auto observer = new WorkProbe;
+    context.development().profiler = observer;
     frame(context);
+    assert(observer.completed.kind == "Compute" && observer.completed.origin.domain == domainIdentifier);
+    assert(observer.metrics.host != WorkMetrics.unknown);
     assert(readValues(compute, buffer, 4) == [13, 13, 13, 13]);
     ComputeExecutionHandle execution;
     assert(compute.submitBatch([doubling, adding], execution, failure) == ComputeStatus.success, failure.describe());
     assert(!compute.destroyWorkload(doubling));
     assert(compute.waitExecution(execution, failure) == ComputeStatus.success, failure.describe());
+    assert(observer.completed.kind == "Compute batch" && observer.metrics.host != WorkMetrics.unknown);
     assert(readValues(compute, buffer, 4) == [29, 29, 29, 29]);
     assert(domain.pause() == DomainStatus.success);
     frame(context);

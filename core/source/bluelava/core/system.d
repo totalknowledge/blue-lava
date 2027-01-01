@@ -113,6 +113,29 @@ private struct RegisteredSystemEntry
 
     bool invoke(Domain owningDomain, SystemPhase phase, ulong deltaNs, uint workerIdx)
     {
+        import bluelava.core.development : SimulationProfiler, SystemOrigin, runningSystem;
+        import core.time : MonoTime;
+        import std.conv : to;
+        auto engine = owningDomain is null ? null : owningDomain.owningContext();
+        auto profiler = engine is null ? null : cast(SimulationProfiler)engine.development().profiler;
+        SystemOrigin previous;
+        MonoTime start;
+        ulong cpu;
+        if (profiler !is null)
+        {
+            previous = runningSystem;
+            runningSystem = SystemOrigin(owningDomain.identifier(), descriptor.identifier, phase.to!string);
+            cpu = profiler.cpuNow();
+            start = MonoTime.currTime;
+        }
+        scope (exit) if (profiler !is null)
+        {
+            auto elapsed = (MonoTime.currTime - start).total!"nsecs";
+            auto origin = runningSystem;
+            runningSystem = previous;
+            profiler.invocation(origin, elapsed, cpu, profiler.cpuNow(),
+                descriptor.executionMode == SystemExecutionMode.parallel);
+        }
         SystemExecutionContext ctx;
         ctx.domain = owningDomain;
         ctx.entities = owningDomain is null ? null : owningDomain.entities();

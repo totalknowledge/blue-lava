@@ -106,6 +106,9 @@ final class DevelopmentSession : DevelopmentTools
     private FrameCapture frames;
     private bool capturing;
     private bool startupCapture;
+    private MonoTime tickStarted;
+    private ulong tickTime;
+    private bool tickOpen;
     private ulong chosenFrame = ulong.max;
     private FrameProfiler[] heldProfilers;
     private string message;
@@ -426,6 +429,14 @@ final class DevelopmentSession : DevelopmentTools
     {
         if (!capturing)
             return;
+        if (tickOpen)
+        {
+            // No next begin-tick callback on a controlled stop. Finish the last tick
+            // using its measured duration instead of losing its systems and results.
+            auto elapsed = (MonoTime.currTime - tickStarted).total!"nsecs";
+            frames.frame(clock is null ? tickTime + elapsed : clock.now());
+            tickOpen = false;
+        }
         capturing = false;
         context.development().profiler = null;
         changed();
@@ -549,12 +560,16 @@ final class DevelopmentSession : DevelopmentTools
         auto self = cast(DevelopmentSession) user;
         try
         {
-            if (self.capturing && !self.frames.frame(self.clock !is null ? self.clock.now() : tick.elapsed_ns))
+            if (self.capturing)
             {
-                if (self.startupCapture)
-                    self.finishStartupCapture();
-                else
-                    self.stopCapture();
+                self.tickStarted = MonoTime.currTime;
+                self.tickTime = self.clock !is null ? self.clock.now() : tick.elapsed_ns;
+                self.tickOpen = self.frames.frame(self.tickTime, tick.tick);
+                if (!self.tickOpen)
+                {
+                    if (self.startupCapture) self.finishStartupCapture();
+                    else self.stopCapture();
+                }
             }
             if (self.simulationControl !is null)
                 self.simulationControl.beginTick();
@@ -683,7 +698,12 @@ unittest
     SystemDescriptor counter;
     counter.identifier = counter.displayName = "count";
     counter.phase = SystemPhase.fixedUpdate;
+    import bluelava.core.system : SystemExecutionMode;
+    counter.executionMode = SystemExecutionMode.parallel;
     assert(domain.systems().registerNative(counter, &countUpdate, &updates) == SystemStatus.success);
+    ulong otherUpdates;
+    counter.identifier = counter.displayName = "other";
+    assert(domain.systems().registerNative(counter, &countUpdate, &otherUpdates) == SystemStatus.success);
     assert(domain.start() == DomainStatus.success);
     string error;
     assert(session.attach(context, "test", error), error);
@@ -752,12 +772,25 @@ unittest
     assert(session.details() is null && !session.selected().valid() && session.notice().canFind("removed"));
     assert(session.domains()[0].instances.length == 1 && session.domains()[0].instances[0].key != key);
 
+    auto baseline = updates;
+    assert(otherUpdates == baseline);
     session.startCapture();
     tick();
     tick();
     tick();
     session.stopCapture();
-    assert(session.capture().length >= 2 && session.selectedFrame() == session.capture().length - 1);
+    assert(session.capture().length == 3 && session.selectedFrame() == 2);
+    ulong count, other;
+    foreach (i; 0 .. session.capture().length)
+    foreach (s; session.capture()[i].systems)
+    {
+        assert(s.origin.domain == "level");
+        if (!s.origin.system.length) continue;
+        assert(s.parallel && s.origin.phase == "fixedUpdate");
+        if (s.origin.system == "count") count += s.calls;
+        if (s.origin.system == "other") other += s.calls;
+    }
+    assert(count && count == other && updates == baseline + count && otherUpdates == updates);
     session.finish();
     assert(testView.closed && context.development().hold is null && context.development().profiler is null);
 }

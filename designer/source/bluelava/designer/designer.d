@@ -2110,10 +2110,40 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             " from " ~ activeTarget.label : "");
     }
 
+    private bool profileVisible;
+    private string[] profileLines;
+
+    private void showLinkedProfile()
+    {
+        const run = player.run();
+        if (!run.connected) profileVisible = false;
+        cast(void) ui.setEnabled(ui.findControl(runProfile ~ "toggle"), run.breakdown.length != 0);
+        bool visible = profileVisible && run.breakdown.length != 0;
+        cast(void) ui.setVisible(ui.findControl(runProfile ~ "panel"), visible);
+        if (!visible) return;
+        cast(void) ui.setEnabled(ui.findControl(runProfile ~ "previous"), run.selected > 0);
+        cast(void) ui.setEnabled(ui.findControl(runProfile ~ "next"), run.selected + 1 < run.frames);
+        string[] lines = ["Frame " ~ run.frame.to!string] ~ run.breakdown.dup;
+        if (profileLines == lines) return;
+        auto list = ui.findControl(runProfile ~ "rows");
+        foreach_reverse (i; lines.length .. profileLines.length)
+            cast(void) ui.removeCollectionItem(list, i + 1);
+        foreach (i, line; lines)
+        {
+            UiCollectionItem item;
+            item.id = i + 1;
+            item.text = line;
+            if (i >= profileLines.length) cast(void) ui.insertCollectionItem(list, item);
+            else if (line != profileLines[i]) cast(void) ui.updateCollectionItem(list, item);
+        }
+        profileLines = lines;
+    }
+
     /// Shows the state of a run with the Designer overlay, or hides its controls when none is connected.
     private void showLiveRun()
     {
         const run = player.run();
+        showLinkedProfile();
         cast(void) ui.setVisible(ui.findControl(runLiveIdentifier), run.connected);
         showBreakpoints();
         if (!run.connected)
@@ -2164,6 +2194,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return player.send("stepInto");
             case runStepOverIdentifier:
                 return player.send("stepOver");
+            case runProfile ~ "toggle":
+                profileVisible = !profileVisible;
+                showLinkedProfile();
+                return true;
+            case runProfile ~ "previous": return player.send("framePrevious");
+            case runProfile ~ "next": return player.send("frameNext");
+            case runProfile ~ "latest": return player.send("frameLatest");
+            case runProfile ~ "export": return player.send("captureExport");
             case runCaptureIdentifier:
                 return player.send(run.capturing ? "captureStop" : "captureStart");
             case runStopIdentifier:

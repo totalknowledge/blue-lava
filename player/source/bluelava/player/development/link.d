@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Bryan Patrick Coleman
 
 /// Connects a development Player to the Designer that started it, which shows how the run stands and has the same
-/// controls. Live instances, variables and frame times stay in the overlay. Commands arrive on standard input and the
+/// controls. Live instances and variables stay in the overlay. Commands arrive on standard input and the
 /// state leaves on standard output, one JSON object a line. Each line of state starts with a control character,
 /// so the Designer can tell it from what the game prints.
 module bluelava.player.development.link;
@@ -196,6 +196,16 @@ bool execute(DevelopmentSession session, string line)
         case "captureStop":
             session.stopCapture();
             break;
+        case "framePrevious":
+        case "frameNext":
+            auto capture = session.capture();
+            auto next = session.selectedFrame() + (command["command"].str == "framePrevious" ? -1 : 1);
+            if (capture !is null && next >= 0 && next < capture.length)
+                session.selectFrame(capture[next].number);
+            break;
+        case "frameLatest":
+            session.selectFrame(ulong.max);
+            break;
         case "captureExport":
             session.exportCapture();
             break;
@@ -237,6 +247,17 @@ private JSONValue describeBreakpoints(DevelopmentSession session)
 
 private JSONValue describeCapture(DevelopmentSession session)
 {
-    return JSONValue(["capturing": JSONValue(session.isCapturing()),
-        "frames": JSONValue(session.capture() is null ? 0 : session.capture().length)]);
+    import bluelava.player.development.profile : breakdown;
+    auto capture = session.capture();
+    auto result = JSONValue(["capturing": JSONValue(session.isCapturing()),
+        "frames": JSONValue(capture is null ? 0 : capture.length)]);
+    auto selected = session.selectedFrame();
+    if (selected >= 0)
+    {
+        auto sample = capture[selected];
+        result["selected"] = selected;
+        result["frame"] = sample.number;
+        result["breakdown"] = JSONValue(breakdown(sample));
+    }
+    return result;
 }
