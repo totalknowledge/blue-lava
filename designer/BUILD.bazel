@@ -53,6 +53,8 @@ d_library(
         "source/bluelava/designer/options.d",
         "source/bluelava/designer/pages.d",
         "source/bluelava/designer/projects.d",
+        "source/bluelava/designer/script_api_catalog.d",
+        "source/bluelava/designer/script_assist.d",
         "source/bluelava/designer/script_languages.d",
     ],
     imports = ["source"],
@@ -186,9 +188,44 @@ d_test(
     ]),
 )
 
+# Compares the Script Editor's list of script functions with the ones the engine registers. Only Linux has all
+# of the modules that register some.
+d_test(
+    name = "script_api_catalog_test",
+    srcs = ["source/bluelava/designer/script_api_catalog_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//core:bluelava_core",
+        "//core:bluelava_scripting_resource",
+        "//core:bluelava_scripting_runtime",
+        "//modules/audio:audio_script",
+        "//modules/cutscene:cutscene",
+        "//modules/diagnostics:diagnostics",
+        "//modules/input:input_script",
+        "//modules/math:math_api",
+        "//modules/network:network_webtransport",
+        "//modules/physics:physics_script",
+        "//modules/scene:scene_script",
+        "//modules/shader:shader_api",
+        "//modules/shader:shader_entity_api",
+        "//modules/shader:shader_script",
+        "//modules/ui:ui_binding",
+        "//modules/video:video_presentation_sulfur",
+        "//modules/video:video_script",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
 d_test(
     name = "designer_test",
-    srcs = ["source/bluelava/designer/designer_test.d"],
+    srcs = [
+        "source/bluelava/designer/designer_test.d",
+        "source/bluelava/designer/script_assist_test.d",
+    ],
     imports = ["source"],
     deps = [
         ":designer",

@@ -971,6 +971,41 @@ ScriptInputUse findScriptInputUse(const ScriptSource[] sources)
     return reader.read();
 }
 
+/// A function declared in a project script.
+struct ScriptSymbol
+{
+    string name;
+    string[] parameters;
+    string relative;
+    string languageId;
+    size_t line;
+    /// True for a function that other code of the file can call by its name alone.
+    bool topLevel;
+}
+
+/// Lists the functions and methods that `source` declares, nested ones included, by reading its text.
+/// Covers JavaScript, TypeScript, Python, Java, and D. Other languages have none.
+ScriptSymbol[] findScriptSymbols(const ScriptSource source)
+{
+    switch (source.language.id)
+    {
+        case "javascript": case "typescript": case "python": case "java": case "d": break;
+        default: return null;
+    }
+    bool[string] topLevel;
+    foreach (found; discoverScriptFunctions(source.language, source.text))
+    {
+        topLevel[found.name] = true;
+    }
+    auto reader = new ScriptInputReader([source]);
+    ScriptSymbol[] symbols = reader.symbols();
+    foreach (ref symbol; symbols)
+    {
+        symbol.topLevel = symbol.topLevel && (symbol.name in topLevel) !is null;
+    }
+    return symbols;
+}
+
 private final class ScriptInputReader
 {
     private struct Lexeme
@@ -1045,6 +1080,34 @@ private final class ScriptInputReader
             readEvents(use, listens);
         }
         return use;
+    }
+
+    ScriptSymbol[] symbols()
+    {
+        ScriptSymbol[] found;
+        size_t outerEnd;
+        foreach (ref const declaration; declarations)
+        {
+            size_t name = declaration.nameIndex;
+            // `new Type() {` and `version (Name) {` have the shape of a declaration.
+            bool declares = declaration.name.length != 0 && !(name != 0 && at(name - 1) == "new");
+            foreach (word; ["version", "debug", "try", "static", "synchronized", "pragma", "align", "extern"])
+            {
+                declares = declares && declaration.name != word;
+            }
+            if (!declares)
+            {
+                continue;
+            }
+            ScriptActionRead place = place(name);
+            found ~= ScriptSymbol(declaration.name, declaration.parameters.dup, place.relative, languageAt(name),
+                place.line, name >= outerEnd);
+            if (declaration.last > outerEnd)
+            {
+                outerEnd = declaration.last;
+            }
+        }
+        return found;
     }
 
     // --- Lexemes ---
@@ -1123,7 +1186,7 @@ private final class ScriptInputReader
         return sources[lexemes[index].source].language.id;
     }
 
-    /// The text of the string at `index`, or null when it is no string or holds an escape.
+    /// The text of the string at `index`, or null when it is no string, holds an escape, or is a template.
     private string literal(size_t index) const
     {
         if (index >= lexemes.length || lexemes[index].kind != ScriptToken.Kind.stringLiteral)
@@ -1131,11 +1194,13 @@ private final class ScriptInputReader
             return null;
         }
         string text = lexemes[index].text;
-        if (text.length < 3 || text[$ - 1] != text[0] || text.indexOf('\\') >= 0)
+        if (text.length < 3 || text[$ - 1] != text[0] || text[0] == '`' ||
+            text.indexOf('\\') >= 0)
         {
             return null;
         }
-        return text[1 .. $ - 1];
+        size_t quotes = text.length > 6 && text[1] == text[0] ? 3 : 1;
+        return text[quotes .. $ - quotes];
     }
 
     private ScriptActionRead place(size_t index, string action = null) const
@@ -1845,6 +1910,23 @@ ScriptToken[] tokenize(const ScriptSyntax language, string source)
             continue;
         }
         char quote = source[index];
+        bool tripled = language.id == "python" && (startsAt(source, index, `"""`) || startsAt(source, index, "'''"));
+        bool backquoted = quote == '`' &&
+            (language.id == "javascript" || language.id == "typescript" || language.id == "d");
+        if (tripled || backquoted)
+        {
+            // These strings can span lines.
+            string closing = tripled ? source[index .. index + 3] : "`";
+            size_t end = index + closing.length;
+            while (end < source.length && !startsAt(source, end, closing))
+            {
+                end += source[end] == '\\' && language.id != "d" && end + 1 < source.length ? 2 : 1;
+            }
+            end = end < source.length ? end + closing.length : end;
+            tokens ~= ScriptToken(ScriptToken.Kind.stringLiteral, source[index .. end]);
+            index = end;
+            continue;
+        }
         if (quote == '"' || quote == '\'')
         {
             size_t end = index + 1;

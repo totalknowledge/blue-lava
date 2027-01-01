@@ -4855,6 +4855,14 @@ bool scriptRequestedApis(string projectRoot, string scriptRelative, out string[]
     return true;
 }
 
+/// The APIs of modules, such as diagnostics, that the script at `scriptRelative` requests by name.
+string[] scriptRequestedNamedApis(string projectRoot, string scriptRelative)
+{
+    JSONValue descriptor;
+    return readScriptDescriptor(projectRoot, scriptRelative, descriptor) ?
+        jsonTexts(descriptor, "requiredNamedSurfaces") : null;
+}
+
 /// Adds `api` to or removes it from the APIs that the script at `scriptRelative` requests.
 bool requestScriptApi(string projectRoot, string scriptRelative, string api, bool requested, out string error)
 {

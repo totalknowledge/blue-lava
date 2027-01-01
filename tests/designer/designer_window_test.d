@@ -439,6 +439,28 @@ unittest
     assert(fixture.ui.text(fixture.find(scriptEditorIdentifier), text) == UiStatus.success);
     assert(text.length == "function start() {}\nx".length, text);
     fixture.expectIdle("A focused text field");
+    fixture.expectInterface("a suggestion for an engine call", {
+        sulfur_input_event typed;
+        typed.kind = sulfur_input_event_kind.SULFUR_INPUT_TEXT_COMMITTED;
+        typed.text = "\nbluelava.entity_cr";
+        fixture.send(typed);
+    });
+    fixture.expectInterface("choosing the suggestion", {
+        double x, y, width, height;
+        assert((cast(UiControlGeometry) fixture.ui).controlBounds(fixture.find(scriptSuggestionsIdentifier),
+            x, y, width, height) == UiStatus.success);
+        fixture.point(scriptSuggestionsIdentifier, 0, 15 - height / 2);
+        fixture.button(leftButton, true);
+        fixture.button(leftButton, false);
+    });
+    assert(fixture.ui.text(fixture.find(scriptEditorIdentifier), text) == UiStatus.success);
+    assert(text == "function start() {}\nx\nbluelava.entity_create()", text);
+    size_t anchor, caret;
+    assert(fixture.ui.getTextSelection(fixture.find(scriptEditorIdentifier), anchor, caret) == UiStatus.success);
+    assert(caret == text.length - 1);
+    assert(fixture.ui.text(fixture.find(scriptHintIdentifier), text) == UiStatus.success);
+    assert(text.length != 0 && text[0 .. 11] == "Argument 1:", text);
+    fixture.expectIdle("The hint for a call");
     fixture.expectInterface("choosing a tab", {
         assert(fixture.ui.selectTab(fixture.find(scriptTrustTabsIdentifier),
             fixture.find(scriptTrustModTabIdentifier)) == UiStatus.success);
