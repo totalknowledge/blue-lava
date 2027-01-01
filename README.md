@@ -367,6 +367,51 @@ The development CLI accepts one domain ID or UI definition ID per run. For examp
 
 The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
 
+### Run a local multiplayer test
+
+Choose **Build > Run local multiplayer** or run `bluelavacli run my-game --multiplayer`.
+The default starts two independent Players from one cook. Each gets temporary saves and
+preferences. Live reload is off. **Build > Stop multiplayer**, Ctrl+C, or the first
+process exit ends the group and removes the temporary data. Output identifies processes
+by name and PID. Child streams are discarded because they can contain credentials.
+
+For a reusable setup, save a private JSON file outside the project and pass
+`--launch-config PATH` in place of `--multiplayer`. To use the file in Designer,
+set `BLUELAVA_LAUNCH_CONFIG` to its absolute path before starting Designer.
+The same variable applies to CLI `--multiplayer`.
+
+```json
+{
+  "players": 2,
+  "instances": [
+    {"name": "Alice", "args": ["--new-game"], "overrides": {"--size": "960x540"}},
+    {"name": "Bob", "args": ["--new-game"], "overrides": {"--size": "800x450"}}
+  ]
+}
+```
+
+Use 1–16 players. Omitted entries get numbered names. Each argument is a separate
+string. Overrides follow common arguments and accept string values for `--size`,
+`--frames`, `--principal`, `--display-name`, `--connect`, `--network-ca`
+and `--manifest`. The launcher owns `--save-store` and `--user-config`.
+
+For a game supporting remote authority, replace each client's `--new-game` with
+`["--connect", "localhost:4433", "--principal", "alice", "--credential-file", "/private/alice.token", "--network-ca", "/private/ca.pem"]`,
+using distinct principals and credential files. To launch a compatible local server
+first, add this top-level field to the private profile. Supply your own server binary,
+certificate and deployment database with matching token grants. Use absolute paths.
+Only load trusted profiles. Keep tokens and keys in private files.
+
+```json
+"authority": {
+  "binary": "/opt/bluelava/bin/bluelava-server",
+  "args": ["--network-listen", "127.0.0.1:4433",
+           "--network-certificate", "/private/server.pem",
+           "--network-private-key", "/private/server.key",
+           "--deployment-config", "/private/deployment.wdb"]
+}
+```
+
 ### Look inside a running game
 
 Choose **Run with Designer Overlay** from the Build menu, or add `--designer-overlay` on the command line. The development Player then shows a panel at the right edge of the game's window. It works the same when Designer is closed.

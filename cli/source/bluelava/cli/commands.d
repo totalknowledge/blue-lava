@@ -1140,11 +1140,13 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
     // When forcing a full recook or using expansion/mod DB name overrides, run ContentCooker
     // explicitly before handing off to the development Player (which reuses unchanged DBs and
     // attaches DevelopmentLiveUpdater for live session updates).
-    if (options.force || options.expansionDatabaseNames.length != 0 || options.modDatabaseNames.length != 0)
+    string cookedRoot;
+    if (options.multiplayer || options.force || options.expansionDatabaseNames.length != 0 || options.modDatabaseNames.length != 0)
     {
         CookOptions cookOpts = buildCookOptions(options, locator);
         auto cooker = new ContentCooker();
         CookReport cookRep = cooker.cookProject(projectRoot, cookOpts);
+        cookedRoot = cookRep.buildRoot;
         printDiagnostics(cookRep.diagnostics);
         if (!cookRep.ok)
         {
@@ -1258,6 +1260,11 @@ private int runDevelopment(const CliOptions options, const CliRuntimeLocator loc
         if (workerPath.length != 0)
         {
             childEnvironment[scriptWorkerPathEnvironment] = workerPath.join(":");
+        }
+        if (options.multiplayer)
+        {
+            import bluelava.cli.multiplayer : runGroup;
+            return runGroup(options, cmd, cookedRoot, childEnvironment);
         }
         auto pid = spawnProcess(cmd, childEnvironment);
         return wait(pid);

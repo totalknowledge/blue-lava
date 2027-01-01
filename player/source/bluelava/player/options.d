@@ -95,6 +95,7 @@ struct PlayerOptions
     bool sizeGiven;
     string projectPath;
     bool devTrust;
+    string precookedRoot;
     string buildDirOverride;
     string gameDatabaseNameOverride;
     ulong liveReloadIntervalMs = 250;
@@ -180,6 +181,17 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
 
         static if (development)
         {
+            if (argument == "--precooked-root")
+            {
+                if (++index >= arguments.length || !arguments[index].length)
+                {
+                    error = "--precooked-root needs a cooked build directory.";
+                    return false;
+                }
+                options.precookedRoot = arguments[index];
+                options.noLiveReload = true;
+                continue;
+            }
             if (argument == "--domain" || argument == "--interface")
             {
                 if (options.runDomain.length || options.runInterface.length ||

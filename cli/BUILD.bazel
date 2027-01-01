@@ -58,6 +58,7 @@ d_library(
     srcs = [
         "source/bluelava/cli/commands.d",
         "source/bluelava/cli/options.d",
+        "source/bluelava/cli/multiplayer.d",
         "source/bluelava/cli/runtime_locator.d",
     ],
     imports = ["source"],
@@ -75,6 +76,15 @@ d_binary(
     deps = [":cli"],
     data = CLI_RUNTIME_DATA,
     linkopts = CLI_LINKOPTS,
+)
+
+d_test(
+    name = "multiplayer_test",
+    srcs = [
+        "source/bluelava/cli/multiplayer.d",
+        "source/bluelava/cli/options.d",
+    ],
+    imports = ["source"],
 )
 
 d_test(

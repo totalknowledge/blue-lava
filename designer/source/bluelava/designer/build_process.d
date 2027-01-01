@@ -71,6 +71,7 @@ final class BuildProcess : BuildRunner, RunInput
     private File outputReader;
     /// Open while a run that the Designer connects to waits for commands.
     private File inputWriter;
+    private bool multiplayer;
     private int exitDescriptor = -1;
     private sulfur_event_source outputSource;
     private sulfur_event_source exitSource;
@@ -109,7 +110,8 @@ final class BuildProcess : BuildRunner, RunInput
         try
         {
             File input = File(nullDevice);
-            if (arguments.canFind("--designer-link"))
+            multiplayer = arguments.canFind("--designer-multiplayer");
+            if (multiplayer || arguments.canFind("--designer-link"))
             {
                 Pipe commands = pipe();
                 input = commands.readEnd;
@@ -241,7 +243,12 @@ final class BuildProcess : BuildRunner, RunInput
     {
         try
         {
-            version (Windows)
+            if (multiplayer)
+            {
+                // EOF asks the supervisor to stop and reap every child before exiting.
+                releaseInput();
+            }
+            else version (Windows)
             {
                 kill(process, 1);
             }
