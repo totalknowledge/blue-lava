@@ -153,6 +153,21 @@ In **Input**, choose **Add context**, **Add action** and **Add key** to set up a
 
 Select an action to see what triggers it and what uses it. **Triggered by** lists its keys, buttons and sticks. **Used by** lists the scripts and cutscenes that read it, with buttons that open the script at that line or show the entity it is attached to. **Not used** means that nothing in the project reads the action. **Use cannot be determined** means that a script works out the name of the action while it runs, or that the project has a compiled script without readable source or a native module. For an action that nothing receives, choose what should react and a script under **Connect it**, then **Continue on Script page**. Designer reads the script files without running them.
 
+### Translate and preview a menu
+
+In **UI Designer**, save the interface and choose **Extract text**. Give each label and button a unique identifier first. Select a control to see its message key, translation and fallback source in the inspector. Enter a locale such as `fr`, edit the translation and choose **Save translation**. The **Default** field sets the project fallback. Select a language above the canvas to preview it, **Pseudo (+30%)** to stress the layout or **Source** to return to the original. Previewing leaves saved preferences and UI files alone.
+
+```sh
+bluelavacli extract my-game
+bluelavacli import-catalog my-game --catalog translated.json
+bluelavacli validate my-game
+bluelavacli run my-game --locale fr-CA
+```
+
+Send `project/game/asset/localization.json` to translators. Import replaces the whole catalog. Re-extracting updates source locations and keeps translations keyed by interface and control ID. Validation reports missing translations even when fallback can supply them. A missing regional translation falls back to the parent language, then the project default and finally the source label. Existing projects need no catalog.
+
+In **Translation**, enter plain text or plural forms such as `{"one":"{count} life","other":"{count} lives"}`. Set **Arguments** to `{"count":3}`. The **Fonts** field accepts an ordered list like `["content://@asset:fonts/menu.ttf"]`. **Assets** maps image resources, for example `{"content://@asset:play.png":"content://@asset:jouer.png"}`. Set `"rtl":true` on a locale in the catalog to request mirrored layout. Use fonts that cover the target scripts. In gameplay scripts, `bluelava.ui_set_locale("ja")` switches open menus without saving a player preference.
+
 ### Playtest a level or screen
 
 **Run** and **Build and Run** use the active editor selection. In **Domain Modeler**, select a domain or anything under it to play that level or menu. In **UI Designer**, open the screen to try. Switch to **Projects** or select the manifest to run the normal startup sequence. The Build menu and the bar under the page buttons name what Run starts, and the bar lists the startup screens and timeline that a selected level or screen skips. **Run project** runs the normal startup sequence without changing the selection. The bar also shows whether the last command failed, and **Show output** opens its log. Build and Run remembers your choice while the build runs. The bundle always uses the saved startup settings.

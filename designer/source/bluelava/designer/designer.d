@@ -1144,6 +1144,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private ButtonAction[] buttonActions;
     private string[] buttonActionTargets;
     private string[] ambientSoundOptions;
+    private string[] previewLanguages;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -9051,6 +9052,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             "Background: " ~ baseName(contentPath(uiDocument.sourceRoot(), background)));
         cast(void) ui.setEnabled(ui.findControl(designerChooseBackgroundIdentifier), supported);
         cast(void) ui.setEnabled(ui.findControl(designerClearBackgroundIdentifier), background.length != 0);
+        refreshLanguages();
         setField(designerCanvasStatusIdentifier, status);
         uiSelected = size_t.max;
         actionIndex = 0;
@@ -9085,6 +9087,115 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private void refreshLanguages()
+    {
+        import bluelava.cooking.localization : readCatalog;
+        bool previous = applyingFields;
+        applyingFields = true;
+        scope (exit) applyingFields = previous;
+        previewLanguages = ["", "pseudo"];
+        if (uiDocument !is null)
+        {
+            uiDocument.previewCatalog = null;
+            try
+            {
+                auto catalog = readCatalog(uiDocument.sourceRoot());
+                uiDocument.previewCatalog = catalog.data.toString();
+                previewLanguages ~= catalog.locales;
+            }
+            catch (Exception ex) { showStatus(ex.msg); }
+        }
+        UiDropdownItem[] items;
+        ulong selected = 1;
+        foreach (i, name; previewLanguages)
+        {
+            items ~= UiDropdownItem(i + 1, 0, i + 1, i == 0 ? "Source" : i == 1 ? "Pseudo (+30%)" : name);
+            if (uiDocument !is null && name == uiDocument.previewLocale) selected = i + 1;
+        }
+        auto control = ui.findControl(languageSelector);
+        cast(void) ui.setDropdownItems(control, items);
+        cast(void) ui.selectDropdownItem(control, selected);
+    }
+
+    private void showLanguageFields(string id, string literal)
+    {
+        import bluelava.modules.ui.localization : UiCatalog;
+        import std.json : JSONType;
+        if (uiDocument is null || !uiDocument.previewCatalog.length) return;
+        auto catalog = UiCatalog(uiDocument.previewCatalog);
+        string locale = uiDocument.previewLocale;
+        if (!(locale in catalog.data["locales"])) locale = catalog.fallback;
+        auto entry = catalog.data["locales"][locale];
+        string address = uiDocument.identifier() ~ "." ~ id;
+        string key = catalog.keyFor(address);
+        auto translation = address in catalog.data["bindings"];
+        setField(languageArguments, translation && ("arguments" in *translation) ?
+            (*translation)["arguments"].toString() : "");
+        string origin;
+        string resolved = catalog.label(address, locale, literal, origin);
+        string value;
+        if (auto field = key in entry["messages"])
+            value = field.type == JSONType.string ? field.str : field.toString();
+        setField(languageName, locale);
+        setField(languageDefault, catalog.fallback);
+        setField(languageKey, key);
+        setField(languageValue, value);
+        setField(languageFonts, "fonts" in entry ? entry["fonts"].toString() : "");
+        setField(languageAssets, "assets" in entry ? entry["assets"].toString() : "");
+        string status = !key.length ? "Unbound" : origin == locale ? "Explicit" :
+            origin.length ? "Missing · inherited from " ~ origin : "Missing · source";
+        setField(languageStatus, status ~ " · " ~ resolved ~ uiDocument.localizationWarning);
+    }
+
+    private void editLanguage(bool extract)
+    {
+        import bluelava.cooking.localization : readCatalog, saveCatalog, extractCatalog;
+        import std.json : JSONValue, parseJSON;
+        import std.exception : enforce;
+        import std.algorithm : startsWith;
+        if (uiDocument is null) return;
+        try
+        {
+            string root = uiDocument.sourceRoot();
+            auto catalog = readCatalog(root);
+            extractCatalog(root, catalog);
+            string name = fieldText(languageName);
+            if (!extract)
+            {
+                enforce(name.length && name != "pseudo", "Enter a locale");
+                auto locales = catalog.data["locales"];
+                auto entry = name in locales ? locales[name] : parseJSON(`{"messages":{}}`);
+                catalog.data["default"] = fieldText(languageDefault);
+                foreach (i, field; [languageFonts, languageAssets])
+                {
+                    string json = fieldText(field);
+                    string property = i ? "assets" : "fonts";
+                    if (json.length) entry[property] = parseJSON(json);
+                    else entry.object.remove(property);
+                }
+                string key = fieldText(languageKey);
+                if (key.length && uiSelected < uiDocument.nodes.length)
+                {
+                    string id = uiDocument.identifier() ~ "." ~ uiDocument.nodes[uiSelected].identifier;
+                    enforce(id in catalog.data["bindings"], "Save a label before binding it");
+                    catalog.data["bindings"][id]["key"] = key;
+                    string args = fieldText(languageArguments);
+                    if (args.length) catalog.data["bindings"][id]["arguments"] = parseJSON(args);
+                    else catalog.data["bindings"][id].object.remove("arguments");
+                    string value = fieldText(languageValue);
+                    if (!value.length) entry["messages"].object.remove(key);
+                    else entry["messages"][key] = value.startsWith("{\"") ? parseJSON(value) : JSONValue(value);
+                }
+                catalog.data["locales"][name] = entry;
+            }
+            saveCatalog(root, catalog);
+            if (!extract) uiDocument.previewLocale = name;
+            showInterface(uiSelected);
+            showStatus(extract ? "Extracted UI text into asset/localization.json" : "Saved translations for " ~ name);
+        }
+        catch (Exception ex) { showStatus(ex.msg); }
+    }
+
     private void showInterfaceInspector()
     {
         applyingFields = true;
@@ -9101,6 +9212,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         setField(designerSelectionIdentifier, selection);
         setField(designerIdentifierField, identifier);
+        showLanguageFields(identifier, text);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
         bool image = uiDocument !is null && uiDocument.isImage(uiSelected);
@@ -10823,6 +10935,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return true;
         }
+        if (event.controlIdentifier == languageSelector && event.kind == UiEventKind.dropdownSelectionChanged)
+        {
+            if (!applyingFields && uiDocument !is null && event.itemId && event.itemId <= previewLanguages.length)
+            {
+                uiDocument.previewLocale = previewLanguages[event.itemId - 1];
+                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                showInterfaceInspector();
+            }
+            return true;
+        }
         if (event.controlIdentifier == designerShowHiddenIdentifier && event.kind == UiEventKind.checkboxChanged)
         {
             uiShowHidden = event.value == 1;
@@ -10998,6 +11120,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 openSelector("Import audio", UiFileSelectorMode.file, buildPath(interfaceSourceRoot(), "audio"),
                     soundExtensions, (string path) { chooseSound(path, false); });
                 return true;
+            case languageExtract: editLanguage(true); return true;
+            case languageSave: editLanguage(false); return true;
             case designerNewIdentifier: beginNewInterface(); return true;
             case designerRenameIdentifier: beginRenameInterface(); return true;
             case designerDeleteInterfaceIdentifier: beginDeleteInterface(); return true;

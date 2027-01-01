@@ -3,6 +3,8 @@
 
 module bluelava.modules.ui.sulfur_provider;
 
+import bluelava.modules.ui.localization : UiLanguageAccess;
+
 import bluelava.core.context : EngineContext, EventBatchSubscription;
 import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
@@ -228,7 +230,7 @@ private enum uint controllerDirectionalDown = 545;
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
     SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
-    UiControlGeometry, UiControlMotion, UiControlStacking, UiTextEditing
+    UiControlGeometry, UiControlMotion, UiControlStacking, UiTextEditing, UiLanguageAccess
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -3377,6 +3379,53 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     }
 
     /// The font created from the font resource `identifier`, or null when it cannot be read.
+    void setLanguageImage(UiControlHandle handle, string resource, double width, double height)
+    {
+        auto found = handle.value in controls;
+        if (!found || !found.nativeControl() || context.resourceCache() is null) return;
+        ResourceHandle bytes;
+        if (context.resourceCache().acquireBytes(resource, bytes) != SULFUR_STATUS_SUCCESS) return;
+        scope (exit) bytes.release();
+        sulfur_visual* visual;
+        if (sulfur_visual_load_memory(bytes.bytes().ptr, bytes.bytes().length,
+            resource.toStringz, &visual) != SULFUR_STATUS_SUCCESS) return;
+        auto raster = sulfur_visual_get_image(visual);
+        auto status = raster ? sulfur_ui_control_set_image_data(found.nativeControl(), cast(sulfur_image*) raster) :
+            sulfur_ui_control_set_icon(found.nativeControl(), visual, width, height);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            sulfur_visual_destroy(visual);
+            return;
+        }
+        if (found.image !is null) sulfur_visual_destroy(found.image);
+        found.image = visual;
+    }
+
+    // The canvas borrows Designer's graphics context. Limit its font chain and
+    // direction to layout and drawing of the preview itself.
+    private sulfur_graphics_font*[] previewFonts;
+    private bool previewRtl;
+
+    void usePreviewFonts(bool active)
+    {
+        if (previewGraphics !is null && (previewFonts.length || previewRtl))
+            sulfur_graphics_set_text_preferences(previewGraphics,
+                active ? previewFonts.ptr : null, active ? previewFonts.length : 0, active && previewRtl);
+    }
+
+    void setLanguageFonts(string[] fonts, bool rtl)
+    {
+        sulfur_graphics_font*[] chain;
+        foreach (resource; fonts)
+            if (auto font = styleFont(resource)) chain ~= font;
+        if (previewMode)
+        {
+            previewFonts = chain;
+            previewRtl = rtl;
+        }
+        sulfur_ui_set_text_preferences(ui, chain.ptr, chain.length, rtl);
+    }
+
     private sulfur_graphics_font* styleFont(string identifier)
     {
         if (auto existing = identifier in styleFonts)
@@ -4735,6 +4784,38 @@ unittest
     }
     assert(provider.destroyControl(parent));
     assert(provider.openBlockingModals == 0);
+}
+
+unittest
+{
+    import bluelava.modules.ui.localization : UiCatalog;
+    auto catalog = UiCatalog(`{"default":"en","bindings":{"menu.title":{"key":"title"}},
+        "locales":{"en":{"messages":{"title":"Play"}},
+        "fr":{"messages":{"title":"Démarrer une nouvelle aventure extraordinaire"}},
+        "ja":{"messages":{"title":"ゲームを始める"}},
+        "ar":{"rtl":true,"messages":{"title":"ابدأ اللعبة 123"}}}}`);
+    foreach (width; [800, 1280])
+    {
+        auto preview = new SulfurUiModule(null);
+        assert(preview.initializePreview(null, width, 600));
+        scope (exit) preview.shutdownModule();
+        foreach (i, locale; ["en", "fr-CA", "ja", "ar", "de", "en"])
+        {
+            preview.clearPreview();
+            catalog.preferences(preview, locale);
+            auto label = UiControlDescription(UiControlKind.label, "title");
+            label.text = "Original";
+            catalog.apply(label, "menu", locale);
+            UiControlHandle handle;
+            UiFailure failure;
+            assert(preview.createControl(UiControlHandle.init, label, handle, failure) == UiStatus.success);
+            assert(preview.arrangePreview(width, 600));
+            string shown;
+            assert(preview.text(handle, shown) == UiStatus.success);
+            assert(shown == ["Play", "Démarrer une nouvelle aventure extraordinaire",
+                "ゲームを始める", "ابدأ اللعبة 123", "Play", "Play"][i]);
+        }
+    }
 }
 
 unittest

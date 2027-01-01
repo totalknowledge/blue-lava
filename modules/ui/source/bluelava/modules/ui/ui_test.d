@@ -876,13 +876,60 @@ unittest
     assert(gone.message == "ui_set_text: ui: control not found");
 }
 
+unittest
+{
+    import bluelava.modules.ui.localization : UiCatalog, placeholders;
+    import std.algorithm : canFind;
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    auto provider = new InMemoryUiDefProvider();
+    provider.catalog = `{"default":"en","bindings":{"menu.play":{"key":"start"}},
+        "locales":{"en":{"messages":{"start":"Play {name}"}},
+        "fr":{"messages":{"start":"Démarrer la partie avec {name}"}},
+        "ja":{"messages":{"start":"開始 {name}"}},"ar":{"messages":{"start":"ابدأ {name}"}}}}`;
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+    UiDefinition menu;
+    menu.identifier = "menu";
+    menu.root = UiControlDescription(UiControlKind.button, "play");
+    menu.root.text = "Source";
+    UiInterfaceHandle instance;
+    UiFailure failure;
+    UiInstantiateOptions options;
+    options.instanceIdentifier = "test";
+    assert(manager.instantiateDefinition(menu, "", options, instance, failure) == UiStatus.success);
+    auto handle = manager.findControlInInterface(instance, "play");
+    foreach (i, locale; ["en", "fr-CA", "ja", "ar", "de", "pseudo", "en"])
+    {
+        assert(manager.setLocale(locale));
+        string text;
+        assert(fixture.ui.text(handle, text) == UiStatus.success);
+        assert(text.canFind(["Play", "Démarrer", "開始", "ابدأ", "Play", "⟦", "Play"][i]), text);
+        assert(placeholders(text) == ["{name}"]);
+        assert(handle == manager.findControlInInterface(instance, "play") && menu.root.text == "Source");
+    }
+    string origin;
+    auto catalog = UiCatalog(provider.catalog);
+    assert(catalog.resolve("fr-CA", "start", "", origin, 0, ["name":"Zoë"]) ==
+        "Démarrer la partie avec Zoë" && origin == "fr");
+}
+
 private final class InMemoryUiDefProvider : ResourceProvider, UiDefinitionProvider
 {
     UiDefinition[string] defs;
+    string catalog;
 
-    bool exists(ResourceId id) { return (id.value in defs) !is null; }
+    bool exists(ResourceId id) { return (id.value in defs) !is null ||
+        (id.value == "@asset:localization.json" && catalog.length); }
     ResourceMetadata metadata(ResourceId id) { return ResourceMetadata(id); }
-    OwnedResource retrieve(ResourceId id) { return OwnedResource(id); }
+    OwnedResource retrieve(ResourceId id)
+    {
+        OwnedResource result;
+        result.identifier = id;
+        if (id.value == "@asset:localization.json") result.bytes = cast(immutable(ubyte)[]) catalog;
+        return result;
+    }
     void release(ResourceId id) {}
     void destroy() { defs.clear(); }
 

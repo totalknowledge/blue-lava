@@ -9,7 +9,7 @@ windows_runtime_dlls(name = "windows_runtime_dlls")
 
 d_library(
     name = "ui_api",
-    srcs = ["source/bluelava/modules/ui/api.d"],
+    srcs = ["source/bluelava/modules/ui/api.d", "source/bluelava/modules/ui/localization.d"],
     imports = ["source"],
 )
 
