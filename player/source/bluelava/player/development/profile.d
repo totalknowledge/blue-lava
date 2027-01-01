@@ -78,7 +78,8 @@ ulong threadProcessorTime() nothrow @nogc
         ulong cycles;
         if (cyclesPerMicrosecond == 0 || !QueryThreadCycleTime(GetCurrentThread(), &cycles))
             return 0;
-        return cast(ulong) (cycles * (1000.0 / cyclesPerMicrosecond));
+        // DMD 2.112 crashes when it converts a floating-point value straight to ulong here.
+        return cast(long) (cycles * (1000.0 / cyclesPerMicrosecond));
     }
     else
         return 0;
