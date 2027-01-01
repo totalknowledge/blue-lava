@@ -335,6 +335,7 @@ ui_set_script_value(key: text, value: number)
 ui_bind_script_value(control: integer, key: text, direction: text) -> integer
 
 [scene]
+scene_path(domain: integer, entity: integer, x: number, y: number, z: number, endX: number, endY: number, endZ: number, radius: number, height: number) -> text
 scene_play_animation(domain: integer, entity: integer, animation: text, loop?: integer, speed?: number)
 scene_set_animation_speed(domain: integer, entity: integer, speed: number)
 scene_animation_speed(domain: integer, entity: integer) -> number

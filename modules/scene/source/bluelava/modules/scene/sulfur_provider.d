@@ -821,6 +821,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
             !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent() ||
             !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent() ||
+            !registerComponentType!SceneNavigationComponent() ||
             !registerComponentType!SceneEffectsComponent() || !registerComponentType!SceneLightComponent() ||
             !registerComponentType!SceneViewComponent() || !registerComponentType!SceneMaterialComponent())
             return false;

@@ -735,6 +735,12 @@ public bool parsePrefabJson(string jsonText, string fallbackId, out Prefab prefa
                             {
                                 PrefabComponentTemplate ct;
                                 ct.typeIdentifier = jStr(cItem, "typeIdentifier");
+                                import bluelava.core.navigation : Navigation, navigationType;
+                                if (ct.typeIdentifier == navigationType)
+                                {
+                                    auto grid = Navigation.paint(parseJSON(cItem["properties"]["surface"].str));
+                                    cItem["properties"]["surface"] = grid.cook();
+                                }
                                 if (auto props = "properties" in cItem)
                                 {
                                     if (props.type == JSONType.object)
