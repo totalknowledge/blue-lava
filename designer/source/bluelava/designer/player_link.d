@@ -37,7 +37,9 @@ struct LinkedRun
     string resource;
     int line;
     bool capturing;
-    size_t frames;
+    size_t frames, selected;
+    ulong frame;
+    string[] breakdown;
     string notice;
     /// Why each script that cannot stop at breakpoints cannot.
     string[string] unsupported;
@@ -150,6 +152,13 @@ final class PlayerLink
             case "capture":
                 state.capturing = value["capturing"].boolean;
                 state.frames = value["frames"].get!size_t;
+                state.breakdown = null;
+                if ("breakdown" in value)
+                {
+                    state.selected = value["selected"].get!size_t;
+                    state.frame = value["frame"].get!ulong;
+                    foreach (row; value["breakdown"].array) state.breakdown ~= row.str;
+                }
                 break;
             case "ended":
                 state = LinkedRun.init;

@@ -111,6 +111,7 @@ enum runStepIdentifier = "designer.run.step";
 enum runContinueIdentifier = "designer.run.continue";
 enum runStepIntoIdentifier = "designer.run.step-into";
 enum runStepOverIdentifier = "designer.run.step-over";
+enum runProfile = "designer.run.profile.";
 enum runCaptureIdentifier = "designer.run.capture";
 enum runStopIdentifier = "designer.run.stop";
 enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
@@ -3290,12 +3291,35 @@ private UiControlDescription runBar()
         hasPaddingInsets: true,
         paddingInsets: UiInsets(4, 0, 4, 2),
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [next, last, liveRunRow()],
+        children: [next, last, liveRunRow(), liveProfile()],
     };
     return bar;
 }
 
 /// What a run with the Designer overlay does, with the controls the overlay has as well.
+private UiControlDescription liveProfile()
+{
+    UiControlDescription list = {
+        kind: UiControlKind.collection, identifier: runProfile ~ "rows",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 154)),
+    };
+    list.collection.itemExtent = 22;
+    UiControlDescription navigation = {
+        kind: UiControlKind.row, gap: 4, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            modelerButton(runProfile ~ "previous", "Previous frame", "Inspect the preceding frame"),
+            modelerButton(runProfile ~ "next", "Next frame", "Inspect the following frame"),
+            modelerButton(runProfile ~ "latest", "Latest", "Follow the latest captured frame"),
+            modelerButton(runProfile ~ "export", "Export capture", "Write the measured frames as JSON"),
+        ],
+    };
+    UiControlDescription panel = {
+        kind: UiControlKind.column, identifier: runProfile ~ "panel", visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: [navigation, list],
+    };
+    return panel;
+}
+
 private UiControlDescription liveRunRow()
 {
     UiControlDescription state = statusField(runStateIdentifier, "");
@@ -3315,6 +3339,7 @@ private UiControlDescription liveRunRow()
     add(runPauseIdentifier, "Pause", "Pause or resume the simulation", 72);
     add(runStepIdentifier, "Step simulation", "Advance the paused simulation by one step", 112);
     add(runCaptureIdentifier, "Start capture", "Start or stop measuring frames", 100);
+    add(runProfile ~ "toggle", "Profile", "Show systems and workloads for a captured frame", 72);
     add(runStopIdentifier, "Stop game", "End the running game", 80);
     UiControlDescription row = {
         kind: UiControlKind.row,

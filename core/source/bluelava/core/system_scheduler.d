@@ -4,6 +4,7 @@
 module bluelava.core.system_scheduler;
 
 import bluelava.core.types : validIdentifier;
+import bluelava.core.development : SystemOrigin, runningSystem;
 import bluelava.sulfur.native : sulfur_scheduler_run_native;
 import core.atomic : atomicLoad, atomicStore, cas;
 import core.thread : Thread, thread_attachThis, thread_detachThis;
@@ -356,6 +357,7 @@ package SystemStatus buildPhaseExecutionPlan(SystemPhase phase,
 
 private struct NativeRangeBatch
 {
+    SystemOrigin origin;
     void delegate(ulong, ulong, uint) callback;
     shared bool failed;
 }
@@ -381,6 +383,9 @@ extern(C) private void invokeNativeRange(void* rawUser, ulong first, ulong end, 
     try
     {
         NativeRangeBatch* batch = cast(NativeRangeBatch*) rawUser;
+        auto previous = runningSystem;
+        runningSystem = batch.origin;
+        scope (exit) runningSystem = previous;
         batch.callback(first, end, worker);
     }
     catch (Exception)
@@ -399,6 +404,7 @@ package uint executeScheduledRange(ulong elementCount, double workEstimate,
         return 0;
     }
     NativeRangeBatch batch;
+    batch.origin = runningSystem;
     batch.callback = callback;
     double est = workEstimate > 0.0 ? workEstimate : 1.0;
     uint workers = sulfur_scheduler_run_native(elementCount, est,

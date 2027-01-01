@@ -1418,6 +1418,13 @@ unittest
     controller.appendOutput("\x1e{\"kind\":\"breakpoints\",\"breakpoints\":[]}\n");
     assert(!ui.visible[scriptBreakpointsIdentifier]);
 
+    controller.appendOutput("\x1e" ~ `{"kind":"capture","capturing":false,"frames":4,"frame":2,"selected":2,"breakdown":["level / move","Math #1"]}` ~ "\n");
+    controller.onUiEvent(buttonEvent(runProfile ~ "toggle"));
+    assert(ui.visible[runProfile ~ "panel"]);
+    assert(ui.itemsByControl[runProfile ~ "rows"].canFind!(id => ui.items[id].text == "level / move"));
+    controller.onUiEvent(buttonEvent(runProfile ~ "previous"));
+    assert(runner.sent[$-1].canFind("framePrevious"));
+
     // The state goes with the run, and the project keeps its files.
     runner.running = false;
     controller.buildFinished(0);

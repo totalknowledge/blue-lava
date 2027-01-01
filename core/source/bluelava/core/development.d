@@ -26,6 +26,39 @@ interface FrameProfiler
     void leave();
 }
 
+/// Identity carried through scheduler callbacks. Thread-local state is restored on nested calls.
+struct SystemOrigin
+{
+    string domain, system, phase;
+}
+
+SystemOrigin runningSystem;
+
+/// A submission can outlive its capture. Keep only values here, never a profiler or device handle.
+struct WorkTicket
+{
+    ulong capture, id, submitted;
+    SystemOrigin origin;
+    string kind, name;
+}
+
+struct WorkMetrics
+{
+    enum unknown = ulong.max;
+    ulong partitions = unknown, devices = unknown, workers = unknown;
+    ulong upload = unknown, readback = unknown, host = unknown, device = unknown, elapsed = unknown;
+    string path;
+}
+
+/// Optional finer-grained hooks. Durations of concurrent invocations are never added to frame time.
+interface SimulationProfiler
+{
+    ulong cpuNow();
+    void invocation(SystemOrigin origin, ulong elapsed, ulong cpuStart, ulong cpuEnd, bool parallel);
+    WorkTicket submit(SystemOrigin origin, string kind, string name);
+    void complete(WorkTicket ticket, string status, WorkMetrics metrics);
+}
+
 /// Holds the simulation between two ticks or inside a script call.
 interface SimulationHold
 {

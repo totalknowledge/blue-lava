@@ -392,6 +392,10 @@ To measure a run without the overlay, also without a window, name a file for the
 ./bin/bluelavacli run my-game --headless --frames 600 --profile-output profile.json --profile-frames 300
 ```
 
+Select a captured frame in **Profile** to see the simulation tick, domains and systems. In a connected Designer run, open **Profile** and use **Previous frame**, **Next frame** or **Latest** to inspect the same details. Domain elapsed time measures the whole advance. System rows accumulate calls by domain, system and phase. Their elapsed times can overlap on parallel workers, so don't add them to estimate frame duration. CPU time measures the calling thread.
+
+In the JSON export, each frame includes `tick`, `domains`, `systems` and `workloads`. Match a Compute dispatch, Compute batch or Math job across frames by workload ID. `submittedTick` records submission and `completionObservedTick` records when the engine collected the result, which can be later than hardware completion. A job still pending at capture end has no completion observation. Sulfur reports participating device counts for Math, without individual device names. Times are nanoseconds and unavailable counters are `null`. Each frame retains up to 256 system/domain rows and 256 workload events, with smaller limits for long captures. `detailsDropped` counts omitted details.
+
 Bundles and packages contain the production Player, which has none of these tools.
 
 ### Record a gameplay movie

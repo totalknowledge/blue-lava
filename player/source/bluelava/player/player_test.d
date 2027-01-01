@@ -4058,3 +4058,59 @@ unittest
     }
     assert(probe.atPlay == 6 && probe.resource == "game://@audio:click.wav");
 }
+
+// A headless system hands work to Sulfur and collects it on a later tick.
+// Profiling must neither consume the job nor change the result.
+unittest
+{
+    import bluelava.core.system : SystemDescriptor, SystemPhase, SystemStatus, SystemExecutionContext;
+    import bluelava.modules.math.api;
+    import bluelava.player.development.profile : FrameCapture, ProfileCounters;
+    import bluelava.sulfur.native : SULFUR_STATUS_SUCCESS;
+    import std.json : parseJSON, JSONType;
+
+    PlayerOptions options;
+    options.headless = true;
+    auto context = createPlayerContext(options, null, &registerHeadlessProviders);
+    scope (exit) context.destroy();
+    assert(context.modules().activateCapabilities([mathCapability]) == ModuleActivationStatus.success);
+    auto math = cast(MathCapability) context.modules().capabilityProvider(mathCapability);
+    DomainConfig config;
+    config.name = config.identifier = config.description = "jobs";
+    config.stepMode = DomainStepMode.manual;
+    Domain domain;
+    assert(context.domains().create(config, domain) == DomainStatus.success);
+    SystemDescriptor producer;
+    producer.identifier = producer.displayName = "sum";
+    MathWorkloadHandle job;
+    ComputeFailure failure;
+    assert(domain.systems().register(producer, (ref SystemExecutionContext state) {
+        return math.submitArrayOperation(MathArrayOperation.add, [1.0, 2.0], [10.0, 20.0], job, failure)
+            == ComputeStatus.success;
+    }) == SystemStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    auto capture = new FrameCapture(ProfileCounters.init);
+    double[] baseline;
+    foreach (enabled; [false, true])
+    {
+        context.development().profiler = enabled ? capture : null;
+        if (enabled) capture.frame(0, 7);
+        assert(domain.systems().executePhase(SystemPhase.update, 1000) == SystemStatus.success);
+        assert(context.tick() == SULFUR_STATUS_SUCCESS);
+        if (enabled) capture.frame(1000, 8);
+        double[] values;
+        assert(math.waitArrayOperation(job, values, failure) == ComputeStatus.success);
+        assert(values == [11.0, 22.0]);
+        if (!enabled) baseline = values;
+        else assert(values == baseline);
+    }
+    capture.frame(2000, 9);
+    auto frames = parseJSON(capture.toJson("jobs", true, false))["frames"].array;
+    auto submission = frames[0]["workloads"][0], result = frames[1]["workloads"][0];
+    assert(submission["status"].str == "submitted" && submission["id"] == result["id"]);
+    assert(result["domain"].str == "jobs" && result["system"].str == "sum");
+    assert(result["submittedTick"].integer == 7 && result["completionObservedTick"].integer == 8);
+    assert(result["elapsed"].type != JSONType.null_);
+    context.development().profiler = null;
+}

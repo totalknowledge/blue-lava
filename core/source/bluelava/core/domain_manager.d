@@ -30,6 +30,19 @@ extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
             if (domain.state() == DomainLifecycleState.running &&
                 domain.stepMode() != DomainStepMode.manual)
             {
+                import bluelava.core.development : SimulationProfiler, SystemOrigin;
+                import core.time : MonoTime;
+                auto observer = cast(SimulationProfiler)development.profiler;
+                MonoTime start;
+                ulong cpu;
+                if (observer !is null)
+                {
+                    cpu = observer.cpuNow();
+                    start = MonoTime.currTime;
+                }
+                scope (exit) if (observer !is null)
+                    observer.invocation(SystemOrigin(domain.identifier()),
+                        (MonoTime.currTime - start).total!"nsecs", cpu, observer.cpuNow(), false);
                 if (singleStep)
                     cast(void) domain.advanceOneStep(context.delta_ns);
                 else

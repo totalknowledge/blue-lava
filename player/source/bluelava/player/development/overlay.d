@@ -941,6 +941,8 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             value(names[index], sample.cpu[section], previous.cpu[section], capture.counters.available(section));
         value("CPU engine thread, all", sample.engineThread, previous.engineThread, capture.counters.cpuClock);
         value("GPU", 0, 0, false, "unavailable. " ~ capture.counters.gpuUnavailable);
+        foreach (line; breakdown(sample))
+            rows ~= Row(rows.length + 1, 0, line);
         frameList.show(rows);
     }
 

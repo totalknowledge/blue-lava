@@ -6,6 +6,7 @@ module bluelava.modules.math.sulfur_provider;
 import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.shader.script : ScriptShaderApi;
 import bluelava.core.context : EngineContext;
+import bluelava.core.development : SimulationProfiler, runningSystem, WorkTicket, WorkMetrics;
 import bluelava.core.domain : Domain, DomainDestroyedEvent, domainDestroyedEventType;
 import bluelava.core.domain_types : DomainLifecycleState;
 import bluelava.core.module_descriptors;
@@ -211,6 +212,7 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         ComputeSchedule schedule;
         Domain domain;
         bool requested;
+        WorkTicket ticket;
         ulong dispatches;
         size_t executions;
 
@@ -222,6 +224,7 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
 
     private static final class Execution
     {
+        WorkTicket ticket;
         sulfur_compute_execution* native;
         sulfur_compute_batch batch;
         sulfur_compute_stage[] stages;
@@ -230,6 +233,9 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
 
     private static final class MathWorkload
     {
+        WorkTicket ticket;
+        bool measured;
+        sulfur_math_diagnostics diagnostics;
         sulfur_scheduler_native_job* native;
         const(double)[] left, right;
         double[] values;
@@ -309,7 +315,9 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         foreach (workload; mathWorkloads)
         {
             sulfur_scheduler_native_job_cancel(workload.native);
-            cast(void) sulfur_scheduler_native_job_join(workload.native, null);
+            sulfur_scheduler_native_result result;
+            if (sulfur_scheduler_native_job_join(workload.native, &result) == SULFUR_STATUS_SUCCESS)
+                reportMath(workload, result);
             sulfur_scheduler_native_job_release(workload.native);
         }
         mathWorkloads = null;
@@ -430,11 +438,69 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         return ComputeStatus.success;
     }
 
+    private SimulationProfiler observer()
+    {
+        return cast(SimulationProfiler)context.development().profiler;
+    }
+
+    private static ulong nanos(double seconds)
+    {
+        if (!(seconds >= 0 && seconds < 9e9)) return WorkMetrics.unknown;
+        return cast(long)(seconds * 1e9 + 0.5);
+    }
+
+    private static WorkMetrics directMetrics(const ref sulfur_compute_timing timing)
+    {
+        WorkMetrics metrics;
+        metrics.path = "direct";
+        metrics.host = nanos(timing.host_seconds);
+        if (timing.device_time_available) metrics.device = nanos(timing.device_seconds);
+        return metrics;
+    }
+
+    private void reportMath(MathWorkload workload, const ref sulfur_scheduler_native_result result)
+    {
+        if (!workload.ticket.id) return;
+        auto sink = observer();
+        if (sink is null) return;
+        WorkMetrics metrics;
+        if (workload.measured)
+        {
+            auto d = &workload.diagnostics;
+            metrics.path = d.path == sulfur_math_execution_path.SULFUR_MATH_EXECUTION_SCHEDULED ?
+                "scheduled" : d.path == sulfur_math_execution_path.SULFUR_MATH_EXECUTION_NATIVE ?
+                "native" : "unavailable";
+            metrics.partitions = d.partitions;
+            metrics.workers = d.native_workers;
+            metrics.devices = d.participating_devices;
+            metrics.elapsed = nanos(d.elapsed_seconds);
+            if (d.participating_devices)
+            {
+                metrics.upload = nanos(d.upload_seconds);
+                metrics.readback = nanos(d.readback_seconds);
+                metrics.host = nanos(d.compute_host_seconds);
+                if (d.compute_device_seconds > 0) metrics.device = nanos(d.compute_device_seconds);
+            }
+        }
+        sink.complete(workload.ticket, result.cancelled ? "cancelled" : statusText(result.status), metrics);
+        workload.ticket = WorkTicket.init;
+    }
+
+    private WorkTicket submitDirect(Workload workload)
+    {
+        auto sink = observer();
+        if (sink is null) return WorkTicket.init;
+        auto origin = runningSystem;
+        if (!origin.domain.length && workload.domain !is null) origin.domain = workload.domain.identifier();
+        return sink.submit(origin, "Compute", workload.programResource);
+    }
+
     ComputeStatus dispatch(ComputeWorkloadHandle handle, out ComputeFailure failure)
     {
         Workload workload = findWorkload(handle);
         if (workload is null)
             return fail(failure, ComputeStatus.workloadNotFound, "no workload " ~ to!string(handle.value));
+        if (!workload.requested) workload.ticket = submitDirect(workload);
         workload.requested = true;
         return ComputeStatus.success;
     }
@@ -462,9 +528,15 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         }
         execution.batch.stages = execution.stages.ptr;
         execution.batch.stage_count = cast(uint) execution.stages.length;
+        auto sink = observer();
+        if (sink !is null)
+            execution.ticket = sink.submit(runningSystem, "Compute batch", handles.length.to!string ~ " stages");
         const status = sulfur_compute_submit_batch(&execution.batch, &execution.native);
         if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (sink !is null) sink.complete(execution.ticket, statusText(status), WorkMetrics.init);
             return fail(failure, ComputeStatus.failed, "submitting the batch: " ~ statusText(status));
+        }
         foreach (workload; execution.workloads)
             ++workload.executions;
         handle = ComputeExecutionHandle(nextHandle++);
@@ -493,10 +565,15 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         workload.left = left.idup;
         workload.right = right.idup;
         workload.values.length = left.length;
+        auto sink = observer();
+        if (sink !is null) workload.ticket = sink.submit(runningSystem, "Math", operation.to!string);
         auto status = sulfur_scheduler_submit_native(&evaluateArrayOperation, cast(void*) workload, null,
             &workload.native);
         if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (sink !is null) sink.complete(workload.ticket, statusText(status), WorkMetrics.init);
             return fail(failure, ComputeStatus.failed, "submitting the math workload: " ~ statusText(status));
+        }
         handle = MathWorkloadHandle(nextHandle++);
         mathWorkloads[handle.value] = workload;
         return ComputeStatus.success;
@@ -512,6 +589,7 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         auto status = sulfur_scheduler_native_job_join(workload.native, &result);
         if (status != SULFUR_STATUS_SUCCESS)
             return fail(failure, ComputeStatus.failed, "waiting for the math workload: " ~ statusText(status));
+        reportMath(workload, result);
         sulfur_scheduler_native_job_release(workload.native);
         mathWorkloads.remove(handle.value);
         if (result.status != SULFUR_STATUS_SUCCESS)
@@ -528,6 +606,9 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
         scope (exit) sulfur_math_context_destroy(math);
+        // The worker owns the context. Snapshot plain values here and publish only after the normal join.
+        scope (exit) if (workload.ticket.id)
+            workload.measured = sulfur_math_last_diagnostics(math, &workload.diagnostics) == SULFUR_STATUS_SUCCESS;
         auto left = workload.left.ptr;
         auto right = workload.right.ptr;
         auto values = workload.values.ptr;
@@ -544,6 +625,16 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
     private sulfur_status finishExecution(ulong id)
     {
         auto execution = executions[id];
+        // Destroy already waits for this execution. At this same synchronization point
+        // collect its cached timing before destroying it. No polling or buffer reads.
+        auto sink = observer();
+        if (sink !is null && execution.ticket.id)
+        {
+            sulfur_compute_timing timing;
+            auto waited = sulfur_compute_wait(execution.native, &timing);
+            sink.complete(execution.ticket, statusText(waited),
+                waited == SULFUR_STATUS_SUCCESS ? directMetrics(timing) : WorkMetrics.init);
+        }
         auto status = sulfur_compute_execution_destroy(execution.native);
         foreach (workload; execution.workloads)
         {
@@ -752,7 +843,16 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
             if (!due(workload))
                 continue;
             auto dispatch = dispatchDescription(workload);
-            sulfur_status status = sulfur_compute_execute(workload.compiled().pipeline, &dispatch, null);
+            auto sink = observer();
+            auto ticket = workload.ticket;
+            if (sink !is null && !ticket.id) ticket = submitDirect(workload);
+            sulfur_compute_timing timing;
+            sulfur_status status = sulfur_compute_execute(workload.compiled().pipeline, &dispatch,
+                sink is null ? null : &timing);
+            if (sink !is null)
+                sink.complete(ticket, statusText(status), status == SULFUR_STATUS_SUCCESS ?
+                    directMetrics(timing) : WorkMetrics.init);
+            workload.ticket = WorkTicket.init;
             if (status != SULFUR_STATUS_SUCCESS)
             {
                 stderr.writeln(sulfurMathModuleIdentifier, ": running '", workload.programResource, "': ",
@@ -849,7 +949,9 @@ final class SulfurMathModule : EngineModule, ScriptBindingProvider, ModuleLifecy
         {
             if (mw !is null && mw.native !is null)
             {
-                cast(void) sulfur_scheduler_native_job_join(mw.native, null);
+                sulfur_scheduler_native_result result;
+                if (sulfur_scheduler_native_job_join(mw.native, &result) == SULFUR_STATUS_SUCCESS)
+                    reportMath(mw, result);
             }
         }
 
