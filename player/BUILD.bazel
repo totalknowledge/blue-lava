@@ -21,6 +21,8 @@ PLAYER_DEPS = [
     "//core:bluelava_scripting_runtime",
     "//integrations/wardrobe:bluelava_wardrobe",
     "//modules/graphics:graphics_api",
+    "//modules/audio:audio_api",
+    "//modules/video:video_recording_api",
     "//modules/input:input_api",
     "//modules/input:input_commands",
     "//modules/cutscene:cutscene_api",
@@ -160,6 +162,7 @@ DEVELOPMENT_SRCS = [
     "source/bluelava/player/development/inspector.d",
     "source/bluelava/player/development/javascript.d",
     "source/bluelava/player/development/link.d",
+    "source/bluelava/player/development/movie.d",
     "source/bluelava/player/development/profile.d",
     "source/bluelava/player/development/session.d",
     "source/bluelava/player/development/simulation.d",
@@ -173,6 +176,7 @@ d_library(
 )
 
 OVERLAY_DEPS = [
+    "//modules/graphics:graphics_sulfur",
     "//modules/input:input_sulfur",
     "//modules/ui:ui_sulfur",
     "//modules/window:window_sulfur",

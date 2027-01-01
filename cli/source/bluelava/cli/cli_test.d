@@ -310,6 +310,12 @@ unittest
     assert(parseCliOptions(["run", ".", "--headless", "--profile-output", "a.json"], opts, err), err);
     assert(!parseCliOptions(["run", ".", "--designer-overlay", "--headless"], opts, err));
     assert(err.canFind("window"), err);
+    string[] movie = ["--record", "clip.webm", "--size", "640x360", "--record-fps", "30",
+        "--record-frames", "120", "--record-audio"];
+    assert(parseCliOptions(["run", "."] ~ movie, opts, err), err);
+    assert(opts.playerArgs == movie);
+    assert(!parseCliOptions(["run", ".", "--headless"] ~ movie, opts, err) && err.canFind("window"));
+    assert(!parseCliOptions(["build", "."] ~ movie, opts, err));
     assert(!parseCliOptions(["build", "--designer-overlay"], opts, err));
     assert(!parseCliOptions(["package", "--profile-output", "a.json"], opts, err));
     assert(!parseCliOptions(["package", "--interface", "options"], opts, err));

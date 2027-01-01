@@ -70,9 +70,10 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     }
     if (options.runDomain.length || options.runInterface.length)
         cooked.playtest = new SelectionPlaytest(options.runDomain, options.runInterface);
-    if (options.designerOverlay || options.designerLink || options.profileOutput.length)
+    if (options.designerOverlay || options.designerLink || options.movie.destination.length || options.profileOutput.length)
     {
         DevelopmentRequest request;
+        request.movie = options.movie;
         request.overlay = options.designerOverlay;
         request.designerLink = options.designerLink;
         request.profileOutput = options.profileOutput;

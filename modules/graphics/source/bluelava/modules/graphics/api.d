@@ -151,6 +151,12 @@ interface GraphicsWindowExtent
     bool windowExtent(out GraphicsExtent extent);
 }
 
+/// Optional offscreen composition of game panes. The UI callback draws at stacking order zero.
+interface GameFrameCapture
+{
+    bool drawGameFrame(GraphicsHandle output, bool delegate(GraphicsFrame) drawUi);
+}
+
 /// Library-neutral graphics capability. A provider renders panes inside the window's frames and
 /// offscreen targets in the runtime's render phase; it runs no loop of its own.
 interface GraphicsCapability

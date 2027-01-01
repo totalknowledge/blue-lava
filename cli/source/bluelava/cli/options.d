@@ -140,6 +140,10 @@ Options:
                                 Choose one target. Save restoration and --new-game cannot be combined with it.
   --designer-overlay            Show live instances, script breakpoints and frame times in the game's
                                 window. F10 hides and shows them. Needs a window.
+  --record FILE                 Record gameplay to a new .webm file. Requires a graphical Player.
+  --record-fps N                Fixed movie rate (1–120). Use --size WIDTHxHEIGHT for the resolution.
+  --record-frames N             Finish after this many rendered movie frames.
+  --record-audio                Include the game mix at 48 kHz.
   --profile-output FILE         Capture the first frames of the run and write them to FILE as JSON.
   --profile-frames N            Capture at most N frames, from 1 to 36000 (default 3600).
   --user-config PATH            Load user preferences from Wardrobe database PATH.
@@ -286,13 +290,14 @@ enum overlayNeedsWindow = "The Designer overlay needs the game's window. Remove 
 
 private bool isPlayerBoolFlag(string arg)
 {
-    return arg == "--no-live-reload" || arg == "--designer-overlay" || arg == "--designer-link" ||
+    return arg == "--record-audio" || arg == "--no-live-reload" || arg == "--designer-overlay" || arg == "--designer-link" ||
         arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority" || arg == "--no-scripts";
 }
 
 private bool isPlayerValueFlag(string arg)
 {
-    return arg == "--frames" || arg == "--size" || arg == "--capability" || arg == "--provider" ||
+    return arg == "--record" || arg == "--record-fps" || arg == "--record-frames" ||
+        arg == "--frames" || arg == "--size" || arg == "--capability" || arg == "--provider" ||
         arg == "--domain" || arg == "--interface" || arg == "--profile-output" || arg == "--profile-frames" ||
         arg == "--manifest" || arg == "--user-config" || arg == "--save-store" ||
         arg == "--load-save" || arg == "--module" || arg == "--mod-dir" ||
@@ -802,6 +807,12 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
     if (playtest == "--interface" && options.headless)
     {
         error = "An interface playtest needs a window. Remove --headless.";
+        return false;
+    }
+
+    if (options.headless && options.playerArgs.canFind("--record"))
+    {
+        error = "Recording requires windowed rendering. Remove --headless.";
         return false;
     }
 

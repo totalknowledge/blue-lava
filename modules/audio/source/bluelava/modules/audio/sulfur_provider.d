@@ -151,7 +151,7 @@ private final class Voice
 }
 
 private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
-    SulfurSceneAudioAccess, SulfurAudioContextAccess, SulfurAudioRouteAccess, PersistenceParticipant
+    SulfurSceneAudioAccess, SulfurAudioContextAccess, SulfurAudioRouteAccess, GameAudioCapture, PersistenceParticipant
 {
     private struct PendingVoiceRestore
     {
@@ -1605,9 +1605,32 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         return AudioStatus.success;
     }
 
+    private bool movieActive;
+
+    void movieMode(bool enabled) { movieActive = enabled; }
+
+    bool mixMovieBlock(float[] stereo)
+    {
+        if (!movieActive || stereo.length > renderBlock * 2 || stereo.length % 2) return false;
+        float[renderBlock * 2] block;
+        stereo[] = 0;
+        bool mix(DomainAudio audio)
+        {
+            block[] = 0;
+            if (renderBlockInto(audio, block[0 .. stereo.length]) != SULFUR_STATUS_SUCCESS) return false;
+            stereo[] += block[0 .. stereo.length];
+            return true;
+        }
+        foreach (audio; domains)
+            if (audio.domain !is null && audio.domain.state() == DomainLifecycleState.running &&
+                (!updateListener(audio) || !mix(audio))) return false;
+        return mediaRouteDomain is null || mix(mediaRouteDomain);
+    }
+
     private extern(C) static sulfur_status serviceOutput(sulfur_runtime* runtime, const(sulfur_runtime_context)* tick, void* user)
     {
         auto module_ = cast(SulfurAudioModule) user;
+        if (module_.movieActive) return SULFUR_STATUS_SUCCESS;
         if (module_.mediaRouteDomain !is null)
         {
             auto media = module_.mediaRouteDomain;

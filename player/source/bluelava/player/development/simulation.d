@@ -16,6 +16,27 @@ final class DevelopmentClock
 {
     private Mutex mutex;
     private ulong skipped;
+    private ulong movieStart, movieElapsed;
+    private bool fixed;
+
+    void movieTime(ulong elapsed)
+    {
+        synchronized (mutex)
+        {
+            if (!fixed) movieStart = freezes ? frozenAt : system() - skipped;
+            fixed = true;
+            movieElapsed = elapsed;
+        }
+    }
+
+    void endMovie()
+    {
+        synchronized (mutex)
+        {
+            skipped = system() - (movieStart + movieElapsed);
+            fixed = false;
+        }
+    }
     private ulong frozenAt;
     private size_t freezes;
 
@@ -32,7 +53,7 @@ final class DevelopmentClock
     ulong now()
     {
         synchronized (mutex)
-            return freezes != 0 ? frozenAt : system() - skipped;
+            return fixed ? movieStart + movieElapsed : freezes != 0 ? frozenAt : system() - skipped;
     }
 
     void freeze()
@@ -40,7 +61,7 @@ final class DevelopmentClock
         synchronized (mutex)
         {
             if (freezes++ == 0)
-                frozenAt = system() - skipped;
+                frozenAt = fixed ? movieStart + movieElapsed : system() - skipped;
         }
     }
 
@@ -65,6 +86,21 @@ final class DevelopmentClock
     {
         return (cast(DevelopmentClock) user).now();
     }
+}
+
+unittest
+{
+    auto clock = new DevelopmentClock;
+    clock.movieTime(0);
+    auto origin = clock.now();
+    foreach (i; 1 .. 121)
+    {
+        clock.movieTime(i * 1_000_000_000UL / 30);
+        assert(clock.now() == origin + i * 1_000_000_000UL / 30);
+    }
+    assert(clock.now() - origin == 4_000_000_000UL);
+    clock.endMovie();
+    assert(clock.now() >= origin + 4_000_000_000UL);
 }
 
 /// Holds the game between two ticks, or inside a script call for the debugger. While it is held, window and

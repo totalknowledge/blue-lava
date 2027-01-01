@@ -53,7 +53,7 @@ interface SulfurGraphicsFrame
 /// without it: it links no Sulfur Window library, never borrows a window context, and creates no
 /// panes, so headless applications render offscreen targets without a display server.
 final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapability,
-    SulfurGraphicsAccess, PersistenceParticipant, GraphicsWindowExtent
+    SulfurGraphicsAccess, PersistenceParticipant, GraphicsWindowExtent, GameFrameCapture
 {
     private static final class Surface
     {
@@ -321,6 +321,61 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
         surfaces ~= surface;
         cast(void) context.requestRender();
         return surface.handle;
+    }
+
+    bool drawGameFrame(GraphicsHandle output, bool delegate(GraphicsFrame) drawUi)
+    {
+        version (BlueLavaGraphicsWindowPanes)
+        {
+            import std.algorithm : sort, SwapStrategy;
+            auto dest = find(output);
+            GraphicsExtent logical;
+            if (!dest || dest.target is null || rendering !is dest || !windowExtent(logical)) return false;
+            struct Layer { int order; Surface surface; }
+            Layer[] layers;
+            if (drawUi !is null) layers ~= Layer(0, null);
+            foreach (surface; surfaces)
+            {
+                if (surface.pane is null) continue;
+                sulfur_pane_information info;
+                if (sulfur_pane_get_information(surface.pane, &info) != SULFUR_STATUS_SUCCESS) return false;
+                if (!info.visible) continue;
+                // Never silently stretch a split-screen or inset view across the whole movie.
+                if (info.bounds.x || info.bounds.y || info.bounds.width != logical.width ||
+                    info.bounds.height != logical.height) return false;
+                layers ~= Layer(info.stacking_order, surface);
+            }
+            if (!layers.length) return false;
+            auto extent = dest.extent;
+            auto target = dest.target;
+            bool ok = sulfur_graphics_clear(target, sulfur_graphics_color(0, 0, 0, 1)) == SULFUR_STATUS_SUCCESS;
+            foreach (layer; layers.sort!("a.order < b.order", SwapStrategy.stable)())
+            {
+                if (!ok) break;
+                if (layer.surface !is null)
+                {
+                    auto paneFrame = new Frame;
+                    paneFrame.owner = this;
+                    paneFrame.native = target;
+                    paneFrame.frameExtent = extent;
+                    paneFrame.frameHandle = layer.surface.handle;
+                    layer.surface.renderer(paneFrame);
+                    paneFrame.native = null;
+                }
+                else
+                {
+                    auto uiFrame = new Frame;
+                    uiFrame.owner = this;
+                    uiFrame.native = target;
+                    uiFrame.frameExtent = extent;
+                    uiFrame.frameScale = cast(double)extent.width / logical.width;
+                    ok = drawUi(uiFrame);
+                    uiFrame.native = null;
+                }
+            }
+            return ok;
+        }
+        else return false;
     }
 
     bool resizeOffscreenTarget(GraphicsHandle target, GraphicsExtent extent)
