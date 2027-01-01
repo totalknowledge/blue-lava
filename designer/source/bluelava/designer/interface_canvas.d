@@ -6,8 +6,8 @@
 /// texture is shown by a label in the page's center column so Designer dropdowns and dialogs open
 /// over it. A transparent pane above the column routes pointer events: clicking selects via
 /// `sulfur_ui_hit_test` and real Sulfur control bounds, dragging repositions absolute controls or
-/// moves controls into containers, and editor overlays (selection outline, drop target, motion
-/// path/handles) are drawn on top.
+/// moves controls into containers, dragging a handle at the selection's edge resizes it, and editor
+/// overlays (selection outline, drop target, resize handles, motion path/handles) are drawn on top.
 module bluelava.designer.interface_canvas;
 
 import bluelava.cooking.source_parser : parseUiDefinitionJson;
@@ -108,7 +108,23 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     /// Increases whenever the preview's controls are rebuilt or moved.
     private ulong controlsRevision;
 
-    private enum DragMode { none, reparent, move, motionStart, motionEnd }
+    private enum DragMode { none, reparent, move, motionStart, motionEnd, resize }
+
+    /// How a row is laid out in the preview, to lay it out again with another size.
+    private struct RowLayout
+    {
+        UiPlacement placement;
+        bool icon;
+        double iconWidth = 0, iconHeight = 0;
+    }
+
+    private RowLayout[] rowLayouts;
+    /// The dimensions of the only selected control that can be dragged.
+    private ResizeAxis[2] resizeAxes;
+    private uint resizeEdges;
+    private PreviewPlacement resizeBefore, resizeAfter;
+    private bool pointerInside;
+    private double pointerX = 0, pointerY = 0;
 
     private bool pressing;
     private DragMode dragMode;
@@ -195,6 +211,10 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0,
         size_t[] rows = null)
     {
+        if (dragMode != DragMode.none)
+        {
+            endDrag();
+        }
         this.buttonPreview = buttonPreview;
         this.document = document;
         this.selected = selected;
@@ -208,10 +228,36 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         wantVisible = visible;
         if (!visible)
         {
+            cast(void) cancelDrag();
             pressing = false;
-            dragMode = DragMode.none;
+            pointerInside = false;
         }
         updatePane();
+    }
+
+    bool cancelDrag()
+    {
+        if (dragMode == DragMode.none)
+        {
+            return false;
+        }
+        bool resizing = dragMode == DragMode.resize;
+        endDrag();
+        rebuildPreview();
+        double x, y, width, height;
+        if (resizing && listener !is null && controlBounds(selected, x, y, width, height))
+        {
+            listener.canvasResizing(selected, resizeBefore, width, height);
+        }
+        return true;
+    }
+
+    private void endDrag()
+    {
+        pressing = false;
+        dragMode = DragMode.none;
+        dropTarget = size_t.max;
+        pendingSingle = size_t.max;
     }
 
     void previewMotion(bool playing)
@@ -261,6 +307,8 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         rowShown = null;
         rowRevealed = null;
         rowDisabled = null;
+        rowLayouts = null;
+        resizeAxes = typeof(resizeAxes).init;
         allRevealed = false;
         previewError = null;
         if (document is null)
@@ -325,6 +373,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         rowShown = new bool[count];
         rowRevealed = new bool[count];
         rowDisabled = new bool[count];
+        rowLayouts = new RowLayout[count];
         auto authoredVisible = new bool[count];
         auto effectiveVisible = new bool[count];
         auto previewIds = new string[count];
@@ -412,6 +461,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 }
             }
             rowDisabled[row] = !desc.enabled;
+            rowLayouts[row] = RowLayout(desc.placement, desc.icon.length != 0, desc.iconWidth, desc.iconHeight);
         }
 
         UiFailure failure;
@@ -480,8 +530,122 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 }
             }
         }
+        measureResizeAxes();
         syncPreviewRegion();
         redraw();
+    }
+
+    /// Finds which edges of the selected control can be dragged. How its container places it depends on its
+    /// siblings too, so each dimension is tried at another size to see which edges that moves.
+    private void measureResizeAxes()
+    {
+        double x, y, width, height;
+        if (motionPlaying || selection.length != 1 || selected >= rowShown.length || !rowShown[selected] ||
+            !controlBounds(selected, x, y, width, height))
+        {
+            return;
+        }
+        enum double step = 8;
+        auto handle = rowHandles[selected];
+        auto original = rowLayouts[selected].placement;
+        auto axes = document.resizeAxes(selected);
+        foreach (index, ref axis; axes)
+        {
+            axis.size = index == 0 ? width : height;
+            double tried = axis.limited(axis.size + step);
+            if (abs(tried - axis.size) < 1)
+            {
+                tried = axis.limited(axis.size - step);
+            }
+            if (!axis.enabled || tried == axis.size)
+            {
+                axis.enabled = false;
+                continue;
+            }
+            auto placement = original;
+            (index == 0 ? placement.width : placement.height) = UiSize(UiSizeMode.fixed, tried);
+            double nextX, nextY, nextWidth, nextHeight;
+            bool laidOut = previewUi.setPreviewPlacement(handle, placement) &&
+                controlBounds(selected, nextX, nextY, nextWidth, nextHeight);
+            double grown = index == 0 ? nextWidth - width : nextHeight - height;
+            if (!laidOut || abs(grown) < 0.5)
+            {
+                axis.enabled = false;
+                continue;
+            }
+            axis.startRate = (index == 0 ? nextX - x : nextY - y) / grown;
+            axis.endRate = axis.startRate + 1;
+        }
+        cast(void) previewUi.setPreviewPlacement(handle, original);
+        resizeAxes = axes;
+    }
+
+    /// The selected control's resize handles in pane coordinates.
+    private ResizeHandle[] selectedHandles()
+    {
+        double x, y, width, height;
+        if (motionPlaying || selection.length != 1 || !controlBounds(selected, x, y, width, height))
+        {
+            return null;
+        }
+        auto transform = canvasTransform();
+        double[2] topLeft = transform.toScreen(x, y);
+        return resizeHandles(topLeft[0], topLeft[1], width * transform.scaleX, height * transform.scaleY, resizeAxes);
+    }
+
+    /// Lays the selected control out with its dragged edges moved this far since the press, in design units.
+    private void resizeTo(double deltaX, double deltaY)
+    {
+        auto layout = rowLayouts[selected];
+        PreviewPlacement next = resizeBefore;
+        foreach (index, ref axis; resizeAxes)
+        {
+            uint start = index == 0 ? ResizeEdge.left : ResizeEdge.top;
+            uint end = index == 0 ? ResizeEdge.right : ResizeEdge.bottom;
+            if (!(resizeEdges & (start | end)))
+            {
+                continue;
+            }
+            double size, shift;
+            axis.drag((resizeEdges & start) != 0, index == 0 ? deltaX : deltaY, size, shift);
+            if (size == axis.size)
+            {
+                continue;
+            }
+            if (index == 0)
+            {
+                next.width = PreviewSize(UiSizeKind.fixed, size);
+                next.x += shift;
+                layout.placement.width = UiSize(UiSizeMode.fixed, size);
+                layout.iconWidth = size;
+            }
+            else
+            {
+                next.height = PreviewSize(UiSizeKind.fixed, size);
+                next.y += shift;
+                layout.placement.height = UiSize(UiSizeMode.fixed, size);
+                layout.iconHeight = size;
+            }
+        }
+        if (next == resizeAfter)
+        {
+            return;
+        }
+        resizeAfter = next;
+        layout.placement.x = next.x;
+        layout.placement.y = next.y;
+        // An image fills the control, as it does once the size is saved.
+        if (layout.icon && document.nodes[selected].artwork)
+        {
+            cast(void) previewUi.setPreviewIconSize(rowHandles[selected], layout.iconWidth, layout.iconHeight);
+        }
+        cast(void) previewUi.setPreviewPlacement(rowHandles[selected], layout.placement);
+        ++controlsRevision;
+        double x, y, width, height;
+        if (listener !is null && controlBounds(selected, x, y, width, height))
+        {
+            listener.canvasResizing(selected, next, width, height);
+        }
     }
 
     /// True when a child that is this far from the edges of its parent crosses the parent's padding.
@@ -1077,6 +1241,69 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 drawMotionOverlay(target, box, path, transform);
             }
         }
+        drawResizeHandles(target);
+    }
+
+    private void drawResizeHandles(sulfur_graphics_target* target)
+    {
+        immutable fill = rgba(1, 1, 1, 1), edge = rgba(0.10f, 0.36f, 0.78f, 1);
+        enum float side = resizeHandleSize;
+        auto handles = selectedHandles();
+        foreach (handle; handles)
+        {
+            float x = cast(float) handle.x - side / 2, y = cast(float) handle.y - side / 2;
+            cast(void) sulfur_graphics_fill_rect(target, x, y, side, side, fill);
+            cast(void) sulfur_graphics_stroke_rect(target, x, y, side, side, 1.5f, edge);
+        }
+        if (!pointerInside || (pressing && dragMode != DragMode.resize))
+        {
+            return;
+        }
+        auto active = pressing ? ResizeHandle(resizeEdges) : hitResizeHandle(handles, pointerX, pointerY);
+        if (active.edges != ResizeEdge.none)
+        {
+            drawResizeCursor(target, active.direction());
+        }
+    }
+
+    /// Sulfur has no call that changes the pointer's shape, so the resize cursor is drawn beside it.
+    private void drawResizeCursor(sulfur_graphics_target* target, const double[2] direction)
+    {
+        enum double half = 10, head = 5;
+        double x = pointerX + 18 > bounds.width - half ? pointerX - 18 : pointerX + 18;
+        double y = pointerY - 16 < half ? pointerY + 26 : pointerY - 16;
+        foreach (pass; 0 .. 2)
+        {
+            immutable color = pass == 0 ? rgba(0.05f, 0.06f, 0.08f, 1) : rgba(1, 1, 1, 1);
+            float thickness = pass == 0 ? 5 : 2;
+            void line(double fromX, double fromY, double toX, double toY)
+            {
+                cast(void) sulfur_graphics_stroke_line(target, cast(float) fromX, cast(float) fromY,
+                    cast(float) toX, cast(float) toY, thickness, color);
+            }
+            line(x - direction[0] * half, y - direction[1] * half, x + direction[0] * half, y + direction[1] * half);
+            foreach (way; [-1.0, 1.0])
+            {
+                double tipX = x + way * direction[0] * half, tipY = y + way * direction[1] * half;
+                double backX = tipX - way * direction[0] * head, backY = tipY - way * direction[1] * head;
+                line(tipX, tipY, backX - direction[1] * head, backY + direction[0] * head);
+                line(tipX, tipY, backX + direction[1] * head, backY - direction[0] * head);
+            }
+        }
+    }
+
+    /// Follows the pointer while nothing is dragged, to show the resize cursor over a handle.
+    private void hover(bool inside, double x, double y)
+    {
+        auto handles = selectedHandles();
+        bool before = pointerInside && hitResizeHandle(handles, pointerX, pointerY).edges != ResizeEdge.none;
+        pointerInside = inside;
+        pointerX = x;
+        pointerY = y;
+        if (before || (inside && hitResizeHandle(handles, x, y).edges != ResizeEdge.none))
+        {
+            redraw();
+        }
     }
 
     /// Faint container outlines and tints on controls shown although they start hidden.
@@ -1243,6 +1470,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 pendingSingle = size_t.max;
                 bool toggle = (event.modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
                 bool additive = (event.modifiers & SULFUR_INPUT_MOD_SHIFT) != 0;
+                // Resize handles come first. They are small and outside the control, which leaves the motion
+                // handles and the control itself within reach.
+                auto resize = toggle || additive ? ResizeHandle.init : hitResizeHandle(selectedHandles(), x, y);
+                if (resize.edges != ResizeEdge.none)
+                {
+                    beginResize(resize.edges, x, y, point);
+                    return;
+                }
                 if (selection.length == 1 && !toggle && !additive && !motionPlaying && document !is null && selected < rowShown.length && rowShown[selected])
                 {
                     auto path = document.motion(selected);
@@ -1283,10 +1518,19 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
                 if (!pressing)
                 {
+                    hover(true, x, y);
                     return;
                 }
                 result.consumed = true;
                 double[2] point = toReference(x, y);
+                if (dragMode == DragMode.resize)
+                {
+                    pointerX = x;
+                    pointerY = y;
+                    resizeTo(point[0] - dragStartX, point[1] - dragStartY);
+                    redraw();
+                    return;
+                }
                 if (dragMode == DragMode.motionStart || dragMode == DragMode.motionEnd)
                 {
                     double nextX = round(dragBaseX + (point[0] - dragStartX));
@@ -1359,6 +1603,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 dragMode = DragMode.none;
                 if (mode == DragMode.none && pendingSingle != size_t.max && listener !is null)
                     listener.canvasSelected(pendingSingle);
+                else if (mode == DragMode.resize)
+                {
+                    redraw();
+                    if (resizeAfter != resizeBefore && listener !is null)
+                    {
+                        listener.canvasResized(selected, resizeAfter);
+                    }
+                }
                 else if (mode == DragMode.motionStart || mode == DragMode.motionEnd)
                 {
                     auto updated = dragMotion;
@@ -1390,9 +1642,45 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     }
                 }
                 return;
+            case sulfur_input_event_kind.SULFUR_INPUT_POINTER_LEFT:
+                if (!pressing)
+                {
+                    hover(false, x, y);
+                }
+                return;
+            case sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED:
+                // The window or the pointer went away during the drag, so its release will not arrive.
+                if (!event.focused)
+                {
+                    cast(void) cancelDrag();
+                }
+                return;
             default:
                 return;
         }
+    }
+
+    private void beginResize(uint edges, double x, double y, double[2] point)
+    {
+        // Saves what was typed in the inspector, as selecting does, and lays the control out again.
+        if (listener !is null)
+        {
+            listener.canvasSelected(selected);
+        }
+        if (selection.length != 1 || selected >= rowLayouts.length || !rowHandles[selected].isValid())
+        {
+            pressing = false;
+            return;
+        }
+        dragMode = DragMode.resize;
+        resizeEdges = edges;
+        resizeBefore = resizeAfter = document.controlLayout(selected);
+        dragStartX = point[0];
+        dragStartY = point[1];
+        pointerInside = true;
+        pointerX = x;
+        pointerY = y;
+        redraw();
     }
 
     private size_t hitRowAt(double refX, double refY)

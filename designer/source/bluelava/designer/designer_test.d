@@ -9758,6 +9758,7 @@ unittest
         }
         void setVisible(bool value) {}
         void previewMotion(bool value) {}
+        bool cancelDrag() { return false; }
         bool controlBounds(size_t row, out double x, out double y, out double w, out double h) { return false; }
     }
     static final class GroupUi : FakeUi
@@ -10545,4 +10546,180 @@ unittest
     assert(component.query(a, b, 0.25, 2.1).status == "unreachable");
     assert(component.query(a, b, -1, 1).status == "invalid");
     assert(parseJSON(component.query(a, b, 0.25, 1).json())["waypoints"].array.length == 5);
+}
+
+
+// The dragged edge follows the pointer and the opposite one stays, within the size limits.
+unittest
+{
+    double size, shift;
+    ResizeAxis axis = {enabled: true, positioned: true, size: 100, minimum: 40, maximum: 150};
+    axis.drag(false, 20.4, size, shift);
+    assert(size == 120 && shift == 0);
+    axis.drag(true, 20.4, size, shift);
+    assert(size == 80 && shift == 20);
+    axis.drag(true, 500, size, shift);
+    assert(size == 40 && shift == 60);
+    axis.drag(true, -500, size, shift);
+    assert(size == 150 && shift == -50);
+    axis.drag(false, 0, size, shift);
+    assert(size == 100 && shift == 0);
+    // A fraction of a unit on the other side stays where it is too.
+    axis.size = 100.5;
+    axis.drag(true, 10, size, shift);
+    assert(shift + size == 100.5);
+
+    // The container places these: at its start, at its end, and in its center.
+    ResizeAxis flow = {enabled: true, size: 100};
+    assert(!flow.start() && flow.end());
+    flow.drag(true, 30, size, shift);
+    assert(size == 100 && shift == 0);
+    flow.startRate = -1;
+    flow.endRate = 0;
+    assert(flow.start() && !flow.end());
+    flow.drag(true, 30, size, shift);
+    assert(size == 70 && shift == 0);
+    flow.startRate = -0.5;
+    flow.endRate = 0.5;
+    assert(flow.start() && flow.end());
+    flow.drag(false, 15, size, shift);
+    assert(size == 130 && shift == 0);
+
+    ResizeAxis[2] both = [axis, axis];
+    assert(resizeHandles(50, 60, 200, 100, both).length == 8);
+    // A small control keeps its corners, which leave the control itself free for moving.
+    auto small = resizeHandles(50, 60, 10, 10, both);
+    assert(small.length == 4);
+    foreach (x; 50 .. 61)
+        foreach (y; 60 .. 71)
+            assert(hitResizeHandle(small, x, y).edges == ResizeEdge.none);
+    assert(hitResizeHandle(small, 46, 56).edges == (ResizeEdge.left | ResizeEdge.top));
+    // The corners stay clear of the Start and End tags of a control with motion.
+    PreviewBox box = {shown: true, x: 50, y: 60, width: 200, height: 100};
+    auto motion = motionEndpoints(box, UiMotion(true), 1);
+    foreach (handle; resizeHandles(box.x, box.y, box.width, box.height, both))
+        assert(hitMotionHandle(motion, box, handle.x, handle.y) == MotionHandle.none);
+    both[1].enabled = false;
+    auto wide = resizeHandles(50, 60, 200, 10, both);
+    assert(wide.length == 2 && wide[0].edges == ResizeEdge.left && wide[1].edges == ResizeEdge.right);
+    both[0].enabled = false;
+    assert(!resizeHandles(50, 60, 200, 100, both).length);
+    assert(ResizeHandle(ResizeEdge.left).direction() == [1.0, 0.0]);
+    assert(ResizeHandle(ResizeEdge.bottom).direction() == [0.0, 1.0]);
+    auto falling = ResizeHandle(ResizeEdge.right | ResizeEdge.bottom).direction();
+    auto rising = ResizeHandle(ResizeEdge.right | ResizeEdge.top).direction();
+    assert(falling[0] == falling[1] && rising[0] == -rising[1]);
+}
+
+// A resize is one edit that can be undone, redone and read back. The layout keeps the dimensions it owns.
+unittest
+{
+    static final class SizeCanvas : InterfaceCanvas
+    {
+        InterfaceCanvasListener listener;
+        bool dragging;
+        size_t active;
+        void setListener(InterfaceCanvasListener value) { listener = value; }
+        void show(InterfaceDocument document, size_t selected, bool, size_t, size_t[]) { active = selected; }
+        void setVisible(bool) {}
+        void previewMotion(bool) {}
+        bool cancelDrag()
+        {
+            scope (exit) dragging = false;
+            return dragging;
+        }
+        bool controlBounds(size_t, out double x, out double y, out double w, out double h) { return false; }
+    }
+    auto root = scratchDirectory("control-resize");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "demo");
+    writeBareProject(project, "demo", "Demo");
+    auto folder = buildPath(project, "project", "game", "ui");
+    mkdirRecurse(folder);
+    auto path = buildPath(folder, "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","identifier":"screen","paneHorizontal":"stretch",
+        "children":[
+        {"kind":"button","identifier":"free","text":"Free","minWidth":60,"maxWidth":300,
+            "placement":{"absolute":true,"x":40,"y":10,"width":120,"height":50}},
+        {"kind":"button","identifier":"stretched","text":"Stretched"},
+        {"kind":"button","identifier":"managed","text":"Managed","placement":{"width":200,"horizontal":"start"}},
+        {"kind":"button","identifier":"shared","text":"Shared",
+            "placement":{"width":{"mode":"percent","value":50},"height":{"mode":"fill","value":1}}},
+        {"kind":"button","identifier":"fixed","text":"Fixed","minHeight":30,"maxHeight":30,
+            "placement":{"width":90}}]}}`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto canvas = new SizeCanvas();
+    controller.attachCanvas(canvas);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    auto doc = controller.openInterface();
+    bool[2] resizable(size_t row)
+    {
+        auto axes = doc.resizeAxes(row);
+        return [axes[0].enabled, axes[1].enabled];
+    }
+    assert(resizable(0) == [false, false] && resizable(1) == [true, true] && resizable(2) == [false, true]);
+    assert(resizable(3) == [true, true] && resizable(4) == [false, false] && resizable(5) == [true, false]);
+    auto limits = doc.resizeAxes(1);
+    assert(limits[0].positioned && limits[0].minimum == 60 && limits[0].maximum == 300 && limits[1].minimum == 1);
+    assert(!doc.resizeAxes(3)[0].positioned);
+
+    void key(string name)
+    {
+        InputActionState action;
+        action.action = name;
+        action.phase = InputActionPhase.pressed;
+        controller.onInputAction(action);
+    }
+    void resize(size_t row, PreviewPlacement next, string live)
+    {
+        controller.canvasSelected(row);
+        string shown = ui.texts[designerSizeIdentifier], before = readText(path);
+        auto original = controller.openInterface().controlLayout(row);
+        // Nothing is written during the drag, and Escape gives it up without losing the selection.
+        canvas.dragging = true;
+        canvas.listener.canvasResizing(row, next, next.width.value, next.height.value);
+        assert(ui.texts[designerSizeIdentifier].startsWith(live), ui.texts[designerSizeIdentifier]);
+        assert(readText(path) == before);
+        key("designer.canvas.clear");
+        assert(!canvas.dragging && canvas.active == row && readText(path) == before);
+        canvas.listener.canvasResizing(row, original, original.width.value, original.height.value);
+        canvas.listener.canvasResized(row, original);
+        assert(readText(path) == before);
+
+        canvas.listener.canvasResizing(row, next, next.width.value, next.height.value);
+        canvas.listener.canvasResized(row, next);
+        string after = readText(path), error;
+        assert(after != before && canvas.active == row);
+        auto reopened = InterfaceDocument.load(path, error);
+        assert(reopened !is null && reopened.controlLayout(row) == next, error);
+        key("designer.edit.undo");
+        assert(readText(path) == before && ui.texts[designerSizeIdentifier] == shown);
+        key("designer.edit.redo");
+        assert(readText(path) == after && controller.openInterface().controlLayout(row) == next);
+    }
+    auto next = doc.controlLayout(1);
+    next.x = 20;
+    next.width.value = 140;
+    next.height.value = 70;
+    resize(1, next, "Size: 140 × 70 px\nPosition: 20, 10 px");
+    next = doc.controlLayout(3);
+    next.width.value = 240;
+    next.height = PreviewSize(UiSizeKind.fixed, 44);
+    resize(3, next, "Size: 240 × 44 px");
+    controller.canvasSelected(2);
+    assert(ui.texts[designerSizeIdentifier].canFind("Layout sets the width"));
+
+    // The cooker keeps the limits, and refuses ones that contradict each other.
+    import bluelava.cooking.source_parser : parseUiDefinitionJson;
+    UiDefinition definition;
+    string error;
+    assert(parseUiDefinitionJson(readText(path), "", definition, error, path), error);
+    assert(definition.root.children[0].minWidth == 60 && definition.root.children[0].maxWidth == 300);
+    UiFailure failure;
+    assert(validateUiDefinition(definition, failure) == UiStatus.success, failure.describe());
+    definition.root.children[0].maxWidth = 50;
+    assert(validateUiDefinition(definition, failure) == UiStatus.invalidDescription);
 }

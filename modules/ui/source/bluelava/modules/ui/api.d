@@ -1631,6 +1631,12 @@ private UiStatus validateUiControl(const UiControlDescription description, ref U
         description.padding < 0 || description.lineGap < 0 || description.iconWidth < 0 ||
         description.iconHeight < 0)
         return refuse(UiStatus.invalidDescription, "sizes, gap and padding must not be negative");
+    if (description.minWidth < 0 || description.minHeight < 0 || description.maxWidth < 0 ||
+        description.maxHeight < 0 ||
+        (description.maxWidth > 0 && description.maxWidth < description.minWidth) ||
+        (description.maxHeight > 0 && description.maxHeight < description.minHeight))
+        return refuse(UiStatus.invalidDescription,
+            "size limits must not be negative, and a maximum must be 0 or at least the minimum");
     if (description.hasStackingOrder && !validUiStackingOrder(description.stackingOrder))
         return refuse(UiStatus.invalidDescription, "a stacking order must be from " ~
             to!string(-uiStackingOrderLimit) ~ " to " ~ to!string(uiStackingOrderLimit));

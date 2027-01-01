@@ -3480,7 +3480,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         switch (state.action)
         {
-            case canvasClearAction: canvasSelected(size_t.max); return;
+            case canvasClearAction:
+                if (canvas is null || !canvas.cancelDrag())
+                {
+                    canvasSelected(size_t.max);
+                }
+                return;
             case canvasDeleteAction: interfaceCommand(CanvasCommand.deleteSelection); return;
             case canvasDuplicateAction: interfaceCommand(CanvasCommand.duplicateSelection); return;
             case canvasMoveUpAction: interfaceCommand(CanvasCommand.moveUp); return;
@@ -9919,7 +9924,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (canvas !is null)
         {
             canvas.setListener(this);
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            showCanvas();
             updateViewportVisibility();
         }
     }
@@ -10377,7 +10382,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showInterfaceInspector();
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            showCanvas();
         }
     }
 
@@ -10889,10 +10894,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             string source = formatImageSource(uiDocument.imageSource(uiSelected));
             setField(designerImageSourceIdentifier, source.length == 0 ? "Source: none" : "Source: " ~ source);
-            auto placement = uiDocument.controlLayout(uiSelected);
-            setField(designerImagePositionIdentifier, placement.absolute ?
-                "Position: " ~ layoutText(placement.x) ~ ", " ~ layoutText(placement.y) ~ " px" : "");
         }
+        showSize();
         bool button = !group && uiDocument !is null && uiDocument.isButton(uiSelected);
         setField(designerProblemIdentifier, "");
         cast(void) ui.setVisible(ui.findControl(buttonActionField ~ ".group"), button);
@@ -10915,6 +10918,60 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
             !group && !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
         showAmbientSound();
+    }
+
+    /// Draws the open interface again, then shows the size that gave the selected control.
+    private void showCanvas()
+    {
+        canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+        showSize();
+    }
+
+    private void showSize()
+    {
+        bool single = uiDocument !is null && uiRows.length == 1 && uiSelected < uiDocument.nodes.length;
+        cast(void) ui.setVisible(ui.findControl(designerSizeIdentifier), single);
+        if (!single)
+        {
+            return;
+        }
+        double x, y, width, height;
+        auto placement = uiDocument.controlLayout(uiSelected);
+        bool measured = canvas !is null && canvas.controlBounds(uiSelected, x, y, width, height);
+        showGeometry(placement, measured ? sizeText(width) : authoredSize(placement.width),
+            measured ? sizeText(height) : authoredSize(placement.height));
+    }
+
+    private void showGeometry(const PreviewPlacement placement, string width, string height)
+    {
+        string position = placement.absolute ?
+            "Position: " ~ layoutText(placement.x) ~ ", " ~ layoutText(placement.y) ~ " px" : "";
+        bool image = uiDocument.isImage(uiSelected);
+        if (image)
+        {
+            setField(designerImagePositionIdentifier, position);
+        }
+        string text = "Size: " ~ width ~ " × " ~ height ~ " px" ~
+            (position.length && !image ? "\n" ~ position : "");
+        auto axes = uiDocument.resizeAxes(uiSelected);
+        if (uiSelected != 0 && !(axes[0].enabled && axes[1].enabled))
+        {
+            text ~= "\nLayout sets the " ~ (axes[1].enabled ? "width" : axes[0].enabled ? "height" :
+                "width and height");
+        }
+        setField(designerSizeIdentifier, text);
+    }
+
+    private static string sizeText(double number)
+    {
+        import std.math : round;
+        return layoutText(round(number * 100) / 100);
+    }
+
+    private static string authoredSize(const PreviewSize size)
+    {
+        return size.kind == UiSizeKind.fixed ? layoutText(size.value) : size.kind == UiSizeKind.percent ?
+            layoutText(size.value) ~ "%" : size.kind == UiSizeKind.fill ? "fill" : "auto";
     }
 
     private void showAmbientSound()
@@ -11433,7 +11490,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (groupText && identifier == designerTextField)
             {
                 applyGroupText(fieldText(identifier));
-                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+                if (canvas !is null) showCanvas();
             }
             return;
         }
@@ -11467,7 +11524,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshTreeLabel(uiSelected);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            showCanvas();
         }
     }
 
@@ -11515,7 +11572,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             saveInterface("Edit controls");
             showInterfaceInspector();
             setField(designerProblemIdentifier, problem);
-            if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            if (canvas !is null) showCanvas();
             return;
         }
         if (uiSelected >= uiDocument.nodes.length)
@@ -11584,7 +11641,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerProblemIdentifier, problem);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            showCanvas();
         }
     }
 
@@ -11978,7 +12035,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showThemeFields();
             if (canvas !is null)
             {
-                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+                showCanvas();
             }
         }
     }
@@ -12733,7 +12790,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (!applyingFields && uiDocument !is null && event.itemId && event.itemId <= previewLanguages.length)
             {
                 uiDocument.previewLocale = previewLanguages[event.itemId - 1];
-                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+                if (canvas !is null) showCanvas();
                 showInterfaceInspector();
             }
             return true;
@@ -12744,7 +12801,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             uiShowHidden = event.value == 1;
             if (canvas !is null)
             {
-                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+                showCanvas();
             }
             return true;
         }
@@ -12787,7 +12844,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 buttonPreview = cast(size_t) event.itemId - 1;
                 if (canvas !is null)
                 {
-                    canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+                    showCanvas();
                 }
                 return true;
             }
@@ -13040,6 +13097,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         editInterface((out string error) {
             return uiDocument.setPosition(row, x, y, error) ? row : size_t.max;
         }, "Moved the control.");
+    }
+
+    void canvasResizing(size_t row, const PreviewPlacement placement, double width, double height)
+    {
+        if (uiDocument !is null && row == uiSelected && row < uiDocument.nodes.length)
+        {
+            showGeometry(placement, sizeText(width), sizeText(height));
+        }
+    }
+
+    void canvasResized(size_t row, const PreviewPlacement placement)
+    {
+        editInterface((out string error) {
+            return uiDocument.setLayout(row, placement, error) ? row : size_t.max;
+        }, "Resized the control.");
     }
 
     void canvasMotionChanged(size_t row, UiMotion value)
