@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-/// Undo and redo for the Designer's editors. Every edit the Designer makes is a write of whole
-/// project files, so a history entry keeps the text of each file it changed from just before and
-/// just after the edit. Undoing writes the earlier text back byte for byte, which keeps each
-/// file's member order and formatting exactly as it was.
+/// Undo and redo for the Designer's editors. Entries store complete file revisions
+/// or, for room strokes, reversible line patches. Both restore formatting byte for byte.
 module bluelava.designer.edit_history;
 
 import std.file : exists, isFile, readText, remove, write;
@@ -15,6 +13,64 @@ struct FileState
     string path;
     bool exists;
     string text;
+
+    // For room strokes keep only changed entity lines and runs copied from
+    // the opposite revision. Strings in the patch must not pin the entire file.
+    private struct Run
+    {
+        size_t start, count;
+        string inserted;
+    }
+    private Run[] runs;
+    private size_t expectedHash;
+    private bool patched;
+
+    private void compact(string source)
+    {
+        import std.array : split;
+        auto original = source.split("
+");
+        auto target = text.split("
+");
+        // Repeated JSON punctuation and properties must stay in the same run
+        // as their entity. Only look up a new source position after a mismatch.
+        size_t prefix;
+        while (prefix < original.length && prefix < target.length && original[prefix] == target[prefix])
+            ++prefix;
+        size_t suffix;
+        while (suffix < original.length - prefix && suffix < target.length - prefix &&
+            original[$ - suffix - 1] == target[$ - suffix - 1])
+            ++suffix;
+        if (prefix)
+            runs ~= Run(0, prefix);
+        size_t[string] indices;
+        foreach (i; prefix .. original.length - suffix)
+            indices[original[i]] = i;
+        size_t next = prefix;
+        foreach (line; target[prefix .. $ - suffix])
+        {
+            if (next >= original.length - suffix || original[next] != line)
+            {
+                auto found = line in indices;
+                if (!found)
+                {
+                    runs ~= Run(0, 0, line.idup);
+                    continue;
+                }
+                next = *found;
+            }
+            if (runs.length && runs[$-1].count && runs[$-1].start + runs[$-1].count == next)
+                runs[$-1].count++;
+            else
+                runs ~= Run(next, 1);
+            ++next;
+        }
+        if (suffix)
+            runs ~= Run(original.length - suffix, suffix);
+        expectedHash = hashOf(source);
+        patched = true;
+        text = null;
+    }
 
     /// The file at `path` as it is now.
     static FileState capture(string path)
@@ -43,7 +99,26 @@ struct FileState
         {
             if (exists)
             {
-                write(path, text);
+                if (patched)
+                {
+                    import std.array : split, join;
+                    auto source = readText(path);
+                    if (hashOf(source) != expectedHash)
+                    {
+                        error = "File changed outside the editor: " ~ path;
+                        return false;
+                    }
+                    auto lines = source.split("\n");
+                    string[] restored;
+                    foreach (run; runs)
+                        if (run.count)
+                            restored ~= lines[run.start .. run.start + run.count];
+                        else
+                            restored ~= run.inserted;
+                    write(path, restored.join("\n"));
+                }
+                else
+                    write(path, text);
             }
             else if (.exists(path))
             {
@@ -124,7 +199,12 @@ final class EditHistory
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
     /// changed nothing is not recorded. A new edit clears what could be redone.
-    bool record(string label, const FileState[] before)
+    void recordStroke(string label, const FileState[] before)
+    {
+        record(label, before, true);
+    }
+
+    bool record(string label, const FileState[] before, bool compact = false)
     {
         EditEntry entry;
         entry.label = label;
@@ -133,8 +213,13 @@ final class EditHistory
             FileState now = FileState.capture(state.path);
             if (now.exists != state.exists || now.text != state.text)
             {
-                entry.before ~= state;
+                entry.before ~= FileState(state.path, state.exists, state.text);
                 entry.after ~= now;
+                if (compact && state.exists && now.exists)
+                {
+                    entry.before[$-1].compact(now.text);
+                    entry.after[$-1].compact(state.text);
+                }
             }
         }
         if (entry.before.length == 0)
@@ -228,4 +313,34 @@ final class EditHistory
         }
         return true;
     }
+}
+
+unittest
+{
+    import std.file : tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+    import std.conv : to;
+    auto path = buildPath(tempDir, randomUUID().to!string);
+    string a = "header\r\nitem1\nitem2\nfooter\n";
+    string b = "header\r\nitem2\nitem3\nfooter\n";
+    write(path, a);
+    scope(exit) remove(path);
+    auto history = new EditHistory;
+    auto before = captureFiles([path]);
+    write(path, b);
+    history.recordStroke("paint", before);
+    string label, error;
+    assert(history.undo(label, error) && readText(path) == a);
+    assert(history.redo(label, error) && readText(path) == b);
+}
+
+unittest
+{
+    import std.array : replicate;
+    string repeated = "  {\n    \"type\": \"wall\"\n  },\n".replicate(500);
+    FileState revision;
+    revision.text = repeated ~ "new tile\n" ~ repeated;
+    revision.compact(repeated ~ "old tile\n" ~ repeated);
+    assert(revision.runs.length == 3 && revision.runs[1].inserted == "new tile");
 }

@@ -9,6 +9,8 @@ package(default_visibility = ["//visibility:public"])
 
 windows_runtime_dlls(name = "windows_runtime_dlls")
 
+exports_files(["source/bluelava/designer/room_test.d"], visibility = ["//player:__pkg__"])
+
 
 # The Designer runs the development CLI as a child process, so its runfiles carry the CLI and
 # everything the CLI packages into a bundle.
@@ -51,6 +53,7 @@ d_library(
         "source/bluelava/designer/json_text.d",
         "source/bluelava/designer/modeling.d",
         "source/bluelava/designer/particles.d",
+        "source/bluelava/designer/room.d",
         "source/bluelava/designer/tiles.d",
         "source/bluelava/designer/sprites.d",
         "source/bluelava/designer/timeline.d",
@@ -249,6 +252,7 @@ d_test(
         "source/bluelava/designer/designer_test.d",
         "source/bluelava/designer/flow_test.d",
         "source/bluelava/designer/script_assist_test.d",
+        "source/bluelava/designer/room_test.d",
     ],
     imports = ["source"],
     deps = [
