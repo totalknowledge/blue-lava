@@ -392,6 +392,34 @@ To measure a run without the overlay, also without a window, name a file for the
 
 Bundles and packages contain the production Player, which has none of these tools.
 
+### Record a gameplay movie
+
+Choose **Run with Designer Overlay** and open **Movie**. Enter a new `.webm`
+path, width, height, frames per second and total frames. Turn **Game audio**
+on to include the game's stereo mix. Choose **Record movie**, then use **F10**
+to return input to the game. The overlay stays out of the movie even when
+visible. The recording ends at the requested count. **Stop and save** ends it
+early and leaves the game running. **Stop game** also finalizes the file.
+
+To record four seconds from startup and exit, run
+
+```bash
+./bin/bluelavacli run examples/platformer --record trailer.webm --size 1280x720 --record-fps 30 --record-frames 120 --record-audio
+```
+
+Use an existing writable folder and a new filename. Relative paths start at
+the Player's working directory. Use even dimensions from 16 to 8192 pixels,
+1–120 fps and 1–1,000,000 frames. Recording uses the windowed development
+Player and full-window game panes. Inset and split-screen panes are unsupported.
+Match the window aspect ratio when recording an existing overlay session.
+
+The movie clock advances game time by one frame interval per captured frame,
+so encoding can take longer than playback. The file contains AV1 video and
+optionally 48 kHz stereo Opus. Audio capture requires the game's audio module
+and routes its mixer to the movie during recording. Omit `--record-audio` for
+silent video. The runtime tick limit `--frames` cannot be combined with movie
+recording.
+
 ### Run and build a project
 
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.

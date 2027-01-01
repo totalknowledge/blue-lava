@@ -34,7 +34,8 @@ private struct Recording
     sulfur_video_recording* native;
     sulfur_graphics_video* bridge;
     sulfur_audio_format audio;
-    ulong position, duration;
+    ulong position, duration, frames;
+    uint fps;
     bool finalized;
 }
 
@@ -89,8 +90,17 @@ private final class SulfurRecording : EngineModule, ModuleLifecycle, VideoRecord
         config.video.fps_denominator = cast(uint) denominator;
         Recording recording;
         recording.duration = description.frameDurationNanoseconds;
+        if (description.framesPerSecond)
+        {
+            recording.fps = config.video.fps_numerator = description.framesPerSecond;
+            config.video.fps_denominator = 1;
+        }
         if (description.includeAudio)
         {
+            // At 1 fps the muxer can hold a full second of 20 ms Opus packets
+            // before the next video timestamp lets it drain the audio queue.
+            if (description.frameDurationNanoseconds >= 500_000_000)
+                config.queue_packets = 128;
             sulfur_audio_layout stereo;
             auto status = sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &stereo);
             if (status != SULFUR_STATUS_SUCCESS)
@@ -131,10 +141,15 @@ private final class SulfurRecording : EngineModule, ModuleLifecycle, VideoRecord
         if (status == SULFUR_STATUS_SUCCESS)
         {
             auto capture = sulfur_graphics_video_capture_source(recording.bridge, target);
+            if (recording.fps)
+                recording.duration = (recording.frames + 1) * 1_000_000_000UL / recording.fps - recording.position;
             status = sulfur_video_recording_capture(recording.native, capture, recording.position, recording.duration);
         }
         if (status == SULFUR_STATUS_SUCCESS)
+        {
             recording.position += recording.duration;
+            ++recording.frames;
+        }
         return mapStatus(status);
     }
 

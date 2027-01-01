@@ -89,6 +89,16 @@ unittest
     assert(!options.headless && options.frames == 0 && !options.sizeGiven);
     assert(requestedCapabilities(options) == defaultClientCapabilities);
 
+    string[] movie = ["--project", ".", "--record", "clip.webm", "--record-fps", "30",
+        "--record-frames", "120", "--size", "640x360"];
+    assert(parsePlayerOptions!true(movie ~ "--record-audio", options, error), error);
+    assert(options.movie == MovieOptions("clip.webm", 640, 360, 30, 120, true));
+    assert(!parsePlayerOptions(movie, options, error));
+    foreach (bad; [["--headless"], ["--size", "641x360"], ["--record-fps", "121"],
+        ["--record-frames", "0"], ["--frames", "1"], ["--record", "invalid.mp4"]])
+        assert(!parsePlayerOptions!true(movie ~ bad, options, error) && error.length);
+    assert(!parsePlayerOptions!true(movie[0 .. $-2], options, error));
+
     assert(parsePlayerOptions(["--frames", "3", "--size", "800x600",
         "--provider", "bluelava.ui=bluelava.ui.sulfur"], options, error));
     assert(options.frames == 3);

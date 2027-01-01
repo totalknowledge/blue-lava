@@ -7,6 +7,13 @@ import bluelava.core.entity_model : EntityReference;
 import bluelava.core.types : Component, Editable;
 import bluelava.modules.scene.api : SceneInstanceHandle, SceneNode;
 
+/// While active the movie clock owns the mixer instead of the playback device.
+interface GameAudioCapture
+{
+    void movieMode(bool enabled);
+    bool mixMovieBlock(float[] stereo);
+}
+
 enum audioCapability = "bluelava.audio";
 
 enum AudioStatus { success, notFound, invalid, unavailable, failed }

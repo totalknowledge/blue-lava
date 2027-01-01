@@ -13,6 +13,9 @@ import bluelava.player.development.debugger;
 import bluelava.player.development.inspector;
 import bluelava.player.development.link : DesignerLink;
 import bluelava.player.development.profile;
+import bluelava.player.development.movie;
+import bluelava.player.options : MovieOptions;
+import bluelava.modules.video.recording_api : videoRecordingCapability;
 import bluelava.player.development.simulation;
 import bluelava.player.player : DevelopmentTools;
 import core.time : MonoTime, msecs;
@@ -34,6 +37,7 @@ struct DevelopmentRequest
     /// Where captures made during the run are written.
     string captureDirectory;
     bool headless;
+    MovieOptions movie;
 }
 
 /// A view of the session, such as the overlay. It draws nothing by itself.
@@ -59,11 +63,41 @@ final class DevelopmentSession : DevelopmentTools
     const DevelopmentRequest request;
     private EngineContext context;
     private DevelopmentClock clock;
+    private Movie movie;
+    private string movieMessage;
+
+    bool recording() { return movie !is null && movie.active(); }
+    string recordingStatus() { return recording() ? movie.progress() : movieMessage; }
+
+    string startMovie(MovieOptions options)
+    {
+        if (paused() || (scriptDebugger !is null && scriptDebugger.stopped()))
+            return "Resume the game before recording.";
+        if (movie is null) movie = new Movie;
+        if (auto problem = movie.start(context, options)) return problem;
+        clock.movieTime(request.movie.destination.length ? 0 : movie.nextTime());
+        changed();
+        return null;
+    }
+
+    bool stopMovie(string failure = null)
+    {
+        if (!recording()) return true;
+        auto problem = movie.finish();
+        clock.endMovie();
+        movieMessage = failure.length ? failure : problem.length ? problem : "Saved " ~ movie.progress() ~ " to " ~ movie.destination();
+        if (failure.length || problem.length) stderr.writeln("bluelava-player: ", movieMessage);
+        else stderr.writeln("bluelava-player: info: ", movieMessage);
+        changed();
+        return !failure.length && !problem.length;
+    }
+
     private SimulationControl simulationControl;
     private ScriptDebugger scriptDebugger;
     private DevelopmentView overlay;
     private DesignerLink link;
     private string game;
+    private sulfur_runtime_hook startupHook;
     private sulfur_runtime_hook beginHook;
     private sulfur_runtime_hook endHook;
     private bool attached;
@@ -87,7 +121,7 @@ final class DevelopmentSession : DevelopmentTools
     this(DevelopmentRequest request)
     {
         this.request = request;
-        if (interactive())
+        if (interactive() || request.movie.destination.length)
             clock = new DevelopmentClock;
     }
 
@@ -120,6 +154,21 @@ final class DevelopmentSession : DevelopmentTools
         {
             error = "unable to attach the development tools to the Runtime";
             return false;
+        }
+        if (request.overlay || request.movie.destination.length)
+        {
+            cast(void) context.modules().activateCapabilities([graphicsCapability, videoRecordingCapability]);
+            if (request.movie.destination.length)
+            {
+                if (context.registerRuntimeHook(SULFUR_RUNTIME_STARTUP, int.min, &primeMovie, cast(void*)this,
+                        &startupHook) != SULFUR_STATUS_SUCCESS)
+                {
+                    error = "Cannot install the movie clock.";
+                    return false;
+                }
+                error = startMovie(request.movie);
+                if (error.length) return false;
+            }
         }
         if (!interactive())
             return true;
@@ -162,6 +211,7 @@ final class DevelopmentSession : DevelopmentTools
         if (closed)
             return;
         closed = true;
+        stopMovie();
         if (startupCapture)
             finishStartupCapture();
         stopCapture();
@@ -176,6 +226,8 @@ final class DevelopmentSession : DevelopmentTools
         if (context is null || context.isDestroyed())
             return;
         context.development() = DevelopmentHooks.init;
+        if (startupHook != 0)
+            cast(void) context.removeRuntimeHook(startupHook);
         if (beginHook != 0)
             cast(void) context.removeRuntimeHook(beginHook);
         if (endHook != 0)
@@ -483,6 +535,14 @@ final class DevelopmentSession : DevelopmentTools
             overlay.refresh();
     }
 
+    private static extern(C) sulfur_status primeMovie(sulfur_runtime* runtime, const(sulfur_runtime_context)* tick,
+        void* user)
+    {
+        auto self = cast(DevelopmentSession) user;
+        self.clock.movieTime(self.movie.nextTime());
+        return SULFUR_STATUS_SUCCESS;
+    }
+
     private static extern(C) sulfur_status beginTick(sulfur_runtime* runtime, const(sulfur_runtime_context)* tick,
         void* user)
     {
@@ -512,6 +572,23 @@ final class DevelopmentSession : DevelopmentTools
         auto self = cast(DevelopmentSession) user;
         try
         {
+            if (self.recording())
+            {
+                string failure;
+                try { failure = self.movie.capture(); }
+                catch (Exception ex) { failure = ex.msg; }
+                if (failure.length || self.movie.full())
+                {
+                    bool saved = self.stopMovie(failure);
+                    if (self.request.movie.destination.length)
+                    {
+                        if (!saved)
+                            return SULFUR_STATUS_INVALID_ARGUMENT;
+                        cast(void) self.context.requestStop();
+                    }
+                }
+                else self.clock.movieTime(self.movie.nextTime());
+            }
             if (self.interactive())
             {
                 auto profiler = self.context.development().profiler;

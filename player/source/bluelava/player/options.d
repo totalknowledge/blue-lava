@@ -63,6 +63,26 @@ immutable string[] defaultClientCapabilities = [windowCapability, inputCapabilit
 /// Vulkan device; request it with --capability to render offscreen targets.
 immutable string[] defaultHeadlessCapabilities = [sceneCapability];
 
+struct MovieOptions
+{
+    string destination;
+    uint width, height, fps, count;
+    bool audio;
+
+    string problem() const
+    {
+        import std.path : extension;
+        import std.string : toLower;
+        if (!destination.length || extension(destination).toLower != ".webm")
+            return "Choose a .webm destination with --record.";
+        if (width < 16 || height < 16 || width > 8192 || height > 8192 || width % 2 || height % 2)
+            return "Recording needs even --size dimensions from 16 to 8192.";
+        if (!fps || fps > 120) return "Choose --record-fps from 1 to 120.";
+        if (!count || count > 1_000_000) return "Choose --record-frames from 1 to 1000000.";
+        return null;
+    }
+}
+
 struct PlayerOptions
 {
     ApplicationOptions application;
@@ -84,6 +104,7 @@ struct PlayerOptions
     string runInterface;
     /// Show the development tools inside the game's window.
     bool designerOverlay;
+    MovieOptions movie;
     /// Standard input and output connect the run to the Designer that started it.
     bool designerLink;
     string profileOutput;
@@ -106,6 +127,8 @@ enum playtestUsage = `
                              Use one selection, without save restoration or --new-game.
   --designer-overlay         Show live instances, script breakpoints and frame times inside the
                              game's window. F10 hides and shows them. Needs --project and a window.
+  --record FILE              Capture gameplay to a new .webm with --size WIDTHxHEIGHT,
+                             --record-fps N, --record-frames N and optionally --record-audio.
   --profile-output FILE      Capture the first frames and write them to FILE as JSON. Needs --project.
   --profile-frames N         Capture at most N frames, from 1 to 36000. The default is 3600.`;
 
@@ -179,6 +202,32 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
             if (argument == "--designer-link")
             {
                 options.designerLink = true;
+                continue;
+            }
+            if (argument == "--record-audio")
+            {
+                options.movie.audio = true;
+                continue;
+            }
+            if (argument == "--record" || argument == "--record-fps" || argument == "--record-frames")
+            {
+                if (++index >= arguments.length || !arguments[index].length)
+                {
+                    error = argument ~ " requires a value.";
+                    return false;
+                }
+                try
+                {
+                    if (argument == "--record") options.movie.destination = arguments[index];
+                    else
+                    {
+                        auto n = arguments[index].to!uint;
+                        if (!n) { error = argument ~ " must be positive."; return false; }
+                        if (argument == "--record-fps") options.movie.fps = n;
+                        else options.movie.count = n;
+                    }
+                }
+                catch (ConvException) { error = "Invalid number for " ~ argument; return false; }
                 continue;
             }
             if (argument == "--profile-output" || argument == "--profile-frames")
@@ -302,6 +351,17 @@ bool parsePlayerOptions(bool development = false)(const string[] arguments, out 
     {
         if (!options.showHelp)
         {
+            if (options.movie != MovieOptions.init)
+            {
+                options.movie.width = options.width;
+                options.movie.height = options.height;
+                if (!options.projectPath.length) error = "Recording requires --project.";
+                else if (options.headless) error = "Recording requires windowed rendering. Remove --headless.";
+                else if (options.frames) error = "Choose --record-frames instead of a runtime --frames limit.";
+                else if (!options.sizeGiven) error = "Specify --size WIDTHxHEIGHT for recording.";
+                else error = options.movie.problem();
+                if (error.length) return false;
+            }
             const bool tools = options.designerOverlay || options.designerLink || options.profileOutput.length != 0;
             if (tools && !options.projectPath.length)
                 error = "--designer-overlay and --profile-output require --project.";

@@ -19,6 +19,8 @@ struct RecordingDescription
     GraphicsExtent extent;
     ulong frameDurationNanoseconds = 16_666_667;
     bool includeAudio;
+    /// Exact integer rate when the duration is a rounded number of nanoseconds.
+    uint framesPerSecond;
 }
 
 /// Applications own destination authorization and submit completed frames on the engine owner thread.

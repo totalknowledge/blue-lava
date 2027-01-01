@@ -6,6 +6,9 @@
 module bluelava.player.development.overlay;
 
 import bluelava.core.context;
+import bluelava.modules.graphics.api : GraphicsFrame;
+import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsFrame;
+import bluelava.player.options : MovieOptions;
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api;
 import bluelava.modules.ui.sulfur_provider : SulfurUiModule;
@@ -47,11 +50,23 @@ DevelopmentView createDesignerOverlay(EngineContext context, DevelopmentSession 
     return null;
 }
 
+bool renderMovieUi(EngineContext engine, GraphicsFrame frame)
+{
+    import bluelava.modules.ui.sulfur_provider : SulfurUiAccess;
+    auto provider = engine.modules().capabilityProvider(uiCapability);
+    if (provider is null) return true;
+    auto game = cast(SulfurUiAccess)provider;
+    auto target = cast(SulfurGraphicsFrame)frame;
+    return game !is null && target !is null &&
+        sulfur_ui_render(game.nativeUi(), target.nativeTarget(), cast(float)frame.scale()) == SULFUR_STATUS_SUCCESS;
+}
+
 private enum Page
 {
     instances,
     scripts,
     profile,
+    movie,
 }
 
 /// Which input the overlay keeps from the game.
@@ -318,6 +333,12 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         case Page.scripts:
             showScripts();
             break;
+        case Page.movie:
+            setText("overlay.movie.action", session.recording() ? "Stop and save" : "Record movie");
+            setText("overlay.movie.status", movieError.length ? movieError : session.recordingStatus());
+            foreach (field; ["path", "width", "height", "fps", "count", "audio"])
+                setEnabled("overlay.movie." ~ field, !session.recording());
+            break;
         case Page.profile:
             showProfile();
             break;
@@ -375,7 +396,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
     {
         page = next;
         seen = 0;
-        foreach (index, name; ["instances", "scripts", "profile"])
+        foreach (index, name; ["instances", "scripts", "profile", "movie"])
         {
             cast(void) ui.setVisible(ui.findControl("overlay." ~ name), index == next);
             cast(void) ui.setSelected(ui.findControl("overlay.tab." ~ name), index == next);
@@ -538,6 +559,33 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         }
     }
 
+    private bool includeAudio;
+    private string movieError;
+
+    private void recordMovie()
+    {
+        movieError = null;
+        seen = 0;
+        if (session.recording())
+        {
+            session.stopMovie();
+            return;
+        }
+        string field(string name)
+        {
+            string value;
+            cast(void)ui.text(ui.findControl("overlay.movie." ~ name), value);
+            return value.strip;
+        }
+        try
+        {
+            auto options = MovieOptions(field("path"), field("width").to!uint, field("height").to!uint,
+                field("fps").to!uint, field("count").to!uint, includeAudio);
+            movieError = session.startMovie(options);
+        }
+        catch (Exception ex) { movieError = "Cannot record: " ~ ex.msg; }
+    }
+
     private void activate(string control)
     {
         switch (control)
@@ -550,6 +598,16 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             break;
         case "overlay.tab.scripts":
             openPage(Page.scripts);
+            break;
+        case "overlay.tab.movie":
+            openPage(Page.movie);
+            break;
+        case "overlay.movie.action":
+            recordMovie();
+            break;
+        case "overlay.movie.audio":
+            includeAudio = !includeAudio;
+            setText(control, includeAudio ? "Game audio on" : "Game audio off");
             break;
         case "overlay.tab.profile":
             openPage(Page.profile);
@@ -1009,7 +1067,8 @@ private UiControlDescription describePanel()
     auto controls = container(UiControlKind.row, null, [button("overlay.pause", "Pause"),
         button("overlay.step", "Step simulation"), button("overlay.stop", "Stop game")]);
     auto tabs = container(UiControlKind.row, null, [button("overlay.tab.instances", "Instances", true),
-        button("overlay.tab.scripts", "Scripts", true), button("overlay.tab.profile", "Profile", true)]);
+        button("overlay.tab.scripts", "Scripts", true), button("overlay.tab.profile", "Profile", true),
+        button("overlay.tab.movie", "Movie", true)]);
     tabs.children[0].selected = true;
 
     auto filter = control(UiControlKind.textField, "overlay.instances.filter");
@@ -1047,9 +1106,26 @@ private UiControlDescription describePanel()
             button("overlay.profile.next", "Next frame")]),
         list("overlay.profile.values", "Times of the selected frame", false, fill)], fill);
     profile.visible = false;
+    UiControlDescription input(string key, string value)
+    {
+        auto field = control(UiControlKind.textField, "overlay.movie." ~ key, value);
+        field.placement.width = sized(UiSizeMode.fill, 1);
+        return field;
+    }
+    auto movie = container(UiControlKind.column, "overlay.movie", [
+        label("overlay.movie.destination", "New WebM file"),
+        input("path", "gameplay.webm"),
+        label("overlay.movie.resolution", "Width and height in pixels"),
+        container(UiControlKind.row, null, [input("width", "1280"), input("height", "720")]),
+        label("overlay.movie.rate", "Frames per second and total frames"),
+        container(UiControlKind.row, null, [input("fps", "30"), input("count", "120")]),
+        button("overlay.movie.audio", "Game audio off"),
+        button("overlay.movie.action", "Record movie"),
+        label("overlay.movie.status", null, true)], fill);
+    movie.visible = false;
 
     auto panel = container(UiControlKind.column, "overlay", [header, label("overlay.state"), controls, tabs,
-        instances, scripts, profile, label("overlay.notice", null, true)], sized(UiSizeMode.percent, 100));
+        instances, scripts, profile, movie, label("overlay.notice", null, true)], sized(UiSizeMode.percent, 100));
     panel.padding = 12;
     panel.gap = 8;
     panel.placement.width = sized(UiSizeMode.fixed, panelWidth);
