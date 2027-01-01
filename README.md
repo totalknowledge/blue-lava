@@ -498,6 +498,12 @@ The [Blue Lava skill](skill/blue-lava/SKILL.md) teaches a coding agent the engin
 
 Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux and Win32 on Windows, with Vulkan on both. WebTransport, remote Server Admin sessions and script sandbox workers are available on Linux only in this release.
 
+### Find and reorganize resources
+
+In **Assets**, enter a filename, project-relative path or ID such as `@asset:icons/play.png` and choose **Find references**. Leave the search empty to list resources. If several files match, use a full path. The report lists matching JSON fields and flags possible uses in scripts and other text for manual review.
+
+To move or rename a file, enter its full destination, for example `asset/buttons/start.png`. Choose **Preview move**, review the report, then **Apply**. The destination folder must already exist within the same category (`asset`, `audio`, `font` or `scene`). **Preview delete** blocks files with known structured references. Definition and script files are searchable only. Dynamic references and non-JSON formats need manual review. Use **Undo** or **Redo** on the Assets page to restore the file and affected documents together.
+
 ## Build from source
 
 Use Bazel 9.3.3 or Bazelisk. Bazel selects LDC 1.43.0 on Linux and DMD on Windows.

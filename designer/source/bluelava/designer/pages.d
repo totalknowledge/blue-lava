@@ -18,6 +18,17 @@ enum pagesIdentifier = "designer.pages";
 enum moduleBarIdentifier = "designer.module-bar";
 enum moduleGroupIdentifier = "designer.modules";
 enum moduleProjectsIdentifier = "designer.module.projects";
+enum moduleAssetsIdentifier = "designer.module.assets";
+enum assetsPageIdentifier = "designer.page.assets";
+enum assetQuery = "designer.assets.query";
+enum assetDestination = "designer.assets.destination";
+enum assetReport = "designer.assets.report";
+enum assetFind = "designer.assets.find";
+enum assetMove = "designer.assets.move";
+enum assetDelete = "designer.assets.delete";
+enum assetApply = "designer.assets.apply";
+enum assetUndo = "designer.assets.undo";
+enum assetRedo = "designer.assets.redo";
 enum moduleDesignerIdentifier = "designer.module.designer";
 enum moduleModelerIdentifier = "designer.module.modeler";
 enum moduleScriptIdentifier = "designer.module.script";
@@ -591,7 +602,7 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         kind: UiControlKind.column,
         identifier: pagesIdentifier,
         placement: fill(),
-        children: [projectsPage, designerPage(), modelerPage(), flowPage(), scriptPage(), inputPage(), settingsPage()],
+        children: [projectsPage, designerPage(), modelerPage(), flowPage(), scriptPage(), inputPage(), settingsPage(), assetsPage()],
     };
     UiControlDescription workspace = {
         kind: UiControlKind.column,
@@ -600,6 +611,41 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         children: [moduleBar(), runBar(), stack],
     };
     return workspace;
+}
+
+private UiControlDescription assetsPage()
+{
+    auto report = statusField(assetReport, "");
+    report.placement = fill();
+    report.textField.maxLines = 0;
+    report.accessibilityName = "Resource references and proposed changes";
+    UiControlDescription actions = {
+        kind: UiControlKind.row,
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            designerButton(assetFind, "Find references", "Search project resources"),
+            designerButton(assetMove, "Preview move", "Preview a move or rename"),
+            designerButton(assetDelete, "Preview delete", "Check whether the file can be deleted"),
+            designerButton(assetApply, "Apply", "Confirm the previewed change"),
+            designerButton(assetUndo, "Undo", "Undo the asset change"),
+            designerButton(assetRedo, "Redo", "Redo the asset change"),
+        ],
+    };
+    UiControlDescription page = {
+        kind: UiControlKind.column,
+        identifier: assetsPageIdentifier,
+        visible: false,
+        padding: 12,
+        gap: 8,
+        placement: fill(),
+        children: [
+            designerField(assetQuery, "Resource name, path or ID", "play.png or @asset:icons/play.png"),
+            designerField(assetDestination, "Move or rename to an existing folder", "asset/icons/start.png"),
+            actions, report,
+        ],
+    };
+    return page;
 }
 
 private UiControlDescription designerPage()
@@ -3246,6 +3292,7 @@ private UiControlDescription moduleBar()
             moduleButton(moduleModelerIdentifier, "Domain Modeler", designerIconModeler),
             moduleButton(moduleScriptIdentifier, "Flow Editor", designerIconScript),
             moduleButton(moduleInputIdentifier, "Input", designerIconInput),
+            moduleButton(moduleAssetsIdentifier, "Assets", designerIconProjects),
         ],
     };
     return bar;

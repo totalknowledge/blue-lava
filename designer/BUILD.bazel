@@ -39,6 +39,7 @@ DESIGNER_LINKOPTS = elf_linkopts([
 d_library(
     name = "designer",
     srcs = [
+        "source/bluelava/designer/assets.d",
         "source/bluelava/designer/build_command.d",
         "source/bluelava/designer/build_process.d",
         "source/bluelava/designer/designer.d",
@@ -264,6 +265,32 @@ d_test(
         "//tools:glslc",
         "//tools:spirv-val",
         "@sulfur//tools/dependencies/vulkan:shader_runtime",
+        "@sulfur_sdk//:sulfur_scene_runfiles",
+        "@sulfur_sdk//:sulfur_format_audio_runfiles",
+        "@sulfur_sdk//:sulfur_format_svg_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
+    name = "assets_test",
+    srcs = ["source/bluelava/designer/assets_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//cooking:bluelava_cooking",
+        "//modules/physics:physics_api",
+        "//modules/ui:ui_api",
+        "@sulfur_sdk//:sulfur_format_svg",
+        "@sulfur_sdk//:sulfur_scene",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//resources:builtin",
         "@sulfur_sdk//:sulfur_scene_runfiles",
         "@sulfur_sdk//:sulfur_format_audio_runfiles",
         "@sulfur_sdk//:sulfur_format_svg_runfiles",
