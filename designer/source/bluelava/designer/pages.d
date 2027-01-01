@@ -172,6 +172,8 @@ enum modelerDynamicBodyIdentifier = "designer.modeler.dynamic-body";
 /// Adds a compatible collider to the selected entity, or removes the collider.
 enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
+enum editEffects = "designer.modeler.effects";
+enum editLight = "designer.modeler.light";
 enum modelerSceneViewIdentifier = "designer.modeler.scene-view";
 /// Which camera the game uses in the selected camera's scene, and the button that chooses the selected one.
 enum modelerCameraIdentifier = "designer.modeler.camera";
@@ -1356,6 +1358,8 @@ private UiControlDescription modelerPage()
         color,
         camera,
         sceneView,
+        modelerButton(editEffects, "Fog and post-processing", "Edit scene fog, occlusion, bloom, tone mapping and color"),
+        modelerButton(editLight, "Light settings", "Edit the type, color, intensity, range and shadows of this light"),
         audioSource,
         staticBody,
         dynamicBody,

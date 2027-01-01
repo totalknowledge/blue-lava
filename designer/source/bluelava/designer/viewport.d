@@ -83,6 +83,8 @@ private immutable string[] presentedComponents = [
     "bluelava.scene.mount",
     "bluelava.scene.transform",
     "bluelava.scene.environment",
+    "bluelava.scene.effects",
+    "bluelava.scene.light",
     "bluelava.scene.material",
 ];
 
@@ -284,6 +286,129 @@ unittest
     play(ParticleAction.stop);
     assert(domain.components().get!SceneParticlesComponent(entity) is null);
     assert(source.particleId.length == 0 && !exists(buildPath(root, "asset", "designer")));
+}
+
+// Exercise both content paths through the same offscreen presentation, including a mounted light.
+unittest
+{
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    import bluelava.core.context : EngineConfig, EngineExecutionMode;
+    import bluelava.core.domain_types : DomainStepMode;
+    import bluelava.core.module_descriptors;
+    import bluelava.core.module_registry;
+    import bluelava.modules.scene.entity_api : SceneEffectsComponent, SceneLightComponent;
+    import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
+    import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
+    import bluelava.modules.scene.presentation_sulfur_provider : sulfurScenePresentationModuleDescriptor;
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.uuid : randomUUID;
+
+    auto folder = buildPath(tempDir(), randomUUID().to!string);
+    auto game = buildPath(folder, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    scope (exit) rmdirRecurse(folder);
+    mkdirRecurse(buildPath(game, "scene"));
+    write(buildPath(folder, "project.json"), `{"projectIdentifier":"demo"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"demo","title":"Demo","version":"1.0.0",
+        "license":"MIT","supportedEnvironments":["headless"],"requiredCapabilities":["bluelava.scene"],
+        "startupDomains":[{"identifier":"world","stepMode":"fixed"}],
+        "startupInstances":[{"domainIdentifier":"world","prefabIdentifier":"room"}]}`);
+    write(buildPath(game, "scene", "box.x3d"), `<X3D profile="Interchange" version="4.0"><Scene>
+        <Viewpoint position="0 0 5"/><Shape><Appearance><PhysicalMaterial baseColor="1 0.5 0.1"
+        metallic="0" roughness="0.6"/></Appearance><Box/></Shape>
+        <Transform translation="0 -1.1 0"><Shape><Box size="8 0.2 8"/></Shape></Transform></Scene></X3D>`);
+    write(buildPath(game, "scene", "lamp.x3d"), `<X3D profile="Interchange" version="4.0"><Scene>
+        <DirectionalLight global="true"/></Scene></X3D>`);
+    string path = buildPath(game, "prefab", "room.json");
+    write(path, `{"identifier":"room","entities":[{"localId":"world","name":"Room","components":[
+        {"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:box.x3d"}},
+        {"typeIdentifier":"bluelava.scene.effects","properties":{"fogMode":"linear","visibilityRange":2,
+        "fogRed":0.25,"fogBlue":0.3,"ambientOcclusion":true,"occlusionSamples":8,"bloom":true,"bloomPasses":3,
+        "bloomThreshold":0.1,"colorAdjustment":true,"brightness":0.6,"toneMap":"reinhard"}}]},
+        {"localId":"light","name":"Light","components":[
+        {"typeIdentifier":"bluelava.scene.mount","properties":{"scene":"content://@scene:lamp.x3d"}},
+        {"typeIdentifier":"bluelava.scene.light","properties":{"lightType":"directional","intensity":2}}],
+        "relationships":[{"name":"bluelava.scene.host","targetLocalId":"world"}]}]}`);
+    string error;
+    ubyte[][] frames(ResourceProvider resources, Prefab prefab)
+    {
+        EngineConfig config;
+        config.mode = EngineExecutionMode.manual;
+        auto engine = EngineContext.create(config);
+        scope (exit) engine.destroy();
+        engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
+        assert(engine.resources().add("game", resources));
+        foreach (descriptor; [sulfurSceneModuleDescriptor(engine), sulfurGraphicsModuleDescriptor(engine),
+            sulfurScenePresentationModuleDescriptor(engine)])
+            assert(engine.modules().registerDescriptor(descriptor) == ModuleRegistrationStatus.success);
+        assert(engine.initialize() == SULFUR_STATUS_SUCCESS);
+        assert(engine.modules().activateCapabilities([scenePresentationCapability]) == ModuleActivationStatus.success);
+        DomainConfig dc;
+        dc.identifier = dc.name = dc.description = "world";
+        dc.stepMode = DomainStepMode.manual;
+        Domain domain;
+        assert(engine.domains().create(dc, domain) == DomainStatus.success);
+        assert(domain.start() == DomainStatus.success);
+        PrefabInstantiationResult result;
+        auto status = engine.prefabs().instantiateDefinition(domain, prefab, PrefabInstantiationOptions.init, result);
+        assert(status == PrefabStatus.success, status.to!string ~ " " ~ result.failedSubject);
+        auto scene = cast(SceneEntityAssociation) engine.modules().capabilityProvider(sceneCapability);
+        auto graphics = cast(SulfurGraphicsAccess) engine.modules().capabilityProvider(graphicsCapability);
+        auto presenter = cast(ScenePresentationCapability) engine.modules().capabilityProvider(scenePresentationCapability);
+        auto entity = result.byLocalId["world"];
+        OffscreenTargetDescription target;
+        target.extent = GraphicsExtent(32, 32);
+        ScenePresentationHandle presentation;
+        GraphicsHandle surface;
+        ScenePresentationFailure failure;
+        assert(presenter.presentOffscreen(scene.entityInstance(entity), target, ScenePresentationDescription.init,
+            presentation, surface, failure) == ScenePresentationStatus.success, failure.describe());
+        auto effects = domain.components().get!SceneEffectsComponent(entity);
+        auto light = domain.components().get!SceneLightComponent(result.byLocalId["light"]);
+        assert(effects.occlusionSamples == 8 && effects.bloomPasses == 3 && light.intensity == 2);
+        ubyte[][] images;
+        foreach (step; 0 .. 7)
+        {
+            switch (step)
+            {
+                case 1: effects.fogMode = "off"; break;
+                case 2: effects.bloom = false; break;
+                case 3: effects.ambientOcclusion = false; break;
+                case 4: effects.colorAdjustment = false; break;
+                case 5: effects.toneMap = "none"; break;
+                case 6: light.enabled = false; break;
+                default: break;
+            }
+            assert(engine.requestRender() == SULFUR_STATUS_SUCCESS);
+            assert(engine.tick() == SULFUR_STATUS_SUCCESS);
+            auto image = new ubyte[32 * 32 * 4];
+            assert(sulfur_graphics_target_read_rgba8(graphics.nativeTarget(surface), image.ptr, image.length)
+                == SULFUR_STATUS_SUCCESS);
+            auto access = cast(SulfurSceneAccess) scene;
+            auto native = access.nativeInstance(scene.entityInstance(entity));
+            sulfur_fog* fog;
+            sulfur_mat4d worldToFog;
+            assert(sulfur_scene_instance_fog(native, uint.max, &fog, &worldToFog) == SULFUR_STATUS_SUCCESS);
+            assert((step == 0) == (fog !is null), step.to!string);
+            images ~= image;
+        }
+        assert(presenter.destroyPresentation(presentation));
+        return images;
+    }
+    auto source = new ProjectSourceProvider();
+    source.setSourceRoot(game);
+    Prefab preview;
+    assert(SulfurDomainViewport.readPresentedPrefab(path, preview, error), error);
+    auto expected = frames(source, preview);
+    foreach (i; 1 .. expected.length)
+        assert(expected[i - 1] != expected[i], "No change at step " ~ i.to!string);
+    auto report = (new ContentCooker).cookProject(folder);
+    assert(report.ok, report.diagnostics.to!string);
+    auto packageData = WardrobeResourceProvider.open(report.packages[0].databasePath);
+    Prefab cooked;
+    assert(packageData.loadPrefab("room", cooked, error), error);
+    assert(frames(packageData, cooked) == expected);
 }
 
 /// Serves SVGs chosen in Button style before they are copied into the project.

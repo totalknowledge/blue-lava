@@ -68,6 +68,7 @@ d_library(
         "@sulfur_sdk//:sulfur_format_audio",
         "//modules/input:input_api",
         "//modules/physics:physics_api",
+        "//modules/scene:scene_entity_api",
         "//modules/ui:ui_api",
     ],
 )

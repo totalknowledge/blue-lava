@@ -99,6 +99,8 @@ private Modules presentationModules()
     context.modules().setExecutionEnvironment(ModuleExecutionEnvironment.headless);
     MemoryResourceProvider memory = new MemoryResourceProvider;
     memory.add("scenes/box.x3d", boxX3d);
+    import std.string : replace;
+    memory.add("scenes/effects.x3d", boxX3d.replace("<Scene>", "<Scene><PointLight/>"));
     memory.add("scenes/triangle.gltf", triangleGltf);
     assert(context.resources().add("memory", memory));
     assert(context.modules().registerDescriptor(sulfurSceneModuleDescriptor(context)) ==
@@ -303,6 +305,98 @@ unittest
     assert(modules.presentation.destroyPresentation(presentation));
     assert(graphics.destroyBuffer(replacement.vertices));
     assert(graphics.destroyBuffer(replacement.indices));
+}
+
+// The same presentation draws the scene in a Designer pane and on a Player surface.
+unittest
+{
+    import std.conv : to;
+    Modules modules = presentationModules();
+    scope (exit) modules.context.destroy();
+    Domain domain = manualDomain(modules.context);
+    EntityConfig config;
+    config.identifier = 1;
+    config.name = "effects";
+    Entity world;
+    assert(domain.entities().create(config, world) == EntityStatus.success);
+    auto entity = world.reference();
+    auto pool = domain.components();
+    assert(pool.attach(entity, SceneInstanceComponent("memory://scenes/effects.x3d")) == ComponentStatus.success);
+    auto instance = (cast(SceneEntityAssociation) modules.scene).entityInstance(entity);
+    auto access = cast(SulfurSceneAccess) modules.scene;
+    ScenePresentationHandle presentation;
+    GraphicsHandle surface;
+    ScenePresentationFailure failure;
+    assert(modules.presentation.presentOffscreen(instance, offscreenTarget(), blueBackground(), presentation,
+        surface, failure) == ScenePresentationStatus.success, failure.describe());
+    ubyte[4] draw()
+    {
+        assert(modules.context.requestRender() == SULFUR_STATUS_SUCCESS);
+        auto status = modules.context.tick();
+        assert(status == SULFUR_STATUS_SUCCESS, status.to!string);
+        return pixel(modules.graphics, surface, targetSide / 2, targetSide / 2);
+    }
+    auto original = draw();
+    assert(original[0] > 200);
+    SceneEffectsComponent fx;
+    fx.fogMode = "linear";
+    fx.visibilityRange = 2;
+    fx.fogRed = fx.fogBlue = 0;
+    assert(pool.attach(entity, fx) == ComponentStatus.success);
+    auto green = draw();
+    assert(green[1] > 200 && green[0] < 50, green.to!string);
+    fx.fogMode = "exponential";
+    fx.visibilityRange = 6;
+    *pool.get!SceneEffectsComponent(entity) = fx;
+    auto haze = draw();
+    assert(haze != original && haze != green, haze.to!string);
+    fx.fogMode = "off";
+    *pool.get!SceneEffectsComponent(entity) = fx;
+    assert(draw() == original);
+    fx.colorAdjustment = true;
+    fx.brightness = 0;
+    *pool.get!SceneEffectsComponent(entity) = fx;
+    auto black = draw();
+    assert(black[0] < 10, black.to!string);
+    fx.colorAdjustment = false;
+    fx.ambientOcclusion = fx.bloom = true;
+    fx.toneMap = "aces";
+    *pool.get!SceneEffectsComponent(entity) = fx;
+    draw();
+    sulfur_post_process post;
+    sulfur_graphics_texture* lut;
+    assert(sulfur_graphics_target_get_post_process(modules.graphics.nativeTarget(surface), &post, &lut) ==
+        SULFUR_STATUS_SUCCESS && post.bloom.enabled && post.ambient_occlusion.enabled);
+    assert(pool.remove!SceneEffectsComponent(entity) == ComponentStatus.success);
+    assert(draw() == original);
+    assert(pool.attach(entity, SceneLightComponent.init) == ComponentStatus.success);
+    foreach (kind; ["point", "directional", "spot", "ambient", "area"])
+    {
+        auto light = pool.get!SceneLightComponent(entity);
+        light.lightType = kind;
+        light.intensity = 2;
+        light.shadows = kind == "directional";
+        light.blue = 0.25f;
+        draw();
+        assert(access.requestsShadows(instance) == light.shadows);
+        auto native = access.nativeInstance(instance);
+        auto asset = sulfur_scene_instance_get_asset(native);
+        bool found;
+        foreach (uint i; 0 .. asset.node_count)
+        {
+            sulfur_scene_light* current;
+            if (sulfur_scene_instance_get_occurrence_light_description(native, i, &current) ==
+                SULFUR_STATUS_SUCCESS && current !is null)
+            {
+                assert(current.intensity == 2 && current.color.z == 0.25f);
+                found = true;
+            }
+        }
+        assert(found);
+    }
+    assert(pool.remove!SceneLightComponent(entity) == ComponentStatus.success);
+    assert(draw() == original);
+    assert(modules.presentation.destroyPresentation(presentation));
 }
 
 // A scene view needs a window. Without one a prefab that holds a view still works, and draws nothing.
