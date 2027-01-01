@@ -50,7 +50,10 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     InputActionConsumer, InputConsumerSource, inputActionConsumers, readInputConsumers,
     allowScriptApi, attachGameplayScript, callbackFunction, detachGameplayScript, listScriptArtifacts,
     projectScriptApis, requestScriptApi, savedScriptArtifact, ScriptArtifact, scriptRequestedApis,
+    scriptRequestedNamedApis,
     readScriptPolicy, scriptsDisabled, scriptsNeedDevTrust, writeProjectDetails, writeScriptPolicy;
+import bluelava.designer.script_api_catalog : findScriptApiFunction;
+import bluelava.designer.script_assist;
 import bluelava.designer.script_languages;
 import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape;
 import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, InputActionState,
@@ -68,6 +71,7 @@ import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
 import std.string : indexOf, split, strip, toLower;
 import std.uni : toUpper;
+import std.utf : toUTF32, toUTF8;
 import std.uuid : randomUUID;
 
 enum designerApplicationName = "Blue Lava Designer";
@@ -118,6 +122,10 @@ enum browseDialogIdentifier = "designer.dialog.browse";
 private enum editContextIdentifier = "designer.edit";
 private enum undoAction = "designer.edit.undo";
 private enum redoAction = "designer.edit.redo";
+private enum scriptContextIdentifier = "designer.script";
+private enum scriptCompleteAction = "designer.script.complete";
+private enum scriptDefinitionAction = "designer.script.definition";
+private enum scriptUsesAction = "designer.script.uses";
 private enum canvasContextIdentifier = "designer.canvas";
 private enum canvasDeleteAction = "designer.canvas.delete";
 private enum canvasDuplicateAction = "designer.canvas.duplicate";
@@ -1220,6 +1228,29 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool hasOpenScript;
     private bool scriptDirty;
     private bool scriptReadOnly;
+    private struct IndexedScript
+    {
+        ScriptSource source;
+        ScriptSymbol[] symbols;
+    }
+
+    /// The Script Editor opens and searches files up to this size.
+    private enum size_t maximumScriptSize = 256 * 1024;
+    private enum size_t maximumSearchMatches = 200;
+    /// What the caret is at in the Script Editor, and the text and caret it was found for.
+    private ScriptAssist scriptAssist;
+    private string assistedText;
+    private size_t editorCaret;
+    private size_t assistedCaret;
+    private ulong[] suggestionIds;
+    private string[] shownSuggestions;
+    private ulong[] searchIds;
+    /// The project's script files as last read, by project-relative path.
+    private IndexedScript[string] scriptIndex;
+    private size_t unreadScripts;
+    private string searchedProject;
+    private ScriptSearchMatch[ulong] searchPlaces;
+    private ScriptAccess scriptAccess;
     private string[] openScriptHandlers;
     private ScriptSyntax[] newScriptLanguages;
     private bool applyingFields;
@@ -1345,6 +1376,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), true);
             }
             highlightEditor();
+            if (!applyingFields)
+            {
+                size_t anchor;
+                cast(void) ui.getTextSelection(ui.findControl(scriptEditorIdentifier), anchor, editorCaret);
+                refreshScriptAssist();
+            }
+            return;
+        }
+        if (event.kind == UiEventKind.textSelectionChanged && event.controlIdentifier == scriptEditorIdentifier)
+        {
+            editorCaret = event.selectionCaret;
+            refreshScriptAssist();
+            return;
+        }
+        if (event.kind == UiEventKind.activated && event.controlIdentifier == scriptSearchIdentifier)
+        {
+            searchProject(fieldText(scriptSearchIdentifier));
             return;
         }
         if (event.kind == UiEventKind.dropdownAction && event.controlIdentifier == buildMenuIdentifier)
@@ -1563,6 +1611,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             requestedScriptTarget = null;
             requestedScriptStep = null;
             openListedScript(event.itemId);
+            return;
+        }
+        if (event.kind == UiEventKind.collectionActivated && event.controlIdentifier == scriptSuggestionsIdentifier)
+        {
+            insertSuggestion(suggestionIds.countUntil(event.itemId));
+            return;
+        }
+        if (event.kind == UiEventKind.collectionActivated && event.controlIdentifier == scriptSearchListIdentifier)
+        {
+            if (auto place = event.itemId in searchPlaces)
+            {
+                cast(void) openScriptAt(place.relative, place.line);
+            }
             return;
         }
         if (event.kind == UiEventKind.collectionActivated && event.controlIdentifier == projectListIdentifier)
@@ -2666,6 +2727,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             setField(inputStatusIdentifier, text);
         }
+        if (shownPage == scriptPageIdentifier)
+        {
+            setField(scriptStatusIdentifier, text);
+        }
     }
 
     private void setField(string identifier, string text)
@@ -2849,6 +2914,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        if (shownPage == scriptPageIdentifier)
+        {
+            cast(void) editInput.activateContext(scriptContextIdentifier);
+        }
+        else
+        {
+            cast(void) editInput.deactivateContext(scriptContextIdentifier);
+        }
         if (shownPage == designerPageIdentifier)
         {
             cast(void) editInput.activateContext(canvasContextIdentifier);
@@ -2879,7 +2952,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     /// Ctrl+Z undoes the latest edit of the page shown, and Ctrl+Y or Ctrl+Shift+Z redoes it. On the
     /// UI Designer page, Delete, Ctrl+D, Alt+Up and Alt+Down edit the selected control. In a text
-    /// field the keys stay the field's own.
+    /// field the keys stay the field's own. On the Script page, Ctrl+Space inserts the first suggestion,
+    /// F12 goes to the definition of the name at the caret, and Ctrl+Shift+F finds it in the project.
     void attachEditKeys(InputCapability input)
     {
         if (input is null)
@@ -3004,6 +3078,62 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             }
         }
+        InputContextDefinition scriptContext;
+        scriptContext.identifier = scriptContextIdentifier;
+        scriptContext.displayName = "Script Editor";
+        scriptContext.priority = 240;
+        scriptContext.consumesMatchedInputs = true;
+        scriptContext.activeByDefault = false;
+        scriptContext.globalContext = true;
+        status = input.registerContext(scriptContext, failure);
+        if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+        {
+            return;
+        }
+        foreach (identifier, name; [
+            scriptCompleteAction: "Insert the first suggestion",
+            scriptDefinitionAction: "Go to definition",
+            scriptUsesAction: "Find in project",
+        ])
+        {
+            InputActionDefinition action;
+            action.identifier = identifier;
+            action.displayName = name;
+            action.contextIdentifier = scriptContextIdentifier;
+            action.globalAction = true;
+            action.consumeInput = true;
+            // The caret is in the editor when these keys are pressed.
+            action.allowDuringTextInput = true;
+            status = input.registerAction(action, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
+        foreach (key; [
+            Key("designer.script.complete.ctrl-space", scriptContextIdentifier, scriptCompleteAction, "key.space",
+                control, shift | alt),
+            Key("designer.script.definition.f12", scriptContextIdentifier, scriptDefinitionAction, "key.f12",
+                0, shift | control | alt),
+            Key("designer.script.uses.ctrl-shift-f", scriptContextIdentifier, scriptUsesAction, "key.f",
+                control | shift, alt),
+        ])
+        {
+            InputBindingDefinition binding;
+            binding.identifier = key.identifier;
+            binding.action = key.action;
+            binding.context = key.context;
+            binding.primary.deviceClass = InputDeviceClassification.keyboard;
+            binding.primary.controlKind = InputControlKind.key;
+            binding.primary.control = key.control;
+            binding.requiredModifiers = key.required;
+            binding.forbiddenModifiers = key.forbidden;
+            status = input.registerBinding(binding, failure);
+            if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
+            {
+                return;
+            }
+        }
         editInput = input;
         updateCanvasInputContext();
         input.addListener(this);
@@ -3014,6 +3144,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (editInput !is null)
         {
             cast(void) editInput.deactivateContext(canvasContextIdentifier);
+            cast(void) editInput.deactivateContext(scriptContextIdentifier);
             editInput.removeListener(this);
         }
         editInput = null;
@@ -3034,6 +3165,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             redo();
             return;
+        }
+        if (shownPage == scriptPageIdentifier && !designerModalOpen())
+        {
+            switch (state.action)
+            {
+                case scriptCompleteAction: insertSuggestion(0); return;
+                case scriptDefinitionAction: goToDefinition(nameAtCaret()); return;
+                case scriptUsesAction: findUses(); return;
+                default: return;
+            }
         }
         if (shownPage != designerPageIdentifier || uiDocument is null || designerModalOpen())
         {
@@ -3226,6 +3367,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             openScript = FoundScript.init;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
             setField(scriptRegistrationIdentifier, "");
+        }
+        indexScripts();
+        foreach (identifier; [scriptSearchIdentifier, scriptSearchRunIdentifier])
+        {
+            cast(void) ui.setEnabled(ui.findControl(identifier), projectPath.length != 0);
+        }
+        if (projectPath != searchedProject)
+        {
+            searchedProject = projectPath;
+            showMatches(null, null);
         }
         refreshScriptHandlers();
         refreshScriptAttachments();
@@ -6534,8 +6685,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 start += end + 1;
             }
             ptrdiff_t length = text[start .. $].indexOf('\n');
-            cast(void) ui.setTextSelection(ui.findControl(scriptEditorIdentifier), start,
-                length < 0 ? text.length : start + length);
+            size_t end = length < 0 ? text.length : start + length;
+            auto editor = ui.findControl(scriptEditorIdentifier);
+            cast(void) ui.setTextSelection(editor, start, end);
+            cast(void) ui.focusControl(editor);
+            editorCaret = end;
+            refreshScriptAssist();
         }
         return true;
     }
@@ -11312,6 +11467,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case scriptNewIdentifier: beginNewScript(); return true;
             case scriptBuildCreateIdentifier: createBuildScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;
+            case scriptDefinitionIdentifier: goToDefinition(nameAtCaret()); return true;
+            case scriptUsesIdentifier: findUses(); return true;
+            case scriptSearchRunIdentifier: searchProject(fieldText(scriptSearchIdentifier)); return true;
+            case scriptHandlerDefinitionIdentifier: goToHandlerDefinition(); return true;
             case scriptHandlerRegisterIdentifier: registerOpenScriptHandler(); return true;
             case scriptHandlerUnregisterIdentifier: unregisterOpenScriptHandler(); return true;
             case scriptAttachIdentifier: attachOpenScript(); return true;
@@ -11728,6 +11887,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             write(openScript.path, fieldText(scriptEditorIdentifier));
             scriptDirty = false;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
+            indexScripts();
             refreshScriptHandlers();
             if (uiDocument !is null && uiDocument.isButton(uiSelected))
             {
@@ -11804,6 +11964,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.setEnabled(registerControl, false);
             cast(void) ui.setEnabled(listControl, false);
             cast(void) ui.setEnabled(unregisterControl, false);
+            cast(void) ui.setEnabled(ui.findControl(scriptHandlerDefinitionIdentifier), false);
             cast(void) ui.setDropdownItems(listControl, null);
             setField(scriptHandlerStatusIdentifier, "");
             return;
@@ -11876,6 +12037,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(registerControl, canExpose);
         cast(void) ui.setEnabled(listControl, items.length != 0);
         cast(void) ui.setEnabled(unregisterControl, items.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(scriptHandlerDefinitionIdentifier), items.length != 0);
         cast(void) ui.setDropdownItems(listControl, items);
         if (items.length != 0)
         {
@@ -12098,6 +12260,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         scriptApiNames = null;
         // A mod or expansion runs with the settings of its base game.
         const bool[string] allowed = projectScriptApis(projectPath);
+        scriptAccess = ScriptAccess(described, packageKindValue == "game",
+            described ? requested ~ scriptRequestedNamedApis(projectPath, openScript.relative) : null, allowed.dup);
+        assistedText = null;
+        refreshScriptAssist();
         UiDropdownItem[] items;
         if (described)
         {
@@ -12459,7 +12625,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             try
             {
-                if (getSize(script.path) > 256 * 1024)
+                if (getSize(script.path) > maximumScriptSize)
                 {
                     source = "This file is too large to show in the editor.";
                     scriptReadOnly = true;
@@ -12482,6 +12648,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         applyingFields = true;
         setField(scriptEditorIdentifier, source);
         applyingFields = false;
+        editorCaret = 0;
+        assistedText = null;
         cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
         ScriptSyntax language;
         if (languageForPath(script.path, language))
@@ -12519,6 +12687,317 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         cast(void) ui.setTextRanges(ui.findControl(scriptEditorIdentifier), ranges);
+    }
+
+    // --- Suggestions, definitions and search on the Script page ---
+
+    /// Reads the project's scripts that changed since the last time. Only their text is read: nothing in
+    /// them runs.
+    private void indexScripts()
+    {
+        IndexedScript[string] found;
+        unreadScripts = 0;
+        foreach (script; findProjectScripts(projects.openProjectPath()))
+        {
+            ScriptSyntax language;
+            if (!languageForPath(script.path, language) || script.path.extension.toLower == ".wasm")
+            {
+                continue;
+            }
+            string relative = script.relative.replace("\\", "/");
+            try
+            {
+                if (getSize(script.path) > maximumScriptSize)
+                {
+                    ++unreadScripts;
+                    continue;
+                }
+                string text = readText(script.path);
+                auto known = relative in scriptIndex;
+                found[relative] = known !is null && known.source.text == text ? *known :
+                    indexedScript(ScriptSource(relative, language, text));
+            }
+            catch (Exception)
+            {
+                ++unreadScripts;
+            }
+        }
+        scriptIndex = found;
+        assistedText = null;
+    }
+
+    private static IndexedScript indexedScript(ScriptSource source)
+    {
+        return IndexedScript(source, findScriptSymbols(source));
+    }
+
+    private string openScriptRelative()
+    {
+        return hasOpenScript ? openScript.relative.replace("\\", "/") : null;
+    }
+
+    /// The project's script files in the order of their paths, with the editor's text for the open one.
+    private IndexedScript[] currentScripts()
+    {
+        IndexedScript[] scripts;
+        string[] paths = scriptIndex.keys;
+        paths.sort();
+        string edited = hasOpenScript && !scriptReadOnly ? openScriptRelative() : null;
+        foreach (path; paths)
+        {
+            if (path == edited)
+            {
+                string text = fieldText(scriptEditorIdentifier);
+                if (text != scriptIndex[path].source.text)
+                {
+                    scripts ~= indexedScript(ScriptSource(path, scriptIndex[path].source.language, text));
+                    continue;
+                }
+            }
+            scripts ~= scriptIndex[path];
+        }
+        return scripts;
+    }
+
+    /// Shows the suggestions for the name at the caret and the call around it.
+    private void refreshScriptAssist()
+    {
+        string text = hasOpenScript && !scriptReadOnly ? fieldText(scriptEditorIdentifier) : null;
+        ScriptSyntax language;
+        bool known = text.length != 0 && languageForPath(openScript.path, language);
+        if (known && text == assistedText && editorCaret == assistedCaret)
+        {
+            return;
+        }
+        assistedText = text;
+        assistedCaret = editorCaret;
+        scriptAssist = ScriptAssist.init;
+        string hint;
+        if (known && assistsLanguage(language))
+        {
+            ScriptSymbol[] symbols;
+            foreach (script; currentScripts())
+            {
+                symbols ~= script.symbols;
+            }
+            scriptAssist = assistScript(language, openScriptRelative(), text, editorCaret, symbols);
+            hint = describeScriptCall(scriptAssist, scriptAssist.api is null ? null :
+                describeScriptAccess(*scriptAssist.api, scriptAccess));
+        }
+        else if (known && !openScript.embeddedDocument && !openScript.buildScript)
+        {
+            hint = "Suggestions and argument hints cover JavaScript and Python.";
+        }
+        setField(scriptHintIdentifier, hint);
+        string name = nameAtCaret();
+        cast(void) ui.setEnabled(ui.findControl(scriptDefinitionIdentifier), name.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(scriptUsesIdentifier), name.length != 0);
+
+        string[] labels;
+        foreach (suggestion; scriptAssist.suggestions)
+        {
+            string access = suggestion.api is null ? null : shortScriptAccess(*suggestion.api, scriptAccess);
+            // The note goes before the parameters, where a narrow list still shows it.
+            size_t open = suggestion.label.indexOf('(');
+            labels ~= access.length != 0 ? suggestion.label[0 .. open] ~ " [" ~ access ~ "] " ~
+                suggestion.label[open .. $] : suggestion.label;
+        }
+        if (labels == shownSuggestions)
+        {
+            return;
+        }
+        shownSuggestions = labels;
+        auto list = ui.findControl(scriptSuggestionsIdentifier);
+        foreach (id; suggestionIds)
+        {
+            cast(void) ui.removeCollectionItem(list, id);
+        }
+        suggestionIds = null;
+        foreach (label; labels)
+        {
+            UiCollectionItem item;
+            item.id = nextScriptId++;
+            item.text = label;
+            cast(void) ui.insertCollectionItem(list, item);
+            suggestionIds ~= item.id;
+        }
+    }
+
+    /// Replaces the name being typed with the suggestion at `index`.
+    private void insertSuggestion(ptrdiff_t index)
+    {
+        string text = fieldText(scriptEditorIdentifier);
+        if (index < 0 || index >= scriptAssist.suggestions.length || text != assistedText || scriptReadOnly)
+        {
+            return;
+        }
+        auto suggestion = scriptAssist.suggestions[index];
+        size_t start = scriptAssist.start;
+        size_t end = scriptAssist.end;
+        size_t caret = start + suggestion.caret;
+        auto editor = ui.findControl(scriptEditorIdentifier);
+        auto typing = cast(UiTextInsertion) ui;
+        cast(void) ui.setTextSelection(editor, start, end);
+        if (typing is null || typing.insertText(editor, suggestion.insert) != UiStatus.success)
+        {
+            setField(scriptEditorIdentifier, text[0 .. start] ~ suggestion.insert ~ text[end .. $]);
+        }
+        scriptDirty = true;
+        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), true);
+        highlightEditor();
+        cast(void) ui.setTextSelection(editor, caret, caret);
+        cast(void) ui.focusControl(editor);
+        editorCaret = caret;
+        refreshScriptAssist();
+    }
+
+    /// The name at the caret, or else the function of the call around it.
+    private string nameAtCaret()
+    {
+        if (!hasOpenScript || scriptReadOnly)
+        {
+            return null;
+        }
+        string name = scriptNameAt(fieldText(scriptEditorIdentifier), editorCaret);
+        return name.length != 0 ? name : scriptAssist.callName;
+    }
+
+    /// Opens the project function called `name`. Lists every one when several have that name.
+    private void goToDefinition(string name)
+    {
+        if (name.length == 0)
+        {
+            showStatus("Put the caret in the name of a function first.");
+            return;
+        }
+        indexScripts();
+        ScriptSymbol[] symbols;
+        foreach (script; currentScripts())
+        {
+            symbols ~= script.symbols;
+        }
+        ScriptSyntax language;
+        cast(void) languageForPath(openScript.path, language);
+        auto found = findScriptDefinitions(symbols, name, openScriptRelative(), language.id);
+        if (found.length == 0)
+        {
+            auto api = findScriptApiFunction(name);
+            showStatus(api !is null ? name ~ " is a Blue Lava function. " ~ describeScriptAccess(*api, scriptAccess) :
+                "No project function is called " ~ name ~
+                ". Go to definition reads JavaScript, TypeScript, Python, Java, and D files.");
+            return;
+        }
+        if (found.length != 1)
+        {
+            ScriptSearchMatch[] places;
+            foreach (symbol; found)
+            {
+                places ~= ScriptSearchMatch(symbol.relative, symbol.line,
+                    symbol.name ~ "(" ~ symbol.parameters.join(", ") ~ ")");
+            }
+            showMatches(places, found.length.to!string ~ " functions are called " ~ name ~ ".");
+        }
+        if (openScriptAt(found[0].relative, found[0].line))
+        {
+            showStatus(name ~ " is defined at " ~ found[0].relative ~ ":" ~ found[0].line.to!string ~
+                (found.length == 1 ? "." : ". The search results list " ~ (found.length - 1).to!string ~ " more."));
+        }
+    }
+
+    private void goToHandlerDefinition()
+    {
+        ulong choice = layoutChoice(scriptHandlerListIdentifier);
+        if (choice >= 1 && choice <= openScriptHandlers.length)
+        {
+            goToDefinition(callbackFunction(openScriptHandlers[choice - 1]));
+        }
+    }
+
+    private void findUses()
+    {
+        string name = nameAtCaret();
+        if (name.length == 0)
+        {
+            showStatus("Put the caret in a name first, or type what to find.");
+            return;
+        }
+        setField(scriptSearchIdentifier, name);
+        searchProject(name);
+    }
+
+    /// Lists the lines of the project's scripts that hold `query`.
+    private void searchProject(string query)
+    {
+        query = query.strip;
+        if (query.length == 0)
+        {
+            showMatches(null, null);
+            return;
+        }
+        indexScripts();
+        ScriptSearchMatch[] matches;
+        bool[string] files;
+        foreach (script; currentScripts())
+        {
+            size_t before = matches.length;
+            searchScript(script.source, query, maximumSearchMatches + 1, matches);
+            if (matches.length != before)
+            {
+                files[script.source.relative] = true;
+            }
+        }
+        string status;
+        if (matches.length > maximumSearchMatches)
+        {
+            matches = matches[0 .. maximumSearchMatches];
+            status = "Showing the first " ~ maximumSearchMatches.to!string ~ " lines. Type more to narrow the search.";
+        }
+        else if (matches.length == 0)
+        {
+            status = "Nothing found.";
+        }
+        else
+        {
+            status = matches.length.to!string ~ (matches.length == 1 ? " line in " : " lines in ") ~
+                files.length.to!string ~ (files.length == 1 ? " file." : " files.");
+        }
+        if (unreadScripts != 0)
+        {
+            status ~= " Left out " ~ unreadScripts.to!string ~ (unreadScripts == 1 ? " file" : " files") ~
+                " over 256 KB or not readable as text.";
+        }
+        showMatches(matches, status);
+    }
+
+    private void showMatches(const ScriptSearchMatch[] matches, string status)
+    {
+        auto list = ui.findControl(scriptSearchListIdentifier);
+        foreach (id; searchIds)
+        {
+            cast(void) ui.removeCollectionItem(list, id);
+        }
+        searchIds = null;
+        searchPlaces = null;
+        foreach (match; matches)
+        {
+            // Every script is in the game's folder, so the list leaves that part out.
+            string file = match.relative;
+            foreach (folder; ["project/game/script/", "project/game/"])
+            {
+                if (file.startsWith(folder))
+                {
+                    file = file[folder.length .. $];
+                }
+            }
+            UiCollectionItem item;
+            item.id = nextScriptId++;
+            item.text = file ~ ":" ~ match.line.to!string ~ "  " ~
+                (match.text.length > 200 ? match.text.toUTF32[0 .. min($, 200)].toUTF8 : match.text);
+            cast(void) ui.insertCollectionItem(list, item);
+            searchPlaces[item.id] = match;
+            searchIds ~= item.id;
+        }
+        setField(scriptSearchStatusIdentifier, status);
     }
 
     /// Shows what is true about `script`: its language detected from the file extension, and the

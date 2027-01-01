@@ -37,6 +37,8 @@ jobs:
             container: ubuntu:26.04
             bazel: bazel
             python: python3
+            # Windows has no network module, which registers some of the functions that this compares.
+            tests: //designer:script_api_catalog_test
           - os: windows-2025
             bazel: bazelisk
             python: python

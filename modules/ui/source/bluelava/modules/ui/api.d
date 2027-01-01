@@ -1994,3 +1994,11 @@ interface UiTextEditing
     /// Focuses the field and performs `edit`. Pasted text can arrive later, while the field keeps focus.
     UiStatus editText(UiControlHandle control, UiTextEdit edit);
 }
+
+/// Optional provider interface for typing into a text field from code.
+interface UiTextInsertion
+{
+    /// Focuses the field and replaces its selection with `text`, as if the user had typed it. The user can
+    /// undo it, unlike a change made with `setText`.
+    UiStatus insertText(UiControlHandle control, string text);
+}

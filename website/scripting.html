@@ -555,6 +555,12 @@ surface that the project does not allow is shown as a conflict until you choose 
 entity surfaces, and the Scene, UI, Input and Physics surfaces ticked for its language, unless the configuration already
 refuses them. A surface permission applies to all of the game's scripts in every language.
 <code>bluelavacli run</code> and <code>bluelavacli build</code> warn about requested surfaces that the project does not allow.</p>
+<p>The Script Editor suggests the functions above while you type JavaScript or Python, with their arguments. It names the
+surface each one needs, and says when the script does not request it or the project does not allow it. It changes neither.
+It recognizes calls through <code>bluelava</code>, through another name for that module such as
+<code>const api = bluelava</code> or <code>import bluelava as api</code>, and through names imported from it.
+<strong>Go to definition</strong> reads functions in JavaScript, TypeScript, Python, Java and D files, and <strong>Find in
+project</strong> searches the text of every script file. Neither runs project code.</p>
 <p><code>buildScriptExecutionPolicy</code> starts from <code>sulfur_execution_policy_default(profile)</code>, applies the
 mode, and adds one <code>SULFUR_EXECUTION_BINDING</code> grant per function of every enabled surface. Sulfur
 checks the same grants at registration. The gameplay host selects bounded restricted in-process execution

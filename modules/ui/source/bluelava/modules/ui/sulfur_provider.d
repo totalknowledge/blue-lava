@@ -230,7 +230,7 @@ private enum uint controllerDirectionalDown = 545;
 /// modals, pane decorations, collections, progress, styles, SVG skins, and typed events.
 final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycle,
     SulfurUiAccess, UiManagerAccess, UiCapability, UiScaleAccess, PersistenceParticipant, SulfurUiTextureAccess,
-    UiControlGeometry, UiControlMotion, UiControlStacking, UiTextEditing, UiLanguageAccess
+    UiControlGeometry, UiControlMotion, UiControlStacking, UiTextEditing, UiTextInsertion, UiLanguageAccess
 {
     private EngineContext context;
     private SulfurWindowAccess windowAccess;
@@ -1727,6 +1727,23 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return status;
         bool handled;
         return result(sulfur_ui_handle_input(ui, &press, &handled));
+    }
+
+    UiStatus insertText(UiControlHandle control, string text)
+    {
+        auto found = control.value in controls;
+        if (found is null || found.textField is null)
+            return UiStatus.controlNotFound;
+        UiStatus status = result(sulfur_ui_focus_control(ui, found.nativeControl(), false));
+        if (status != UiStatus.success)
+            return status;
+        sulfur_input_event typed;
+        typed.kind = SULFUR_INPUT_TEXT_COMMITTED;
+        typed.window_id = windowIdentifier;
+        typed.text = text.toStringz;
+        bool handled;
+        status = result(sulfur_ui_handle_input(ui, &typed, &handled));
+        return status == UiStatus.success && !handled ? UiStatus.unavailable : status;
     }
 
     /// The keyboard and control index that report the key `code`.
@@ -5179,6 +5196,10 @@ unittest
     bool handled;
     assert(sulfur_ui_handle_input(provider.ui, &undo, &handled) == SULFUR_STATUS_SUCCESS && handled);
     assert(textOf(field) == "name");
+    assert(provider.setTextSelection(field, 0, 1) == UiStatus.success);
+    assert(provider.insertText(field, "sea g") == UiStatus.success && textOf(field) == "sea game");
+    assert(sulfur_ui_handle_input(provider.ui, &undo, &handled) == SULFUR_STATUS_SUCCESS && handled);
+    assert(textOf(field) == "name");
     edit(field, UiTextEdit.selectAll);
     edit(field, UiTextEdit.cut);
     assert(textOf(field) == "" && edits(field) == UiTextEdit.paste);
@@ -5197,4 +5218,5 @@ unittest
     uint stale;
     assert(provider.textEdits(log, stale) == UiStatus.controlNotFound);
     assert(provider.editText(log, UiTextEdit.copy) == UiStatus.controlNotFound);
+    assert(provider.insertText(log, "x") == UiStatus.controlNotFound);
 }

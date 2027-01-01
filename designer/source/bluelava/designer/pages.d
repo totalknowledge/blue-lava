@@ -340,6 +340,17 @@ immutable string[] modelerAssetExtensions = [".glb", ".gltf", ".x3d", ".obj", ".
 enum scriptDetailsIdentifier = "designer.script.details";
 enum scriptEditorIdentifier = "designer.script.editor";
 enum scriptListIdentifier = "designer.script.list";
+enum scriptSuggestionsIdentifier = "designer.script.suggestions";
+enum scriptHintIdentifier = "designer.script.hint";
+enum scriptDefinitionIdentifier = "designer.script.definition";
+enum scriptUsesIdentifier = "designer.script.uses";
+enum scriptStatusIdentifier = "designer.script.status";
+enum scriptSettingsIdentifier = "designer.script.settings";
+enum scriptSearchIdentifier = "designer.script.search";
+enum scriptSearchRunIdentifier = "designer.script.search.run";
+enum scriptSearchStatusIdentifier = "designer.script.search.status";
+enum scriptSearchListIdentifier = "designer.script.search.list";
+enum scriptHandlerDefinitionIdentifier = "designer.script.handler.definition";
 enum scriptNewIdentifier = "designer.script.new";
 enum scriptBuildCreateIdentifier = "designer.script.create-build";
 enum scriptSaveIdentifier = "designer.script.save";
@@ -2131,6 +2142,87 @@ private void compactField(ref UiControlDescription control)
     control.style.states = [state];
 }
 
+/// The suggestions for the name being typed next to the call around the caret. The height is fixed, so
+/// the editor does not move while the author types.
+private UiControlDescription scriptAssistRow()
+{
+    UiControlDescription suggestions = {
+        kind: UiControlKind.collection,
+        identifier: scriptSuggestionsIdentifier,
+        placement: fill(),
+        accessibilityName: "Suggestions",
+    };
+    suggestions.collection.allowEmpty = true;
+    suggestions.collection.emptyText = "Suggestions appear here while you type.";
+    suggestions.collection.activation = UiCollectionActivation.singleClick;
+
+    UiControlDescription hint = wrappedLabel(scriptHintIdentifier, "");
+    hint.accessibilityName = "Call at the caret";
+    hint.placement = fill();
+    UiControlDescription definition = designerButton(scriptDefinitionIdentifier, "Go to definition",
+        "Open the project function named at the caret (F12)");
+    UiControlDescription uses = designerButton(scriptUsesIdentifier, "Find in project",
+        "List the lines of the project's scripts that hold the name at the caret (Ctrl+Shift+F)");
+    definition.enabled = false;
+    uses.enabled = false;
+    UiControlDescription actions = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.assist.actions",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [definition, uses],
+    };
+    UiControlDescription call = {
+        kind: UiControlKind.column,
+        identifier: "designer.script.assist.call",
+        gap: 4,
+        placement: fill(),
+        children: [hint, actions],
+    };
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.assist",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 144)),
+        children: [suggestions, call],
+    };
+    return row;
+}
+
+/// Searches the text of every project script.
+private UiControlDescription[] scriptSearchControls()
+{
+    UiControlDescription query = {
+        kind: UiControlKind.textField,
+        identifier: scriptSearchIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: "Find in project scripts",
+    };
+    query.textField.placeholder = "Find in project scripts";
+    designerControl(query);
+    UiControlDescription run = designerButton(scriptSearchRunIdentifier, "Find",
+        "List every line of the project's scripts that holds this text");
+    run.placement = UiPlacement(UiSize(UiSizeMode.fixed, 56), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: "designer.script.search.row",
+        gap: 8,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [query, run],
+    };
+    UiControlDescription results = {
+        kind: UiControlKind.collection,
+        identifier: scriptSearchListIdentifier,
+        placement: fill(),
+        accessibilityName: "Search results",
+        minHeight: 120,
+    };
+    results.collection.allowEmpty = true;
+    results.collection.emptyText = "Results show the file, the line, and its text.";
+    results.collection.activation = UiCollectionActivation.singleClick;
+    return [row, wrappedLabel(scriptSearchStatusIdentifier, ""), results];
+}
+
 private UiControlDescription scriptPage()
 {
     UiControlDescription editor = {
@@ -2194,8 +2286,12 @@ private UiControlDescription scriptPage()
         "Remove the selected handler from this script's descriptor");
     unregisterHandler.enabled = false;
     unregisterHandler.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+    UiControlDescription handlerDefinition = designerButton(scriptHandlerDefinitionIdentifier, "Go to definition",
+        "Open the function that the selected handler calls");
+    handlerDefinition.enabled = false;
+    handlerDefinition.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
     UiControlDescription registeredRow = labeledActionRow("designer.script.handler.list-row", "Registered handlers",
-        handlerList, [unregisterHandler]);
+        handlerList, [handlerDefinition, unregisterHandler]);
 
     UiControlDescription attachTarget = inlineSelect(scriptAttachTargetIdentifier, "Attach target");
     attachTarget.enabled = false;
@@ -2249,16 +2345,15 @@ private UiControlDescription scriptPage()
     UiControlDescription createBuild = designerButton(scriptBuildCreateIdentifier, "Create build script",
         "Create the project script build file in the scripts source folder");
     createBuild.enabled = false;
-    UiControlDescription listColumn = sideColumn("designer.script.files", null, [newScript, createBuild, scriptList]);
-    UiControlDescription editorColumn = {
+    UiControlDescription listColumn = sideColumn("designer.script.files", null,
+        [newScript, createBuild, scriptList] ~ scriptSearchControls());
+    UiControlDescription settings = {
         kind: UiControlKind.column,
-        identifier: "designer.script.editor-column",
-        padding: 16,
+        identifier: "designer.script.settings.content",
+        padding: 12,
         gap: 8,
-        placement: fill(),
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
         children: [
-            editorHeader,
-            editor,
             registerRow,
             registeredRow,
             statusField(scriptHandlerStatusIdentifier, ""),
@@ -2270,6 +2365,26 @@ private UiControlDescription scriptPage()
             statusField(scriptApiStatusIdentifier, ""),
             wrappedLabel(scriptRegistrationIdentifier, ""),
         ],
+    };
+    UiControlDescription settingsPane = {
+        kind: UiControlKind.pane,
+        identifier: scriptSettingsIdentifier,
+        placement: fill(),
+        children: [settings, verticalScrollbar(scriptSettingsIdentifier ~ ".scrollbar")],
+    };
+    settingsPane.overflow = UiOverflow.scroll;
+    UiControlDescription status = {
+        kind: UiControlKind.label,
+        identifier: scriptStatusIdentifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 20)),
+    };
+    UiControlDescription editorColumn = {
+        kind: UiControlKind.column,
+        identifier: "designer.script.editor-column",
+        padding: 16,
+        gap: 8,
+        placement: fill(),
+        children: [editorHeader, editor, scriptAssistRow(), status, settingsPane],
     };
     UiControlDescription modAccess = labeledDropdown(scriptModAccessIdentifier, "Sandbox tier",
         "Mod sandbox tier", [

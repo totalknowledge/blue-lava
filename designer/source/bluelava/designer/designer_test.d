@@ -9127,3 +9127,199 @@ unittest
     assert(!viewport.frame.shown());
     assert(ui.dropdownLabels[modelerGameFrameIdentifier][0] == "Game 1280 x 720");
 }
+
+// Script Editor: suggestions, argument hints, definitions and search in a new project. Nothing changes the
+// project's permissions, and no project code runs.
+unittest
+{
+    import bluelava.modules.input.api : InputActionDefinition, InputCapability, InputFailure, InputOwnerId,
+        InputStatus;
+
+    final class FakeInput : BlackHole!InputCapability
+    {
+        InputActionDefinition[string] registeredActions;
+        bool[string] active;
+
+        override InputStatus registerAction(const InputActionDefinition action, out InputFailure)
+        {
+            registeredActions[action.identifier] = action;
+            return InputStatus.success;
+        }
+
+        override InputStatus activateContext(string contextIdentifier, InputOwnerId = InputOwnerId.init)
+        {
+            active[contextIdentifier] = true;
+            return InputStatus.success;
+        }
+
+        override InputStatus deactivateContext(string contextIdentifier, InputOwnerId = InputOwnerId.init)
+        {
+            active[contextIdentifier] = false;
+            return InputStatus.success;
+        }
+    }
+
+    string root = scratchDirectory("script-assist");
+    scope (exit) rmdirRecurse(root);
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    string created;
+    string error;
+    assert(projects.createProject("Reef", null, null, created, error), error);
+    string folder = buildPath(created, "project", "game", "script");
+    mkdirRecurse(folder);
+    string main = buildPath(folder, "main.js");
+    write(main, "function startDive() {\n    surface(3);\n}\n");
+    write(buildPath(folder, "helpers.js"), "// helpers\nexport function surface(speed) {\n}\n");
+    // Any run of this file would leave a trace.
+    string trace = buildPath(root, "ran");
+    write(buildPath(folder, "trap.py"), "open('" ~ trace.replace("\\", "/") ~ "', 'w')\ndef surface_trap():\n    pass\n");
+
+    auto ui = new FakeUi();
+    auto input = new FakeInput();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    controller.startup(created);
+    controller.attachEditKeys(input);
+    scope (exit) controller.detachEditKeys();
+
+    UiEvent opened;
+    opened.kind = UiEventKind.collectionActivated;
+    opened.controlIdentifier = scriptListIdentifier;
+    foreach (id, item; ui.items)
+    {
+        if (item.text.canFind("main.js"))
+        {
+            opened.itemId = id;
+        }
+    }
+    controller.onUiEvent(opened);
+
+    void type(string marked)
+    {
+        size_t caret = marked.indexOf('|');
+        ui.texts[scriptEditorIdentifier] = marked[0 .. caret] ~ marked[caret + 1 .. $];
+        ui.textSelections[scriptEditorIdentifier] = [caret, caret];
+        UiEvent event;
+        event.kind = UiEventKind.textChanged;
+        event.controlIdentifier = scriptEditorIdentifier;
+        controller.onUiEvent(event);
+        event.kind = UiEventKind.textSelectionChanged;
+        event.selectionAnchor = event.selectionCaret = caret;
+        controller.onUiEvent(event);
+    }
+
+    string[] listed(string identifier)
+    {
+        string[] labels;
+        foreach (id; ui.itemsByControl.get(identifier, null))
+        {
+            labels ~= ui.items[id].text;
+        }
+        return labels;
+    }
+
+    void choose(string identifier, string text)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.collectionActivated;
+        event.controlIdentifier = identifier;
+        foreach (id; ui.itemsByControl[identifier])
+        {
+            event.itemId = event.itemId == 0 && ui.items[id].text.canFind(text) ? id : event.itemId;
+        }
+        assert(event.itemId != 0, text);
+        controller.onUiEvent(event);
+    }
+
+    string selectedLine()
+    {
+        auto range = ui.textSelections[scriptEditorIdentifier];
+        return ui.texts[scriptEditorIdentifier][range[0] .. range[1]];
+    }
+
+    // Register the handler, then complete an engine call in it.
+    ui.texts[scriptHandlerNameIdentifier] = "startDive";
+    controller.onUiEvent(buttonEvent(scriptHandlerRegisterIdentifier));
+    assert(ui.enabled[scriptHandlerDefinitionIdentifier]);
+    string[string] before;
+    foreach (file; dirEntries(buildPath(created, "project"), "*.json", SpanMode.depth))
+    {
+        before[file.name] = readText(file.name);
+    }
+
+    type("function startDive() {\n    bluelava.physics_torq|\n}\n");
+    assert(listed(scriptSuggestionsIdentifier).length == 1);
+    assert(listed(scriptSuggestionsIdentifier)[0].canFind("physics_torque [needs physics] (domain, entity, x, y, z)"), listed(scriptSuggestionsIdentifier)[0]);
+    choose(scriptSuggestionsIdentifier, "physics_torque");
+    assert(ui.texts[scriptEditorIdentifier] == "function startDive() {\n    bluelava.physics_torque()\n}\n");
+    assert(ui.focused == scriptEditorIdentifier && ui.enabled[scriptSaveIdentifier]);
+    string hint = ui.texts[scriptHintIdentifier];
+    assert(hint.canFind("Argument 1: domain: integer") && hint.canFind("This script does not request physics."), hint);
+    assert(listed(scriptSuggestionsIdentifier).length == 0);
+    type("function startDive() {\n    bluelava.ui_set_text(|)\n}\n");
+    assert(ui.texts[scriptHintIdentifier].canFind("Needs the ui API. Requested"), ui.texts[scriptHintIdentifier]);
+
+    void press(string action)
+    {
+        InputActionState state;
+        state.phase = InputActionPhase.pressed;
+        state.action = action;
+        controller.onInputAction(state);
+    }
+
+    // The keys work only while the Script page is shown.
+    type("function startDive() {\n    surf|\n}\n");
+    assert(!input.active.get("designer.script", false));
+    press("designer.script.complete");
+    assert(!ui.texts[scriptEditorIdentifier].canFind("surface("));
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    assert(input.active.get("designer.script", false));
+    assert(input.registeredActions["designer.script.complete"].allowDuringTextInput);
+    press("designer.script.complete");
+    assert(ui.texts[scriptEditorIdentifier].canFind("    surface()\n"), ui.texts[scriptEditorIdentifier]);
+    assert(ui.texts[scriptHintIdentifier].canFind("Argument 1: speed"));
+
+    // Unsaved edits keep another file from opening. After saving, F12 opens the definition.
+    press("designer.script.definition");
+    assert(ui.texts[scriptEditorIdentifier].canFind("startDive"));
+    type("function startDive() {\n    surf|ace(4);\n}\n");
+    press("designer.script.definition");
+    assert(ui.texts[statusIdentifier].canFind("unsaved"), ui.texts[statusIdentifier]);
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    press("designer.script.definition");
+    assert(ui.texts[statusIdentifier].canFind("script/helpers.js:2"), ui.texts[statusIdentifier]);
+    assert(selectedLine() == "export function surface(speed) {");
+
+    // Find in project lists the definition and the caller by file and line, and a result opens its line.
+    type("// helpers\nexport function surf|ace(speed) {\n}\n");
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    controller.onUiEvent(buttonEvent(scriptUsesIdentifier));
+    assert(listed(scriptSearchListIdentifier) == ["helpers.js:2  export function surface(speed) {",
+        "main.js:2  surface(4);", "trap.py:2  def surface_trap():"]);
+    assert(ui.texts[scriptSearchStatusIdentifier] == "3 lines in 3 files.");
+    choose(scriptSearchListIdentifier, "main.js:2");
+    assert(selectedLine() == "    surface(4);");
+
+    // The registered handler leads to its function. A new function is found after saving.
+    ui.dropdownChoice[scriptHandlerListIdentifier] = 1;
+    controller.onUiEvent(buttonEvent(scriptHandlerDefinitionIdentifier));
+    assert(selectedLine() == "function startDive() {");
+    type("function startDive() {\n    surface(3);\n}\nfunction brandNew(depth) {\n}\n|");
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    choose(scriptSearchListIdentifier, "helpers.js:2");
+    type("// helpers\nexport function surface(speed) {\n    brandN|\n}\n");
+    assert(listed(scriptSuggestionsIdentifier).length == 1);
+    choose(scriptSuggestionsIdentifier, "brandNew(depth)");
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    controller.onUiEvent(buttonEvent(scriptDefinitionIdentifier));
+    assert(ui.texts[statusIdentifier].canFind("brandNew"), ui.texts[statusIdentifier]);
+
+    type("nothingHere|");
+    press("designer.script.definition");
+    assert(ui.texts[statusIdentifier].canFind("No project function is called nothingHere"));
+
+    foreach (path, text; before)
+    {
+        assert(readText(path) == text, path);
+    }
+    assert(!exists(trace));
+}
