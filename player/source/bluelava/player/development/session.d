@@ -539,3 +539,148 @@ final class DevelopmentSession : DevelopmentTools
         stderr.writeln("bluelava-player: development tools: ", failure.msg);
     }
 }
+
+version (unittest)
+{
+    import bluelava.core.domain : Domain;
+    import bluelava.core.domain_types : DomainConfig, DomainStatus, DomainStepMode;
+    import bluelava.core.entity_model : Entity, EntityConfig, EntityStatus;
+    import bluelava.core.system : SystemDescriptor, SystemPhase, SystemStatus;
+    import core.thread : Thread;
+    import std.algorithm.searching : canFind;
+
+    private extern(C) bool countUpdate(void* domain, ulong delta, uint worker, void* user)
+    {
+        ++*cast(ulong*) user;
+        return true;
+    }
+
+    /// Stands in for the overlay, which needs a window.
+    private final class TestView : DevelopmentView
+    {
+        void delegate() refreshed;
+        bool closed;
+
+        void refresh()
+        {
+            if (refreshed !is null)
+                refreshed();
+        }
+
+        void scriptStopped() {}
+        void drawHeld() {}
+        void close() { closed = true; }
+    }
+
+    private TestView testView;
+
+    private DevelopmentView openTestView(EngineContext, DevelopmentSession, out string)
+    {
+        testView = new TestView;
+        return testView;
+    }
+}
+
+// A paused simulation stands still, one step advances it by exactly one update, and an instance that is gone is no
+// longer selected.
+unittest
+{
+    DevelopmentRequest request;
+    request.overlay = true;
+    auto session = new DevelopmentSession(request);
+    developmentOverlayFactory = &openTestView;
+    scope (exit) developmentOverlayFactory = null;
+
+    EngineConfig config;
+    config.mode = EngineExecutionMode.manual;
+    session.configure(config);
+    auto context = EngineContext.create(config);
+    scope (exit) context.destroy();
+    DomainConfig domainConfig;
+    domainConfig.identifier = domainConfig.name = domainConfig.description = "level";
+    domainConfig.stepMode = DomainStepMode.fixed;
+    domainConfig.fixedDeltaNanoseconds = domainConfig.updateIntervalNanoseconds = 1_000_000;
+    Domain domain;
+    assert(context.domains().create(domainConfig, domain) == DomainStatus.success);
+    ulong updates;
+    SystemDescriptor counter;
+    counter.identifier = counter.displayName = "count";
+    counter.phase = SystemPhase.fixedUpdate;
+    assert(domain.systems().registerNative(counter, &countUpdate, &updates) == SystemStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    string error;
+    assert(session.attach(context, "test", error), error);
+    assert(context.initialize() == SULFUR_STATUS_SUCCESS);
+    session.started();
+    assert(!session.isCapturing() && session.capture() is null);
+
+    void tick()
+    {
+        Thread.sleep(2.msecs);
+        const sulfur_status status = context.tick();
+        assert(status == SULFUR_STATUS_SUCCESS, status.to!string ~ " " ~ domain.lastStatus().to!string);
+    }
+
+    Entity create()
+    {
+        EntityConfig entityConfig;
+        entityConfig.name = "Projectile";
+        Entity entity;
+        assert(domain.entities().create(entityConfig, entity) == EntityStatus.success);
+        session.changed();
+        tick();
+        return entity;
+    }
+
+    tick();
+    tick();
+    assert(updates > 1);
+    auto shot = create();
+    assert(session.domains().length == 1 && session.domains()[0].instances.length == 1);
+    const key = session.domains()[0].instances[0].key;
+    session.select(key);
+    assert(session.details() !is null && session.details().name == "Projectile");
+
+    // Nothing moves between two steps, however long that takes.
+    session.pause();
+    ulong paused = updates;
+    size_t looks;
+    testView.refreshed = {
+        if (!session.simulation().held())
+            return;
+        assert(updates == paused && session.details() !is null);
+        if (++looks == 3)
+            assert(session.stepSimulation());
+    };
+    tick();
+    assert(looks == 3 && updates == paused + 1 && session.simulation().stepCount() == 1);
+    paused = updates;
+    looks = 0;
+    testView.refreshed = {
+        if (!session.simulation().held())
+            return;
+        assert(updates == paused);
+        if (++looks == 3)
+            session.resume();
+    };
+    tick();
+    assert(looks == 3 && !session.paused());
+    testView.refreshed = null;
+    tick();
+    assert(updates > paused);
+
+    // The next instance can take the same slot and is not the selected one.
+    assert(domain.entities().destroy(shot.id()) == EntityStatus.success);
+    create();
+    assert(session.details() is null && !session.selected().valid() && session.notice().canFind("removed"));
+    assert(session.domains()[0].instances.length == 1 && session.domains()[0].instances[0].key != key);
+
+    session.startCapture();
+    tick();
+    tick();
+    tick();
+    session.stopCapture();
+    assert(session.capture().length >= 2 && session.selectedFrame() == session.capture().length - 1);
+    session.finish();
+    assert(testView.closed && context.development().hold is null && context.development().profiler is null);
+}

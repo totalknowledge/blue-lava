@@ -246,7 +246,7 @@ d_test(
     name = "player_test",
     # The headless registration is compiled against the windowed graphics provider here, since one
     # binary links only one build of it; both builds share the same module descriptor.
-    srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS +
+    srcs = PLAYER_SRCS + CLIENT_PROVIDER_SRCS + HEADLESS_PROVIDER_SRCS + DEVELOPMENT_SRCS +
            ["source/bluelava/player/dev_selection.d", "source/bluelava/player/player_test.d"],
     imports = ["source"],
     versions = NETWORK_VERSIONS,
