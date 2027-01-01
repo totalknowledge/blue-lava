@@ -80,6 +80,8 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
 
     private InterfaceDocument document;
     private size_t selected = size_t.max;
+    private size_t[] selection, moving;
+    private size_t pendingSingle = size_t.max;
     private bool showHidden;
     private size_t buttonPreview;
     private double[2] reference = [1280, 720];
@@ -190,11 +192,13 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         this.listener = listener;
     }
 
-    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0)
+    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0,
+        size_t[] rows = null)
     {
         this.buttonPreview = buttonPreview;
         this.document = document;
         this.selected = selected;
+        selection = rows.length ? rows.dup : selected != size_t.max ? [selected] : null;
         this.showHidden = showHidden;
         rebuildPreview();
     }
@@ -351,12 +355,15 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 }
             }
         }
-        for (size_t at = selected; at < count; at = document.nodes[at].parent)
+        foreach (row; selection)
         {
-            if (!effectiveVisible[at])
+            for (size_t at = row; at < count; at = document.nodes[at].parent)
             {
-                effectiveVisible[at] = true;
-                rowRevealed[at] = !authoredVisible[at];
+                if (!effectiveVisible[at])
+                {
+                    effectiveVisible[at] = true;
+                    rowRevealed[at] = !authoredVisible[at];
+                }
             }
         }
 
@@ -1018,6 +1025,13 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 outline(target, dx, dy, dw, dh, transform, rgba(0.35f, 0.85f, 0.5f, 1), 2);
             }
         }
+        foreach (row; selection)
+        {
+            if (row == selected || row >= rowShown.length || !rowShown[row]) continue;
+            double x, y, w, h;
+            if (controlBounds(row, x, y, w, h))
+                outline(target, x, y, w, h, transform, rgba(0.33f, 0.83f, 1.0f, 1), 2);
+        }
         if (selected < rowShown.length && rowShown[selected])
         {
             double sx, sy, sw, sh;
@@ -1047,7 +1061,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         cast(void) sulfur_graphics_set_clip_mapped(target, 0, 0, width, height);
 
         // Draw motion endpoints outside the frame clip so partially offscreen positions remain visible.
-        if (!motionPlaying && selected < rowShown.length && rowShown[selected])
+        if (selection.length == 1 && !motionPlaying && selected < rowShown.length && rowShown[selected])
         {
             double sx, sy, sw, sh;
             UiMotion path = (dragMode == DragMode.motionStart || dragMode == DragMode.motionEnd) ?
@@ -1226,7 +1240,10 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 pressX = x;
                 pressY = y;
                 double[2] point = toReference(x, y);
-                if (!motionPlaying && document !is null && selected < rowShown.length && rowShown[selected])
+                pendingSingle = size_t.max;
+                bool toggle = (event.modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
+                bool additive = (event.modifiers & SULFUR_INPUT_MOD_SHIFT) != 0;
+                if (selection.length == 1 && !toggle && !additive && !motionPlaying && document !is null && selected < rowShown.length && rowShown[selected])
                 {
                     auto path = document.motion(selected);
                     double sx, sy, sw, sh;
@@ -1253,9 +1270,14 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     }
                 }
                 size_t hit = hitRowAt(point[0], point[1]);
-                if (hit != selected && listener !is null)
+                import std.algorithm.searching : canFind;
+                // A press on the group may start a drag. Collapse only on an unmodified click.
+                if (!toggle && !additive && selection.length > 1 && selection.canFind(hit))
+                    pendingSingle = hit;
+                else if (listener !is null)
                 {
-                    listener.canvasSelected(hit == size_t.max ? 0 : hit);
+                    if (toggle || additive) pressing = false;
+                    listener.canvasSelected(hit, toggle, additive);
                 }
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
@@ -1285,18 +1307,21 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 if (dragMode == DragMode.none && (abs(x - pressX) > 5 || abs(y - pressY) > 5) &&
                     selected < rowShown.length && selected != 0 && !motionPlaying)
                 {
-                    if (document !is null && document.isAbsolute(selected))
+                    pendingSingle = size_t.max;
+                    moving = document.movableRows(selection);
+                    if (moving.length)
                     {
                         dragMode = DragMode.move;
                         double[2] start = toReference(pressX, pressY);
                         dragStartX = start[0];
                         dragStartY = start[1];
-                        auto placement = document.controlLayout(selected);
+                        auto placement = document.controlLayout(moving[0]);
                         dragPlacementX = placement.x;
                         dragPlacementY = placement.y;
                     }
                     else
                     {
+                        if (selection.length > 1) return;
                         dragMode = DragMode.reparent;
                     }
                 }
@@ -1304,9 +1329,11 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 {
                     double dx = round(point[0] - dragStartX);
                     double dy = round(point[1] - dragStartY);
-                    if (previewUi !is null && selected < rowHandles.length && rowHandles[selected].isValid())
+                    foreach (row; moving)
                     {
-                        previewUi.setPreviewPosition(rowHandles[selected], dragPlacementX + dx, dragPlacementY + dy);
+                        if (previewUi is null || row >= rowHandles.length || !rowHandles[row].isValid()) continue;
+                        auto start = document.controlLayout(row);
+                        previewUi.setPreviewPosition(rowHandles[row], start.x + dx, start.y + dy);
                         ++controlsRevision;
                     }
                     redraw();
@@ -1330,7 +1357,9 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                 pressing = false;
                 auto mode = dragMode;
                 dragMode = DragMode.none;
-                if (mode == DragMode.motionStart || mode == DragMode.motionEnd)
+                if (mode == DragMode.none && pendingSingle != size_t.max && listener !is null)
+                    listener.canvasSelected(pendingSingle);
+                else if (mode == DragMode.motionStart || mode == DragMode.motionEnd)
                 {
                     auto updated = dragMotion;
                     redraw();
@@ -1347,7 +1376,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
                     redraw();
                     if (listener !is null)
                     {
-                        listener.canvasMove(selected, newX, newY);
+                        listener.canvasMove(moving[0], newX, newY);
                     }
                 }
                 else if (mode == DragMode.reparent)

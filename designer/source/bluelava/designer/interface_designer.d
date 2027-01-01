@@ -1672,6 +1672,123 @@ final class InterfaceDocument
         return find(path ~ inserted);
     }
 
+    /// Document order keeps an ancestor before all of its descendants. The screen root stays put.
+    size_t[] selectionRoots(const size_t[] rows)
+    {
+        bool[size_t] wanted;
+        foreach (row; rows) wanted[row] = true;
+        size_t[] roots;
+        foreach (i, node; nodes)
+        {
+            if (!i || !(i in wanted)) continue;
+            if (!roots.length || !isInside(i, roots[$-1])) roots ~= i;
+        }
+        return roots;
+    }
+
+    size_t[] movableRows(const size_t[] rows)
+    {
+        size_t[] result;
+        foreach (row; selectionRoots(rows))
+            if (isAbsolute(row)) result ~= row;
+        return result;
+    }
+
+    bool translateSelection(const size_t[] rows, double dx, double dy, out string error)
+    {
+        import std.math : isFinite;
+        auto moving = movableRows(rows);
+        if (!moving.length || (dx == 0 && dy == 0)) return false;
+        foreach (row; moving)
+        {
+            auto placement = controlLayout(row);
+            if (!isFinite(placement.x + dx) || !isFinite(placement.y + dy))
+            {
+                error = "The move would place a control outside the numeric range.";
+                return false;
+            }
+        }
+        foreach (row; moving)
+        {
+            auto placement = controlLayout(row);
+            setPosition(row, placement.x + dx, placement.y + dy, error);
+        }
+        return true;
+    }
+
+    bool controlFlag(size_t row, string key)
+    {
+        return boolOr(member(*controlAt(row), key), true);
+    }
+
+    void setControlFlag(size_t row, string key, bool value)
+    {
+        assert(key == "visible" || key == "enabled");
+        setMember(*controlAt(row), key, JSONValue(value));
+        if (key == "visible") nodes[row].hidden = !value;
+    }
+
+    size_t[] duplicateSelection(size_t[] rows, out string error)
+    {
+        auto roots = selectionRoots(rows);
+        size_t[] copies;
+        insertCopies(copyControls(roots), size_t.max, roots, copies, error);
+        return copies;
+    }
+
+    size_t removeSelection(size_t[] rows, out string error)
+    {
+        auto roots = selectionRoots(rows);
+        size_t next = size_t.max;
+        foreach_reverse (row; roots)
+        {
+            next = remove(row, error);
+            if (error.length) return size_t.max;
+        }
+        return next;
+    }
+
+    /// Move blocks one sibling at a time. A swap never changes the rows still to be visited.
+    size_t[] reorderSelection(size_t[] rows, int delta, out string error)
+    {
+        auto roots = selectionRoots(rows);
+        size_t[] result;
+        bool changed;
+        foreach (i; 0 .. roots.length)
+        {
+            auto row = roots[delta < 0 ? i : $ - i - 1];
+            auto path = nodes[row].path.dup;
+            size_t neighbor = size_t.max;
+            if (delta > 0 || path[$-1] > 0)
+            {
+                path[$-1] = delta < 0 ? path[$-1] - 1 : path[$-1] + 1;
+                neighbor = find(path);
+            }
+            if (neighbor != size_t.max && !result.canFind(neighbor))
+            {
+                // Swapping across an unselected container can shift a previously processed
+                // selection inside it, even though that selection has a different parent.
+                auto end = row + 1;
+                while (end < nodes.length && isInside(end, row)) ++end;
+                auto moved = move(row, delta, error);
+                foreach (ref done; result)
+                {
+                    if (delta < 0 && moved <= done && done < row) done += end - row;
+                    if (delta > 0 && end <= done && done < moved + (end - row)) done -= end - row;
+                }
+                row = moved;
+                changed = true;
+            }
+            result ~= row;
+        }
+        if (!changed)
+        {
+            error = "The selection is already at the edge of its containers.";
+            return null;
+        }
+        return result;
+    }
+
     /// Capture ordered JSON, independent of the live document and of later pastes.
     ControlClipboard copyControls(size_t[] rows)
     {
@@ -1703,6 +1820,14 @@ final class InterfaceDocument
 
     size_t pasteControls(ControlClipboard clip, size_t selected, out string error)
     {
+        size_t[] copies;
+        return insertCopies(clip, selected, null, copies, error);
+    }
+
+    // Pasting uses one destination. Duplicating inserts beside each original, sharing the ID map.
+    private size_t insertCopies(ControlClipboard clip, size_t selected, size_t[] originals,
+        out size_t[] copies, out string error)
+    {
         import bluelava.designer.json_text : reserveCopyId;
         size_t parent = selected < nodes.length ? selected : 0;
         size_t position = size_t.max;
@@ -1729,14 +1854,20 @@ final class InterfaceDocument
             if (children !is null && children.type == JSONType.array)
                 foreach (ref child; children.array) rename(child);
         }
-        size_t first = size_t.max;
-        foreach (text; clip.roots)
+        string[] rootIds;
+        foreach (i; 0 .. clip.roots.length)
         {
-            auto copy = parseJSON(text, JSONOptions.preserveObjectOrder);
+            size_t index = originals.length ? clip.roots.length - 1 - i : i;
+            auto copy = parseJSON(clip.roots[index], JSONOptions.preserveObjectOrder);
             rename(copy);
-            auto inserted = insertChild(parent, position, copy);
-            if (first == size_t.max) first = inserted;
-            position = inserted + 1;
+            rootIds ~= stringOf(member(copy, "identifier"));
+            if (originals.length)
+            {
+                auto node = nodes[originals[index]];
+                parent = node.parent;
+                position = node.path[$-1] + 1;
+            }
+            position = insertChild(parent, position, copy) + 1;
         }
         // Resolve actions only after all sibling and descendant IDs are known.
         foreach (group; wiringGroups)
@@ -1765,9 +1896,9 @@ final class InterfaceDocument
             }
             if (result.length) setMember(document, group, JSONValue(result));
         }
-        auto path = nodes[parent].path ~ first;
         reindex();
-        return find(path);
+        foreach (id; rootIds) copies ~= findIdentifier(id);
+        return copies[0];
     }
 
     /// Copies `row` with fresh identifiers and puts the copy right after it. Returns the copy's row.
@@ -3469,7 +3600,7 @@ CanvasTransform computeCanvasTransform(double paneWidth, double paneHeight,
 /// What the UI Designer's canvas reports. Rows are rows of the document it last showed.
 interface InterfaceCanvasListener
 {
-    void canvasSelected(size_t row);
+    void canvasSelected(size_t row, bool toggle = false, bool additive = false);
     /// A drag moved an absolutely positioned control to (`x`, `y`) without reparenting.
     void canvasMove(size_t row, double x, double y);
     /// A drag adjusted a control's motion Start or End offsets on the canvas.
@@ -3492,9 +3623,10 @@ enum CanvasCommand
 interface InterfaceCanvas
 {
     void setListener(InterfaceCanvasListener listener);
-    /// Shows `document` (or nothing for null) with `selected` outlined, and every hidden control
+    /// Outlines all selected rows in `document`, labels the active one and reveals hidden controls
     /// when `showHidden` is set. Call again after every edit.
-    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0);
+    void show(InterfaceDocument document, size_t selected, bool showHidden, size_t buttonPreview = 0,
+        size_t[] rows = null);
     void setVisible(bool visible);
     void previewMotion(bool playing);
     /// Returns the laid-out bounds of `row` in reference coordinates when a live preview is active.

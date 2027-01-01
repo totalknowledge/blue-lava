@@ -9645,6 +9645,161 @@ unittest
     assert(readProjectComposition(project).nodes.length > composition.nodes.length);
 }
 
+// Both input surfaces must see the same set, including range events from the native tree.
+unittest
+{
+    static final class GroupCanvas : InterfaceCanvas
+    {
+        size_t[] rows;
+        size_t active;
+        void setListener(InterfaceCanvasListener listener) {}
+        void show(InterfaceDocument document, size_t selected, bool hidden, size_t preview, size_t[] selection)
+        {
+            rows = selection.dup;
+            active = selected;
+        }
+        void setVisible(bool value) {}
+        void previewMotion(bool value) {}
+        bool controlBounds(size_t row, out double x, out double y, out double w, out double h) { return false; }
+    }
+    static final class GroupUi : FakeUi
+    {
+        override UiStatus selectCollectionItem(UiControlHandle control, ulong id, bool state)
+        {
+            if (nameOf(control) == designerTreeIdentifier)
+            {
+                if (state && !selected.canFind(id)) selected ~= id;
+                if (!state)
+                {
+                    import std.algorithm.mutation : remove;
+                    selected = selected.remove!(item => item == id);
+                }
+            }
+            return super.selectCollectionItem(control, id, state);
+        }
+    }
+    auto root = scratchDirectory("control-group");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "demo");
+    writeBareProject(project, "demo", "Demo");
+    auto folder = buildPath(project, "project", "game", "ui");
+    mkdirRecurse(folder);
+    auto path = buildPath(folder, "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","identifier":"screen","children":[
+        {"kind":"row","identifier":"panel","placement":{"absolute":true,"x":15,"y":30},"children":[
+            {"kind":"label","identifier":"a","text":"One","placement":{"absolute":true,"x":2,"y":5}}]},
+        {"kind":"button","identifier":"b","text":"Two","visible":false,
+            "placement":{"absolute":true,"x":40,"y":10}},
+        {"kind":"label","identifier":"flow","text":"Three","enabled":false}]},
+        "actions":[{"controlIdentifier":"b","kind":"showControl","target":"a"}]}`);
+    auto ui = new GroupUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto canvas = new GroupCanvas();
+    controller.attachCanvas(canvas);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.canvasSelected(2);
+    controller.canvasSelected(3, false, true);
+    assert(canvas.rows == [2, 3] && canvas.active == 3);
+    assert(ui.selected.canFind(500003UL) && ui.selected.canFind(500004UL));
+    assert(ui.texts[designerSelectionIdentifier].canFind("Mixed text"));
+    assert(ui.dropdownChoice[groupVisible] == 1 && ui.dropdownChoice[groupEnabled] == 2);
+    controller.canvasSelected(3, true);
+    assert(canvas.rows == [2] && ui.selected == [500003UL]);
+    controller.canvasSelected(2, true);
+    assert(!canvas.rows.length && !ui.selected.length);
+    void range(size_t first, size_t last)
+    {
+        ui.selected = null;
+        foreach (i; first .. last + 1) ui.selected ~= 500001UL + i;
+        UiEvent event;
+        event.kind = UiEventKind.collectionSelectionChanged;
+        event.controlIdentifier = designerTreeIdentifier;
+        event.itemId = ui.selected[$-1];
+        controller.onUiEvent(event);
+        assert(canvas.rows.length == last - first + 1 && canvas.active == last);
+    }
+    void key(string name)
+    {
+        InputActionState action;
+        action.action = name;
+        action.phase = InputActionPhase.pressed;
+        controller.onInputAction(action);
+    }
+    void roundTrip(string before)
+    {
+        string after = readText(path);
+        assert(after != before);
+        key("designer.edit.undo");
+        assert(readText(path) == before);
+        key("designer.edit.redo");
+        assert(readText(path) == after);
+        string error;
+        auto reopened = InterfaceDocument.load(path, error);
+        assert(reopened !is null && reopened.source() == controller.openInterface().source(), error);
+    }
+    range(1, 4);
+    string before = readText(path);
+    controller.canvasMove(1, 20, 18);
+    auto doc = controller.openInterface();
+    assert(doc.controlLayout(3).x == 45 && doc.controlLayout(3).y == -2);
+    assert(doc.controlLayout(2).x == 2 && doc.controlLayout(2).y == 5 && !doc.isAbsolute(4));
+    assert(canvas.rows == [1, 2, 3, 4]);
+    roundTrip(before);
+    assert(canvas.rows == [1, 2, 3, 4]);
+    range(2, 4);
+    assert(ui.dropdownChoice[groupEnabled] == 1);
+    before = readText(path);
+    UiEvent change;
+    change.kind = UiEventKind.dropdownSelectionChanged;
+    change.controlIdentifier = groupEnabled;
+    change.itemId = 3;
+    controller.onUiEvent(change);
+    doc = controller.openInterface();
+    foreach (row; 2 .. 5) assert(!doc.controlFlag(row, "enabled"));
+    assert(doc.text(2) == "One" && doc.text(3) == "Two" && doc.nodes[3].hidden);
+    roundTrip(before);
+    range(2, 4);
+    before = readText(path);
+    ui.texts[designerTextField] = "Shared";
+    change.kind = UiEventKind.focusLost;
+    change.controlIdentifier = designerTextField;
+    controller.onUiEvent(change);
+    foreach (row; 2 .. 5) assert(controller.openInterface().text(row) == "Shared");
+    roundTrip(before);
+    range(1, 3);
+    before = readText(path);
+    key("designer.canvas.duplicate");
+    doc = controller.openInterface();
+    assert(doc.nodes.length == 8 && canvas.rows.length == 2);
+    auto copied = doc.findIdentifier("b-copy");
+    assert(doc.buttonAction(copied).target == "a-copy");
+    roundTrip(before);
+    controller.canvasSelected(controller.openInterface().findIdentifier("panel-copy"));
+    controller.canvasSelected(controller.openInterface().findIdentifier("a-copy"), true);
+    controller.canvasSelected(controller.openInterface().findIdentifier("b-copy"), true);
+    before = readText(path);
+    key("designer.canvas.delete");
+    assert(controller.openInterface().nodes.length == 5);
+    roundTrip(before);
+    range(2, 3);
+    before = readText(path);
+    key("designer.canvas.move-up");
+    doc = controller.openInterface();
+    assert(canvas.rows.canFind(doc.findIdentifier("a")) && canvas.rows.canFind(doc.findIdentifier("b")));
+    key("designer.edit.undo");
+    assert(readText(path) == before && canvas.rows.canFind(size_t(2)) && canvas.rows.canFind(size_t(3)));
+    range(3, 4);
+    before = readText(path);
+    key("designer.canvas.move-up");
+    assert(controller.openInterface().nodes[1].identifier == "b");
+    assert(controller.openInterface().nodes[2].identifier == "flow");
+    roundTrip(before);
+    key("designer.canvas.clear");
+    assert(!canvas.rows.length && !ui.selected.length);
+}
+
 unittest
 {
     string root = scratchDirectory("appearance");
