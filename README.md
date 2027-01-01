@@ -157,6 +157,22 @@ Select an action to see what triggers it and what uses it. **Triggered by** list
 
 In **Script Editor**, suggestions for Blue Lava functions and your project's functions appear under the code as you type JavaScript or Python. Click one, or press Ctrl+Space for the first. Inside a call, Designer shows the current argument and which API the function needs. It tells you when the script does not request that API or the project does not allow it, and never changes either. **Go to definition** (F12) opens the project function at the caret, and the button beside **Registered handlers** opens the function of a handler. **Find in project** (Ctrl+Shift+F) lists every line that holds the name, with its file and line number. Definitions cover JavaScript, TypeScript, Python, Java and D. Search covers every script file the page lists, up to 256 KB each. Save a file to find its new functions from other files. Designer reads the files without running them.
 
+### Edit several UI controls together
+
+In UI Designer, click rows in **Controls** to toggle them or Shift-click to
+select a range. On the canvas, Shift-click adds a control and Ctrl-click
+toggles it. Press Esc or choose **Clear selection** to start over.
+
+Drag a selected control to move the absolutely positioned members together.
+Controls laid out by their container stay in flow. Use **Move up** or
+**Move down** to change sibling order. Moving, duplicating or deleting a
+parent includes its selected descendants once.
+
+The inspector shows **Mixed** for differing visibility or enabled states.
+For a selection of text controls, **Mixed text** means the field starts blank.
+Typing replaces the selected texts together. Leaving the field untouched
+preserves them. Each group edit takes one undo step.
+
 ### Copy a selection to another domain or screen
 
 In Domain Modeler, select entities in the hierarchy or viewport. In UI

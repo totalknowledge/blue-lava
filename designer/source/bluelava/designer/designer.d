@@ -130,6 +130,7 @@ private enum scriptCompleteAction = "designer.script.complete";
 private enum scriptDefinitionAction = "designer.script.definition";
 private enum scriptUsesAction = "designer.script.uses";
 private enum canvasContextIdentifier = "designer.canvas";
+private enum canvasClearAction = "designer.canvas.clear";
 private enum canvasDeleteAction = "designer.canvas.delete";
 private enum canvasDuplicateAction = "designer.canvas.duplicate";
 private enum canvasMoveUpAction = "designer.canvas.move-up";
@@ -1164,6 +1165,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string[] ambientSoundOptions;
     private string[] previewLanguages;
     private size_t uiSelected = size_t.max;
+    private size_t[] uiRows;
+    private bool groupText, mixedText;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
     private ulong[] uiTreeIds;
@@ -3143,6 +3146,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         foreach (identifier, name; [
+            canvasClearAction: "Clear control selection",
             canvasDeleteAction: "Delete control",
             canvasDuplicateAction: "Duplicate control",
             canvasMoveUpAction: "Move control up",
@@ -3163,6 +3167,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         foreach (key; [
+            Key("designer.canvas.clear.escape", canvasContextIdentifier, canvasClearAction, "key.escape",
+                InputModifier.none, shift | control | alt),
             Key("designer.canvas.delete.key", canvasContextIdentifier, canvasDeleteAction, "key.delete",
                 InputModifier.none, shift | control | alt),
             Key("designer.canvas.duplicate.ctrl-d", canvasContextIdentifier, canvasDuplicateAction, "key.d",
@@ -3300,6 +3306,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         switch (state.action)
         {
+            case canvasClearAction: canvasSelected(size_t.max); return;
             case canvasDeleteAction: interfaceCommand(CanvasCommand.deleteSelection); return;
             case canvasDuplicateAction: interfaceCommand(CanvasCommand.duplicateSelection); return;
             case canvasMoveUpAction: interfaceCommand(CanvasCommand.moveUp); return;
@@ -7340,9 +7347,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         size_t keep = uiSelected;
+        size_t[] restored;
+        if (uiRows.length > 1)
+        {
+            foreach (row; uiRows)
+            {
+                auto id = uiDocument.nodes[row].identifier;
+                auto next = id.length ? loaded.findIdentifier(id) : size_t.max;
+                if (next != size_t.max) restored ~= next;
+                if (row == uiSelected) keep = next;
+            }
+            if (restored.length && !restored.canFind(keep)) keep = restored[$-1];
+        }
         uiDocument = loaded;
         uiDirty = false;
-        showInterface(keep < loaded.nodes.length ? keep : loaded.nodes.length == 0 ? size_t.max : 0);
+        showInterface(keep < loaded.nodes.length ? keep : loaded.nodes.length == 0 ? size_t.max : 0, restored);
     }
 
     /// The transform field with the keyboard focus, or null.
@@ -9455,7 +9474,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (canvas !is null)
         {
             canvas.setListener(this);
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
             updateViewportVisibility();
         }
     }
@@ -9832,8 +9851,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// Rebuilds the control tree and selects row `select` in it, the canvas and the Property Inspector.
-    private void showInterface(size_t select)
+    private void showInterface(size_t select, size_t[] rows = null)
     {
+        selectingInterfaceTree = true;
+        scope (exit) selectingInterfaceTree = false;
         setMotionPreview(false);
         cast(void) ui.setEnabled(ui.findControl(designerRenameIdentifier), uiDocument !is null);
         cast(void) ui.setEnabled(ui.findControl(designerDeleteInterfaceIdentifier), uiDocument !is null);
@@ -9878,11 +9899,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerCanvasStatusIdentifier, status);
         uiSelected = size_t.max;
         actionIndex = 0;
-        selectInterfaceRow(select, false);
+        selectInterfaceRow(select, false, rows);
     }
 
     /// Selects row `row` of the open interface. `fromTree` is true when the control tree chose it.
-    private void selectInterfaceRow(size_t row, bool fromTree)
+    private void selectInterfaceRow(size_t row, bool fromTree, size_t[] rows = null)
     {
         if (uiDocument is null || row >= uiDocument.nodes.length)
         {
@@ -9894,21 +9915,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             buttonPreview = 0;
         }
         uiSelected = row;
-        if (!fromTree && row != size_t.max)
+        uiRows = row == size_t.max ? null : rows.length ? rows.dup : [row];
+        if (!fromTree)
         {
             selectingInterfaceTree = true;
             scope (exit) selectingInterfaceTree = false;
             UiControlHandle tree = ui.findControl(designerTreeIdentifier);
             foreach (id; ui.collectionSelectedItems(tree))
-                if (id > uiTreeIdBase && id != uiTreeIdBase + row + 1)
+                if (id > uiTreeIdBase && !uiRows.canFind(cast(size_t)(id - uiTreeIdBase - 1)))
                     cast(void) ui.selectCollectionItem(tree, id, false);
-            cast(void) ui.selectCollectionItem(tree, uiTreeIdBase + row + 1, true);
-            cast(void) ui.scrollCollectionToItem(tree, uiTreeIdBase + row + 1);
+            foreach (index; uiRows)
+                cast(void) ui.selectCollectionItem(tree, uiTreeIdBase + index + 1, true);
+            if (row != size_t.max)
+                cast(void) ui.scrollCollectionToItem(tree, uiTreeIdBase + row + 1);
         }
         showInterfaceInspector();
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
         }
     }
 
@@ -10035,15 +10059,46 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             text = uiDocument.text(uiSelected);
             binding = uiDocument.binding(uiSelected);
         }
+        bool group = uiRows.length > 1;
+        groupText = group;
+        mixedText = false;
+        cast(void) ui.setVisible(ui.findControl(groupFlags), group);
+        cast(void) ui.setEnabled(ui.findControl(clearControls), uiRows.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(designerTextField), uiRows.length != 0);
+        cast(void) ui.setEnabled(ui.findControl(designerBindingField), uiRows.length != 0);
+        foreach (id; [designerIdentifierField, languageSave, designerDeleteIdentifier, designerDuplicateIdentifier,
+            designerMoveUpIdentifier, designerMoveDownIdentifier])
+            cast(void) ui.setEnabled(ui.findControl(id), uiRows.length != 0 &&
+                (!group || (id != designerIdentifierField && id != languageSave)));
+        if (group)
+        {
+            selection = uiRows.length.to!string ~ " controls selected";
+            foreach (row; uiRows)
+            {
+                auto kind = uiDocument.nodes[row].kind;
+                groupText &= ["button", "label", "textField", "checkbox"].canFind(kind) && !uiDocument.isImage(row);
+                mixedText |= uiDocument.text(row) != text;
+            }
+            if (groupText && mixedText) selection ~= " · Mixed text";
+            if (mixedText || !groupText) text = null;
+            identifier = binding = null;
+            foreach (key; ["visible", "enabled"])
+            {
+                bool first = uiDocument.controlFlag(uiSelected, key);
+                bool mixed = uiRows.canFind!(row => uiDocument.controlFlag(row, key) != first);
+                cast(void) ui.selectDropdownItem(ui.findControl(key == "visible" ? groupVisible : groupEnabled),
+                    mixed ? 1 : first ? 2 : 3);
+            }
+        }
         setField(designerSelectionIdentifier, selection);
         setField(designerIdentifierField, identifier);
         showLanguageFields(identifier, text);
         setField(designerTextField, text);
         setField(designerBindingField, binding);
-        bool image = uiDocument !is null && uiDocument.isImage(uiSelected);
+        bool image = !group && uiDocument !is null && uiDocument.isImage(uiSelected);
         cast(void) ui.setVisible(ui.findControl(designerImageGroupIdentifier), image);
-        cast(void) ui.setVisible(ui.findControl(designerTextField ~ ".group"), !image);
-        cast(void) ui.setVisible(ui.findControl(designerBindingField ~ ".group"), !image);
+        cast(void) ui.setVisible(ui.findControl(designerTextField ~ ".group"), !image && (!group || groupText));
+        cast(void) ui.setVisible(ui.findControl(designerBindingField ~ ".group"), !image && !group);
         cast(void) ui.setVisible(ui.findControl(typographyButton), !image);
         if (image)
         {
@@ -10053,7 +10108,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(designerImagePositionIdentifier, placement.absolute ?
                 "Position: " ~ layoutText(placement.x) ~ ", " ~ layoutText(placement.y) ~ " px" : "");
         }
-        bool button = uiDocument !is null && uiDocument.isButton(uiSelected);
+        bool button = !group && uiDocument !is null && uiDocument.isButton(uiSelected);
         setField(designerProblemIdentifier, "");
         cast(void) ui.setVisible(ui.findControl(buttonActionField ~ ".group"), button);
         cast(void) ui.setVisible(ui.findControl(buttonStyleRow), button);
@@ -10069,11 +10124,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.setVisible(ui.findControl(buttonActionValueField ~ ".group"), false);
         }
         cast(void) ui.setEnabled(ui.findControl(motionButton),
-            uiDocument !is null && uiDocument.supportsMotion(uiSelected));
+            !group && uiDocument !is null && uiDocument.supportsMotion(uiSelected));
         cast(void) ui.setEnabled(ui.findControl(layoutButton),
-            uiDocument !is null && uiSelected < uiDocument.nodes.length);
+            !group && uiDocument !is null && uiSelected < uiDocument.nodes.length);
         cast(void) ui.setEnabled(ui.findControl(typographyButton),
-            !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
+            !group && !image && uiDocument !is null && uiDocument.supportsTypography(uiSelected));
         showAmbientSound();
     }
 
@@ -10588,6 +10643,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        if (uiRows.length > 1)
+        {
+            if (groupText && identifier == designerTextField)
+            {
+                applyGroupText(fieldText(identifier));
+                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            }
+            return;
+        }
         if (identifier == designerTextField)
         {
             string text = fieldText(designerTextField);
@@ -10618,7 +10682,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshTreeLabel(uiSelected);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
         }
     }
 
@@ -10638,6 +10702,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     /// Applies the Property Inspector's fields to the selected control and writes the file when
     /// anything changed. A refused identifier or binding is restored and explained.
+    private void applyGroupText(string value)
+    {
+        foreach (row; uiRows)
+        {
+            if (uiDocument.text(row) == value) continue;
+            uiDocument.setText(row, value);
+            refreshTreeLabel(row);
+            uiDirty = true;
+        }
+        mixedText = false;
+    }
+
     private void commitInterfaceFields()
     {
         if (applyingFields || uiDocument is null)
@@ -10647,6 +10723,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string problem;
         string error;
         commitAmbientSound(problem);
+        if (uiRows.length > 1)
+        {
+            string text = fieldText(designerTextField);
+            if (groupText && (!mixedText || text.length)) applyGroupText(text);
+            saveInterface("Edit controls");
+            showInterfaceInspector();
+            setField(designerProblemIdentifier, problem);
+            if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
+            return;
+        }
         if (uiSelected >= uiDocument.nodes.length)
         {
             saveInterface();
@@ -10713,7 +10799,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         setField(designerProblemIdentifier, problem);
         if (canvas !is null)
         {
-            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
         }
     }
 
@@ -11106,7 +11192,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             saveInterface("Change button style");
             if (canvas !is null)
             {
-                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
             }
         }
     }
@@ -11725,8 +11811,44 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             "Added a " ~ kindLabel(kind).toLower ~ ".");
     }
 
+    private void editControlGroup(CanvasCommand command)
+    {
+        commitInterfaceFields();
+        size_t[] next;
+        string error, label;
+        final switch (command)
+        {
+            case CanvasCommand.duplicateSelection:
+                next = uiDocument.duplicateSelection(uiRows, error);
+                label = "Duplicate controls";
+                break;
+            case CanvasCommand.deleteSelection:
+                auto row = uiDocument.removeSelection(uiRows, error);
+                if (row != size_t.max) next = [row];
+                label = "Delete controls";
+                break;
+            case CanvasCommand.moveUp:
+            case CanvasCommand.moveDown:
+                next = uiDocument.reorderSelection(uiRows, command == CanvasCommand.moveUp ? -1 : 1, error);
+                label = "Reorder controls";
+                break;
+        }
+        if (next.length)
+        {
+            uiDirty = true;
+            saveInterface(label);
+            showInterface(next[$-1], next);
+        }
+        if (error.length) showStatus(error);
+    }
+
     private void interfaceCommand(CanvasCommand command)
     {
+        if (uiRows.length > 1)
+        {
+            editControlGroup(command);
+            return;
+        }
         final switch (command)
         {
             case CanvasCommand.deleteSelection:
@@ -11750,15 +11872,57 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handleDesignerEvent(const UiEvent event)
     {
+        if (event.kind == UiEventKind.dropdownSelectionChanged &&
+            (event.controlIdentifier == groupVisible || event.controlIdentifier == groupEnabled))
+        {
+            if (!applyingFields && uiRows.length > 1 && (event.itemId == 2 || event.itemId == 3))
+            {
+                commitInterfaceFields();
+                string key = event.controlIdentifier == groupVisible ? "visible" : "enabled";
+                foreach (row; uiRows)
+                {
+                    if (uiDocument.controlFlag(row, key) == (event.itemId == 2)) continue;
+                    uiDocument.setControlFlag(row, key, event.itemId == 2);
+                    uiDirty = true;
+                }
+                saveInterface("Change " ~ key ~ " on controls");
+                showInterface(uiSelected, uiRows);
+            }
+            else if (!applyingFields && event.itemId == 1 && uiRows.length > 1)
+                showInterfaceInspector();
+            return true;
+        }
         if (event.controlIdentifier == designerTreeIdentifier &&
             event.kind == UiEventKind.collectionSelectionChanged)
         {
-            if (!selectingInterfaceTree && event.itemId > uiTreeIdBase)
+            if (!selectingInterfaceTree && event.source != UiActivationSource.programmatic && uiDocument !is null)
             {
                 commitInterfaceFields();
-                auto ids = ui.collectionSelectedItems(ui.findControl(designerTreeIdentifier));
-                ulong active = ids.length && !ids.canFind(event.itemId) ? ids[$-1] : event.itemId;
-                selectInterfaceRow(cast(size_t) (active - uiTreeIdBase - 1), true);
+                auto tree = ui.findControl(designerTreeIdentifier);
+                auto ids = ui.collectionSelectedItems(tree);
+                size_t[] rows;
+                foreach (id; ids)
+                    if (id > uiTreeIdBase && id - uiTreeIdBase <= uiDocument.nodes.length)
+                        rows ~= cast(size_t)(id - uiTreeIdBase - 1);
+                size_t hit = event.itemId > uiTreeIdBase ? cast(size_t)(event.itemId - uiTreeIdBase - 1) : size_t.max;
+                if (!rows.length && hit < uiDocument.nodes.length && (event.flag || !uiRows.canFind(hit)))
+                    rows ~= hit;
+                if (hit == 0 && rows.canFind(size_t(0)) && rows.length > 1)
+                {
+                    selectInterfaceRow(0, false);
+                    return true;
+                }
+                // The initially selected screen root cannot participate in a group.
+                if (rows.length > 1 && rows.canFind(size_t(0)))
+                {
+                    import std.algorithm.mutation : remove;
+                    rows = rows.remove!(r => r == 0);
+                    selectingInterfaceTree = true;
+                    cast(void) ui.selectCollectionItem(tree, uiTreeIdBase + 1, false);
+                    selectingInterfaceTree = false;
+                }
+                auto active = rows.canFind(hit) ? hit : rows.length ? rows[$-1] : size_t.max;
+                selectInterfaceRow(active, true, rows);
             }
             return true;
         }
@@ -11767,7 +11931,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (!applyingFields && uiDocument !is null && event.itemId && event.itemId <= previewLanguages.length)
             {
                 uiDocument.previewLocale = previewLanguages[event.itemId - 1];
-                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
                 showInterfaceInspector();
             }
             return true;
@@ -11777,7 +11941,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             uiShowHidden = event.value == 1;
             if (canvas !is null)
             {
-                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
             }
             return true;
         }
@@ -11820,7 +11984,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 buttonPreview = cast(size_t) event.itemId - 1;
                 if (canvas !is null)
                 {
-                    canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+                    canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
                 }
                 return true;
             }
@@ -12017,6 +12181,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case designerChooseBackgroundIdentifier: chooseBackground(); return true;
             case designerClearBackgroundIdentifier: changeBackground(null); return true;
             case designerDeleteIdentifier: interfaceCommand(CanvasCommand.deleteSelection); return true;
+            case clearControls: canvasSelected(size_t.max); return true;
             case designerDuplicateIdentifier: interfaceCommand(CanvasCommand.duplicateSelection); return true;
             case designerMoveUpIdentifier: interfaceCommand(CanvasCommand.moveUp); return true;
             case designerMoveDownIdentifier: interfaceCommand(CanvasCommand.moveDown); return true;
@@ -12026,19 +12191,42 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     // --- InterfaceCanvasListener ---
 
-    void canvasSelected(size_t row)
+    void canvasSelected(size_t row, bool toggle = false, bool additive = false)
     {
         if (editingText(ui)) cast(void) ui.focusControl(UiControlHandle.init);
         editFieldIdentifier = null;
         editFieldFocused = false;
         commitInterfaceFields();
-        selectInterfaceRow(row, false);
+        if ((!toggle && !additive) || row == size_t.max || row == 0)
+        {
+            selectInterfaceRow(row, false);
+            return;
+        }
+        size_t[] rows;
+        foreach (index; uiRows)
+            if (index && index != row) rows ~= index;
+        if (!toggle || !uiRows.canFind(row)) rows ~= row;
+        selectInterfaceRow(rows.length ? rows[$-1] : size_t.max, false, rows);
     }
 
     void canvasMove(size_t row, double x, double y)
     {
         if (uiDocument is null || !uiDocument.isAbsolute(row))
         {
+            return;
+        }
+        if (uiRows.length > 1 && uiRows.canFind(row))
+        {
+            commitInterfaceFields();
+            auto start = uiDocument.controlLayout(row);
+            string problem;
+            if (uiDocument.translateSelection(uiRows, x - start.x, y - start.y, problem))
+            {
+                uiDirty = true;
+                saveInterface("Move controls");
+            }
+            selectInterfaceRow(uiSelected, false, uiRows);
+            if (problem.length) showStatus(problem);
             return;
         }
         editInterface((out string error) {
