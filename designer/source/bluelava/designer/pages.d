@@ -37,6 +37,10 @@ enum designerIconScript = "builtin://branding/designer/script-editor.svg";
 enum designerIconInput = "builtin://branding/designer/input.svg";
 enum designerIconSettings = "builtin://branding/designer/settings.svg";
 
+enum clearControls = "designer.ui.clear-selection";
+enum groupFlags = "designer.ui.common";
+enum groupVisible = groupFlags ~ ".visible";
+enum groupEnabled = groupFlags ~ ".enabled";
 enum designerSelectionIdentifier = "designer.ui.selection";
 enum languageSelector = "designer.ui.locale";
 enum languageExtract = "designer.ui.extract";
@@ -578,6 +582,7 @@ private UiControlDescription designerPage()
     }
     paletteRows ~= designerButton(designerAddImage, "Image", "Add an image");
     UiControlDescription controlsTitle = wrappedLabel("designer.ui.tree.title", "Controls");
+    auto clear = designerButton(clearControls, "Clear selection", "Clear selected controls (Esc)");
     UiControlDescription tree = {
         kind: UiControlKind.collection,
         identifier: designerTreeIdentifier,
@@ -590,7 +595,7 @@ private UiControlDescription designerPage()
     tree.collection.emptyText = "Choose or create an interface file.";
     tree.collection.tree = true;
     UiControlDescription palette = sideColumn("designer.ui.palette", "Palette",
-        paletteRows ~ [controlsTitle, tree], 264);
+        paletteRows ~ [controlsTitle, tree, clear], 264);
     palette.padding = 6;
     palette.gap = 4;
 
@@ -816,6 +821,14 @@ private UiControlDescription designerPage()
     };
     auto bindingFieldGroup = designerField(designerBindingField, "Binding", "type:property, setting:id, script:name");
     bindingFieldGroup.identifier = designerBindingField ~ ".group";
+    auto flagChoices = [UiDropdownItem(1, 0, 1, "Mixed"), UiDropdownItem(2, 0, 2, "Yes"),
+        UiDropdownItem(3, 0, 3, "No")];
+    UiControlDescription common = {
+        kind: UiControlKind.column, identifier: groupFlags, visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), gap: 4,
+        children: [labeledDropdown(groupVisible, "Visible", "Visible on screen", flagChoices, 1),
+            labeledDropdown(groupEnabled, "Enabled", "Enabled for interaction", flagChoices, 1)]
+    };
     UiControlDescription inspector = sideColumn("designer.ui.inspector", "Property Inspector", [
         location,
         background,
@@ -823,6 +836,7 @@ private UiControlDescription designerPage()
         ambientSound,
         ambientInterval,
         selection,
+        common,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,
         wrappedLabel(languageStatus, "Localization"),
