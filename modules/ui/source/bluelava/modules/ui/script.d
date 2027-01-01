@@ -80,6 +80,9 @@ final class ScriptUiApi
             ScriptFunction(ScriptApiSurface.ui, "ui_find",
                 new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
                 &scriptCallTrampoline!(ScriptUiApi, "find", "ui_find"), self),
+            ScriptFunction(ScriptApiSurface.ui, "ui_set_locale",
+                new ScriptSignature([SULFUR_EMBED_STRING], SULFUR_EMBED_I64),
+                &scriptCallTrampoline!(ScriptUiApi, "setLocale", "ui_set_locale"), self),
             ScriptFunction(ScriptApiSurface.ui, "ui_set_text",
                 new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING]),
                 &scriptCallTrampoline!(ScriptUiApi, "setText", "ui_set_text"), self),
@@ -362,6 +365,14 @@ final class ScriptUiApi
         if (!call.expectArguments(1) || !call.text(0, identifier))
             return SULFUR_STATUS_INVALID_ARGUMENT;
         return call.returnInteger(cast(long) ui.findControl(identifier).value);
+    }
+
+    sulfur_status setLocale(ref ScriptCall call)
+    {
+        string locale;
+        if (!call.expectArguments(1) || !call.text(0, locale))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        return call.returnInteger(manager !is null && manager.setLocale(locale) ? 1 : 0);
     }
 
     sulfur_status setText(ref ScriptCall call)

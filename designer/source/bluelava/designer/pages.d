@@ -38,6 +38,17 @@ enum designerIconInput = "builtin://branding/designer/input.svg";
 enum designerIconSettings = "builtin://branding/designer/settings.svg";
 
 enum designerSelectionIdentifier = "designer.ui.selection";
+enum languageSelector = "designer.ui.locale";
+enum languageExtract = "designer.ui.extract";
+enum languageSave = "designer.ui.save-language";
+enum languageName = "designer.ui.language";
+enum languageDefault = "designer.ui.default-language";
+enum languageKey = "designer.ui.translation-key";
+enum languageValue = "designer.ui.translation";
+enum languageStatus = "designer.ui.translation-status";
+enum languageFonts = "designer.ui.language-fonts";
+enum languageArguments = "designer.ui.arguments";
+enum languageAssets = "designer.ui.language-assets";
 enum designerCanvasIdentifier = "designer.ui.canvas";
 /// The bar under the module buttons: what Run starts from this page, and how the last command went.
 enum runTargetIdentifier = "designer.run.target";
@@ -593,13 +604,26 @@ private UiControlDescription designerPage()
             canvasImage,
         ],
     };
+    UiControlDescription languages = {
+        kind: UiControlKind.dropdown,
+        identifier: languageSelector,
+        dropdownKind: UiDropdownKind.select,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+    };
+    UiControlDescription languageRow = {
+        kind: UiControlKind.row,
+        identifier: "designer.ui.language-row",
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [languages, designerButton(languageExtract, "Extract text", "Update the project translation catalog")],
+    };
     UiControlDescription canvas = {
         kind: UiControlKind.column,
         identifier: "designer.ui.canvas-column",
         padding: 0,
         gap: 4,
         placement: fill(),
-        children: [fileRow, surface],
+        children: [fileRow, languageRow, surface],
     };
 
     UiControlDescription background = wrappedLabel(designerBackgroundIdentifier, "Screen background");
@@ -740,6 +764,15 @@ private UiControlDescription designerPage()
         selection,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,
+        wrappedLabel(languageStatus, "Localization"),
+        designerField(languageName, "Locale", "en, fr-CA, ja, ar"),
+        designerField(languageDefault, "Default", "Fallback locale"),
+        designerField(languageKey, "Message key", "Extract text to bind this label"),
+        designerField(languageValue, "Translation", "Text or plural forms as JSON"),
+        designerField(languageArguments, "Arguments", "Named values as JSON, including count"),
+        designerField(languageFonts, "Fonts", "Ordered font resource array (JSON)"),
+        designerField(languageAssets, "Assets", "Resource overrides (JSON)"),
+        designerButton(languageSave, "Save translation", "Save the locale and selected message"),
         imageSource,
         appearance,
         pair("designer.ui.motionRow", designerButton(motionButton, "Motion", "Edit motion for this control"),

@@ -285,6 +285,17 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             redraw();
             return;
         }
+        import bluelava.modules.ui.localization : UiCatalog;
+        document.localizationWarning = null;
+        if (document.previewLocale.length && document.previewCatalog.length)
+        {
+            auto catalog = UiCatalog(document.previewCatalog);
+            catalog.preferences(previewUi, document.previewLocale);
+            catalog.apply(definition.root, definition.identifier, document.previewLocale,
+                document.previewLocale == "pseudo");
+        }
+        else previewUi.setLanguageFonts(null, false);
+        scope (exit) previewUi.usePreviewFonts(false);
         previewUi.setPreviewTheme(definition.theme);
 
         size_t count = document.nodes.length;
@@ -412,6 +423,25 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             previewUi.focusPreviewControl(rowHandles[focusRow], true);
         }
         previewUi.arrangePreview(reference[0], reference[1]);
+        if (document.previewLocale.length)
+        {
+            foreach (row, description; descriptions)
+            {
+                if (!rowShown[row] || description is null || !description.text.length) continue;
+                double x, y, w, h;
+                if (!controlBounds(row, x, y, w, h)) continue;
+                if (x < 0 || y < 0 || x + w > reference[0] || y + h > reference[1])
+                    document.localizationWarning ~= " · Outside viewport: " ~ previewIds[row];
+                else
+                {
+                    double wantedWidth, wantedHeight;
+                    auto native = previewUi.nativeControlOf(rowHandles[row]);
+                    if (native !is null && sulfur_ui_control_measure(native, &wantedWidth, &wantedHeight) ==
+                        SULFUR_STATUS_SUCCESS && ((!description.textWrap && wantedWidth > w + 1) || wantedHeight > h + 1))
+                        document.localizationWarning ~= " · Possible clipping: " ~ previewIds[row];
+                }
+            }
+        }
         syncPreviewRegion();
         redraw();
     }
@@ -829,6 +859,8 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         {
             return;
         }
+        previewUi.usePreviewFonts(true);
+        scope (exit) previewUi.usePreviewFonts(false);
         previewUi.setPreviewRegion(0, 0, uiExtent.width, uiExtent.height, reference[0], reference[1]);
         previewUi.renderPreview(target, 1.0);
     }

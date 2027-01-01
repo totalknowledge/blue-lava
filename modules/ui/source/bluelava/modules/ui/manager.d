@@ -123,6 +123,12 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     private static struct InterfaceInstance
     {
         UiInterfaceHandle handle;
+        struct Label
+        {
+            string id, literal, image;
+            double width, height;
+        }
+        Label[] labels;
         string definitionResource;
         string definitionIdentifier;
         string instanceIdentifier;
@@ -149,6 +155,62 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
     private EngineContext engine;
     private UiCapability ui;
+
+    import bluelava.modules.ui.localization : UiCatalog, UiLanguageAccess;
+    private string activeLocale;
+
+    private bool loadLanguage(out UiCatalog catalog)
+    {
+        import std.process : environment;
+        import std.string : replace, split;
+        if (engine is null || engine.resources() is null) return false;
+        string providerId;
+        ResourceId id;
+        auto provider = engine.resources().resolve("game://@asset:localization.json", providerId, id);
+        if (provider is null || !provider.exists(id)) return false;
+        auto bytes = provider.retrieve(id).bytes;
+        scope (exit) provider.release(id);
+        if (!bytes.length) return false;
+        try catalog = UiCatalog(cast(string) bytes);
+        catch (Exception ex)
+        {
+            import std.stdio : stderr;
+            stderr.writeln("Ignoring invalid localization.json: ", ex.msg);
+            return false;
+        }
+        if (!activeLocale.length)
+        {
+            string locale = environment.get("BLUE_LAVA_LOCALE", environment.get("LANG", ""));
+            activeLocale = locale.length ? locale.split(".")[0].replace("_", "-") : catalog.fallback;
+        }
+        return true;
+    }
+
+    /// Change existing labels without destroying controls, focus, navigation or input state.
+    bool setLocale(string locale)
+    {
+        UiCatalog catalog;
+        if (!loadLanguage(catalog)) return false;
+        activeLocale = locale.length ? locale : catalog.fallback;
+        auto access = cast(UiLanguageAccess) ui;
+        catalog.preferences(access, activeLocale);
+        foreach (ref instance; instances)
+            foreach (label; instance.labels)
+            {
+                auto handle = label.id in instance.localControls;
+                if (!handle) continue;
+                UiControlDescription description;
+                description.identifier = label.id;
+                description.text = label.literal;
+                description.image = label.image;
+                catalog.apply(description, instance.definitionIdentifier, activeLocale, activeLocale == "pseudo");
+                if (label.literal.length && catalog.keyFor(instance.definitionIdentifier ~ "." ~ label.id).length)
+                    cast(void) ui.setText(*handle, description.text);
+                if (label.image.length && access !is null)
+                    access.setLanguageImage(*handle, description.image, label.width, label.height);
+            }
+        return true;
+    }
     private UiBindings bindings;
     private bool ownsBindings;
     private InterfaceInstance[ulong] instances;
@@ -410,6 +472,21 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         // 2. Clone and scope control description identifiers so multiple instances stay independent.
         string[string] localToScoped;
         UiControlDescription scopedRoot = scopeDescription(definition.root, scopePrefix, groupNameMap, localToScoped);
+        UiCatalog catalog;
+        if (loadLanguage(catalog))
+        {
+            void remember(const ref UiControlDescription item)
+            {
+                if (item.identifier.length && (item.text.length || item.image.length))
+                    instance.labels ~= InterfaceInstance.Label(item.identifier, item.text, item.image,
+                        item.imageWidth, item.imageHeight);
+                foreach (group; [item.children, item.modalHeader, item.modalBody, item.modalFooter])
+                    foreach (ref child; group) remember(child);
+            }
+            remember(definition.root);
+            catalog.preferences(cast(UiLanguageAccess) ui, activeLocale);
+            catalog.apply(scopedRoot, definition.identifier, activeLocale, activeLocale == "pseudo", scopePrefix);
+        }
         if (!options.visible)
             scopedRoot.visible = false;
         if (!options.enabled)

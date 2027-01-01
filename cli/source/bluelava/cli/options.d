@@ -19,6 +19,8 @@ enum CliCommand
     package_,
     cook,
     validate,
+    extract,
+    importCatalog,
     reimport,
     clean,
 }
@@ -31,6 +33,8 @@ struct CliOptions
     string projectPath = ".";
     bool hasProjectPath;
     string projectTitle;
+    string catalogFile;
+    string locale;
     string modelResource;
     string modelSource;
     string outputDir;
@@ -66,6 +70,8 @@ Commands:
   build [project]     Cook and assemble a self-contained redistributable production bundle.
   package [project]   Build the project and make Linux or Windows packages from it.
   cook [project]      Cook a development project into Wardrobe databases.
+  extract [project]   Update asset/localization.json from UI labels.
+  import-catalog [project] --catalog FILE  Install a translated catalog.
   reimport <project> <resource> [source]  Refresh a 3D model and its dependencies in place.
   validate [project]  Validate project configuration, manifests, packages, and authored definitions.
   clean [project]     Remove generated build and bundle artifacts without touching source or saves.
@@ -110,6 +116,7 @@ Incrementally cooks the development project and launches the development Player
 with live development updates enabled.
 
 Options:
+  --locale TAG                  Preview a locale or pseudo without saving preferences.
   --headless                    Launch the headless development Player.
   --force                       Force a full recook before launching.
   --build-dir PATH              Override the cooked output directory.
@@ -217,6 +224,10 @@ Options:
   --dev-trust                   Authorize the trusted project's script build.
   --help, -h                    Show this help.`;
 
+        case "extract":
+            return "Usage: bluelavacli extract [project]";
+        case "import-catalog":
+            return "Usage: bluelavacli import-catalog [project] --catalog FILE";
         case "reimport":
             return `Usage: bluelavacli reimport <project> <@scene:path> [source]
 
@@ -351,6 +362,8 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
         case "build": options.command = CliCommand.build; break;
         case "package": options.command = CliCommand.package_; break;
         case "cook": options.command = CliCommand.cook; break;
+        case "extract": options.command = CliCommand.extract; break;
+        case "import-catalog": options.command = CliCommand.importCatalog; break;
         case "reimport": options.command = CliCommand.reimport; break;
         case "validate": options.command = CliCommand.validate; break;
         case "clean": options.command = CliCommand.clean; break;
@@ -416,6 +429,19 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
             }
             options.projectPath = arg;
             options.hasProjectPath = true;
+            continue;
+        }
+
+        if ((arg == "--locale" && options.command == CliCommand.run) ||
+            (arg == "--catalog" && options.command == CliCommand.importCatalog))
+        {
+            if (++i >= arguments.length || !arguments[i].length)
+            {
+                error = "Missing value for " ~ arg;
+                return false;
+            }
+            if (arg == "--locale") options.locale = arguments[i];
+            else options.catalogFile = arguments[i];
             continue;
         }
 

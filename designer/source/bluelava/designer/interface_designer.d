@@ -544,6 +544,9 @@ struct ButtonAction
 
 final class InterfaceDocument
 {
+    string previewLocale;
+    string previewCatalog;
+    string localizationWarning;
     /// Absolute path of the file.
     string path;
     InterfaceNode[] nodes;
