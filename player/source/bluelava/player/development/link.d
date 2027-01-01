@@ -15,13 +15,15 @@ import core.thread : Thread;
 import core.time : MonoTime, msecs;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.stdio : stdin, stdout;
+import std.stdio : stdout;
+import std.string : indexOf;
 
 /// Starts each line of state.
 enum char linkMark = '\x1e';
 enum linkVersion = 1;
 /// The most instances sent at once.
 private enum size_t maximumInstances = 2_000;
+private enum size_t maximumCommandLength = 64 * 1_024;
 
 final class DesignerLink
 {
@@ -95,18 +97,49 @@ private void commandReader()
     commandMutex = new Mutex;
     commandLines = null;
     auto reader = new Thread({
-        try
+        char[4_096] block;
+        char[] pending;
+        size_t count;
+        while ((count = readInput(block[])) != 0)
         {
-            foreach (line; stdin.byLineCopy)
+            pending ~= block[0 .. count];
+            ptrdiff_t end;
+            while ((end = pending.indexOf('\n')) >= 0)
             {
                 synchronized (commandMutex)
-                    commandLines ~= line;
+                    commandLines ~= pending[0 .. end].idup;
+                pending = pending[end + 1 .. $];
             }
+            if (pending.length > maximumCommandLength)
+                break;
         }
-        catch (Exception) {}
     });
     reader.isDaemon = true;
     reader.start();
+}
+
+/// Waits for input without the C library's lock on the stream, which the process takes when it exits.
+private size_t readInput(char[] buffer)
+{
+    version (Windows)
+    {
+        import core.sys.windows.winbase : GetStdHandle, ReadFile, STD_INPUT_HANDLE;
+
+        uint count;
+        return ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer.ptr, cast(uint) buffer.length, &count, null) ? count
+            : 0;
+    }
+    else
+    {
+        import core.stdc.errno : EINTR, errno;
+        import core.sys.posix.unistd : read;
+
+        ptrdiff_t count;
+        do
+            count = read(0, buffer.ptr, buffer.length);
+        while (count < 0 && errno == EINTR);
+        return count > 0 ? count : 0;
+    }
 }
 
 private string[] takeCommands()
