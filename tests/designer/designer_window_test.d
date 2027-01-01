@@ -257,6 +257,18 @@ private struct Fixture
         button(leftButton, false);
     }
 
+    /// Shows the script editor, which is behind a button of the Flow Editor unless the sources are older than that.
+    void openScripts()
+    {
+        click(moduleScriptIdentifier);
+        run(2);
+        enum scripts = "designer.flow.scripts";
+        if (ui.findControl(scripts).isValid())
+        {
+            click(scripts);
+        }
+    }
+
     void drag(string identifier, size_t index, double x, double y)
     {
         point(identifier);
@@ -289,7 +301,7 @@ private struct Fixture
             event.value = index % 20 < 10 ? -1 : 1;
             send(event);
         }
-        click(moduleScriptIdentifier);
+        openScripts();
         time("unchanged", (uint) {});
         time("hovering", (uint index) { point(index % 2 ? moduleInputIdentifier : moduleModelerIdentifier); });
         point(scriptListIdentifier);
@@ -698,6 +710,17 @@ unittest
     scope (exit) canvas.close();
     assert(canvas.available());
     controller.attachCanvas(canvas);
+    // tools/designer_frame_times.py also builds this file against older sources, which lack the Flow Editor.
+    enum hasFlow = __traits(hasMember, DesignerController, "attachFlowCanvas");
+    static if (hasFlow)
+    {
+        import bluelava.designer.flow_canvas : SulfurFlowCanvas;
+        auto flowCanvas = new SulfurFlowCanvas(context, fixture.ui);
+        scope (exit) flowCanvas.close();
+        assert(flowCanvas.available());
+        controller.attachFlowCanvas(flowCanvas);
+        scope (exit) controller.flow().stop();
+    }
     controller.attachEditKeys(cast(InputCapability) modules.capabilityProvider(inputCapability));
     scope (exit) controller.detachEditKeys();
     fixture.ui.addEventListener(controller);
@@ -729,7 +752,22 @@ unittest
         fixture.drag("designer.projects.splitter", leftButton, 60, 0);
     });
 
-    fixture.expectInterface("opening the Script Editor", { fixture.click(moduleScriptIdentifier); });
+    static if (hasFlow)
+    {
+        fixture.expectInterface("opening the Flow Editor", { fixture.click(moduleScriptIdentifier); });
+        fixture.expectIdle("The Flow Editor");
+        fixture.expectInterface("moving the flow", { fixture.drag(flowSurfaceIdentifier, leftButton, 90, 40); });
+        fixture.expectInterface("zooming the flow", {
+            fixture.point(flowSurfaceIdentifier);
+            sulfur_input_event wheel;
+            wheel.kind = sulfur_input_event_kind.SULFUR_INPUT_SCROLLED;
+            wheel.value = 2;
+            fixture.send(wheel);
+        });
+        fixture.expectInterface("fitting the flow", { fixture.click(flowFitIdentifier); });
+        fixture.expectIdle("The moved flow");
+    }
+    fixture.expectInterface("opening the script editor", { fixture.openScripts(); });
     fixture.expectIdle("The Script Editor");
     fixture.expectInterface("scrolling a list", {
         fixture.point(scriptListIdentifier);

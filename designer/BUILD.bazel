@@ -43,6 +43,8 @@ d_library(
         "source/bluelava/designer/build_process.d",
         "source/bluelava/designer/designer.d",
         "source/bluelava/designer/edit_history.d",
+        "source/bluelava/designer/flow.d",
+        "source/bluelava/designer/flow_panel.d",
         "source/bluelava/designer/input_mapping.d",
         "source/bluelava/designer/interface_designer.d",
         "source/bluelava/designer/json_text.d",
@@ -57,7 +59,9 @@ d_library(
         "source/bluelava/designer/projects.d",
         "source/bluelava/designer/script_api_catalog.d",
         "source/bluelava/designer/script_assist.d",
+        "source/bluelava/designer/script_flow.d",
         "source/bluelava/designer/script_languages.d",
+        "source/bluelava/designer/script_tree.d",
     ],
     imports = ["source"],
     deps = [
@@ -98,6 +102,7 @@ VIEWPORT_DEPS = [
 d_library(
     name = "designer_viewport",
     srcs = [
+        "source/bluelava/designer/flow_canvas.d",
         "source/bluelava/designer/interface_canvas.d",
         "source/bluelava/designer/recorded_layer.d",
         "source/bluelava/designer/viewport.d",
@@ -241,6 +246,7 @@ d_test(
     name = "designer_test",
     srcs = [
         "source/bluelava/designer/designer_test.d",
+        "source/bluelava/designer/flow_test.d",
         "source/bluelava/designer/script_assist_test.d",
     ],
     imports = ["source"],
@@ -253,6 +259,7 @@ d_test(
     ],
     data = [
         ":windows_runtime_dlls",
+        "//:classic_chess",
         "//resources:builtin",
         "//tools:glslc",
         "//tools:spirv-val",

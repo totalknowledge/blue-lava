@@ -31,6 +31,13 @@ exports_files([
     "examples/platformer/project/game/scene/models/Textures/colormap.png",
 ])
 
+# The Designer reads the flow of this project in a test.
+filegroup(
+    name = "classic_chess",
+    srcs = glob(["examples/classic-chess/**"]),
+    visibility = ["//designer:__pkg__"],
+)
+
 filegroup(
     name = "runtime_licenses",
     srcs = [

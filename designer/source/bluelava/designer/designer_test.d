@@ -2341,6 +2341,7 @@ unittest
     auto emptyController = new DesignerController(emptyUi, new FakeRunner(), "/bin/bluelavacli", emptyCatalog);
     emptyController.startup(emptyProject);
     emptyController.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    emptyController.onUiEvent(buttonEvent(flowScriptsIdentifier));
     assert(emptyUi.enabled[scriptNewIdentifier]);
     assert(!emptyUi.enabled.get(scriptSaveIdentifier, false));
     auto rootDesc = designerInterface();
@@ -7368,6 +7369,7 @@ unittest
 
     // Create a JavaScript script with a zero-arg handler and a parameterized function via #42 dialog.
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
     controller.onUiEvent(buttonEvent(scriptNewIdentifier));
     ui.dropdownChoice[scriptNewLanguageIdentifier] = 1; // JavaScript
     ui.texts[scriptNewNameIdentifier] = "dive";
@@ -7479,6 +7481,7 @@ unittest
 
     // Renaming the function flags it as missing in both Script Editor and Click action.
     reopened.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    reopened.onUiEvent(buttonEvent(flowScriptsIdentifier));
     ulong diveScriptId = 0;
     foreach (id, item; reopenedUi.items)
     {
@@ -7506,6 +7509,7 @@ unittest
 
     // Unregistering removes the handler while preserving other manifest fields.
     reopened.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    reopened.onUiEvent(buttonEvent(flowScriptsIdentifier));
     reopenedUi.texts[scriptHandlerNameIdentifier] = "startDive";
     reopened.onUiEvent(buttonEvent(scriptHandlerUnregisterIdentifier));
     assert(!reopenedUi.enabled[scriptHandlerUnregisterIdentifier]);
@@ -8032,6 +8036,7 @@ unittest
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
 
     // Create build script is enabled when the project has no build script for this platform.
     assert(ui.enabled[scriptBuildCreateIdentifier]);
@@ -8171,6 +8176,7 @@ unittest
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
 
     ulong jsId;
     foreach (id, item; ui.items)
@@ -8313,6 +8319,7 @@ unittest
     auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
     controller.startup(null);
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
     void toggle(string control, bool on)
     {
         UiEvent event;
@@ -10388,6 +10395,7 @@ unittest
     press("designer.script.complete");
     assert(!ui.texts[scriptEditorIdentifier].canFind("surface("));
     controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
     assert(input.active.get("designer.script", false));
     assert(input.registeredActions["designer.script.complete"].allowDuringTextInput);
     press("designer.script.complete");
@@ -10613,4 +10621,104 @@ unittest
     assert(validateUiDefinition(definition, failure) == UiStatus.success, failure.describe());
     definition.root.children[0].maxWidth = 50;
     assert(validateUiDefinition(definition, failure) == UiStatus.invalidDescription);
+}
+
+// The Flow Editor: choose a step, open what leads on from it in the script editor, and come back.
+unittest
+{
+    string root = scratchDirectory("flow");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "project");
+    writeBareProject(project, "flow", "Flow");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    mkdirRecurse(buildPath(game, "script"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"flow","title":"Flow","startupInterfaces":[` ~
+        `{"interfaceIdentifier":"content://@ui:title"}],"scripts":["content://@script:tour"]}`);
+    write(buildPath(game, "ui", "title.json"), `{"identifier":"title","root":{"kind":"column","identifier":"root",` ~
+        `"children":[{"kind":"button","identifier":"help","text":"Help"},` ~
+        `{"kind":"button","identifier":"tour","text":"Tour"}]},"actions":[` ~
+        `{"controlIdentifier":"help","kind":"showScreen","screen":"content://@ui:help"},` ~
+        `{"controlIdentifier":"tour","kind":"handler","target":"tour","value":"start"}]}`);
+    write(buildPath(game, "ui", "help.json"), `{"identifier":"help","root":{"kind":"column","identifier":"root"}}`);
+    write(buildPath(game, "script", "tour.json"),
+        `{"identifier":"tour","resource":"game://@script:tour.js","language":"javascript","handlers":["start"]}`);
+    string script = buildPath(game, "script", "tour.js");
+    write(script, "// The tour\n\nfunction start() {\n    bluelava.session_pause();\n}\n");
+    write(buildPath(game, "script", "spare.js"), "// Not used\n");
+
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    scope (exit) controller.flow().stop();
+
+    ulong rowOf(string list, string text)
+    {
+        foreach (id; ui.itemsByControl.get(list, null))
+        {
+            if (ui.items[id].text.canFind(text))
+            {
+                return id;
+            }
+        }
+        return 0;
+    }
+    void choose(string list, string text)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.collectionActivated;
+        event.controlIdentifier = list;
+        event.itemId = rowOf(list, text);
+        assert(event.itemId != 0, text);
+        controller.onUiEvent(event);
+    }
+
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    assert(ui.visible[flowPageIdentifier] && !ui.visible[scriptPageIdentifier]);
+    controller.flow().finish();
+    assert(rowOf(flowStepsIdentifier, "Paused") != 0 && !ui.enabled[flowOpenIdentifier]);
+    choose(flowStepsIdentifier, "Title - Screen");
+    assert(ui.texts[flowTitleIdentifier] == "Title" && ui.enabled[flowOpenIdentifier]);
+    assert(rowOf(flowLinksIdentifier, "Help") != 0);
+
+    // The way opens in the script at the line that says so.
+    choose(flowLinksIdentifier, "Tour");
+    assert(ui.visible[scriptPageIdentifier] && !ui.visible[flowPageIdentifier]);
+    assert(ui.texts[scriptEditorIdentifier].canFind("// The tour"));
+    size_t[2] selection = ui.textSelections[scriptEditorIdentifier];
+    assert(ui.texts[scriptEditorIdentifier][selection[0] .. selection[1]].canFind("session_pause"));
+
+    // Unsaved edits are still there after a look at the graph, where the same step is chosen.
+    ui.texts[scriptEditorIdentifier] = "function start() {\n    bluelava.session_exit();\n}\n";
+    UiEvent edited;
+    edited.kind = UiEventKind.textChanged;
+    edited.controlIdentifier = scriptEditorIdentifier;
+    controller.onUiEvent(edited);
+    controller.onUiEvent(buttonEvent(scriptFlowIdentifier));
+    assert(ui.visible[flowPageIdentifier] && ui.texts[flowTitleIdentifier] == "Title");
+    controller.flow().finish();
+    assert(rowOf(flowStepsIdentifier, "Paused") != 0 && rowOf(flowStepsIdentifier, "Quit") == 0);
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
+    assert(ui.visible[scriptPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("session_exit"));
+    assert(rowOf(scriptListIdentifier, "spare.js") != 0, "scripts without a place in the flow are listed too");
+
+    // Saving brings the graph up to date.
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    assert(readText(script).canFind("session_exit"));
+    controller.flow().finish();
+    controller.onUiEvent(buttonEvent(scriptFlowIdentifier));
+    assert(rowOf(flowStepsIdentifier, "Quit") != 0 && rowOf(flowStepsIdentifier, "Paused") == 0);
+
+    // A way from JSON opens the button in the UI Designer.
+    choose(flowLinksIdentifier, "Help");
+    assert(ui.visible[designerPageIdentifier] && !ui.visible[flowPageIdentifier]);
+    assert(controller.openInterface().path.canFind("title.json"));
+
+    // A search leaves the steps that match.
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    ui.texts[flowSearchIdentifier] = "help";
+    edited.controlIdentifier = flowSearchIdentifier;
+    controller.onUiEvent(edited);
+    assert(rowOf(flowStepsIdentifier, "Help") != 0 && rowOf(flowStepsIdentifier, "Quit") == 0);
 }

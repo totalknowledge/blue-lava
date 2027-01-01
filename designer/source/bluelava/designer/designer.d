@@ -13,6 +13,8 @@ import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
 import bluelava.designer.input_mapping;
+import bluelava.designer.flow : FlowNode, FlowNodeKind;
+import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
 import bluelava.designer.tiles;
@@ -74,7 +76,7 @@ import std.conv : to;
 import std.file : exists, getSize, isFile, readText, write;
 import std.json : JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
-import std.string : indexOf, split, strip, toLower;
+import std.string : indexOf, lastIndexOf, split, strip, toLower;
 import std.uni : toUpper;
 import std.utf : toUTF32, toUTF8;
 import std.uuid : randomUUID;
@@ -1121,6 +1123,7 @@ private UiControlDescription dialogShell(string identifier, string title, string
 final class DesignerController : UiEventListener, InputListener, DomainViewportListener, InterfaceCanvasListener
 {
     private UiCapability ui;
+    private FlowPanel flowPanel;
     private BuildRunner runner;
     private string cliExecutable;
     private ProjectCatalog projects;
@@ -1323,6 +1326,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         player = new PlayerLink(cast(RunInput) runner);
         this.cliExecutable = cliExecutable;
         this.projects = projects;
+        flowPanel = new FlowPanel(ui, &openScriptAt, &openFlowNode);
     }
 
     /// Gives the Domain Modeler a live viewport. Without one it shows the hierarchy and Property
@@ -1384,6 +1388,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void onUiEvent(const UiEvent event)
     {
         if (handleEditMenuEvent(event))
+        {
+            return;
+        }
+        if (shownPage == flowPageIdentifier && flowPanel.handle(event))
         {
             return;
         }
@@ -2343,6 +2351,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshComposition();
         refreshInterfaces();
         refreshInput();
+        if (shownPage == flowPageIdentifier)
+        {
+            flowPanel.refresh(projects.openProjectPath());
+        }
         updateProjectActions();
         return error;
     }
@@ -3008,6 +3020,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             setField(inputStatusIdentifier, text);
         }
+        if (shownPage == flowPageIdentifier)
+        {
+            setField(flowStatusIdentifier, text);
+        }
         if (shownPage == scriptPageIdentifier)
         {
             setField(scriptStatusIdentifier, text);
@@ -3144,7 +3160,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (identifier == moduleScriptIdentifier)
         {
-            showPage(scriptPageIdentifier);
+            showPage(flowPageIdentifier);
+            flowPanel.refresh(projects.openProjectPath());
             return true;
         }
         if (identifier == moduleInputIdentifier)
@@ -3185,7 +3202,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
         }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
-            scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
+            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
@@ -6956,7 +6973,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
-        openModule(moduleScriptIdentifier);
+        showScriptPage();
         beginNewScript();
     }
 
@@ -6999,6 +7016,59 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) showModule(identifier);
     }
 
+    /// Shows the script editor, which belongs to the Flow Editor's module.
+    private void showScriptPage()
+    {
+        if (moduleGroup.isValid())
+        {
+            cast(void) ui.selectInGroup(moduleGroup, ui.findControl(moduleScriptIdentifier));
+        }
+        showPage(scriptPageIdentifier);
+    }
+
+    /// Opens what a step of the flow was read from: its screen, or its domain.
+    private void openFlowNode(FlowNode node, string control)
+    {
+        if (node.kind == FlowNodeKind.domain)
+        {
+            openModule(moduleModelerIdentifier);
+            return;
+        }
+        foreach (index, file; uiFiles)
+        {
+            if ("project/game/" ~ file != node.relative)
+            {
+                continue;
+            }
+            if (uiDocument is null || relativeInterfacePath(uiDocument.path) != file)
+            {
+                openInterfaceFile(index);
+            }
+            string wanted = control.length != 0 || node.kind == FlowNodeKind.screen ? control :
+                node.id[node.id.lastIndexOf('/') + 1 .. $];
+            foreach (row, ref item; uiDocument is null ? null : uiDocument.nodes)
+            {
+                if (wanted.length != 0 && item.identifier == wanted)
+                {
+                    selectInterfaceRow(row, false);
+                    break;
+                }
+            }
+            openModule(moduleDesignerIdentifier);
+            return;
+        }
+        if (node.relative.length != 0)
+        {
+            showStatus("This comes from " ~ node.relative ~ ".");
+        }
+    }
+
+    /// The Flow Editor's page, for tests and for the program's end.
+    FlowPanel flow()
+    {
+        return flowPanel;
+    }
+
     /// Opens the project-relative script `relative` in the Script Editor and selects `line`, unless it is 0.
     private bool openScriptAt(string relative, size_t line)
     {
@@ -7037,7 +7107,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             refreshScriptAttachments();
         }
         cast(void) ui.selectCollectionItem(ui.findControl(scriptListIdentifier), found, true);
-        openModule(moduleScriptIdentifier);
+        showScriptPage();
         if (line != 0 && !scriptReadOnly)
         {
             string text = fieldText(scriptEditorIdentifier);
@@ -7369,6 +7439,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void pollInput()
     {
         tickTimeline();
+        flowPanel.poll();
         bool menuOpen = ui.isDropdownOpen(ui.findControl(buildMenuIdentifier));
         if (menuOpen != buildMenuOpen)
         {
@@ -8806,6 +8877,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             canvas.setVisible(shownPage == designerPageIdentifier && openModals.length == 0);
         }
+        flowPanel.setVisible(shownPage == flowPageIdentifier && !buildMenuOpen && openModals.length == 0);
     }
 
     /// The prefab row that new entities go into: the selection's prefab, otherwise the first
@@ -9721,6 +9793,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showCanvas();
             updateViewportVisibility();
         }
+    }
+
+    /// Gives the Flow Editor its canvas. Without one it shows the flow as lists only.
+    void attachFlowCanvas(FlowCanvas canvas)
+    {
+        flowPanel.attach(canvas);
+        updateViewportVisibility();
     }
 
     /// The interface file open in the UI Designer, for tests.
@@ -12775,6 +12854,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case designerNewIdentifier: beginNewInterface(); return true;
             case designerRenameIdentifier: beginRenameInterface(); return true;
             case designerDeleteInterfaceIdentifier: beginDeleteInterface(); return true;
+            case flowScriptsIdentifier: showScriptPage(); return true;
+            case scriptFlowIdentifier: openModule(moduleScriptIdentifier); return true;
             case scriptNewIdentifier: beginNewScript(); return true;
             case scriptBuildCreateIdentifier: createBuildScript(); return true;
             case scriptSaveIdentifier: saveOpenScript(); return true;
@@ -13245,6 +13326,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 showButtonAction();
             }
             showStatus("Saved " ~ openScript.relative ~ ".");
+            flowPanel.scriptSaved(projects.openProjectPath());
         }
         catch (Exception ex)
         {
