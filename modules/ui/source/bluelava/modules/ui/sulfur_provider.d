@@ -547,6 +547,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         logicalHeight = info.logical_height;
         sulfur_ui_configuration config;
         config.events = ownedEvents;
+        config.input = input;
         config.loop = context.eventLoop();
         config.graphics = window.nativeGraphics();
         config.context_id = contextId;

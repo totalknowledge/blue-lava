@@ -17,7 +17,7 @@ import bluelava.player.development.session;
 import std.algorithm.comparison : max, min;
 import std.algorithm.searching : canFind;
 import std.array : replace, split;
-import std.conv : to;
+import std.conv : ConvException, to;
 
 /// The key that hides and shows the overlay, as a Linux input event code.
 enum uint overlayKey = 68;
@@ -417,6 +417,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         bool wanted = gameHeld;
         switch (event.kind)
         {
+        case SULFUR_INPUT_POINTER_ENTERED:
         case SULFUR_INPUT_POINTER_MOVED:
             pointerInside = event.x >= panelLeft;
             // A drag that started in the game stays there.
@@ -430,6 +431,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         case SULFUR_INPUT_BUTTON_PRESSED:
             if (!isPointer(event))
                 break;
+            pointerInside = event.x >= panelLeft;
             wanted = wanted || pointerInside;
             if (!pointerInside)
                 releaseFocus();
@@ -458,6 +460,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         const bool kept = routing.keeps(event, wanted);
         // The overlay sees where the pointer goes even when the game does as well, to drop its highlight.
         if (kept || event.kind == SULFUR_INPUT_POINTER_MOVED || event.kind == SULFUR_INPUT_POINTER_LEFT ||
+            event.kind == SULFUR_INPUT_POINTER_ENTERED ||
             event.kind == SULFUR_INPUT_FOCUS_CHANGED || event.kind == SULFUR_INPUT_MODIFIERS_CHANGED)
             cast(void) ui.handleOverlayInput(&event);
         return kept;
@@ -503,6 +506,8 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
                 filter = event.text;
                 seen = 0;
             }
+            else if (event.controlIdentifier == "overlay.scripts.find")
+                findLine(event.text);
             break;
         case UiEventKind.collectionSelectionChanged:
         case UiEventKind.collectionActivated:
@@ -589,6 +594,34 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         }
     }
 
+    /// Scrolls the source to a line number, or to the first line that holds `text`.
+    private void findLine(string text)
+    {
+        auto program = session.scripts().findProgram(shownProgram);
+        if (program is null || text.length == 0)
+            return;
+        int line;
+        try
+            line = text.to!int;
+        catch (ConvException)
+        {
+            foreach_reverse (index, content; program.source)
+                if (content.canFind(text))
+                    line = cast(int) index + 1;
+        }
+        if (line < 1 || line > program.source.length)
+            return;
+        revealLine(line);
+    }
+
+    private void revealLine(int line)
+    {
+        // The lines around it come into view first.
+        foreach (near; [line + 3, line - 3, line])
+            cast(void) ui.scrollCollectionToItem(source.control, near);
+        cast(void) ui.selectCollectionItem(source.control, line, true);
+    }
+
     private void moveFrame(int distance)
     {
         auto capture = session.capture();
@@ -605,7 +638,10 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             if (*last == text)
                 return;
         texts[control] = text;
-        cast(void) ui.setText(ui.findControl(control), text);
+        auto handle = ui.findControl(control);
+        cast(void) ui.setText(handle, text);
+        // A line with nothing to say takes no room.
+        cast(void) ui.setVisible(handle, text.length != 0);
     }
 
     private void setEnabled(string control, bool enabled)
@@ -764,10 +800,7 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         {
             shownLine = stoppedLine;
             if (stoppedLine != 0)
-            {
-                cast(void) ui.selectCollectionItem(source.control, stoppedLine, true);
-                cast(void) ui.scrollCollectionToItem(source.control, stoppedLine);
-            }
+                revealLine(stoppedLine);
         }
 
         foreach (control; ["continue", "into", "over"])
@@ -937,6 +970,7 @@ private UiControlDescription label(string identifier, string text = null, bool q
         style.text = UiColor(0.68f, 0.73f, 0.82f, 1);
         style.fontSize = 12;
         description.hasStyle = true;
+        description.style.variant = UiStyleVariant.flat;
         description.style.states = [style];
     }
     return description;
@@ -988,9 +1022,13 @@ private UiControlDescription describePanel()
         label("overlay.instances.prefab", null, true),
         list("overlay.instances.components", "Component values", true, sized(UiSizeMode.fill, 1.2))], fill);
 
+    auto find = control(UiControlKind.textField, "overlay.scripts.find");
+    find.textField.placeholder = "Go to a line number or text";
+    find.accessibilityName = "Go to line";
+    find.placement.width = fill;
     auto scripts = container(UiControlKind.column, "overlay.scripts", [
         list("overlay.scripts.list", "Scripts", false, sized(UiSizeMode.fixed, 100)),
-        label("overlay.scripts.reason", null, true),
+        label("overlay.scripts.reason", null, true), find,
         list("overlay.scripts.source", "Source lines", false, sized(UiSizeMode.fill, 1.4), 22),
         container(UiControlKind.row, null, [button("overlay.scripts.continue", "Continue script"),
             button("overlay.scripts.into", "Step into"), button("overlay.scripts.over", "Step over")]),
@@ -1014,11 +1052,13 @@ private UiControlDescription describePanel()
         instances, scripts, profile, label("overlay.notice", null, true)], sized(UiSizeMode.percent, 100));
     panel.padding = 12;
     panel.gap = 8;
-    panel.placement.alignHorizontal = true;
-    panel.placement.horizontal = UiAlignment.end;
     panel.placement.width = sized(UiSizeMode.fixed, panelWidth);
     panel.hasPaneAppearance = true;
     panel.paneAppearance.background = UiColor(0.09f, 0.11f, 0.15f, 0.95f);
     panel.paneAppearance.border = UiColor(0.3f, 0.35f, 0.45f, 1);
-    return panel;
+    // The panel sits at the right edge of the window, whatever its size.
+    auto root = container(UiControlKind.row, null, [panel], sized(UiSizeMode.percent, 100));
+    root.placement.width = sized(UiSizeMode.percent, 100);
+    root.paneHorizontal = UiAlignment.end;
+    return root;
 }
