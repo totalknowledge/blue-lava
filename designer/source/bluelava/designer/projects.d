@@ -69,6 +69,7 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private bool autoOpenProject = true;
     private string toolDirectories;
     private uint windowWidth;
     private uint windowHeight;
@@ -103,6 +104,20 @@ final class ProjectCatalog
     string settingsWarning() const
     {
         return settingsFailure;
+    }
+
+    bool openProjectOnNewAdd() const
+    {
+        return autoOpenProject;
+    }
+
+    void setOpenProjectOnNewAdd(bool enabled)
+    {
+        if (autoOpenProject != enabled)
+        {
+            autoOpenProject = enabled;
+            saveSettings();
+        }
     }
 
     /// Traditional scrolling is the default. Natural scrolling follows the wheel or finger.
@@ -905,6 +920,7 @@ final class ProjectCatalog
                 openPath = normalizeUserPath(open.str, error);
             }
         }
+        autoOpenProject = jsonFlag(root, "openProjectOnNewAdd", true);
         if (auto scrolling = "naturalScrolling" in root)
         {
             if (scrolling.type == JSONType.true_)
@@ -1024,6 +1040,7 @@ final class ProjectCatalog
             {
                 root["openProject"] = JSONValue(openPath);
             }
+            root["openProjectOnNewAdd"] = JSONValue(autoOpenProject);
             root["naturalScrolling"] = JSONValue(naturalScroll);
             if (toolDirectories.length != 0)
             {
