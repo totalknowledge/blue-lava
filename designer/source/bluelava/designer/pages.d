@@ -87,6 +87,16 @@ enum runLastIdentifier = "designer.run.last";
 enum runResultIdentifier = "designer.run.result";
 enum runProjectIdentifier = "designer.run.project";
 enum runDetailsIdentifier = "designer.run.details";
+/// The state and controls of a run with the Designer overlay.
+enum runLiveIdentifier = "designer.run.live";
+enum runStateIdentifier = "designer.run.state";
+enum runPauseIdentifier = "designer.run.pause";
+enum runStepIdentifier = "designer.run.step";
+enum runContinueIdentifier = "designer.run.continue";
+enum runStepIntoIdentifier = "designer.run.step-into";
+enum runStepOverIdentifier = "designer.run.step-over";
+enum runCaptureIdentifier = "designer.run.capture";
+enum runStopIdentifier = "designer.run.stop";
 enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
 enum designerCanvasImageIdentifier = "designer.ui.canvas.image";
 enum designerTreeIdentifier = "designer.ui.tree";
@@ -403,6 +413,8 @@ enum scriptHandlerDefinitionIdentifier = "designer.script.handler.definition";
 enum scriptNewIdentifier = "designer.script.new";
 enum scriptBuildCreateIdentifier = "designer.script.create-build";
 enum scriptSaveIdentifier = "designer.script.save";
+enum scriptBreakpointIdentifier = "designer.script.breakpoint";
+enum scriptBreakpointsIdentifier = "designer.script.breakpoints";
 enum scriptRegistrationIdentifier = "designer.script.registration";
 enum scriptHandlerNameIdentifier = "designer.script.handler.name";
 enum scriptHandlerRegisterIdentifier = "designer.script.handler.register";
@@ -2492,6 +2504,11 @@ private UiControlDescription scriptPage()
     saveScript.enabled = false;
     saveScript.placement = UiPlacement(UiSize(UiSizeMode.fixed, 80), UiSize(UiSizeMode.fixed, 34));
 
+    UiControlDescription toggleBreakpoint = designerButton(scriptBreakpointIdentifier, "Toggle breakpoint",
+        "Set or clear a breakpoint on the line of the caret, for runs with the Designer overlay");
+    toggleBreakpoint.enabled = false;
+    toggleBreakpoint.placement = UiPlacement(UiSize(UiSizeMode.fixed, 136), UiSize(UiSizeMode.fixed, 34));
+
     UiControlDescription details = wrappedLabel(scriptDetailsIdentifier, "Select a script to edit it.");
     details.placement = UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fixed, 34));
     UiControlDescription editorHeader = {
@@ -2499,8 +2516,11 @@ private UiControlDescription scriptPage()
         identifier: "designer.script.editor-header",
         gap: 8,
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [details, saveScript],
+        children: [details, toggleBreakpoint, saveScript],
     };
+    UiControlDescription breakpoints = statusField(scriptBreakpointsIdentifier, "");
+    breakpoints.accessibilityName = "Breakpoints in this script";
+    breakpoints.visible = false;
 
     UiControlDescription handlerName = {
         kind: UiControlKind.textField,
@@ -2622,7 +2642,7 @@ private UiControlDescription scriptPage()
         padding: 16,
         gap: 8,
         placement: fill(),
-        children: [editorHeader, editor, scriptAssistRow(), status, settingsPane],
+        children: [editorHeader, breakpoints, editor, scriptAssistRow(), status, settingsPane],
     };
     UiControlDescription modAccess = labeledDropdown(scriptModAccessIdentifier, "Sandbox tier",
         "Mod sandbox tier", [
@@ -3141,9 +3161,41 @@ private UiControlDescription runBar()
         hasPaddingInsets: true,
         paddingInsets: UiInsets(4, 0, 4, 2),
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [next, last],
+        children: [next, last, liveRunRow()],
     };
     return bar;
+}
+
+/// What a run with the Designer overlay does, with the controls the overlay has as well.
+private UiControlDescription liveRunRow()
+{
+    UiControlDescription state = statusField(runStateIdentifier, "");
+    state.accessibilityName = "State of the running game";
+    inspectorLabel(state, 22);
+    UiControlDescription[] children = [state];
+    void add(string identifier, string text, string description, double width)
+    {
+        UiControlDescription button = modelerButton(identifier, text, description);
+        button.placement.width = UiSize(UiSizeMode.content);
+        button.minWidth = width;
+        children ~= button;
+    }
+    add(runContinueIdentifier, "Continue", "Let the stopped script run on", 72);
+    add(runStepIntoIdentifier, "Step into", "Run the script to the next line, also in a function it calls", 72);
+    add(runStepOverIdentifier, "Step over", "Run the script to the next line of this function", 72);
+    add(runPauseIdentifier, "Pause", "Pause or resume the simulation", 72);
+    add(runStepIdentifier, "Step simulation", "Advance the paused simulation by one step", 112);
+    add(runCaptureIdentifier, "Start capture", "Start or stop measuring frames", 100);
+    add(runStopIdentifier, "Stop game", "End the running game", 80);
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: runLiveIdentifier,
+        visible: false,
+        gap: 4,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: children,
+    };
+    return row;
 }
 
 private UiControlDescription moduleButton(string identifier, string text, string icon)

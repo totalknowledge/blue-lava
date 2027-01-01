@@ -1164,6 +1164,124 @@ unittest
     assert(context.modules().deactivateModule(gameplayScriptingModuleIdentifier) == ModuleActivationStatus.success);
 }
 
+// A development run stops a starter callback at a breakpoint, steps through it and leaves its permissions alone.
+unittest
+{
+    import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
+    import bluelava.core.scripting_runtime : GameplayScripting;
+    import bluelava.player.development.debugger : ScriptStep;
+    import std.conv : to;
+    import bluelava.player.development.session : developmentOverlayFactory, DevelopmentRequest, DevelopmentSession,
+        DevelopmentView;
+
+    static final class View : DevelopmentView
+    {
+        size_t stops;
+        void delegate() held;
+        void refresh() {}
+        void scriptStopped() { ++stops; }
+        void drawHeld() { held(); }
+        void close() {}
+    }
+    static View view;
+    view = new View;
+    developmentOverlayFactory = (EngineContext, DevelopmentSession, out string) => cast(DevelopmentView) view;
+    scope (exit) developmentOverlayFactory = null;
+
+    string location = testDatabaseLocation("debugged-gameplay");
+    writeGameDatabase(location, (WardrobeResourceProvider builder) {
+        string error;
+        auto manifest = startupGameManifest();
+        manifest.startupDomains[0].scripts = ["@script:starter"];
+        manifest.startupDomains[0].stepMode = DomainStepMode.manual;
+        manifest.startupInstances = null;
+        assert(builder.upsertManifest(manifest, error), error);
+        ConfigurationLayer settings;
+        settings.sourceIdentifier = "scripts";
+        foreach (setting; ["language.javascript", "api.domain"])
+            settings.entries ~= ConfigurationEntry("scripting." ~ setting,
+                PropertyValue(PropertyValueKind.boolean, true));
+        assert(builder.upsertConfiguration(settings, error), error);
+        ScriptDefinition script;
+        script.identifier = "starter";
+        script.resource = "@resource:starter.js";
+        script.language = "javascript";
+        script.requiredSurfaces = [ScriptApiSurface.domain];
+        script.entryPoints.update = "update";
+        assert(builder.upsertScriptDefinition(script, error), error);
+        assert(builder.upsertResource(ResourceId(script.resource), cast(immutable(ubyte)[]) (
+            "let count = 0;\n" ~
+            "function add(amount) {\n" ~
+            "    const next = count + amount;\n" ~
+            "    count = next;\n" ~
+            "}\n" ~
+            "function update() {\n" ~
+            "    if (typeof bluelava.entity_create !== 'undefined') throw new Error('granted');\n" ~
+            "    add(2);\n" ~
+            "    return true;\n" ~
+            "}\n"), ResourceMetadata.init, error), error);
+    });
+    scope (exit) rmdirRecurse(location);
+
+    PlayerOptions options;
+    options.headless = true;
+    options.gamePath = location;
+    DevelopmentRequest request;
+    request.overlay = true;
+    auto session = new DevelopmentSession(request);
+    string error;
+    GameDatabase game;
+    assert(openGameDatabase(location, null, game, error), error);
+    auto context = createPlayerContext(options, null, &registerScriptingTestProviders, null,
+        BuiltinResourceMode.development, session);
+    scope (exit) context.destroy();
+    assert(adoptGameDatabase(context, game, error), error);
+    assert(applyGame(context, options, game, error), error);
+    assert(session.attach(context, "debugged", error), error);
+    scope (exit) session.finish();
+    GameplayScripting scripting;
+    assert(GameplayScripting.start(context, game.manifest, gameResourceProvider, scripting, error), error);
+    Domain domain;
+    assert(context.domains().lookup(game.manifest.startupDomains[0].identifier, domain));
+    assert(domain.start() == DomainStatus.success, scripting.error());
+
+    auto debugger = session.scripts();
+    assert(debugger.loadedPrograms().length == 1 && debugger.loadedPrograms()[0].supported());
+    const string program = debugger.loadedPrograms()[0].resource;
+    assert(program == "game://@resource:starter.js", program);
+    assert(debugger.setBreakpoint(program, 8, true) == 8);
+
+    string[] visited;
+    ScriptStep[] steps = [ScriptStep.into, ScriptStep.over, ScriptStep.over, ScriptStep.resume];
+    view.held = {
+        auto stop = &debugger.stop();
+        string place = stop.line.to!string;
+        foreach (frame; stop.stack)
+            place ~= " " ~ frame.functionName;
+        foreach (variable; stop.locals)
+            place ~= " " ~ variable.name ~ "=" ~ variable.value;
+        foreach (variable; stop.script)
+            place ~= " " ~ variable.name ~ ":" ~ variable.value;
+        visited ~= place;
+        assert(!session.stepSimulation());
+        session.continueScript(steps[0]);
+        steps = steps[1 .. $];
+    };
+    assert(domain.advanceManual(100) == 100);
+    assert(domain.lastStatus() == DomainStatus.success, scripting.error());
+    assert(visited == ["8 update count:0", "3 add update amount=2 count:0", "4 add update amount=2 next=2 count:0",
+        "9 update count:2"], visited.to!string);
+    assert(view.stops == 4 && !debugger.stopped());
+
+    // Without the breakpoint the script runs through, and closing at one lets it finish.
+    assert(debugger.setBreakpoint(program, 8, false) == 8);
+    assert(domain.advanceManual(100) == 100 && visited.length == 4);
+    assert(debugger.setBreakpoint(program, 4, true) == 4);
+    view.held = { session.letGo(); };
+    assert(domain.advanceManual(100) == 100 && domain.lastStatus() == DomainStatus.success, scripting.error());
+    assert(view.stops == 5 && !debugger.stopped());
+}
+
 unittest
 {
     import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition, ScriptSystemDefinition;

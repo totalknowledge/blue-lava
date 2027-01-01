@@ -321,6 +321,33 @@ The development CLI accepts one domain ID or UI definition ID per run. For examp
 
 The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
 
+### Look inside a running game
+
+Choose **Run with Designer Overlay** from the Build menu, or add `--designer-overlay` on the command line. The development Player then shows a panel at the right edge of the game's window. It works the same when Designer is closed.
+
+```bash
+./bin/bluelavacli run examples/causal-horizon --designer-overlay
+```
+
+**F10** hides the panel and shows it again. Clicks on the panel, and typing in its text fields and lists, do not reach the game.
+
+- **Pause**, **Step simulation** and **Resume** control every domain. One step advances each running domain by exactly one update, and nothing moves between steps.
+- **Instances** lists the live entities of each domain. Select one to see its source prefab, where that is known, and its component values. Everything is read only.
+- **Scripts** shows the source of the loaded scripts. Check a line to stop there. A stopped script shows its call stack, its locals and the variables of the script, and **Step into**, **Step over** and **Continue script** move it on. These buttons step the script. **Step simulation** steps the game.
+- **Profile** measures frames from **Start capture** to **Stop capture**. Click a bar to see that frame and how it differs from the one before. **Export capture** writes the frames to `build/profile/` in the project as JSON.
+
+A run that Designer started also shows its state and the same controls under Designer's page buttons. In the **Script Editor**, **Toggle breakpoint** sets or clears a breakpoint on the line of the caret, before or during the run. Designer forgets breakpoints when it closes or opens another project.
+
+Breakpoints work in JavaScript that runs in the Player's own process. Python, Java, WebAssembly and sandboxed scripts run as usual, and the overlay says why they cannot stop. Sulfur does not report graphics card timings, so the profile shows them as unavailable. Sound goes on while the game is paused.
+
+To measure a run without the overlay, also without a window, name a file for the capture. Nothing is measured unless you ask for it.
+
+```bash
+./bin/bluelavacli run my-game --headless --frames 600 --profile-output profile.json --profile-frames 300
+```
+
+Bundles and packages contain the production Player, which has none of these tools.
+
 ### Run and build a project
 
 Choose **Run** from the Build menu to play. Hold **Space** to fire and press **Left Shift** to push nearby rocks away. To try the same workflow from the terminal, run the game, close it, then build a standalone copy.

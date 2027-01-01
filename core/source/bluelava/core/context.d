@@ -7,6 +7,7 @@ public import bluelava.sulfur.native;
 public import bluelava.core.modules;
 public import bluelava.core.types;
 public import bluelava.core.type_registry;
+public import bluelava.core.development : DevelopmentHooks;
 public import bluelava.core.domain;
 public import bluelava.core.domain_manager;
 public import bluelava.core.event_batch : EventBatchSubscription;
@@ -51,6 +52,8 @@ struct EngineConfig
     bool render_on_demand;
     sulfur_event_clock_function clock;
     void* clockUser;
+    /// `clock` runs at the system clock's speed, apart from the times a development host holds the game.
+    bool clockFollowsSystem;
     sulfur_runtime_pace_function externalPace;
     void* paceUser;
     /// Bound on unreferenced resident bytes in the context's resource cache; 0 means unlimited.
@@ -147,6 +150,7 @@ final class EngineContext
     private ResourceCache resourceCacheInstance;
     private sulfur_runtime_hook resourceCacheHook;
     private sulfur_status resourceCacheTeardown = SULFUR_STATUS_SUCCESS;
+    private DevelopmentHooks developmentHooks;
     private bool destroyed;
     private bool destroying;
     private EventBatchDispatcher eventBatch;
@@ -184,7 +188,7 @@ final class EngineContext
 
         EngineContext context = new EngineContext(runtime);
         context.renderOnDemandEnabled = config.render_on_demand;
-        context.systemClock = config.clock is null;
+        context.systemClock = config.clock is null || config.clockFollowsSystem;
         context.runtimeMode = config.mode;
         sulfur_runtime_hook eventDrainHook;
         sulfur_runtime_hook eventDispatchHook;
@@ -267,6 +271,12 @@ final class EngineContext
     bool isDestroyed() const
     {
         return destroyed;
+    }
+
+    /// What a development host set to observe and hold this context. Empty in production.
+    ref DevelopmentHooks development()
+    {
+        return developmentHooks;
     }
 
     ModuleRegistry modules()

@@ -789,6 +789,14 @@ ordered within the parent's interface. Tabs, splitters and scrollbars draw above
 <li>An interface's background artwork follows the interface's order but takes no input, so clicks beside its
 controls reach the interface below. Call <code>ui_interface_set_enabled</code> to turn off the interface below.</li>
 </ul>
+<h2 id="breakpoints">Breakpoints</h2>
+<p>A run with the <a href="cli.html#designer-overlay">Designer overlay</a> can stop a gameplay script at a line, show its call stack and variables, and step into or over calls. Set breakpoints in the overlay, or with <strong>Toggle breakpoint</strong> in Designer’s Script Editor.</p>
+<ul>
+<li>Only JavaScript source that runs in the Player’s own process can stop. The overlay names the reason for Python, Java, WebAssembly, compiled and sandboxed scripts.</li>
+<li>A script stops before a statement. A breakpoint on a line without one moves to the next line that has one. Arrow functions whose body is a single expression, and expressions inside template strings, do not stop on their own.</li>
+<li>Systems that run in parallel do not stop.</li>
+<li>Simulation time and a script’s time limit stand still while it is stopped. Its permissions are those of an ordinary run.</li>
+</ul>
 <h2 id="building-game-scripts">Building game scripts</h2>
 <p>Place the optional build script in <code>project/game/script/src/</code>, relative to the
 directory that contains <code>project.json</code> in the default layout. Name it <code>build.sh</code> for Linux,
@@ -1002,6 +1010,7 @@ Use the Player's <code>--no-scripts</code> flag to disable document and gameplay
 <li><a href="#networking">Networking scripts</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#authoring-gameplay-scripts">Authoring gameplay scripts</a></li>
+<li><a href="#breakpoints">Breakpoints</a></li>
 <li><a href="#building-game-scripts">Building game scripts</a></li>
 <li><a href="#document-authored-scripts">Document-authored scripts</a></li>
 </ul>

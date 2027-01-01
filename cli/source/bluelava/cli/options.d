@@ -3,7 +3,7 @@
 
 module bluelava.cli.options;
 
-import std.algorithm.searching : findSplit;
+import std.algorithm.searching : canFind, findSplit;
 import std.conv : ConvException, to;
 import std.string : toLower;
 import std.typecons : Nullable;
@@ -138,6 +138,10 @@ Options:
   --domain ID                   Playtest one startup domain for this run only.
   --interface ID                Open a UI screen for this run only. Use its UI definition ID.
                                 Choose one target. Save restoration and --new-game cannot be combined with it.
+  --designer-overlay            Show live instances, script breakpoints and frame times in the game's
+                                window. F10 hides and shows them. Needs a window.
+  --profile-output FILE         Capture the first frames of the run and write them to FILE as JSON.
+  --profile-frames N            Capture at most N frames, from 1 to 36000 (default 3600).
   --user-config PATH            Load user preferences from Wardrobe database PATH.
   --save-store ID=PATH          Mount writable Wardrobe persistence store. Repeatable.
   --load-save SCOPE=SAVE        Restore SAVE for persistence scope SCOPE. Repeatable.
@@ -276,16 +280,20 @@ Prints the bluelavacli and Blue Lava engine version.`;
     }
 }
 
+/// Why `--designer-overlay` cannot run in the headless Player.
+enum overlayNeedsWindow = "The Designer overlay needs the game's window. Remove --headless, or capture without a " ~
+    "window with --profile-output.";
+
 private bool isPlayerBoolFlag(string arg)
 {
-    return arg == "--no-live-reload" ||
+    return arg == "--no-live-reload" || arg == "--designer-overlay" || arg == "--designer-link" ||
         arg == "--new-game" || arg == "--continue-game" || arg == "--no-local-authority" || arg == "--no-scripts";
 }
 
 private bool isPlayerValueFlag(string arg)
 {
     return arg == "--frames" || arg == "--size" || arg == "--capability" || arg == "--provider" ||
-        arg == "--domain" || arg == "--interface" ||
+        arg == "--domain" || arg == "--interface" || arg == "--profile-output" || arg == "--profile-frames" ||
         arg == "--manifest" || arg == "--user-config" || arg == "--save-store" ||
         arg == "--load-save" || arg == "--module" || arg == "--mod-dir" ||
         arg == "--expansion" || arg == "--disable-expansion" || arg == "--mod" ||
@@ -794,6 +802,12 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
     if (playtest == "--interface" && options.headless)
     {
         error = "An interface playtest needs a window. Remove --headless.";
+        return false;
+    }
+
+    if (options.headless && options.playerArgs.canFind("--designer-overlay"))
+    {
+        error = overlayNeedsWindow;
         return false;
     }
 

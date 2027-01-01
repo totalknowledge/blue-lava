@@ -6,6 +6,7 @@ module bluelava.modules.physics.sulfur_provider;
 import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.physics.script : ScriptPhysicsApi, physicsScriptEvents;
 import bluelava.core.context : EngineContext;
+import bluelava.core.development : ProfileScope, ProfileSection;
 import bluelava.core.component_pool : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState,
@@ -650,6 +651,7 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
 
     private bool step(Domain domain, ulong delta)
     {
+        auto profiled = ProfileScope(engine.development.profiler, ProfileSection.physics);
         auto world = worldFor(domain.id());
         if (!synchronize(world))
             return false;

@@ -596,6 +596,29 @@ final class Domain
         return 0;
     }
 
+    /// Advances a running domain by exactly one update, whatever time has passed: a fixed domain by its
+    /// fixed step and a variable one by its update interval. A manual domain only its owner advances.
+    /// Returns the simulated time, or 0 when nothing ran.
+    package ulong advanceOneStep(ulong realDeltaNanoseconds)
+    {
+        if (inLifecycleTransition || lifecycleState != DomainLifecycleState.running)
+        {
+            return 0;
+        }
+        lastOperationStatus = DomainStatus.success;
+        failedModuleName = null;
+        const bool fixed = configuration.stepMode == DomainStepMode.fixed;
+        const ulong stepDelta = fixed ? configuration.fixedDeltaNanoseconds : configuration.updateIntervalNanoseconds;
+        if (configuration.stepMode == DomainStepMode.manual || stepDelta == 0 || configuration.timeScale == 0)
+        {
+            return 0;
+        }
+        elapsedRealNanoseconds = saturatingAddNanoseconds(elapsedRealNanoseconds, realDeltaNanoseconds);
+        simulationNanoseconds = saturatingAddNanoseconds(simulationNanoseconds, stepDelta);
+        cast(void) dispatchUpdateStep(fixed, stepDelta);
+        return stepDelta;
+    }
+
     ulong advanceManual(ulong deltaNanoseconds)
     {
         if (inLifecycleTransition ||

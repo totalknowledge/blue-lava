@@ -26,14 +26,19 @@ import std.stdio : stderr;
 /// Resource provider identifier under which the loaded game database is registered.
 enum gameResourceProvider = "game";
 
+/// `configure` adjusts the Runtime's configuration for development tools.
 EngineContext createApplicationContext(ModuleExecutionEnvironment environment,
-    ulong tickNanoseconds = 16_666_667)
+    ulong tickNanoseconds = 16_666_667, scope void delegate(ref EngineConfig) configure = null)
 {
     EngineConfig config;
     config.mode = EngineExecutionMode.fixedRate;
     config.fixedDeltaNanoseconds = tickNanoseconds;
     config.tickIntervalNanoseconds = tickNanoseconds;
     config.render_on_demand = environment == ModuleExecutionEnvironment.server;
+    if (configure !is null)
+    {
+        configure(config);
+    }
     auto context = EngineContext.create(config);
     if (context !is null)
     {

@@ -188,6 +188,8 @@ struct DesignerCommandRequest
     bool packageWithoutBuild;
     string runDomain;
     string runInterface;
+    /// Run with the overlay and connect this Designer to it.
+    bool designerOverlay;
 }
 
 /// The command line for Run, Build, Package, or Clean.
@@ -264,6 +266,15 @@ bool designerCommandArguments(string cliExecutable, const DesignerCommandRequest
     }
     if (request.command == DesignerCommand.run)
     {
+        if (request.designerOverlay)
+        {
+            if (request.headless)
+            {
+                error = "Turn off Headless to run with the Designer overlay.";
+                return false;
+            }
+            arguments ~= ["--designer-overlay", "--designer-link"];
+        }
         if (request.runDomain.length && request.runInterface.length)
         {
             error = "Choose one domain or one interface to run.";

@@ -304,6 +304,14 @@ unittest
     assert(!parseCliOptions(["run", "--domain", "second", "--continue-game"], opts, err));
     assert(!parseCliOptions(["run", "--headless", "--interface", "options"], opts, err));
     assert(!parseCliOptions(["build", "--domain", "second"], opts, err));
+    assert(parseCliOptions(["run", ".", "--designer-overlay", "--profile-output", "a.json", "--profile-frames", "60"],
+        opts, err), err);
+    assert(opts.playerArgs == ["--designer-overlay", "--profile-output", "a.json", "--profile-frames", "60"]);
+    assert(parseCliOptions(["run", ".", "--headless", "--profile-output", "a.json"], opts, err), err);
+    assert(!parseCliOptions(["run", ".", "--designer-overlay", "--headless"], opts, err));
+    assert(err.canFind("window"), err);
+    assert(!parseCliOptions(["build", "--designer-overlay"], opts, err));
+    assert(!parseCliOptions(["package", "--profile-output", "a.json"], opts, err));
     assert(!parseCliOptions(["package", "--interface", "options"], opts, err));
     assert(!parseCliOptions(["run", ".", "--icon", "game://@asset:icon.png"], opts, err));
     assert(!parseCliOptions(["run", ".", "--title", "Game"], opts, err));

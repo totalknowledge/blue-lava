@@ -6,6 +6,7 @@ module bluelava.modules.window.sulfur_provider;
 import bluelava.core.configuration;
 import bluelava.core.builtin_resource : builtinBrandingIcon;
 import bluelava.core.context : EngineContext, EventBatchSubscription;
+import bluelava.core.development : ProfileScope, ProfileSection;
 import bluelava.core.module_descriptors;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.window.api;
@@ -27,6 +28,9 @@ interface SulfurWindowAccess
     sulfur_graphics_context* nativeGraphics();
     size_t addFrameRenderer(SulfurFrameRenderer renderer);
     void removeFrameRenderer(size_t handle);
+    /// Draws and presents one frame outside the Runtime's render phase, while a development host holds the
+    /// game. Returns false during a frame that is already being drawn.
+    bool drawHeldFrame();
 }
 
 final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability, SulfurWindowAccess
@@ -677,10 +681,23 @@ final class SulfurWindowModule : EngineModule, ModuleLifecycle, WindowCapability
         return false;
     }
 
+    private bool drawingFrame;
+
+    bool drawHeldFrame()
+    {
+        if (drawingFrame)
+            return false;
+        cast(void) drawFrame();
+        return true;
+    }
+
     private sulfur_status drawFrame()
     {
         if (window is null || sulfur_window_should_close(window))
             return SULFUR_STATUS_SUCCESS;
+        drawingFrame = true;
+        scope (exit) drawingFrame = false;
+        auto profiled = ProfileScope(context.development.profiler, ProfileSection.render);
 
         sulfur_graphics_target* target;
         sulfur_status status = sulfur_window_frame_begin(window, &target);

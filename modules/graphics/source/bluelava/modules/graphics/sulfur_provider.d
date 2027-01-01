@@ -3,6 +3,7 @@
 
 module bluelava.modules.graphics.sulfur_provider;
 
+import bluelava.core.development : ProfileScope, ProfileSection;
 import bluelava.core.context : EngineContext;
 import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
@@ -723,6 +724,7 @@ final class SulfurGraphicsModule : EngineModule, ModuleLifecycle, GraphicsCapabi
             Surface surface = cast(Surface) user;
             if (!surface.redrawEveryFrame && !surface.invalidated)
                 return SULFUR_STATUS_SUCCESS;
+            auto profiled = ProfileScope(surface.owner.context.development.profiler, ProfileSection.render);
             sulfur_status status = sulfur_graphics_begin(surface.target, surface.extent.width,
                 surface.extent.height, 1);
             if (status != SULFUR_STATUS_SUCCESS)

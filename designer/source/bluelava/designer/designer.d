@@ -21,6 +21,7 @@ import bluelava.designer.timeline;
 import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInterpolation, sampleKeys;
 import core.time : MonoTime;
 import bluelava.designer.pages;
+import bluelava.designer.player_link : PlayerLink, RunInput, scriptName, scriptResource;
 import bluelava.designer.particles;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityClipboard, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
@@ -65,6 +66,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
 import std.algorithm.comparison : min;
+import std.algorithm.iteration : map;
 import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
@@ -215,6 +217,7 @@ enum ulong buildCleanItem = 4;
 enum ulong buildPackageItem = 5;
 enum ulong buildRunProjectItem = 6;
 enum ulong buildBuildAndRunProjectItem = 7;
+enum ulong buildRunOverlayItem = 8;
 enum ulong packageLinuxItem = 1;
 enum ulong packageWindowsItem = 2;
 enum ulong settingsAboutItem = 1;
@@ -262,6 +265,7 @@ UiDropdownItem[] buildMenuItems(string target, bool selected)
     string suffix = target.length == 0 ? "" : (selected ? " from " : " ") ~ target;
     UiDropdownItem[] items = [
         UiDropdownItem(buildRunItem, 0, buildRunItem, "Run" ~ suffix),
+        UiDropdownItem(buildRunOverlayItem, 0, buildRunOverlayItem, "Run with Designer Overlay"),
         UiDropdownItem(buildBuildAndRunItem, 0, buildBuildAndRunItem, "Build and Run" ~ suffix),
     ];
     if (selected)
@@ -1281,6 +1285,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The target and project of the command that runs, kept while the author works elsewhere.
     private RunTarget activeTarget;
     private string runProject;
+    private bool runOverlay;
+    private PlayerLink player;
+    private string breakpointProject;
     private string shownRunMenu;
     private bool hasRunResult;
     /// The viewport draws over menus. The Build menu names its target, so it can reach over it.
@@ -1313,6 +1320,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         this.ui = ui;
         this.runner = runner;
+        player = new PlayerLink(cast(RunInput) runner);
         this.cliExecutable = cliExecutable;
         this.projects = projects;
     }
@@ -1420,6 +1428,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (event.itemId == buildRunItem)
             {
                 startDesignerCommand(DesignerCommand.run);
+            }
+            else if (event.itemId == buildRunOverlayItem)
+            {
+                startDesignerCommand(DesignerCommand.run, false, false, true);
             }
             else if (event.itemId == buildBuildAndRunItem)
             {
@@ -1961,7 +1973,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setEnabled(ui.findControl(runProjectIdentifier), enabled);
     }
 
-    void startDesignerCommand(DesignerCommand command, bool thenRun = false, bool wholeProject = false)
+    void startDesignerCommand(DesignerCommand command, bool thenRun = false, bool wholeProject = false,
+        bool withOverlay = false)
     {
         if (runner.isRunning())
         {
@@ -1997,6 +2010,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string error;
         activeTarget = command == DesignerCommand.run || thenRun ? currentRunTarget(wholeProject) : RunTarget.init;
         runProject = projectPath;
+        runOverlay = withOverlay;
         if (activeTarget.problem.length != 0)
         {
             showRunResult("Run from " ~ activeTarget.label ~ " not started: " ~ activeTarget.problem);
@@ -2013,6 +2027,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void appendOutput(const(char)[] text)
     {
+        bool changed;
+        text = player.receive(text, changed);
+        if (changed)
+        {
+            showLiveRun();
+        }
+        if (text.length == 0)
+        {
+            return;
+        }
         log ~= text;
         UiControlHandle logField = ui.findControl(logIdentifier);
         cast(void) ui.setText(logField, log);
@@ -2021,6 +2045,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void buildFinished(int status)
     {
+        player.reset();
+        showLiveRun();
         // The script build can create or change the artifacts a script can be attached to.
         refreshScriptAttachments();
         if (status == 0 && runAfterBuild)
@@ -2076,6 +2102,132 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             " from " ~ activeTarget.label : "");
     }
 
+    /// Shows the state of a run with the Designer overlay, or hides its controls when none is connected.
+    private void showLiveRun()
+    {
+        const run = player.run();
+        cast(void) ui.setVisible(ui.findControl(runLiveIdentifier), run.connected);
+        showBreakpoints();
+        if (!run.connected)
+        {
+            return;
+        }
+        string text = "Running";
+        if (run.stopped)
+        {
+            text = "Stopped at " ~ scriptName(run.resource) ~ ":" ~ run.line.to!string;
+        }
+        else if (run.paused)
+        {
+            text = run.steps == 0 ? "Paused" : "Paused, " ~ run.steps.to!string ~
+                (run.steps == 1 ? " step taken" : " steps taken");
+        }
+        if (run.capturing)
+        {
+            text ~= ". Capturing, " ~ run.frames.to!string ~ " frames";
+        }
+        if (run.notice.length != 0)
+        {
+            text ~= ". " ~ run.notice;
+        }
+        setField(runStateIdentifier, text);
+        foreach (identifier; [runContinueIdentifier, runStepIntoIdentifier, runStepOverIdentifier])
+        {
+            cast(void) ui.setVisible(ui.findControl(identifier), run.stopped);
+        }
+        setField(runPauseIdentifier, run.paused || run.stopped ? "Resume" : "Pause");
+        cast(void) ui.setEnabled(ui.findControl(runStepIdentifier), run.paused && !run.stopped);
+        setField(runCaptureIdentifier, run.capturing ? "Stop capture" : "Start capture");
+    }
+
+    /// Carries out a control of the connected run.
+    private bool handleLiveRunAction(string identifier)
+    {
+        const run = player.run();
+        switch (identifier)
+        {
+            case runPauseIdentifier:
+                return player.send(run.paused || run.stopped ? "resume" : "pause");
+            case runStepIdentifier:
+                return player.send("step");
+            case runContinueIdentifier:
+                return player.send("continue");
+            case runStepIntoIdentifier:
+                return player.send("stepInto");
+            case runStepOverIdentifier:
+                return player.send("stepOver");
+            case runCaptureIdentifier:
+                return player.send(run.capturing ? "captureStop" : "captureStart");
+            case runStopIdentifier:
+                return player.send("stop");
+            case scriptBreakpointIdentifier:
+                toggleBreakpoint();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// The name that breakpoints of the open script have, or null when it cannot have any.
+    private string breakpointResource()
+    {
+        string project = projects.openProjectPath();
+        if (player.run().connected ? project != runProject : project != breakpointProject)
+        {
+            if (player.run().connected)
+            {
+                // The running game belongs to another project.
+                return null;
+            }
+            player.forgetBreakpoints();
+        }
+        breakpointProject = project;
+        ScriptSyntax language;
+        return hasOpenScript && !scriptReadOnly && languageForPath(openScript.path, language) &&
+            language.id == "javascript" ? scriptResource(openScriptRelative()) : null;
+    }
+
+    private void toggleBreakpoint()
+    {
+        string resource = breakpointResource();
+        if (resource.length == 0)
+        {
+            return;
+        }
+        string text = fieldText(scriptEditorIdentifier);
+        int line = 1;
+        foreach (character; text[0 .. min(editorCaret, text.length)])
+        {
+            line += character == '\n';
+        }
+        player.toggleBreakpoint(resource, line);
+        showBreakpoints();
+    }
+
+    /// Lists the breakpoints of the script in the editor.
+    private void showBreakpoints()
+    {
+        string resource = breakpointResource();
+        cast(void) ui.setEnabled(ui.findControl(scriptBreakpointIdentifier), resource.length != 0);
+        string text;
+        if (resource.length != 0)
+        {
+            int[] lines = player.breakpointLines(resource);
+            if (auto reason = resource in player.run().unsupported)
+            {
+                text = *reason;
+            }
+            else if (lines.length != 0)
+            {
+                text = (lines.length == 1 ? "Breakpoint on line " : "Breakpoints on lines ") ~
+                    lines.map!(line => line.to!string).join(", ") ~ (player.run().connected ? "."
+                        : ". Choose Build > Run with Designer Overlay to stop there.");
+            }
+        }
+        setField(scriptBreakpointsIdentifier, text);
+        cast(void) ui.setVisible(ui.findControl(scriptBreakpointsIdentifier), text.length != 0);
+    }
+
     private bool launchCommand(DesignerCommand command, bool continueLog, out string error,
         bool scriptsBuilt = false)
     {
@@ -2092,6 +2244,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             request.runDomain = activeTarget.domain;
             request.runInterface = activeTarget.screen;
+            request.designerOverlay = runOverlay;
         }
         request.outputPath = fieldText(outputFieldIdentifier);
         request.headless = isChecked(headlessIdentifier);
@@ -2117,6 +2270,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         activeCommand = command;
         string target = request.runDomain.length ? " --domain " ~ request.runDomain :
             request.runInterface.length ? " --interface " ~ request.runInterface : "";
+        if (request.designerOverlay)
+        {
+            target ~= " --designer-overlay";
+        }
         string line = "$ bluelavacli " ~ commandVerb(command) ~ " " ~ projectPath ~ target ~ "\n";
         if (continueLog && log.length != 0)
         {
@@ -2898,6 +3055,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handlePageAction(string identifier)
     {
+        if (handleLiveRunAction(identifier))
+        {
+            return true;
+        }
         if (identifier == runProjectIdentifier)
         {
             startDesignerCommand(DesignerCommand.run, false, true);
@@ -13784,6 +13945,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         highlightEditor();
         refreshScriptHandlers();
         refreshScriptAttachments();
+        showBreakpoints();
     }
 
     /// Colors the Script Editor's keywords, strings, comments, numbers, and type names for the

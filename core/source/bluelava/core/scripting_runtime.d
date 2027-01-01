@@ -5,6 +5,7 @@ module bluelava.core.scripting_runtime;
 
 import bluelava.core.component_pool : ComponentLifecycleEvent, componentLifecycleEventType;
 import bluelava.core.context : EngineContext;
+import bluelava.core.development : DebugProgram, DebugTarget, ProfileScope, ProfileSection, SimulationHold;
 import bluelava.core.domain_types : DomainAuthority, DomainLifecycleState, DomainStepMode;
 import bluelava.core.entity_model : Entity, EntityLifecycleEventKind, EntityLifecycleState,
     EntityReference;
@@ -90,6 +91,7 @@ private struct BackgroundCall
 
     void run()
     {
+        auto profiled = ProfileScope(target.runtime.engine.development.profiler, ProfileSection.scripting);
         status = target.call(context, object, cast(sulfur_embed_value*) arguments, count, result, diagnostic, target.user);
         if (status != SULFUR_STATUS_SUCCESS || result is null || result.owner !is null)
             return;
@@ -314,6 +316,8 @@ final class ScriptRuntime
     private string adapterName;
     private sulfur_embed_configuration embedConfiguration;
     private ScriptExecutionPolicy executionPolicy;
+    /// Lets a development host stop this script at breakpoints, or null.
+    private DebugTarget debugTarget;
     private sulfur_embed_value_limits valueLimits;
     private sulfur_embed_webassembly_configuration webAssemblyConfiguration;
     private ScriptContextLoader contextLoader;
@@ -394,7 +398,7 @@ final class ScriptRuntime
     package static sulfur_status create(EngineContext engine, const ScriptingConfig config, string language,
         sulfur_embed_configuration embedConfig, ScriptFunction[] additionalFunctions, out ScriptRuntime runtime,
         out sulfur_embed_diagnostic diagnostic, const ScriptEvent[] events = null, string worker = null,
-        bool managedCallbacks = false, bool background = false)
+        bool managedCallbacks = false, bool background = false, DebugTarget debugTarget = null)
     {
         if (engine is null || engine.isDestroyed() || language.length == 0)
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -403,6 +407,7 @@ final class ScriptRuntime
         created.managedCallbacks = managedCallbacks;
         created.callbacksEnabled = !managedCallbacks;
         created.background = background;
+        created.debugTarget = debugTarget;
         foreach (event; events)
         {
             if (!config.surfaceEnabled(event.surface, event.namedSurface))
@@ -434,6 +439,8 @@ final class ScriptRuntime
             setDiagnostic(diagnostic, SULFUR_EMBED_ERROR_POLICY, "Invalid scripting execution policy");
             return status;
         }
+        if (debugTarget !is null)
+            policy.grantBinding(debugTarget.bindingName());
         if (background)
         {
             // The sustained processor rate of the sandbox stays as it is.
@@ -471,6 +478,14 @@ final class ScriptRuntime
             created.embedConfiguration.adapter_config = &created.webAssemblyConfiguration;
         }
         ScriptFunction[] permitted = permittedScriptFunctions(created.executionPolicy, functions);
+        if (debugTarget !is null)
+        {
+            ScriptFunction check = ScriptFunction(ScriptApiSurface.core, debugTarget.bindingName(),
+                new ScriptSignature([SULFUR_EMBED_I64, SULFUR_EMBED_STRING, SULFUR_EMBED_STRING], SULFUR_EMBED_STRING),
+                &scriptCallTrampoline!(ScriptRuntime, "debugCheck", "debug_check"), cast(void*) created);
+            check.namedSurface = debugTarget.bindingName();
+            permitted ~= check;
+        }
         if (worker.length != 0)
         {
             created.workerPath = worker;
@@ -493,7 +508,7 @@ final class ScriptRuntime
             }
             status = openBoundContext(language, created.embedConfiguration, permitted,
                 created.nativeContext, created.bindings, diagnostic, managedCallbacks, &created.boundFunctions,
-                background ? 0 : callTimeLimitNanoseconds);
+                background || debugTarget !is null ? 0 : callTimeLimitNanoseconds);
             if (status != SULFUR_STATUS_SUCCESS)
                 return status;
             enum ulong threadHandoff = 1UL << 41;
@@ -676,11 +691,89 @@ final class ScriptRuntime
         }
     }
 
+    /// A breakpoint check in this script's program.
+    package sulfur_status debugCheck(ref ScriptCall call)
+    {
+        long line;
+        string stack, locals;
+        if (!call.expectArguments(3) || !call.integer(0, line) || !call.text(1, stack) || !call.text(2, locals))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        string answer = debugTarget is null ? "" : debugTarget.check(line, stack, locals);
+        if (call.result is null)
+            return SULFUR_STATUS_SUCCESS;
+        sulfur_embed_value value;
+        value.kind = SULFUR_EMBED_STRING;
+        value.as.string.data = answer.ptr;
+        value.as.string.size = answer.length;
+        return sulfur_embed_value_retain(&value, call.result);
+    }
+
+    private void interruptCall()
+    {
+        if (nativeContext !is null)
+            cast(void) sulfur_embed_interrupt(nativeContext);
+    }
+
+    /// Runs `source` in the script's context for the development host.
+    private sulfur_status evaluateForDebugger(string source, ref sulfur_embed_diagnostic diagnostic)
+    {
+        sulfur_embed_request request;
+        request.operation = SULFUR_EMBED_EVALUATE;
+        request.as.evaluate.source = source.ptr;
+        request.as.evaluate.size = source.length;
+        request.as.evaluate.filename = "bluelava:debugger";
+        sulfur_status status = sulfur_embed_execute(nativeContext, &request, null);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            if (auto last = sulfur_embed_last_diagnostic(nativeContext))
+                diagnostic = *last;
+        }
+        return status;
+    }
+
+    private void enterDebugTarget()
+    {
+        string setup = debugTarget.entering(background ? null : &interruptCall);
+        sulfur_embed_diagnostic ignored;
+        if (setup.length != 0)
+            cast(void) evaluateForDebugger(setup, ignored);
+    }
+
+    /// Loads the program with its breakpoint checks, or reports why the original must load instead.
+    private sulfur_status loadDebugProgram(sulfur_embed_request request, ref sulfur_embed_diagnostic diagnostic)
+    {
+        sulfur_status status = evaluateForDebugger(debugTarget.prelude(), diagnostic);
+        if (status == SULFUR_STATUS_SUCCESS)
+        {
+            const(ubyte)[] checked = debugTarget.program();
+            sulfur_embed_request original = request;
+            request.as.evaluate.source = cast(const(char)*) checked.ptr;
+            request.as.evaluate.size = checked.length;
+            status = execute(request, null, diagnostic);
+            if (status == SULFUR_STATUS_SUCCESS || !diagnostic.message.ptr.fromStringz.startsWith("SyntaxError"))
+                return status;
+            request = original;
+        }
+        debugTarget.rejected(describeScriptFailure(status, &diagnostic));
+        debugTarget = null;
+        diagnostic = sulfur_embed_diagnostic.init;
+        return execute(request, null, diagnostic);
+    }
+
     package sulfur_status execute(ref sulfur_embed_request request, sulfur_embed_value* result,
         ref sulfur_embed_diagnostic diagnostic)
     {
+        auto profiled = ProfileScope(engine.development.profiler, ProfileSection.scripting);
         if (sandbox is null)
         {
+            DebugTarget debugged = debugTarget;
+            if (debugged !is null)
+                enterDebugTarget();
+            scope (exit)
+            {
+                if (debugged !is null)
+                    debugged.left();
+            }
             enum ulong reentrant = 1UL << 34;
             immutable bool previous = exclusiveCall;
             exclusiveCall = (sulfur_embed_context_adapter(nativeContext).capabilities & reentrant) == 0;
@@ -742,6 +835,8 @@ final class ScriptRuntime
         updateRequest.as.call.count = updateArguments.length;
         if (sandbox is null)
         {
+            if (debugTarget !is null)
+                enterDebugTarget();
             sulfur_status status = sulfur_embed_context_release_thread(nativeContext);
             if (status != SULFUR_STATUS_SUCCESS)
             {
@@ -836,6 +931,8 @@ final class ScriptRuntime
         }
         updating = false;
         exclusiveCall = false;
+        if (debugTarget !is null)
+            debugTarget.left();
         foreach (ref callable; releasedCallables)
             sulfur_embed_value_release(&callable);
         releasedCallables = null;
@@ -851,6 +948,8 @@ final class ScriptRuntime
             cast(void) sulfur_embed_context_acquire_thread(nativeContext);
             updating = false;
             exclusiveCall = false;
+            if (debugTarget !is null)
+                debugTarget.left();
             return;
         }
         const MonoTime limit = MonoTime.currTime + (callTimeLimitNanoseconds / 100).hnsecs;
@@ -886,7 +985,10 @@ final class ScriptRuntime
         updateStatus = sulfur_embed_context_acquire_thread(nativeContext);
         if (updateStatus != SULFUR_STATUS_SUCCESS)
             return;
-        updateStatus = sulfur_embed_execute(nativeContext, &updateRequest, &updateResult);
+        {
+            auto profiled = ProfileScope(engine.development.profiler, ProfileSection.scripting);
+            updateStatus = sulfur_embed_execute(nativeContext, &updateRequest, &updateResult);
+        }
         if (updateStatus != SULFUR_STATUS_SUCCESS)
         {
             if (auto last = sulfur_embed_last_diagnostic(nativeContext))
@@ -984,6 +1086,8 @@ final class ScriptRuntime
             return SULFUR_STATUS_SUCCESS;
         }
         destroyed = true;
+        if (debugTarget !is null && engine.development.scripts !is null)
+            engine.development.scripts.close(debugTarget);
         foreach (registration; callbacks.byValue)
             registration.release();
         callbacks.clear();
@@ -1664,7 +1768,10 @@ private final class ScriptSystem
         if (ownWorker !is null)
             status = ownWorker.execute(request, &result, diagnostic);
         else if (ownContext !is null)
+        {
+            auto profiled = ProfileScope(runtime.engine.development.profiler, ProfileSection.scripting);
             status = sulfur_embed_execute(ownContext, &request, &result);
+        }
         else
             status = runtime.execute(request, &result, diagnostic);
         bool succeeded = status == SULFUR_STATUS_SUCCESS &&
@@ -2726,9 +2833,26 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
         {
             openScriptAdapter(language);
         }
+        DebugTarget debugTarget;
+        auto debugging = engine.development.scripts;
+        if (debugging !is null)
+        {
+            DebugProgram debugged;
+            debugged.script = script.reference;
+            debugged.resource = programProvider ~ "://" ~ programId.value;
+            debugged.language = language;
+            debugged.source = script.program.bytes();
+            debugged.compiled = script.definition.compiled;
+            debugged.sandboxed = worker.length != 0;
+            debugged.domain = script.domain;
+            debugged.entity = script.entity;
+            debugTarget = debugging.open(debugged);
+        }
         sulfur_embed_diagnostic diagnostic;
         status = ScriptRuntime.create(engine, config, language, sulfur_embed_configuration.init,
-            bindings, script.runtime, diagnostic, events, worker, true, script.definition.backgroundUpdate);
+            bindings, script.runtime, diagnostic, events, worker, true, script.definition.backgroundUpdate, debugTarget);
+        if (status != SULFUR_STATUS_SUCCESS && debugTarget !is null)
+            debugging.close(debugTarget);
         if (status == SULFUR_STATUS_SUCCESS && worker.length == 0 && script.definition.compiled)
         {
             const ulong capabilities = sulfur_embed_context_adapter(script.runtime.context()).capabilities;
@@ -2850,6 +2974,16 @@ final class GameplayScripting : EngineModule, ModuleLifecycle, DomainModule
             if (script.runtime.updating)
             {
                 script.waitingEntries ~= WaitingEntry(null, handler);
+                return true;
+            }
+            SimulationHold hold = engine.development.hold;
+            if (hold !is null && hold.held())
+            {
+                hold.afterHold({
+                    string failure;
+                    if (!callGameHandler(identifier, handler, failure))
+                        script.runtime.callbackFailure = failure;
+                });
                 return true;
             }
             sulfur_embed_diagnostic diagnostic;
@@ -3116,6 +3250,20 @@ private final class GameplayCallback
         sulfur_embed_value_release(&callable);
     }
 
+    private bool held()
+    {
+        SimulationHold hold = runtime.engine.development.hold;
+        return hold !is null && hold.held();
+    }
+
+    /// Delivers this callback once the development host lets the game go on.
+    private void waitForHold()
+    {
+        if (!waiting)
+            runtime.engine.development.hold.afterHold(&deliverWaiting);
+        waiting = true;
+    }
+
     private void waitForUpdate()
     {
         if (!waiting)
@@ -3207,6 +3355,10 @@ private final class GameplayCallback
         {
             waitForUpdate();
         }
+        else if (held())
+        {
+            waitForHold();
+        }
         else if (deferredTimer == 0)
         {
             sulfur_status status = sulfur_event_loop_after(runtime.engine.eventLoop(), 1,
@@ -3228,6 +3380,12 @@ private final class GameplayCallback
         {
             registration.deferredTimer = 0;
             registration.waitForUpdate();
+            return;
+        }
+        if (registration.held())
+        {
+            registration.deferredTimer = 0;
+            registration.waitForHold();
             return;
         }
         auto pending = registration.deferredEvents;
@@ -3271,7 +3429,7 @@ private final class GameplayCallback
             {
                 registration.runtime.callbackFailure = describeScriptFailure(status, null);
             }
-            else if (registration.runtime.exclusiveCall)
+            else if (registration.runtime.exclusiveCall || registration.held())
             {
                 registration.deferEvent(value);
             }
@@ -3298,6 +3456,12 @@ private final class GameplayCallback
             {
                 registration.elapsed = true;
                 registration.waitForUpdate();
+                return;
+            }
+            if (registration.held())
+            {
+                registration.elapsed = true;
+                registration.waitForHold();
                 return;
             }
             if (registration.runtime.callbacksEnabled)
@@ -3450,7 +3614,8 @@ private final class GameplayScript
     sulfur_status loadWorkerProgram(ScriptRuntime target, ref sulfur_embed_diagnostic diagnostic)
     {
         auto request = programRequest();
-        return target.execute(request, null, diagnostic);
+        return target.debugTarget !is null ? target.loadDebugProgram(request, diagnostic)
+            : target.execute(request, null, diagnostic);
     }
 
     sulfur_status loadParallelProgram(sulfur_embed_context* context, ref sulfur_embed_diagnostic diagnostic)

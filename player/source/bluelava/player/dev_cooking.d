@@ -7,10 +7,12 @@ import bluelava.cooking;
 import bluelava.core.context : EngineContext;
 import bluelava.player.options : PlayerOptions;
 import bluelava.player.dev_selection : SelectionPlaytest;
+import bluelava.player.development.session : DevelopmentRequest, DevelopmentSession;
 import bluelava.player.player : DevelopmentCookOutput, DevelopmentLiveSession,
     DevelopmentLiveUpdateResult;
 import bluelava.wardrobe.package_backend : WardrobePackageBackend;
 import std.array : join;
+import std.path : buildPath, dirName;
 
 /// Live development updater session backed by `DevelopmentLiveUpdater` and `WardrobePackageBackend`.
 final class CookingDevelopmentLiveSession : DevelopmentLiveSession
@@ -68,6 +70,17 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     }
     if (options.runDomain.length || options.runInterface.length)
         cooked.playtest = new SelectionPlaytest(options.runDomain, options.runInterface);
+    if (options.designerOverlay || options.designerLink || options.profileOutput.length)
+    {
+        DevelopmentRequest request;
+        request.overlay = options.designerOverlay;
+        request.designerLink = options.designerLink;
+        request.profileOutput = options.profileOutput;
+        request.profileFrames = options.profileFrames;
+        request.captureDirectory = buildPath(dirName(report.contentRoot), "profile");
+        request.headless = options.headless;
+        cooked.tools = new DevelopmentSession(request);
+    }
     cooked.contentRoot = report.contentRoot;
     cooked.modRoot = report.modRoot;
     cooked.developmentTrustEnabled = config.developmentTrustEnabled;

@@ -6,6 +6,7 @@ module bluelava.modules.ui.sulfur_provider;
 import bluelava.modules.ui.localization : UiLanguageAccess, UiLanguagePart;
 
 import bluelava.core.context : EngineContext, EventBatchSubscription;
+import bluelava.core.development : ProfileScope, ProfileSection;
 import bluelava.core.module_descriptors;
 import bluelava.core.persistence;
 import bluelava.core.resource_cache : ResourceHandle;
@@ -242,6 +243,9 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private sulfur_event_context* ownedEvents;
     private bool ownsDefaultPane;
     private bool previewMode;
+    /// This interface belongs to a development host and is drawn above the game's own.
+    private bool overlayMode;
+    private ulong uiContextIdentifier = sulfurUiContextIdentifier;
     private sulfur_ui_context* ui;
     /// Fonts named by authored control styles, created once per resource and destroyed with the UI.
     private sulfur_graphics_font*[string] styleFonts;
@@ -363,6 +367,32 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             return false;
         windowSubscribed = true;
 
+        if (!listenToControls(context.eventContext()))
+            return false;
+        frameRendererHandle = windowAccess.addFrameRenderer(&render);
+        if (frameRendererHandle == 0)
+            return false;
+
+        // Above the Sulfur UI context (100) and below the input observer (150), so every
+        // scrollable pane shares this sign and the toolkit does not scroll a second time,
+        // and arrow keys reach the focused control before they move focus.
+        nativeInput = config.input;
+        if (context.registerBatchedEvent(&sulfur_input_event_type, 120, &handleUiInput,
+            cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        inputSubscribed = true;
+        // Batched input does not reach the subscription Sulfur UI makes for itself.
+        if (context.registerBatchedEvent(&sulfur_input_event_type, config.input_priority, &handleToolkitInput,
+            cast(void*) this, &toolkitInputSubscription) != SULFUR_STATUS_SUCCESS)
+            return false;
+        toolkitInputSubscribed = true;
+
+        managerInstance = new UiInterfaceManager(context, this);
+        return true;
+    }
+
+    private bool listenToControls(sulfur_event_context* events)
+    {
         const(sulfur_event_type)*[11] eventTypes = [
             &sulfur_ui_event_type,
             &sulfur_ui_checkbox_event_type,
@@ -391,30 +421,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         ];
         foreach (index, eventType; eventTypes)
         {
-            if (context.registerEvent(eventType, 0, handlers[index], cast(void*) this,
+            if (sulfur_event_on(events, cast(sulfur_event_type*) eventType, 0, handlers[index], cast(void*) this,
                 &controlSubscriptions[controlSubscriptionCount]) != SULFUR_STATUS_SUCCESS)
                 return false;
             ++controlSubscriptionCount;
         }
-        frameRendererHandle = windowAccess.addFrameRenderer(&render);
-        if (frameRendererHandle == 0)
-            return false;
-
-        // Above the Sulfur UI context (100) and below the input observer (150), so every
-        // scrollable pane shares this sign and the toolkit does not scroll a second time,
-        // and arrow keys reach the focused control before they move focus.
-        nativeInput = config.input;
-        if (context.registerBatchedEvent(&sulfur_input_event_type, 120, &handleUiInput,
-            cast(void*) this, &inputSubscription) != SULFUR_STATUS_SUCCESS)
-            return false;
-        inputSubscribed = true;
-        // Batched input does not reach the subscription Sulfur UI makes for itself.
-        if (context.registerBatchedEvent(&sulfur_input_event_type, config.input_priority, &handleToolkitInput,
-            cast(void*) this, &toolkitInputSubscription) != SULFUR_STATUS_SUCCESS)
-            return false;
-        toolkitInputSubscribed = true;
-
-        managerInstance = new UiInterfaceManager(context, this);
         return true;
     }
 
@@ -470,8 +481,10 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             toolkitInputSubscribed = false;
         }
         nativeInput = null;
+        sulfur_event_context* controlEvents = ownedEvents !is null ? ownedEvents :
+            (context is null ? null : context.eventContext());
         foreach (subscription; controlSubscriptions[0 .. controlSubscriptionCount])
-            cast(void) context.unregisterEvent(subscription);
+            cast(void) sulfur_event_off(controlEvents, subscription);
         controlSubscriptionCount = 0;
         foreach (handle; topLevelControls())
             destroyControl(handle);
@@ -510,6 +523,131 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         windowAccess = null;
         previewGraphics = null;
         previewMode = false;
+        overlayMode = false;
+        uiContextIdentifier = sulfurUiContextIdentifier;
+    }
+
+    /// Opens an interface of its own on a pane above the others of the game's window. It shares no
+    /// controls, focus or events with the game's interface, and takes only the input that
+    /// `handleOverlayInput` gives it.
+    bool initializeOverlay(SulfurWindowAccess window, sulfur_input_context* input, ulong contextId, int stackingOrder)
+    {
+        if (ui !is null || context is null || window is null || contextId == sulfurUiContextIdentifier)
+            return false;
+        sulfur_window_information info;
+        if (sulfur_window_get_information(window.nativeWindow(), &info) != SULFUR_STATUS_SUCCESS ||
+            sulfur_event_context_create(null, &ownedEvents) != SULFUR_STATUS_SUCCESS)
+            return false;
+        overlayMode = true;
+        uiContextIdentifier = contextId;
+        windowAccess = window;
+        nativeInput = input;
+        windowIdentifier = info.id;
+        logicalWidth = info.logical_width;
+        logicalHeight = info.logical_height;
+        sulfur_ui_configuration config;
+        config.events = ownedEvents;
+        config.input = input;
+        config.loop = context.eventLoop();
+        config.graphics = window.nativeGraphics();
+        config.context_id = contextId;
+        config.window_id = windowIdentifier;
+        config.width = logicalWidth;
+        config.height = logicalHeight;
+        config.invalidate = &interfaceChanged;
+        config.invalidate_user = cast(void*) this;
+        config.widget_label = &widgetLabel;
+        config.widget_label_user = cast(void*) this;
+        sulfur_pane_configuration pane;
+        pane.bounds.width = cast(uint) logicalWidth;
+        pane.bounds.height = cast(uint) logicalHeight;
+        pane.stacking_order = stackingOrder;
+        pane.visible = true;
+        pane.buffered = true;
+        if (sulfur_ui_context_create(&config, &ui) != SULFUR_STATUS_SUCCESS ||
+            sulfur_pane_create(window.nativeWindow(), &pane, &defaultPane) != SULFUR_STATUS_SUCCESS)
+        {
+            shutdownModule();
+            return false;
+        }
+        ownsDefaultPane = true;
+        cast(void) sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+        if (listenToControls(ownedEvents) &&
+            context.registerBatchedEvent(&sulfur_window_event_type, 0, &receiveWindowEvent, cast(void*) this,
+                &windowSubscription) == SULFUR_STATUS_SUCCESS)
+        {
+            windowSubscribed = true;
+            frameRendererHandle = window.addFrameRenderer(&render);
+        }
+        if (frameRendererHandle == 0)
+        {
+            shutdownModule();
+            return false;
+        }
+        return true;
+    }
+
+    /// Gives one input event to an overlay interface and delivers what its controls report.
+    bool handleOverlayInput(const(sulfur_input_event)* event)
+    {
+        bool handled = handleUiInput(event, cast(void*) this) == SULFUR_EVENT_STOP ||
+            handleToolkitInput(event, cast(void*) this) == SULFUR_EVENT_STOP;
+        dispatchOverlayEvents();
+        return handled;
+    }
+
+    /// Delivers what an overlay interface's controls report, such as a list that finished scrolling.
+    void dispatchOverlayEvents()
+    {
+        if (ownedEvents !is null)
+            cast(void) sulfur_event_dispatch(ownedEvents, 0, null);
+    }
+
+    private void delegate(sulfur_graphics_target* target, double scale) overlayPainter;
+
+    /// Draws `painter` between the panes of an overlay interface and its controls, in logical pixels.
+    void setOverlayPainter(void delegate(sulfur_graphics_target* target, double scale) painter)
+    {
+        overlayPainter = painter;
+        repaintOverlay();
+    }
+
+    /// Draws an overlay interface again when its painter would draw something else.
+    void repaintOverlay()
+    {
+        if (!overlayMode || defaultPane is null)
+            return;
+        cast(void) sulfur_pane_invalidate(defaultPane);
+        cast(void) context.requestRender();
+    }
+
+    private static extern(C) sulfur_status paintOverlay(sulfur_ui_context*, sulfur_graphics_target* target,
+        float scale, void* user)
+    {
+        auto self = cast(SulfurUiModule) user;
+        try
+        {
+            if (self.overlayPainter !is null)
+                self.overlayPainter(target, scale);
+            return SULFUR_STATUS_SUCCESS;
+        }
+        catch (Exception)
+        {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+
+    void setOverlayVisible(bool visible)
+    {
+        if (overlayMode && defaultPane !is null)
+            cast(void) sulfur_pane_set_visible(defaultPane, visible);
+    }
+
+    /// The size in logical pixels of the area the interface covers.
+    void overlaySize(out double width, out double height)
+    {
+        width = logicalWidth;
+        height = logicalHeight;
     }
 
     void destroyModule() {}
@@ -3743,7 +3881,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
     private void trackTextEntry(ulong nativeIdentifier)
     {
         textEntryControl = nativeIdentifier;
-        if (context is null || context.isDestroyed())
+        if (overlayMode || context is null || context.isDestroyed())
             return;
         if (auto input = cast(InputCapability) context.modules().capabilityProvider(inputCapability))
             input.setTextEntryActive(nativeIdentifier != 0);
@@ -3751,7 +3889,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
 
     private void updateInputCoordination(bool textActive, bool modalBlocking)
     {
-        if (context is null || context.isDestroyed())
+        if (overlayMode || context is null || context.isDestroyed())
             return;
         auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
         if (inputCap !is null)
@@ -3772,7 +3910,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
             ++openBlockingModals;
         else
             --openBlockingModals;
-        if (context is null || context.isDestroyed())
+        if (overlayMode || context is null || context.isDestroyed())
             return;
         auto inputCap = cast(InputCapability) context.modules().capabilityProvider(inputCapability);
         if (inputCap !is null)
@@ -3797,7 +3935,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             // The field may be gone by the time this arrives, when leaving it replaced the form it was in.
             if (raw.kind == SULFUR_UI_FOCUS_LOST && raw.control_id == self.textEntryControl)
@@ -3866,7 +4004,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_checkbox_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -3899,7 +4037,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_switch_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -3926,7 +4064,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_slider_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -3961,7 +4099,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_selection_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             UiEvent ev;
             ev.kind = UiEventKind.selectionGroupChanged;
@@ -3989,7 +4127,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_dropdown_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -4023,7 +4161,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_modal_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.modal_id in self.controlsByModalId;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -4071,7 +4209,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_modal_result_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.modal_id in self.controlsByModalId;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -4093,7 +4231,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_pane_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             UiEvent ev;
             if (auto ch = raw.control_id in self.controlsByNativeIdentifier)
@@ -4140,7 +4278,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_collection_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -4175,7 +4313,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             auto self = cast(SulfurUiModule) user;
             auto raw = cast(const(sulfur_ui_progress_event)*) payload;
-            if (self.ui is null || raw.context_id != sulfurUiContextIdentifier)
+            if (self.ui is null || raw.context_id != self.uiContextIdentifier)
                 return SULFUR_EVENT_CONTINUE;
             auto handlePtr = raw.control_id in self.controlsByNativeIdentifier;
             if (handlePtr is null) return SULFUR_EVENT_CONTINUE;
@@ -4345,6 +4483,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             return;
         }
+        auto profiled = ProfileScope(overlayMode ? context.development.profiler : null, ProfileSection.tools);
         if (motions.length)
         {
             updateMotions(MonoTime.currTime);
@@ -4353,7 +4492,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         {
             cast(void) background.arrange(controls[id].pane);
         }
-        if (sulfur_ui_render_pane(ui, defaultPane, null, null, null) != SULFUR_STATUS_SUCCESS)
+        if (sulfur_ui_render_pane(ui, defaultPane, overlayMode ? &paintOverlay : null, cast(void*) this, null) != SULFUR_STATUS_SUCCESS)
         {
             cast(void) context.requestRender();
         }
@@ -4477,6 +4616,11 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
                 self.logicalHeight = event.info.logical_height;
                 cast(void) sulfur_ui_set_region(self.ui, self.windowIdentifier, 0.0, 0.0,
                     self.logicalWidth, self.logicalHeight);
+                if (self.overlayMode)
+                {
+                    auto bounds = sulfur_window_rect(0, 0, cast(uint) self.logicalWidth, cast(uint) self.logicalHeight);
+                    cast(void) sulfur_pane_set_bounds(self.defaultPane, &bounds);
+                }
                 if (self.layoutRoot !is null)
                     cast(void) self.arrangeLayoutRoot();
             }

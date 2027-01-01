@@ -4,6 +4,7 @@
 module bluelava.core.domain_manager;
 
 import bluelava.core.context : EngineContext;
+import bluelava.core.development : DevelopmentHooks, ProfileScope, ProfileSection;
 import bluelava.core.domain;
 import bluelava.core.modules;
 import bluelava.sulfur.native;
@@ -20,13 +21,19 @@ extern(C) private sulfur_status domainRuntimeUpdate(sulfur_runtime* runtime,
             return SULFUR_STATUS_SUCCESS;
         }
 
+        DevelopmentHooks development = manager.developmentHooks();
+        auto profiled = ProfileScope(development.profiler, ProfileSection.simulation);
+        const bool singleStep = development.hold !is null && development.hold.stepping();
         sulfur_status hookResult = SULFUR_STATUS_SUCCESS;
         foreach (domain; manager.enumerate())
         {
             if (domain.state() == DomainLifecycleState.running &&
                 domain.stepMode() != DomainStepMode.manual)
             {
-                domain.advanceRealTime(context.delta_ns);
+                if (singleStep)
+                    cast(void) domain.advanceOneStep(context.delta_ns);
+                else
+                    domain.advanceRealTime(context.delta_ns);
                 if (domain.lastStatus() != DomainStatus.success)
                 {
                     hookResult = SULFUR_STATUS_COMPUTE_FAILED;
@@ -52,6 +59,7 @@ extern(C) private sulfur_status domainRuntimePrepare(sulfur_runtime* runtime,
         {
             return SULFUR_STATUS_SUCCESS;
         }
+        auto profiled = ProfileScope(manager.developmentHooks().profiler, ProfileSection.render);
         sulfur_status hookResult = SULFUR_STATUS_SUCCESS;
         foreach (domain; manager.enumerate())
         {
@@ -91,6 +99,11 @@ final class DomainManager
         moduleRegistry = modules;
         nativeRuntime = runtime;
         contextIdentifier = owningContextId;
+    }
+
+    private DevelopmentHooks developmentHooks()
+    {
+        return owningContext is null ? DevelopmentHooks.init : owningContext.development();
     }
 
     bool isDestroyed() const

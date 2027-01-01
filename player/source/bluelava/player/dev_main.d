@@ -5,6 +5,8 @@ module bluelava.player.dev_main;
 
 import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.player.dev_cooking : cookDevelopmentProject;
+import bluelava.player.development.overlay : createDesignerOverlay;
+import bluelava.player.development.session : developmentOverlayFactory;
 import bluelava.player.options;
 import bluelava.player.player : runPlayer;
 import bluelava.player.providers : registerLinkedProviders;
@@ -26,5 +28,6 @@ int main(string[] arguments)
         writeln(playerUsage ~ playtestUsage);
         return 0;
     }
+    developmentOverlayFactory = &createDesignerOverlay;
     return runPlayer(options, &registerLinkedProviders, &cookDevelopmentProject);
 }
