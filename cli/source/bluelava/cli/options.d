@@ -44,6 +44,9 @@ struct CliOptions
     string[string] expansionDatabaseNames;
     string[string] modDatabaseNames;
     bool headless;
+    bool multiplayer;
+    bool designerGroup;
+    string launchConfig;
     Nullable!bool includeReadme;
     bool force;
     bool devTrust;
@@ -119,6 +122,8 @@ Incrementally cooks the development project and launches the development Player
 with live development updates enabled.
 
 Options:
+  --multiplayer                 Start two clients or use BLUELAVA_LAUNCH_CONFIG. Ctrl+C stops all.
+  --launch-config FILE          Run a local multiplayer JSON profile (players, instances, authority).
   --locale TAG                  Preview a locale or pseudo without saving preferences.
   --headless                    Launch the headless development Player.
   --force                       Force a full recook before launching.
@@ -575,6 +580,24 @@ bool parseCliOptions(const string[] arguments, out CliOptions options, out strin
                 return false;
             }
             else options.preset = arguments[i];
+            continue;
+        }
+
+        if (options.command == CliCommand.run &&
+            (arg == "--multiplayer" || arg == "--designer-multiplayer" || arg == "--launch-config"))
+        {
+            options.multiplayer = true;
+            if (arg == "--designer-multiplayer")
+                options.designerGroup = true;
+            if (arg == "--launch-config")
+            {
+                if (++i >= arguments.length || !arguments[i].length || options.launchConfig.length)
+                {
+                    error = "Specify one --launch-config FILE.";
+                    return false;
+                }
+                options.launchConfig = arguments[i];
+            }
             continue;
         }
 

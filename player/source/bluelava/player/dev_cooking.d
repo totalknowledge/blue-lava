@@ -55,8 +55,18 @@ bool cookDevelopmentProject(const PlayerOptions options, out DevelopmentCookOutp
     CookOptions cookOpts;
     cookOpts.buildRootOverride = options.buildDirOverride;
     cookOpts.gameDatabaseNameOverride = options.gameDatabaseNameOverride;
-    auto cooker = new ContentCooker();
-    CookReport report = cooker.cookProject(options.projectPath, cookOpts);
+    CookReport report;
+    if (options.precookedRoot.length)
+    {
+        report.contentRoot = buildPath(options.precookedRoot, "content");
+        report.modRoot = buildPath(options.precookedRoot, "mod");
+        report.ok = true;
+    }
+    else
+    {
+        auto cooker = new ContentCooker();
+        report = cooker.cookProject(options.projectPath, cookOpts);
+    }
     if (!report.ok)
     {
         string[] msgs;

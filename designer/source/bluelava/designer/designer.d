@@ -221,6 +221,8 @@ enum ulong buildPackageItem = 5;
 enum ulong buildRunProjectItem = 6;
 enum ulong buildBuildAndRunProjectItem = 7;
 enum ulong buildRunOverlayItem = 8;
+enum ulong buildMultiplayerItem = 9;
+enum ulong stopMultiplayerItem = 10;
 enum ulong packageLinuxItem = 1;
 enum ulong packageWindowsItem = 2;
 enum ulong settingsAboutItem = 1;
@@ -281,6 +283,8 @@ UiDropdownItem[] buildMenuItems(string target, bool selected)
         UiDropdownItem(buildBuildItem, 0, buildBuildItem, "Build"),
         UiDropdownItem(buildPackageItem, 0, buildPackageItem, "Package..."),
         UiDropdownItem(buildCleanItem, 0, buildCleanItem, "Clean"),
+        UiDropdownItem(buildMultiplayerItem, 0, buildMultiplayerItem, "Run local multiplayer"),
+        UiDropdownItem(stopMultiplayerItem, 0, stopMultiplayerItem, "Stop multiplayer"),
     ];
 }
 
@@ -1320,6 +1324,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The target and project of the command that runs, kept while the author works elsewhere.
     private RunTarget activeTarget;
     private string runProject;
+    private bool multiplayer;
     private bool runOverlay;
     private PlayerLink player;
     private string breakpointProject;
@@ -1468,7 +1473,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.dropdownAction && event.controlIdentifier == buildMenuIdentifier)
         {
-            if (event.itemId == buildRunItem)
+            if (event.itemId == stopMultiplayerItem)
+            {
+                auto input = cast(RunInput) runner;
+                if (multiplayer && runner.isRunning() && input !is null)
+                    input.sendLine("stop");
+                return;
+            }
+            if (runner.isRunning()) return;
+            if (event.itemId == buildMultiplayerItem)
+            {
+                startDesignerCommand(DesignerCommand.run, false, true, false, true);
+            }
+            else if (event.itemId == buildRunItem)
             {
                 startDesignerCommand(DesignerCommand.run);
             }
@@ -2023,7 +2040,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     void startDesignerCommand(DesignerCommand command, bool thenRun = false, bool wholeProject = false,
-        bool withOverlay = false)
+        bool withOverlay = false, bool group = false)
     {
         if (runner.isRunning())
         {
@@ -2060,6 +2077,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         activeTarget = command == DesignerCommand.run || thenRun ? currentRunTarget(wholeProject) : RunTarget.init;
         runProject = projectPath;
         runOverlay = withOverlay;
+        multiplayer = group;
         if (activeTarget.problem.length != 0)
         {
             showRunResult("Run from " ~ activeTarget.label ~ " not started: " ~ activeTarget.problem);
@@ -2356,8 +2374,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             request.packageWithoutBuild = !exportingAll && !request.preset.length && !packaging.settings.rebuild;
         }
         string[] arguments;
-        if (!designerCommandArguments(cliExecutable, request, arguments, error) ||
-            !runner.start(arguments, error))
+        if (!designerCommandArguments(cliExecutable, request, arguments, error))
+            return false;
+        if (multiplayer && command == DesignerCommand.run)
+            arguments ~= "--designer-multiplayer";
+        if (!runner.start(arguments, error))
         {
             return false;
         }
@@ -2386,6 +2407,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         cast(void) ui.setText(ui.findControl(logIdentifier), log);
         setCommandsEnabled(false);
+        if (multiplayer && command == DesignerCommand.run)
+            cast(void) ui.setEnabled(ui.findControl(buildMenuIdentifier), true);
         string from = activeTarget.isSelection() ? " from " ~ activeTarget.label : "";
         string text = commandProgress(command) ~ " " ~ (command == DesignerCommand.run && from.length == 0 ?
             "project " : "") ~ projectName(projectPath);
