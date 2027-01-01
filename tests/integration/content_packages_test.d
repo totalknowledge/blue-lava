@@ -717,6 +717,11 @@ version (BlueLavaWebTransportLoopback) {} else unittest
     {
         string saves = buildPath(work, name);
         copyTree(buildPath(fixtures, "release", "save"), saves);
+        // Wardrobe leaves this file beside every save on Windows and needs it for reading. The save comes from Linux.
+        version (Windows)
+        {
+            write(buildPath(saves, ".wardrobe-shared.lock"), "");
+        }
         return saves;
     }
     auto play(string content, string saves, string[] start...)
