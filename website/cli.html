@@ -52,7 +52,20 @@ bluelavacli<span class="w"> </span>run<span class="w"> </span>path/to/myproject<
 - <code>--game-db-name NAME</code>, <code>--expansion-db ID=NAME</code>, <code>--mod-db ID=NAME</code>: Override Wardrobe database base names.
 - <code>--dev-trust</code>, <code>--live-reload-interval-ms MS</code>, <code>--no-live-reload</code>, <code>--no-script-build</code>: Development trust, live reload and script-build controls. <code>--no-script-build</code> skips running the project’s script build hook when scripts are already built.
 - <code>--script-sdk PATH</code>: Find <a href="#script-languages">script languages</a> in a language package or Sulfur SDK.
+- <code>--designer-overlay</code>: Show <a href="#designer-overlay">live instances, script breakpoints and frame times</a> inside the game’s window. It cannot be combined with <code>--headless</code>.
+- <code>--profile-output FILE</code>, <code>--profile-frames N</code>: Capture the first frames of the run and write them to <code>FILE</code> as JSON, with or without a window. <code>N</code> is from 1 to 36000, and 3600 by default.
 - Applicable Player options (<code>--frames</code>, <code>--resources</code>, <code>--size</code>, <code>--capability</code>, <code>--provider</code>, <code>--manifest</code>, <code>--user-config</code>, <code>--save-store</code>, <code>--load-save</code>, <code>--continue-game</code>, <code>--new-game</code>, <code>--no-local-authority</code>, <code>--module</code>, <code>--mod-dir</code>, <code>--expansion</code>, <code>--disable-expansion</code>, <code>--mod</code>, <code>--disable-mod</code>, <code>--mod-order</code>, <code>--publisher-key</code>, <code>--allow-mod</code>, <code>--deny-mod</code>, <code>--no-scripts</code>) are forwarded directly to the development Player.</p>
+<h4 id="designer-overlay">Designer overlay</h4>
+<p><code>--designer-overlay</code> opens a panel at the right edge of the game’s window, and <strong>F10</strong> hides or shows it. It pauses the simulation and advances it one step at a time, lists live entities with their component values, stops JavaScript at breakpoints and graphs frame times. Designer starts the same run with <strong>Build → Run with Designer Overlay</strong> and then has the same controls. Scripts keep the permissions they have in an ordinary run. The production Player in a bundle does not accept the option.</p>
+<p>Scripts carry breakpoint checks during such a run, so they use more processor time. Measure a script with <code>--profile-output</code> alone for figures without them.</p>
+<h4 id="profile-capture">Profile capture</h4>
+<p>A capture is one JSON object with <code>"format": "bluelava-profile"</code> and <code>"version": 1</code>. All times are in nanoseconds.</p>
+<ul>
+<li><code>frames</code> lists each frame with its number in <code>frame</code>, the time until the next frame in <code>elapsed</code>, the processor time of the engine’s thread in <code>cpu</code>, and <code>held</code> for a frame in which the game was paused.</li>
+<li><code>cpu</code> holds <code>simulation</code>, <code>scripting</code>, <code>physics</code>, <code>render</code> (submitting work, not drawing it) and <code>tools</code>, without overlap, and <code>engineThread</code> for the whole thread. Work on other threads and in script sandboxes is not counted.</li>
+<li>A value is <code>null</code> when it could not be measured, and <code>0</code> when no time was spent. <code>cpuCounters</code> and <code>gpuCounters</code> say which are available. <code>gpu</code> is always <code>null</code>, because Sulfur does not report graphics card timings.</li>
+<li><code>scriptChecks</code> is <code>true</code> when scripts ran with breakpoint checks, and <code>framesDropped</code> counts the frames that no longer fit.</li>
+</ul>
 <h3 id="bluelavacli-build-project-options"><code>bluelavacli build [project] [options]</code></h3>
 <p>Cooks the project and assembles a self-contained redistributable production bundle.</p>
 <div class="codehilite"><pre><span></span><code>bluelavacli<span class="w"> </span>build<span class="w"> </span>.
