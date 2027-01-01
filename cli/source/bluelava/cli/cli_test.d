@@ -1123,6 +1123,30 @@ unittest
     assert(exists(buildPath(cliProject, "project", "game", "script", "game.js")));
     assert(exists(buildPath(cliProject, "project", "game", "configuration", "defaults.json")));
 
+    // A translator can edit the exported file outside the project and round-trip it.
+    string catalogPath = buildPath(cliProject, "project", "game", "asset", "localization.json");
+    auto extracted = execute([cliExe, "extract", cliProject]);
+    assert(extracted.status == 0, extracted.output);
+    auto catalog = parseJSON(readText(catalogPath));
+    enum titleKey = "main-menu.title";
+    assert(catalog["bindings"][titleKey]["location"].str.endsWith("#/root/children/0/text"));
+    string translation = buildPath(work, "translated.json");
+    catalog["locales"]["fr"] = parseJSON(`{"messages":{"main-menu.title":"Démarrer une nouvelle aventure extraordinaire"}}`);
+    catalog["locales"]["ja"] = parseJSON(`{"messages":{"main-menu.title":"ゲームを始める"}}`);
+    catalog["locales"]["ar"] = parseJSON(`{"rtl":true,"messages":{"main-menu.title":"ابدأ اللعبة 123"}}`);
+    write(translation, catalog.toPrettyString());
+    auto imported = execute([cliExe, "import-catalog", cliProject, "--catalog", translation]);
+    assert(imported.status == 0, imported.output);
+    assert(execute([cliExe, "extract", cliProject]).status == 0);
+    auto again = parseJSON(readText(catalogPath));
+    assert(again["locales"] == catalog["locales"]);
+    again["locales"]["ja"]["messages"][titleKey] = "";
+    again["locales"]["fr"]["messages"][titleKey] = "{wrong}";
+    write(catalogPath, again.toPrettyString());
+    auto invalid = execute([cliExe, "validate", cliProject]);
+    assert(invalid.status != 0 && invalid.output.canFind("missing translation") &&
+        invalid.output.canFind("placeholder mismatch"), invalid.output);
+    write(catalogPath, catalog.toPrettyString());
     auto valRes = execute([cliExe, "validate", cliProject]);
     assert(valRes.status == 0, "validate on scaffolded project failed:\n" ~ valRes.output);
 
@@ -1131,7 +1155,7 @@ unittest
     assert(exists(buildPath(cliProject, "build", "content", "game", "starter-game", ".catalog.drw")));
 
     // The new project lists `headless`, so it runs headless unchanged.
-    auto headlessRun = execute([cliExe, "run", cliProject, "--headless", "--frames", "5"]);
+    auto headlessRun = execute([cliExe, "run", cliProject, "--locale", "fr-CA", "--headless", "--frames", "5"]);
     assert(headlessRun.status == 0, "headless run of scaffolded project failed:\n" ~ headlessRun.output);
 
     auto selected = execute([cliExe, "run", cliProject, "--headless", "--domain", "world", "--frames", "3"]);
@@ -1144,7 +1168,7 @@ unittest
     string starterScene = readText(worldScene);
     write(worldScene, starterScene.replace("</Scene>", "<Group DEF=\"Same\"/><Group DEF=\"Same\"/></Scene>"));
     foreach (arguments; [["validate", cliProject], ["build", cliProject, "--headless"],
-        ["run", cliProject, "--headless", "--frames", "5"]])
+        ["run", cliProject, "--locale", "fr-CA", "--headless", "--frames", "5"]])
     {
         auto brokenScene = execute([cliExe] ~ arguments);
         assert(brokenScene.status == 1 && brokenScene.output.canFind("scene/world.x3d") &&

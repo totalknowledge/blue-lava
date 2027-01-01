@@ -6858,6 +6858,23 @@ unittest
     assert(ui.chosenItem[designerTreeIdentifier] == 500_000 + 3);
     assert(parseJSON(readText(hud))["root"]["children"][0]["children"][0]["kind"].str == "label");
 
+    string source = readText(hud);
+    controller.onUiEvent(buttonEvent(languageExtract));
+    assert(ui.texts[languageKey] == "hud.label", ui.texts[languageKey]);
+    ui.texts[languageName] = "fr";
+    ui.texts[languageValue] = "Étiquette";
+    controller.onUiEvent(buttonEvent(languageSave));
+    assert(document.previewLocale == "fr");
+    assert(ui.dropdownLabels[languageSelector] == ["Source", "Pseudo (+30%)", "en", "fr"]);
+    assert(ui.texts[languageStatus].canFind("Étiquette"));
+    UiEvent original;
+    original.kind = UiEventKind.dropdownSelectionChanged;
+    original.controlIdentifier = languageSelector;
+    original.itemId = 1;
+    controller.onUiEvent(original);
+    assert(!document.previewLocale.length && document.text(2) == "Label" && readText(hud) == source);
+    assert(parseJSON(document.previewCatalog)["default"].str == "en");
+
     // Typing in Text previews at once; the file changes on Enter.
     ui.texts[designerTextField] = "Score";
     UiEvent typed;
@@ -6936,7 +6953,9 @@ unittest
             labels ~= group.children[0].text;
         }
     }
-    assert(labels == ["Identifier", "Text", "Value", "Binding"]);
+    assert(labels == ["Identifier", "Text", "Locale", "Default", "Message key", "Translation",
+        "Arguments", "Fonts", "Assets", "Value", "Binding"]);
+    assert(findDescription(interfaceRoot, languageSelector).kind == UiControlKind.dropdown);
     auto height = findDescription(interfaceRoot, designerNewIdentifier).placement.height;
     assert(height.mode == UiSizeMode.fixed && height.value == 34);
     auto startup = findDescription(interfaceRoot, designerStartupIdentifier);

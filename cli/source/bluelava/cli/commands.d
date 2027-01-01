@@ -1005,6 +1005,59 @@ private bool buildProjectScripts(string projectRoot, const ProjectConfig config,
     }
 }
 
+private int localize(const CliOptions options)
+{
+    import bluelava.cooking.localization;
+    import std.file : exists, readText;
+    string root = buildNormalizedPath(absolutePath(options.projectPath));
+    ProjectConfig config;
+    string error;
+    if (!loadProjectConfig(root, config, error))
+    {
+        stderr.writeln(error);
+        return 1;
+    }
+    try
+    {
+        string game = buildPath(resolveProjectPath(root, config.sourceRoot), "game");
+        if (findPackageManifestFile(game) is null && findPackageManifestFile(root) !is null)
+            game = root;
+        if (options.command == CliCommand.validate && !exists(catalogPath(game))) return 0;
+        UiCatalog catalog;
+        if (options.command == CliCommand.importCatalog)
+        {
+            if (!options.catalogFile.length) throw new Exception("Specify --catalog FILE");
+            catalog = UiCatalog(readText(options.catalogFile));
+        }
+        else catalog = readCatalog(game);
+        if (options.command == CliCommand.extract) extractCatalog(game, catalog);
+        else
+        {
+            auto issues = catalogProblems(game, catalog);
+            bool failed;
+            foreach (issue; issues)
+            {
+                import std.algorithm : endsWith;
+                stderr.writeln(issue);
+                if (options.command == CliCommand.validate || !issue.endsWith("missing translation"))
+                    failed = true;
+            }
+            if (failed) return 1;
+        }
+        if (options.command != CliCommand.validate)
+        {
+            saveCatalog(game, catalog);
+            writeln(catalogPath(game));
+        }
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        stderr.writeln("Localization: ", ex.msg);
+        return 1;
+    }
+}
+
 private int runValidate(const CliOptions options, const CliRuntimeLocator locator)
 {
     string projectRoot = buildNormalizedPath(absolutePath(options.projectPath));
@@ -1706,11 +1759,17 @@ int runCli(const CliOptions options)
             return runInfo(options, locator);
         case CliCommand.reimport:
             return runReimport(options);
+        case CliCommand.extract:
+        case CliCommand.importCatalog:
+            return localize(options);
         case CliCommand.validate:
+            if (localize(options)) return 1;
             return runValidate(options, locator);
         case CliCommand.cook:
             return runCook(options, locator);
         case CliCommand.run:
+            import std.process : environment;
+            if (options.locale.length) environment["BLUE_LAVA_LOCALE"] = options.locale;
             return runDevelopment(options, locator);
         case CliCommand.build:
             return runBuild(options, locator);
