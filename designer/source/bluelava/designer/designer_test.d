@@ -9547,6 +9547,104 @@ unittest
     assert(readProjectComposition(project).nodes.length > composition.nodes.length);
 }
 
+unittest
+{
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.cooking.source_parser : parseUiDefinitionJson, projectThemePath;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    string root = scratchDirectory("shared-theme");
+    scope (exit) rmdirRecurse(root);
+    auto folder = buildPath(root, "demo");
+    auto game = buildPath(folder, "project", "game");
+    mkdirRecurse(buildPath(game, "ui", "nested"));
+    write(buildPath(folder, "project.json"), `{"projectIdentifier":"demo"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"demo","title":"Demo","version":"1.0.0",
+        "license":"MIT","supportedEnvironments":["headless"]}`);
+    auto menu = buildPath(game, "ui", "menu.json");
+    auto pause = buildPath(game, "ui", "nested", "pause.json");
+    write(menu, `{"identifier":"menu","root":{"kind":"column","children":[
+        {"kind":"button","identifier":"play","text":"Play","padding":7,"style":{"states":[
+        {"state":"normal","text":"#00FF00","fontSize":18},{"state":"hovered","background":"#661122"},
+        {"state":"focus","focus":"#FFFFFF"},{"state":"pressed","background":"#335577"},
+        {"state":"disabled","text":"#999999"}]},
+        "skins":[{"appearance":"hovered","resource":"content://@ui:hover.svg"}]}]}}`);
+    write(pause, `{"identifier":"pause","root":{"kind":"column","children":[
+        {"kind":"button","identifier":"resume","text":"Resume","style":{"states":[{"state":"normal","text":"#FF0000"}]}},
+        {"kind":"button","identifier":"quit","text":"Quit","style":{"states":[{"state":"normal","background":"#0000FF"}]}}]}}`);
+    write(buildPath(game, "ui", "hover.svg"), `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(folder);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    controller.canvasSelected(1);
+    ui.texts[themeNameField] = "Ocean";
+    controller.onUiEvent(buttonEvent(themePublish));
+    auto theme = projectThemePath(menu, "Ocean");
+    assert(exists(theme), ui.texts.get(designerProblemIdentifier, "Theme was not created"));
+    assert(ui.texts[themeSummary].canFind("Inherited normal fontSize"), ui.texts[themeSummary]);
+    foreach (i; 1 .. 6)
+    {
+        UiEvent ev;
+        ev.kind = UiEventKind.dropdownSelectionChanged;
+        ev.controlIdentifier = buttonStatePreview;
+        ev.itemId = i;
+        controller.onUiEvent(ev);
+    }
+    assert(controller.undo() && !exists(theme));
+    assert(controller.redo() && exists(theme));
+    string error;
+    auto other = InterfaceDocument.load(pause, error);
+    other.applyTheme(1, "Ocean", "", false);
+    other.applyTheme(2, "Ocean", "Danger", true);
+    assert(other.save(error), error);
+    assert(other.appearanceSummary(1).canFind("Local normal text"));
+    assert(other.appearanceSummary(2).canFind("Inherited normal background"));
+    auto cooker = new ContentCooker;
+    void verify(double size)
+    {
+        auto report = cooker.cookProject(folder);
+        assert(report.ok, report.diagnostics.to!string);
+        auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+        scope (exit) db.destroy();
+        foreach (path; [menu, pause])
+        {
+            UiDefinition preview, cooked;
+            assert(parseUiDefinitionJson(readText(path), "", preview, error, path), error);
+            assert(db.loadUiDefinition(preview.identifier, cooked, error), error);
+            auto button = cooked.root.children[0];
+            assert(button.style.states == preview.root.children[0].style.states);
+            assert(button.padding == 7 && button.style.states.length == 5 && button.style.states[0].fontSize == size);
+            assert(button.skins.length == 1 && button.skins[0].appearance == UiArtworkAppearance.hovered);
+            if (size == 24) assert(button.style.states[0].paddingX == 12 && button.style.states[0].paddingY == 6);
+            if (path == pause)
+            {
+                assert(button.style.states[0].text.r == 1);
+                assert(cooked.root.children[1].style.states[0].background.b == 1);
+                assert(cooked.root.children[1].style.states[0].text.g == 1);
+            }
+            else assert(button.style.states[0].text.g == 1);
+        }
+    }
+    verify(18);
+    auto original = readText(pause);
+    auto doc = InterfaceDocument.load(menu, error);
+    Typography value;
+    value.size = 24;
+    assert(doc.setTypography(1, value, error), error);
+    assert(doc.setStylePadding(1, "12", "6"));
+    doc.applyTheme(1, "Ocean", "", true);
+    assert(doc.save(error), error);
+    verify(24);
+    assert(readText(pause) == original);
+    other.resetAppearance(1);
+    assert(other.save(error), error);
+    UiDefinition reset;
+    assert(parseUiDefinitionJson(readText(pause), "", reset, error, pause), error);
+    assert(reset.root.children[0].style.states[0].text.g == 1);
+    assert(!parseUiDefinitionJson(readText(pause).replace("Ocean", "../outside"), "", reset, error, pause));
+}
+
 // Both input surfaces must see the same set, including range events from the native tree.
 unittest
 {

@@ -157,6 +157,26 @@ Select an action to see what triggers it and what uses it. **Triggered by** list
 
 In **Script Editor**, suggestions for Blue Lava functions and your project's functions appear under the code as you type JavaScript or Python. Click one, or press Ctrl+Space for the first. Inside a call, Designer shows the current argument and which API the function needs. It tells you when the script does not request that API or the project does not allow it, and never changes either. **Go to definition** (F12) opens the project function at the caret, and the button beside **Registered handlers** opens the function of a handler. **Find in project** (Ctrl+Shift+F) lists every line that holds the name, with its file and line number. Definitions cover JavaScript, TypeScript, Python, Java and D. Search covers every script file the page lists, up to 256 KB each. Save a file to find its new functions from other files. Designer reads the files without running them.
 
+### Share a theme across UI screens
+
+Select one control in UI Designer and edit its typography, spacing or button artwork.
+Enter a **Screen theme** such as `Ocean` and choose **Publish style**. Leave **Variant**
+empty to set defaults for that control type. To create a variant such as `Danger`,
+edit just the fields that should differ, enter the variant name and publish again.
+Publishing moves local appearance settings into the shared style and keeps the
+control's text, position and actions on the screen.
+
+On another screen, select a control, enter the same theme name and choose **Apply**.
+The theme covers the whole screen. The variant applies only to the selected control.
+The inspector lists inherited and local values. Local edits survive theme updates.
+**Reset local style** clears the selected control's style, state artwork, padding
+and gap so it inherits again. Clear both name fields and apply to detach the screen.
+
+Use the button preview to check normal, hover, focused, pressed and disabled states.
+Keep `.bluelava/themes/<name>.json` alongside the project's other source files in
+version control. Cooking picks up changes to the theme even when the screen files
+are unchanged. Rebuild the Player package to see the updated screens.
+
 ### Edit several UI controls together
 
 In UI Designer, click rows in **Controls** to toggle them or Shift-click to

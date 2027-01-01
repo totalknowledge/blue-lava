@@ -804,6 +804,163 @@ final class InterfaceDocument
         return dirName(dirName(path));
     }
 
+    string projectTheme()
+    {
+        return stringOf(member(document, "projectTheme"));
+    }
+
+    string themeVariant(size_t row)
+    {
+        return row < nodes.length ? stringOf(member(*controlAt(row), "themeVariant")) : null;
+    }
+
+    private JSONValue localAppearance(size_t row)
+    {
+        import bluelava.cooking.source_parser : themeKeys;
+        auto result = parseJSON("{}");
+        auto control = controlAt(row);
+        foreach (key; themeKeys)
+            if (auto value = member(*control, key)) result.object[key] = parseJSON(value.toString());
+        return result;
+    }
+
+    string stylePadding(size_t row, string key)
+    {
+        auto style = member(*controlAt(row), "style");
+        auto states = style is null ? null : member(*style, "states");
+        if (states !is null && states.type == JSONType.array)
+            foreach (ref state; states.array)
+                if (normalState(state))
+                    if (auto value = member(state, key)) return value.toString();
+        return null;
+    }
+
+    bool setStylePadding(size_t row, string x, string y)
+    {
+        if (stylePadding(row, "paddingX") == x && stylePadding(row, "paddingY") == y) return false;
+        auto control = controlAt(row);
+        if (member(*control, "style") is null)
+            setMember(*control, "style", parseJSON("{}", JSONOptions.preserveObjectOrder));
+        auto style = member(*control, "style");
+        auto states = member(*style, "states");
+        JSONValue[] entries = states is null ? null : states.array;
+        size_t index = size_t.max;
+        foreach (i, ref state; entries)
+            if (normalState(state)) index = i;
+        if (index == size_t.max)
+        {
+            index = entries.length;
+            entries ~= parseJSON(`{"state":"normal"}`, JSONOptions.preserveObjectOrder);
+        }
+        foreach (i, key; ["paddingX", "paddingY"])
+        {
+            auto text = i ? y : x;
+            if (text.length) setMember(entries[index], key, JSONValue(text.to!double));
+            else removeMember(entries[index], key);
+        }
+        setMember(*style, "states", JSONValue(entries));
+        return true;
+    }
+
+    void resetAppearance(size_t row)
+    {
+        import bluelava.cooking.source_parser : themeKeys;
+        foreach (key; themeKeys) removeMember(*controlAt(row), key);
+    }
+
+    /// Promote just the local fields, so an edited variant continues to inherit its type defaults.
+    void applyTheme(size_t row, string name, string variant, bool publish)
+    {
+        import bluelava.cooking.source_parser : projectThemePath, overlayAppearance;
+        import std.exception : enforce;
+        enforce(row < nodes.length, "Select one control.");
+        auto control = controlAt(row);
+        if (name.length)
+        {
+            auto file = projectThemePath(path, name);
+            enforce(publish || exists(file), "Publish a style to create this theme first.");
+            auto theme = parseJSON(exists(file) ? readText(file) : "{}");
+            string kind = nodes[row].kind;
+            if (publish)
+            {
+                auto local = localAppearance(row);
+                enforce(local.object.length, "Edit Typography, Layout or Button style before publishing.");
+                if (!(kind in theme)) theme.object[kind] = parseJSON("{}");
+                auto rule = &theme[kind];
+                string key = "defaults";
+                if (variant.length)
+                {
+                    if (!("variants" in *rule)) rule.object["variants"] = parseJSON("{}");
+                    rule = &(*rule)["variants"];
+                    key = variant;
+                }
+                if (!(key in *rule)) rule.object[key] = parseJSON("{}");
+                overlayAppearance((*rule)[key], local);
+                mkdirRecurse(dirName(file));
+                write(file, theme.toPrettyString() ~ "\n");
+                resetAppearance(row);
+            }
+            else if (variant.length)
+                enforce(kind in theme && "variants" in theme[kind] && variant in theme[kind]["variants"],
+                    "No " ~ kind ~ " variant named " ~ variant ~ " in " ~ name ~ ".");
+        }
+        else enforce(!publish && !variant.length, "Enter a theme name.");
+        if (variant.length) setMember(*control, "themeVariant", JSONValue(variant));
+        else removeMember(*control, "themeVariant");
+        if (name.length) setMember(document, "projectTheme", JSONValue(name));
+        else removeMember(document, "projectTheme");
+    }
+
+    string appearanceSummary(size_t row)
+    {
+        import bluelava.cooking.source_parser : inheritedAppearance, projectThemePath;
+        if (row >= nodes.length) return "Select one control to edit its appearance.";
+        string[string] inherited, local;
+        void describe(JSONValue appearance, ref string[string] fields)
+        {
+            foreach (key, value; appearance.object)
+            {
+                if (key == "style")
+                {
+                    foreach (field, setting; value.object)
+                    {
+                        if (field != "states") fields[field] = setting.toString();
+                        else foreach (state; setting.array)
+                        {
+                            string prefix = "state" in state ? state["state"].str : "normal";
+                            foreach (k, v; state.object)
+                                if (k != "state") fields[prefix ~ " " ~ k] = v.toString();
+                        }
+                    }
+                }
+                else if (key == "skins")
+                {
+                    foreach (skin; value.array)
+                    {
+                        auto layer = "layer" in skin ? skin["layer"].str : "background";
+                        auto state = "appearance" in skin ? skin["appearance"].str : "normal";
+                        fields[state ~ " " ~ layer ~ " art"] = skin["resource"].str;
+                    }
+                }
+                else fields[key] = value.toString();
+            }
+        }
+        describe(localAppearance(row), local);
+        string summary;
+        if (projectTheme.length)
+        {
+            auto theme = parseJSON(readText(projectThemePath(path, projectTheme)));
+            auto kind = nodes[row].kind;
+            describe(inheritedAppearance(theme, kind, themeVariant(row)), inherited);
+            if (kind in theme && "variants" in theme[kind])
+                summary = "Variants · " ~ theme[kind]["variants"].object.keys.sort().join(", ");
+        }
+        foreach (key; inherited.keys.sort())
+            if (!(key in local)) summary ~= "\nInherited " ~ key ~ " = " ~ inherited[key];
+        foreach (key; local.keys.sort()) summary ~= "\nLocal " ~ key ~ " = " ~ local[key];
+        return summary.length ? summary.strip : "Using built-in defaults.";
+    }
+
     package PreviewPlacement controlLayout(size_t row)
     {
         auto control = controlAt(row);

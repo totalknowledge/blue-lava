@@ -302,7 +302,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
 
         UiDefinition definition;
         string parseError;
-        if (!parseUiDefinitionJson(document.toJsonText(), baseName(document.path), definition, parseError))
+        if (!parseUiDefinitionJson(document.toJsonText(), baseName(document.path), definition, parseError, document.path))
         {
             previewError = parseError;
             redraw();
