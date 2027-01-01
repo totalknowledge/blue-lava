@@ -20,6 +20,7 @@ import bluelava.modules.cutscene.api : CutsceneDefinition;
 import bluelava.modules.input.api : InputDefinitionDocument;
 import bluelava.modules.ui.api : UiDefinition;
 import bluelava.wardrobe : WARDROBE_READ_ONLY, WardrobeResourceProvider;
+import std.conv : to;
 import std.digest : LetterCase, toHexString;
 import std.file : copy, dirEntries, exists, isDir, isFile, mkdirRecurse, read, remove,
     rmdirRecurse, SpanMode, tempDir, write;
@@ -120,6 +121,113 @@ private struct ExampleSigner
         error = null;
         return true;
     }
+}
+
+// One menu in four languages reads the same from the source files and from a packaged game.
+version (BlueLavaWebTransportLoopback) {} else unittest
+{
+    import bluelava.cooking.localization : extractCatalog, readCatalog, saveCatalog;
+    import bluelava.cooking.source_parser : parseUiDefinitionJson;
+    import bluelava.core.context : EngineConfig, EngineContext;
+    import bluelava.designer.viewport : ProjectSourceProvider;
+    import bluelava.modules.ui.api;
+    import bluelava.modules.ui.manager : UiInstantiateOptions;
+    import bluelava.modules.ui.sulfur_provider : SulfurUiModule;
+    import std.file : readText;
+    import std.json : parseJSON;
+
+    string work = buildPath(tempDir(), "bluelava-language-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(work);
+    string project = buildPath(work, "menu-game");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    write(buildPath(project, "project.json"), `{"projectIdentifier":"menu-game","displayName":"Menu Game"}`);
+    write(buildPath(game, "manifest.json"), `{"identifier":"menu-game","title":"Menu Game","version":"1.0.0",
+        "packageKind":"game","license":"MIT","supportedEnvironments":["client","headless"],
+        "startupInterfaces":[{"interfaceIdentifier":"content://@ui:menu","visible":true}]}`);
+    write(buildPath(game, "ui", "menu.json"), `{"identifier":"menu","root":{"kind":"column","identifier":"root",
+        "children":[{"kind":"button","identifier":"new","text":"New game"},
+        {"kind":"button","identifier":"load","text":"Load"},
+        {"kind":"label","identifier":"lives","text":"Lives"},
+        {"kind":"label","identifier":"literal","text":"v1.0"}]}}`);
+    auto catalog = readCatalog(game);
+    extractCatalog(game, catalog);
+    foreach (id, key; ["menu.new": "menu.new_game", "menu.lives": "menu.lives"])
+        catalog.data["bindings"][id]["key"] = key;
+    catalog.data["bindings"]["menu.lives"]["arguments"] = parseJSON(`{"count":3,"cost":1234.5}`);
+    catalog.data["locales"] = parseJSON(`{
+        "en":{"messages":{"menu.new_game":"New game","menu.load":"Load","menu.literal":"v1.0",
+            "menu.lives":{"one":"{count} life","other":"{count} lives for {cost, currency, USD}"}}},
+        "fr":{"messages":{"menu.new_game":"Démarrer une nouvelle aventure extraordinaire",
+            "menu.lives":{"one":"{count} vie","other":"{count} vies pour {cost, currency, USD}"}}},
+        "ja":{"messages":{"menu.new_game":"新しいゲーム"}},
+        "ar":{"rtl":true,"messages":{"menu.new_game":"لعبة جديدة",
+            "menu.lives":{"few":"{count} أرواح","other":"{count} روح"}}}}`);
+    saveCatalog(game, catalog);
+
+    auto report = new ContentCooker().cookProject(project);
+    assert(report.ok, report.to!string);
+    string bundle = buildPath(work, "bundle"), error;
+    assert(ContentCooker.assembleBundle(report, bundle, error), error);
+
+    string[][string] shown(string root)
+    {
+        auto context = EngineContext.create(EngineConfig.init);
+        scope (exit) context.destroy();
+        if (root.length)
+        {
+            auto content = WardrobeResourceProvider.open(root, WARDROBE_READ_ONLY, error);
+            assert(content !is null, error);
+            assert(context.resources().add("game", content));
+        }
+        else
+        {
+            auto source = new ProjectSourceProvider();
+            source.setSourceRoot(game);
+            assert(context.resources().add("game", source));
+        }
+        auto provider = new SulfurUiModule(context);
+        assert(provider.initializePreview(null, 800, 600));
+        scope (exit) provider.shutdownModule();
+        auto manager = provider.uiManager();
+        UiInterfaceHandle open;
+        UiFailure failure;
+        UiStatus status;
+        if (root.length)
+            status = manager.instantiateResource("content://@ui:menu", UiInstantiateOptions.init, open, failure);
+        else
+        {
+            UiDefinition menu;
+            assert(parseUiDefinitionJson(readText(buildPath(game, "ui", "menu.json")), "menu.json", menu, error), error);
+            status = manager.instantiateDefinition(menu, "", UiInstantiateOptions.init, open, failure);
+        }
+        assert(status == UiStatus.success, failure.describe());
+        string[][string] texts;
+        // The last locale is the first again: switching back restores the original text.
+        foreach (i, locale; ["en", "fr-CA", "ja", "ar", "en"])
+        {
+            assert(manager.setLocale(locale));
+            string[] screen;
+            foreach (id; ["new", "load", "lives", "literal"])
+            {
+                string text;
+                assert(provider.text(manager.findControlInInterface(open, id), text) == UiStatus.success);
+                screen ~= text;
+            }
+            if (i == 4) assert(screen == texts["en"]);
+            texts[locale] = screen;
+        }
+        return texts;
+    }
+
+    auto source = shown(null);
+    assert(source["en"] == ["New game", "Load", "3 lives for $1,234.50", "v1.0"], source["en"].to!string);
+    assert(source["fr-CA"][0 .. 2] == ["Démarrer une nouvelle aventure extraordinaire", "Load"]);
+    assert(source["fr-CA"][2].indexOf("3 vies pour 1\u00a0234,50") == 0, source["fr-CA"][2]);
+    assert(source["ja"] == ["新しいゲーム", "Load", "3 lives for $1,234.50", "v1.0"], source["ja"].to!string);
+    assert(source["ar"][0] == "لعبة جديدة" && source["ar"][2].indexOf("أرواح") > 0, source["ar"].to!string);
+    assert(shown(buildPath(project, "build", "content", "game", "menu-game")) == source);
+    assert(shown(buildPath(bundle, "content", "game", "menu-game")) == source);
 }
 
 version (BlueLavaWebTransportLoopback) {} else unittest

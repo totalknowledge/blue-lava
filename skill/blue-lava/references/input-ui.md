@@ -21,6 +21,7 @@ UI input is higher priority than gameplay while a control has the interaction. D
 
 Describe interfaces with the library-neutral UI model and let the Sulfur provider build them. Component bindings and declarative UI Flow actions are the default way for a control to change game state so authored menus can work without a script. Callbacks, including authorized script callbacks, are available when a binding is the wrong tool. Do not put a mandatory component write in front of every control.
 
+- Translate menus with `bluelavacli extract` and `asset/localization.json`. Show text from scripts with `ui_set_message(control, key, arguments)` rather than joined strings, so that it follows a change of language. Save the player's language in the setting `ui.language`.
 - Use `stackingOrder` on an interface or control (or `ui_set_stacking_order` / `ui_interface_set_stacking_order` from scripts) to control draw order. A control's order applies within its own interface.
 - Text fields with `"password": true` mask their text; builds reject a password field that is also multiline.
 - Do not implement a second widget set, layout system, or input backend. The window's default pane participates in Sulfur's stacking order. Game branding comes from content; the engine icon is the fallback when a window has no game icon.

@@ -879,6 +879,7 @@ unittest
 unittest
 {
     import bluelava.modules.ui.localization : UiCatalog, placeholders;
+    import std.json : JSONValue;
     import std.algorithm : canFind;
     auto fixture = Fixture.create();
     scope (exit) fixture.destroy();
@@ -911,8 +912,147 @@ unittest
     }
     string origin;
     auto catalog = UiCatalog(provider.catalog);
-    assert(catalog.resolve("fr-CA", "start", "", origin, 0, ["name":"Zoë"]) ==
+    assert(catalog.resolve("fr-CA", "start", "", origin, ["name": JSONValue("Zoë")]) ==
         "Démarrer la partie avec Zoë" && origin == "fr");
+}
+
+// Which language applies, and what a change of language does to an open interface.
+unittest
+{
+    import bluelava.core.configuration : registerRuntimeSettings, settingUiLanguage;
+    import std.json : JSONValue;
+    import std.process : environment;
+    auto previous = environment.get("BLUE_LAVA_LOCALE");
+    scope (exit)
+    {
+        if (previous is null) environment.remove("BLUE_LAVA_LOCALE");
+        else environment["BLUE_LAVA_LOCALE"] = previous;
+    }
+    environment.remove("BLUE_LAVA_LOCALE");
+
+    auto fixture = Fixture.create();
+    scope (exit) fixture.destroy();
+    registerRuntimeSettings(fixture.context.configuration());
+    auto provider = new InMemoryUiDefProvider();
+    provider.catalog = `{"default":"en","bindings":{"hud.score":{"key":"score"},"hud.rank":{"key":"rank"},
+        "hud.pilot":{"key":"pilot"},"hud.quit":{"key":"quit"}},"locales":{
+        "en":{"messages":{"score":"Score: {value, number}","rank":"Rank","pilot":"Pilot","quit":"Quit",
+            "lives":{"one":"{count} life","other":"{count} lives"}}},
+        "de":{"messages":{"score":"Punkte: {value, number}","rank":"Rang","pilot":"Pilotin","quit":"Beenden",
+            "lives":{"one":"{count} Leben","other":"{count} Leben"}}},
+        "fr":{"messages":{"score":"Score : {value, number}","rank":"Rang","pilot":"Pilote","quit":"Quitter"}}}}`;
+    assert(fixture.context.resources().add("game", provider));
+    auto manager = new UiInterfaceManager(fixture.context, fixture.ui, fixture.bindings);
+    scope (exit) manager.destroy();
+
+    void prefer(string language)
+    {
+        PropertyValue value;
+        value.kind = PropertyValueKind.string;
+        value.stringValue = language;
+        assert(fixture.context.configuration().setUserPreference(settingUiLanguage, value).ok());
+    }
+    void score(string key, long points)
+    {
+        PropertyValue value;
+        value.kind = PropertyValueKind.signedInteger;
+        value.signedValue = points;
+        fixture.bindings.setScriptValue(key, value);
+    }
+
+    UiDefinition hud;
+    hud.identifier = "hud";
+    hud.root = UiControlDescription(UiControlKind.column, "root");
+    foreach (id; ["score", "rank", "pilot", "quit"])
+    {
+        auto child = UiControlDescription(id == "pilot" ? UiControlKind.textField :
+            id == "quit" ? UiControlKind.button : UiControlKind.label, id);
+        child.text = id == "pilot" ? "Pilot" : id;
+        hud.root.children ~= child;
+    }
+    foreach (id; ["score", "rank"])
+    {
+        UiDefinitionBinding binding;
+        binding.controlIdentifier = id;
+        binding.targetKind = UiDefinitionBindingTargetKind.scriptValue;
+        binding.settingIdentifier = id;
+        binding.controlProperty = UiDefinitionBindingProperty.text;
+        hud.bindings ~= binding;
+        score(id, 1_234_567);
+    }
+
+    // The player's language wins over the operating system's.
+    prefer("de_DE");
+    UiInterfaceHandle open;
+    UiFailure failure;
+    assert(manager.instantiateDefinition(hud, "", UiInstantiateOptions.init, open, failure) == UiStatus.success);
+    string shown(string id)
+    {
+        string text;
+        assert(fixture.ui.text(manager.findControlInInterface(open, id), text) == UiStatus.success);
+        return text;
+    }
+    fixture.bindings.synchronize();
+    assert(manager.locale() == "de-DE");
+    assert(shown("quit") == "Beenden" && shown("pilot") == "Pilotin");
+    assert(shown("score") == "Punkte: 1.234.567", shown("score"));
+    assert(shown("rank") == "1234567", "a message without {value} leaves a bound number alone");
+
+    auto lives = fixture.ui.findControl("quit");
+    assert(manager.setMessage(lives, "lives", ["count": JSONValue(2)]) == UiStatus.success);
+    assert(shown("quit") == "2 Leben");
+    assert(fixture.ui.setText(manager.findControlInInterface(open, "pilot"), "Zoë") == UiStatus.success);
+
+    // Saving another language changes what is open, except what the player or a binding wrote.
+    prefer("en");
+    fixture.bindings.synchronize();
+    assert(shown("quit") == "2 lives", shown("quit"));
+    assert(shown("pilot") == "Zoë" && shown("rank") == "1234567");
+    assert(shown("score") == "Score: 1,234,567", shown("score"));
+
+    // A language for this run wins until it is cleared, and is not saved.
+    assert(manager.setLocale("fr-CA"));
+    fixture.bindings.synchronize();
+    assert(manager.locale() == "fr-CA" && shown("score") == "Score : 1\u00a0234\u00a0567", shown("score"));
+    assert(shown("quit") == "2 lives", "a missing French message falls back to English");
+    PropertyValue saved;
+    assert(fixture.context.configuration().get(settingUiLanguage, saved) && saved.stringValue == "en");
+    assert(manager.setLocale(""));
+    assert(manager.locale() == "en");
+
+    assert(manager.localize("absent") == "[absent]");
+
+    // The development override replaces the saved language of a game that starts.
+    environment["BLUE_LAVA_LOCALE"] = "de";
+    auto started = new UiInterfaceManager(fixture.context, fixture.ui);
+    scope (exit) started.destroy();
+    assert(started.locale() == "de");
+    prefer("fr");
+    assert(started.locale() == "fr");
+    environment.remove("BLUE_LAVA_LOCALE");
+
+    version (Posix)
+    {
+        // Without a saved language, the first language of the system that the game has.
+        string[string] system;
+        foreach (name; ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"])
+        {
+            system[name] = environment.get(name);
+            environment.remove(name);
+        }
+        scope (exit)
+            foreach (name, value; system)
+                if (value is null) environment.remove(name);
+                else environment[name] = value;
+        prefer("");
+        assert(started.locale() == "en", "nothing says which language to use");
+        environment["LANG"] = "nl_NL.UTF-8";
+        environment["LANGUAGE"] = "nl:de_AT:fr";
+        assert(started.setLocale("") && started.locale() == "de-AT");
+        environment["LC_ALL"] = "fr_CA.UTF-8";
+        environment.remove("LANGUAGE");
+        assert(started.setLocale("") && started.locale() == "fr-CA");
+    }
 }
 
 private final class InMemoryUiDefProvider : ResourceProvider, UiDefinitionProvider

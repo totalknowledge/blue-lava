@@ -123,12 +123,13 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     private static struct InterfaceInstance
     {
         UiInterfaceHandle handle;
-        struct Label
+        /// A control whose text or artwork a translation can replace, as authored and as last shown.
+        static struct Localized
         {
-            string id, literal, image;
-            double width, height;
+            UiControlDescription source;
+            UiControlDescription shown;
         }
-        Label[] labels;
+        Localized[] localized;
         string definitionResource;
         string definitionIdentifier;
         string instanceIdentifier;
@@ -156,61 +157,248 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
     private EngineContext engine;
     private UiCapability ui;
 
-    import bluelava.modules.ui.localization : UiCatalog, UiLanguageAccess;
-    private string activeLocale;
+    import bluelava.modules.ui.localization;
+    import std.json : JSONValue;
 
-    private bool loadLanguage(out UiCatalog catalog)
+    /// A message that a script showed in a control with `setMessage`.
+    private static struct ShownMessage
     {
-        import std.process : environment;
-        import std.string : replace, split;
+        string key;
+        JSONValue[string] arguments;
+        string text;
+    }
+
+    private UiCatalog catalog;
+    private bool hasCatalog;
+    private string catalogText;
+    private string activeLocale;
+    /// What `setLocale` chose for this run. The player's saved language applies while it is empty.
+    private string sessionLocale;
+    /// The player picked a language after the game started, which outranks a development override.
+    private bool languageChosen;
+    private ShownMessage[ulong] messages;
+    private bool[string] reportedKeys;
+    /// Every set of bindings that can show a value in an interface, including those of scripts.
+    private UiBindings[] boundTexts;
+
+    /// Reads `localization.json` again if it changed. Returns false when the project has none.
+    private bool loadLanguage()
+    {
         if (engine is null || engine.resources() is null) return false;
+        string text;
         string providerId;
         ResourceId id;
         auto provider = engine.resources().resolve("game://@asset:localization.json", providerId, id);
-        if (provider is null || !provider.exists(id)) return false;
-        auto bytes = provider.retrieve(id).bytes;
-        scope (exit) provider.release(id);
-        if (!bytes.length) return false;
-        try catalog = UiCatalog(cast(string) bytes);
-        catch (Exception ex)
+        if (provider !is null && provider.exists(id))
         {
-            import std.stdio : stderr;
-            stderr.writeln("Ignoring invalid localization.json: ", ex.msg);
-            return false;
+            text = cast(string) provider.retrieve(id).bytes.idup;
+            provider.release(id);
         }
-        if (!activeLocale.length)
+        if (text != catalogText)
         {
-            string locale = environment.get("BLUE_LAVA_LOCALE", environment.get("LANG", ""));
-            activeLocale = locale.length ? locale.split(".")[0].replace("_", "-") : catalog.fallback;
+            catalogText = text;
+            hasCatalog = false;
+            reportedKeys = null;
+            catalog = UiCatalog.init;
+            if (text.length)
+            {
+                try
+                {
+                    catalog = UiCatalog(text);
+                    catalog.missing = &reportMissing;
+                    catalog.available = &assetAvailable;
+                    hasCatalog = true;
+                }
+                catch (Exception ex)
+                    stderr.writeln("bluelava.ui: warning: ignoring invalid localization.json: ", ex.msg);
+            }
         }
-        return true;
+        activeLocale = chooseLocale();
+        return hasCatalog;
     }
 
-    /// Change existing labels without destroying controls, focus, navigation or input state.
+    private void reportMissing(string key, string locale)
+    {
+        if (locale ~ " " ~ key in reportedKeys) return;
+        reportedKeys[locale ~ " " ~ key] = true;
+        stderr.writeln("bluelava.ui: warning: no translation of '", key, "' for ", locale,
+            " or a locale it falls back to.");
+    }
+
+    private bool assetAvailable(string resource)
+    {
+        string providerId;
+        ResourceId id;
+        auto provider = engine.resources().resolve(resource, providerId, id);
+        return provider !is null && provider.exists(id);
+    }
+
+    /// The language a script chose for this run, the player's own, the operating system's first choice
+    /// that the project has, then the project's default.
+    private string chooseLocale()
+    {
+        import bluelava.core.configuration : settingUiLanguage;
+        import std.process : environment;
+        if (sessionLocale.length) return sessionLocale;
+        string development = environment.get("BLUE_LAVA_LOCALE", "");
+        if (development.length && !languageChosen) return canonicalLocale(development);
+        PropertyValue preference;
+        if (engine !is null && engine.configuration() !is null &&
+            engine.configuration().get(settingUiLanguage, preference) &&
+            preference.kind == PropertyValueKind.string && preference.stringValue.length)
+            return canonicalLocale(preference.stringValue);
+        auto system = systemLocales();
+        if (!hasCatalog) return system.length ? system[0] : "en";
+        foreach (locale; system)
+            if (catalog.matches(locale).length) return locale;
+        return catalog.fallback;
+    }
+
+    /// The locale that text, numbers and dates are shown in.
+    string locale()
+    {
+        if (!activeLocale.length) cast(void) loadLanguage();
+        return activeLocale;
+    }
+
+    /// Shows open interfaces in `locale` until the game ends, without saving it as the player's
+    /// language. An empty one returns to the player's language. Controls, focus, navigation and
+    /// input state stay. Returns false when the project has no translations.
     bool setLocale(string locale)
     {
-        UiCatalog catalog;
-        if (!loadLanguage(catalog)) return false;
-        activeLocale = locale.length ? locale : catalog.fallback;
+        sessionLocale = canonicalLocale(locale);
+        return refreshLanguage();
+    }
+
+    private bool refreshLanguage()
+    {
+        if (!loadLanguage() || ui is null) return false;
         auto access = cast(UiLanguageAccess) ui;
         catalog.preferences(access, activeLocale);
         foreach (ref instance; instances)
-            foreach (label; instance.labels)
+            foreach (ref item; instance.localized)
+                if (auto handle = item.source.identifier in instance.localControls)
+                    showTranslation(instance, item, *handle, access);
+        foreach (value; messages.keys)
+        {
+            auto handle = UiControlHandle(value);
+            auto message = messages[value];
+            string current;
+            if (ui.text(handle, current) != UiStatus.success || current != message.text)
             {
-                auto handle = label.id in instance.localControls;
-                if (!handle) continue;
-                UiControlDescription description;
-                description.identifier = label.id;
-                description.text = label.literal;
-                description.image = label.image;
-                catalog.apply(description, instance.definitionIdentifier, activeLocale, activeLocale == "pseudo");
-                if (label.literal.length && catalog.keyFor(instance.definitionIdentifier ~ "." ~ label.id).length)
-                    cast(void) ui.setText(*handle, description.text);
-                if (label.image.length && access !is null)
-                    access.setLanguageImage(*handle, description.image, label.width, label.height);
+                // The control is gone or shows something else now.
+                messages.remove(value);
+                continue;
             }
+            message.text = localize(message.key, message.arguments);
+            if (ui.setText(handle, message.text) == UiStatus.success) messages[value] = message;
+        }
+        foreach (set; boundTexts) set.showTextAgain();
         return true;
     }
+
+    private void showTranslation(const ref InterfaceInstance instance, ref InterfaceInstance.Localized item,
+        UiControlHandle handle, UiLanguageAccess access)
+    {
+        auto next = cloneControlDescription(item.source);
+        catalog.apply(next, instance.definitionIdentifier, activeLocale, activeLocale == "pseudo");
+        auto before = controlTexts(item.shown), after = controlTexts(next);
+        UiLanguagePart[] parts;
+        foreach (i, text; after)
+        {
+            if (*before[i].value == *text.value) continue;
+            // A dialog shows its own text as the title only when it has no other.
+            if (!text.part.length && next.kind == UiControlKind.modal && next.modal.title.length) continue;
+            if (text.part.length || next.kind == UiControlKind.dropdown || next.kind == UiControlKind.modal)
+            {
+                parts ~= UiLanguagePart(text.part, text.id, *before[i].value, *text.value);
+                continue;
+            }
+            // A binding, a script or the player may have replaced the text since.
+            string current;
+            if (ui.text(handle, current) == UiStatus.success && current == *before[i].value)
+                cast(void) ui.setText(handle, *text.value);
+        }
+        if (access !is null)
+        {
+            if (parts.length) access.setLanguageParts(handle, parts);
+            if (next.image != item.shown.image)
+                access.setLanguageImage(handle, next.image, next.imageWidth, next.imageHeight);
+            if (next.icon != item.shown.icon)
+                access.setLanguageImage(handle, next.icon, next.iconWidth, next.iconHeight, true);
+        }
+        item.shown = next;
+    }
+
+    /// The message for `key` in the current language, or `[key]`.
+    string localize(string key, const JSONValue[string] arguments = null)
+    {
+        if (!activeLocale.length) cast(void) loadLanguage();
+        if (!hasCatalog)
+        {
+            reportMissing(key, activeLocale);
+            return "[" ~ key ~ "]";
+        }
+        string origin;
+        string text = catalog.resolve(activeLocale, key, null, origin, arguments);
+        return activeLocale == "pseudo" ? expandedLabel(text) : text;
+    }
+
+    /// Shows a message in a control and keeps it in the current language.
+    UiStatus setMessage(UiControlHandle control, string key, JSONValue[string] arguments)
+    {
+        auto message = ShownMessage(key, arguments, localize(key, arguments));
+        auto status = ui.setText(control, message.text);
+        if (status == UiStatus.success) messages[control.value] = message;
+        return status;
+    }
+
+    /// The localized replacement of an asset, or the asset itself.
+    string localizedResource(string resource)
+    {
+        if (!activeLocale.length) cast(void) loadLanguage();
+        return hasCatalog ? catalog.asset(resource, activeLocale) : resource;
+    }
+
+    /// Lets the values that `set` shows appear in translated messages such as `Score: {value, number}`.
+    void addBoundTexts(UiBindings set)
+    {
+        set.formatText = &formatBoundText;
+        boundTexts ~= set;
+    }
+
+    void removeBoundTexts(UiBindings set)
+    {
+        import std.algorithm : remove;
+        boundTexts = boundTexts.remove!(item => item is set);
+    }
+
+    private string formatBoundText(UiControlHandle control, const PropertyValue value, string plain)
+    {
+        if (!hasCatalog) return plain;
+        foreach (ref instance; instances)
+        {
+            auto id = control.value in instance.localIdByHandle;
+            if (!id) continue;
+            string address = instance.definitionIdentifier ~ "." ~ *id;
+            string key = catalog.keyFor(address);
+            if (!key.length || (!catalog.uses(activeLocale, key, "value") && !catalog.uses(activeLocale, key, "count")))
+                return plain;
+            JSONValue shown;
+            switch (value.kind)
+            {
+                case PropertyValueKind.signedInteger: shown = value.signedValue; break;
+                case PropertyValueKind.unsignedInteger: shown = value.unsignedValue; break;
+                case PropertyValueKind.floatingPoint: shown = value.floatingValue; break;
+                default: shown = plain; break;
+            }
+            string origin;
+            string text = catalog.label(address, activeLocale, plain, origin, ["value": shown, "count": shown]);
+            return activeLocale == "pseudo" ? expandedLabel(text) : text;
+        }
+        return plain;
+    }
+
     private UiBindings bindings;
     private bool ownsBindings;
     private InterfaceInstance[ulong] instances;
@@ -239,6 +427,7 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
             this.bindings = new UiBindings(engine, capability);
             this.ownsBindings = true;
         }
+        addBoundTexts(this.bindings);
         if (engine !is null && engine.configuration() !is null)
         {
             cast(void) registerUiSettings(engine.configuration());
@@ -258,9 +447,15 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
 
     private void onUiConfigurationChanged(const string[] changed)
     {
-        import bluelava.core.configuration : settingUiAnimationsEnabled, settingUiReducedMotion,
-            settingUiScale, settingUiTextScale, settingUiTheme;
+        import bluelava.core.configuration : settingUiAnimationsEnabled, settingUiLanguage,
+            settingUiReducedMotion, settingUiScale, settingUiTextScale, settingUiTheme;
         import std.algorithm.searching : canFind;
+        if (changed.canFind(settingUiLanguage))
+        {
+            sessionLocale = null;
+            languageChosen = true;
+            cast(void) refreshLanguage();
+        }
         if (changed.canFind(settingUiTheme) || changed.canFind(settingUiAnimationsEnabled) ||
             changed.canFind(settingUiReducedMotion) || changed.canFind(settingUiScale) ||
             changed.canFind(settingUiTextScale))
@@ -358,6 +553,9 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         instances.clear();
         instancesByName.clear();
         definitionCache.clear();
+        foreach (set; boundTexts) set.formatText = null;
+        boundTexts = null;
+        messages = null;
         if (ownsBindings && bindings !is null)
             bindings.destroy();
         bindings = null;
@@ -472,14 +670,23 @@ final class UiInterfaceManager : UiEventListener, PersistenceParticipant
         // 2. Clone and scope control description identifiers so multiple instances stay independent.
         string[string] localToScoped;
         UiControlDescription scopedRoot = scopeDescription(definition.root, scopePrefix, groupNameMap, localToScoped);
-        UiCatalog catalog;
-        if (loadLanguage(catalog))
+        if (loadLanguage())
         {
             void remember(const ref UiControlDescription item)
             {
-                if (item.identifier.length && (item.text.length || item.image.length))
-                    instance.labels ~= InterfaceInstance.Label(item.identifier, item.text, item.image,
-                        item.imageWidth, item.imageHeight);
+                if (item.identifier.length)
+                {
+                    UiControlDescription own = cloneControlDescription(item);
+                    own.children = own.modalHeader = own.modalBody = own.modalFooter = null;
+                    bool visible = own.image.length || own.icon.length;
+                    foreach (text; controlTexts(own)) visible |= text.value.length != 0;
+                    if (visible)
+                    {
+                        auto shown = cloneControlDescription(own);
+                        catalog.apply(shown, definition.identifier, activeLocale, activeLocale == "pseudo");
+                        instance.localized ~= InterfaceInstance.Localized(own, shown);
+                    }
+                }
                 foreach (group; [item.children, item.modalHeader, item.modalBody, item.modalFooter])
                     foreach (ref child; group) remember(child);
             }

@@ -6977,6 +6977,93 @@ unittest
     assert(!document.previewLocale.length && document.text(2) == "Label" && readText(hud) == source);
     assert(parseJSON(document.previewCatalog)["default"].str == "en");
 
+    // The language manager lists every message and edits a locale that the canvas does not show.
+    string catalogFile = buildPath(game, "asset", "localization.json");
+    JSONValue entry(string locale) { return parseJSON(readText(catalogFile))["locales"][locale]; }
+    UiEvent choose(string control, ulong item, UiEventKind kind)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.controlIdentifier = control;
+        event.itemId = item;
+        return event;
+    }
+    string[] rows()
+    {
+        string[] shown;
+        foreach (id; ui.itemsByControl[languageMessages]) shown ~= ui.items[id].text;
+        return shown;
+    }
+    controller.onUiEvent(buttonEvent(languageFind));
+    assert(ui.modals[languageDialog] && ui.texts[languageMessageKey] == "hud.label");
+    assert(ui.texts[languageMessage].canFind("Controls: hud.label"), ui.texts[languageMessage]);
+    ui.texts[languageNew] = "fr_ca";
+    controller.onUiEvent(buttonEvent(languageAdd));
+    assert(ui.dropdownLabels[languageLocale] == ["en", "fr", "fr-CA"]);
+    assert(ui.dropdownLabels[languageSelector] == ["Source", "Pseudo (+30%)", "en", "fr", "fr-CA"]);
+    assert(rows() == ["hud.label    Étiquette    (Missing, shows fr)"], rows().to!string);
+    assert(ui.texts[languageText].length == 0 && ui.texts[languageSummary].canFind("1 missing"));
+    controller.onUiEvent(buttonEvent(languageAdd));
+    ui.texts[languageNew] = "fr-CA";
+    controller.onUiEvent(buttonEvent(languageAdd));
+    assert(ui.texts[languageError].canFind("already"));
+
+    // A message that only scripts use, with plural forms, next to fonts, built-in labels and direction.
+    ui.texts[languageMessageKey] = "lives";
+    ui.texts[languageText] = `{"one":"{count} vie","other":"{count} vies"}`;
+    ui.texts[languageFontChain] = `["content://@asset:menu.ttf"]`;
+    ui.texts[languageAssetMap] = `{"content://@asset:en.png":"content://@asset:fr.png"}`;
+    ui.texts[languageWidgets] = `{"Cancel":"Annuler"}`;
+    ui.values[languageRtl] = 1;
+    controller.onUiEvent(dialogEvent(languageDialog));
+    auto translated = entry("fr-CA");
+    assert(translated["messages"]["lives"]["one"].str == "{count} vie" && translated["rtl"].boolean);
+    assert(translated["fonts"][0].str == "content://@asset:menu.ttf" && translated["widgets"]["Cancel"].str == "Annuler");
+    assert(translated["assets"]["content://@asset:en.png"].str == "content://@asset:fr.png");
+    assert(ui.modals[languageDialog] && rows().length == 2);
+
+    // Another row saves what was typed. A broken edit stays in the fields and on its row.
+    ui.texts[languageText] = `{"one":`;
+    controller.onUiEvent(choose(languageMessages, ui.itemsByControl[languageMessages][0],
+        UiEventKind.collectionSelectionChanged));
+    assert(ui.texts[languageError].length && ui.texts[languageMessageKey] == "lives");
+    ui.texts[languageText] = "{wrong} vies";
+    controller.onUiEvent(choose(languageMessages, ui.itemsByControl[languageMessages][0],
+        UiEventKind.collectionSelectionChanged));
+    assert(ui.texts[languageMessageKey] == "hud.label" && !ui.texts[languageError].length);
+    assert(entry("fr-CA")["messages"]["lives"].str == "{wrong} vies");
+    controller.onUiEvent(choose(languageLocale, 1, UiEventKind.dropdownSelectionChanged));
+    assert(rows() == ["hud.label    Label", "lives        (Missing, shows source)"], rows().to!string);
+    ui.texts[languageMessageKey] = "lives";
+    ui.texts[languageText] = "{count} lives";
+    controller.onUiEvent(dialogEvent(languageDialog));
+    controller.onUiEvent(choose(languageLocale, 3, UiEventKind.dropdownSelectionChanged));
+    assert(rows()[1].canFind("placeholder mismatch"), rows().to!string);
+
+    // The filters, the project default and the way back to the control.
+    ui.texts[languageFilter] = "ÉTIQ";
+    controller.onUiEvent(choose(languageMessages, 0, UiEventKind.collectionSelectionChanged));
+    UiEvent filtered;
+    filtered.kind = UiEventKind.textChanged;
+    filtered.controlIdentifier = languageFilter;
+    controller.onUiEvent(filtered);
+    assert(rows().length == 2, "the message being edited stays listed");
+    controller.onUiEvent(choose(languageMessages, ui.itemsByControl[languageMessages][0],
+        UiEventKind.collectionSelectionChanged));
+    assert(rows().length == 1);
+    controller.onUiEvent(choose(languageProjectDefault, 2, UiEventKind.dropdownSelectionChanged));
+    assert(parseJSON(readText(catalogFile))["default"].str == "fr");
+    controller.onUiEvent(choose(languageProjectDefault, 1, UiEventKind.dropdownSelectionChanged));
+    controller.onUiEvent(buttonEvent(languageGo));
+    assert(!ui.modals[languageDialog] && ui.texts[designerIdentifierField] == "label");
+    assert(document.previewLocale == "fr-CA" && readText(hud) == source);
+    controller.onUiEvent(buttonEvent(languageManage));
+    controller.onUiEvent(buttonEvent(languageRemove));
+    assert(ui.dropdownLabels[languageLocale] == ["en", "fr"] && !document.previewLocale.length);
+    controller.onUiEvent(buttonEvent(languageRemove));
+    assert(ui.texts[languageError].canFind("default") && ui.dropdownLabels[languageLocale].length == 2);
+    ui.modals[languageDialog] = false;
+
     // Typing in Text previews at once; the file changes on Enter.
     ui.texts[designerTextField] = "Score";
     UiEvent typed;

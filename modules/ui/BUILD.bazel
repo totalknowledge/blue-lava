@@ -9,7 +9,12 @@ windows_runtime_dlls(name = "windows_runtime_dlls")
 
 d_library(
     name = "ui_api",
-    srcs = ["source/bluelava/modules/ui/api.d", "source/bluelava/modules/ui/localization.d"],
+    srcs = [
+        "source/bluelava/modules/ui/api.d",
+        "source/bluelava/modules/ui/locale_data.d",
+        "source/bluelava/modules/ui/locale_format.d",
+        "source/bluelava/modules/ui/localization.d",
+    ],
     imports = ["source"],
 )
 
@@ -94,6 +99,13 @@ d_test(
     ],
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
     tags = ["manual"],
+)
+
+d_test(
+    name = "localization_test",
+    srcs = ["source/bluelava/modules/ui/localization_test.d"],
+    imports = ["source"],
+    deps = [":ui_api"],
 )
 
 # Headless: an in-memory provider stands in for the toolkit.

@@ -4,6 +4,7 @@
 module bluelava.designer.designer;
 
 import bluelava.cooking.cooker : ModelImport;
+import bluelava.cooking.localization : UiCatalog;
 import bluelava.cooking.packaging : packageFormats, defaultPackageDirectory, hostPackagePlatform,
     loadPackageProject, packageExecutable, packageFields, packageFieldValue, packageFileName, packageFormatUnavailable,
     PackageFormat, PackagePlatform, packageProblem, PackageProject, packageVersion, packagingSettingsJson;
@@ -63,12 +64,12 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
 import std.algorithm.comparison : min;
-import std.algorithm.searching : canFind, countUntil, endsWith, startsWith;
+import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : join, replace;
 import std.conv : to;
 import std.file : exists, getSize, isFile, readText, write;
-import std.json : JSONType, JSONValue, parseJSON;
+import std.json : JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
 import std.string : indexOf, split, strip, toLower;
 import std.uni : toUpper;
@@ -512,6 +513,9 @@ UiControlDescription designerInterface(string versionText = "", const double[str
     auto styleDialog = dialogShell(buttonStyleDialog, "Button style", "Apply", UiModalTone.information,
         buttonStyleFields());
     styleDialog.minWidth = 760;
+    auto languages = dialogShell(languageDialog, "Languages", "Save", UiModalTone.information, languageFields());
+    languages.minWidth = 760;
+    languages.modalActions[1].label = "Close";
     UiControlDescription root = {
         kind: UiControlKind.column,
         identifier: "designer.root",
@@ -601,6 +605,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             ]),
             dialogShell(soundDialog, "Add sound", "Save sound", UiModalTone.information, soundFields()),
             scriptNewDialog(),
+            languages,
             styleDialog,
             dialogShell(motionDialog, "Motion", "Apply", UiModalTone.information, motionFields()),
             dialogShell(layoutDialog, "Layout", "Apply", UiModalTone.information, layoutFields()),
@@ -1163,6 +1168,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private string[] buttonActionTargets;
     private string[] ambientSoundOptions;
     private string[] previewLanguages;
+    /// The language manager: the locale and message shown, its rows and the fields as last saved.
+    private string managedLocale, managedKey;
+    private string[] managedLocales, managedKeys, managedRows;
+    private string[] managedFields;
     private size_t uiSelected = size_t.max;
     private string[] uiFiles;
     private enum ulong uiTreeIdBase = 500_000;
@@ -2306,6 +2315,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case soundDialog:
                 confirmSound();
                 return;
+            case languageDialog:
+                cast(void) saveLanguage();
+                return;
             case designerNewDialogIdentifier:
                 confirmNewInterface();
                 return;
@@ -3048,7 +3060,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, designerRenameDialogIdentifier,
             designerDeleteDialogIdentifier, soundDialog, motionDialog, layoutDialog, buttonStyleDialog,
-            typographyDialog])
+            typographyDialog, languageDialog])
         {
             if (ui.isModalOpen(ui.findControl(identifier)))
             {
@@ -9944,8 +9956,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void showLanguageFields(string id, string literal)
     {
-        import bluelava.modules.ui.localization : UiCatalog;
-        import std.json : JSONType;
         if (uiDocument is null || !uiDocument.previewCatalog.length) return;
         auto catalog = UiCatalog(uiDocument.previewCatalog);
         string locale = uiDocument.previewLocale;
@@ -9955,21 +9965,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string key = catalog.keyFor(address);
         auto translation = address in catalog.data["bindings"];
         setField(languageArguments, translation && ("arguments" in *translation) ?
-            (*translation)["arguments"].toString() : "");
+            (*translation)["arguments"].toString(JSONOptions.doNotEscapeSlashes) : "");
         string origin;
         string resolved = catalog.label(address, locale, literal, origin);
         string value;
         if (auto field = key in entry["messages"])
-            value = field.type == JSONType.string ? field.str : field.toString();
+            value = field.type == JSONType.string ? field.str : field.toString(JSONOptions.doNotEscapeSlashes);
         setField(languageName, locale);
         setField(languageDefault, catalog.fallback);
         setField(languageKey, key);
         setField(languageValue, value);
-        setField(languageFonts, "fonts" in entry ? entry["fonts"].toString() : "");
-        setField(languageAssets, "assets" in entry ? entry["assets"].toString() : "");
+        setField(languageFonts, "fonts" in entry ? entry["fonts"].toString(JSONOptions.doNotEscapeSlashes) : "");
+        setField(languageAssets, "assets" in entry ? entry["assets"].toString(JSONOptions.doNotEscapeSlashes) : "");
         string status = !key.length ? "Unbound" : origin == locale ? "Explicit" :
             origin.length ? "Missing · inherited from " ~ origin : "Missing · source";
-        setField(languageStatus, status ~ " · " ~ resolved ~ uiDocument.localizationWarning);
+        setField(languageStatus, (resolved.length ? status ~ " · " ~ resolved : "No text") ~
+            uiDocument.localizationWarning);
     }
 
     private void editLanguage(bool extract)
@@ -10019,6 +10030,281 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(extract ? "Extracted UI text into asset/localization.json" : "Saved translations for " ~ name);
         }
         catch (Exception ex) { showStatus(ex.msg); }
+    }
+
+    private enum ulong languageRowBase = 900_000;
+    private enum managedText = [languageMessageKey, languageText, languageFontChain, languageAssetMap, languageWidgets];
+
+    private void openLanguages(string key)
+    {
+        if (!interfaceSourceRoot().length)
+        {
+            showStatus("Open a project to edit its languages.");
+            return;
+        }
+        managedLocale = uiDocument is null || uiDocument.previewLocale == "pseudo" ? null : uiDocument.previewLocale;
+        managedKey = key;
+        setField(languageFilter, "");
+        setField(languageNew, "");
+        cast(void) ui.setValue(ui.findControl(languageUntranslated), 0);
+        if (showLanguages()) openDialog(languageDialog);
+    }
+
+    /// Fills the language manager from the saved catalog.
+    private bool showLanguages()
+    {
+        import bluelava.cooking.localization : catalogRows, readCatalog;
+        import std.json : JSONType;
+        bool previous = applyingFields;
+        applyingFields = true;
+        scope (exit) applyingFields = previous;
+        setField(languageError, "");
+        try
+        {
+            auto catalog = readCatalog(interfaceSourceRoot());
+            auto locales = catalog.locales;
+            managedLocales = locales;
+            if (!locales.canFind(managedLocale)) managedLocale = catalog.fallback;
+            foreach (i, field; [languageLocale, languageProjectDefault])
+            {
+                UiDropdownItem[] items;
+                foreach (n, name; locales) items ~= UiDropdownItem(n + 1, 0, n + 1, name);
+                auto control = ui.findControl(field);
+                cast(void) ui.setDropdownItems(control, items);
+                cast(void) ui.selectDropdownItem(control,
+                    locales.countUntil(i ? catalog.fallback : managedLocale) + 1);
+            }
+            cast(void) ui.setEnabled(ui.findControl(languageRemove), managedLocale != catalog.fallback);
+
+            auto list = ui.findControl(languageMessages);
+            string[] keys, texts;
+            auto rows = catalogRows(catalog, managedLocale);
+            string wanted = fieldText(languageFilter).toLower;
+            bool untranslated = isChecked(languageUntranslated);
+            size_t missing, broken;
+            string detail = "Choose a message, or enter a new key and its text.", text;
+            foreach (row; rows)
+            {
+                bool absent = row.origin != managedLocale;
+                if (absent) ++missing;
+                else if (row.problems.length) ++broken;
+                string state = absent ? (row.origin.length ? "Missing, shows " ~ row.origin : "Missing, shows source") :
+                    row.problems.join(", ");
+                bool current = row.key == managedKey;
+                if (current)
+                {
+                    detail = (state.length ? state : "Translated in " ~ managedLocale) ~
+                        (row.source.length ? "\nSource: " ~ row.source : "\nUsed by scripts") ~
+                        (row.bindings.length ? "\nControls: " ~ row.bindings.join(", ") : "");
+                    if (auto value = row.key in catalog.data["locales"][managedLocale]["messages"])
+                        text = value.type == JSONType.string ? value.str : value.toString(JSONOptions.doNotEscapeSlashes);
+                }
+                if (!current && ((untranslated && !row.problems.length) ||
+                    !(row.key ~ " " ~ row.shown ~ " " ~ row.source).toLower.canFind(wanted))) continue;
+                keys ~= row.key;
+                texts ~= row.key ~ "    " ~ row.shown ~ (state.length ? "    (" ~ state ~ ")" : "");
+            }
+            // The list keeps its scroll position while it holds the same messages.
+            bool same = keys == managedKeys;
+            if (!same)
+                foreach (i; 0 .. managedKeys.length)
+                    cast(void) ui.removeCollectionItem(list, languageRowBase + i);
+            foreach (i, row; texts)
+            {
+                UiCollectionItem item;
+                item.id = languageRowBase + i;
+                item.text = row;
+                if (!same) cast(void) ui.insertCollectionItem(list, item);
+                else if (row != managedRows[i]) cast(void) ui.updateCollectionItem(list, item);
+            }
+            managedKeys = keys;
+            managedRows = texts;
+            auto chosen = keys.countUntil(managedKey);
+            if (chosen >= 0) cast(void) ui.selectCollectionItem(list, languageRowBase + chosen, true);
+            cast(void) ui.setEnabled(ui.findControl(languageGo), rows.canFind!(row =>
+                row.key == managedKey && row.location.length));
+            setField(languageSummary, managedLocale ~ ": " ~ rows.length.to!string ~ " messages, " ~
+                missing.to!string ~ " missing, " ~ broken.to!string ~ " with problems");
+            setField(languageMessage, detail);
+            setField(languageMessageKey, managedKey);
+            setField(languageText, text);
+            auto entry = catalog.data["locales"][managedLocale];
+            foreach (i, name; ["fonts", "assets", "widgets"])
+                setField(managedText[2 + i], name in entry ? entry[name].toString(JSONOptions.doNotEscapeSlashes) : "");
+            cast(void) ui.setValue(ui.findControl(languageRtl),
+                ("rtl" in entry ? entry["rtl"].boolean : UiCatalog.isRightToLeft(managedLocale)) ? 1 : 0);
+            managedFields = languageFieldValues();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failDialog(languageError, ex.msg);
+            return false;
+        }
+    }
+
+    private string[] languageFieldValues()
+    {
+        string[] values;
+        foreach (field; managedText) values ~= fieldText(field);
+        return values ~ (isChecked(languageRtl) ? "1" : "0");
+    }
+
+    /// Changes the saved catalog, then refreshes the manager and the canvas.
+    private bool changeLanguages(scope void delegate(ref UiCatalog catalog) change, string done)
+    {
+        import bluelava.cooking.localization : readCatalog, saveCatalog;
+        try
+        {
+            string root = interfaceSourceRoot();
+            auto catalog = readCatalog(root);
+            change(catalog);
+            saveCatalog(root, catalog);
+        }
+        catch (Exception ex)
+        {
+            failDialog(languageError, ex.msg);
+            return false;
+        }
+        if (uiDocument !is null)
+        {
+            refreshLanguages();
+            if (!previewLanguages.canFind(uiDocument.previewLocale)) uiDocument.previewLocale = "";
+            if (canvas !is null) canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview);
+            showInterfaceInspector();
+        }
+        cast(void) showLanguages();
+        showStatus(done);
+        return true;
+    }
+
+    /// Saves the fields of the manager when they differ from the catalog.
+    private bool saveLanguage()
+    {
+        import std.exception : enforce;
+        import std.json : JSONValue, parseJSON;
+        auto values = languageFieldValues();
+        if (values == managedFields) return true;
+        string key = values[0].strip;
+        bool message = key.length && (key != managedFields[0] || values[1] != managedFields[1]);
+        string shown = managedKey;
+        if (message) managedKey = key;
+        bool saved = changeLanguages((ref catalog) {
+            enforce(key.length || !values[1].length, "Enter a message key");
+            auto entry = catalog.data["locales"][managedLocale];
+            foreach (i, name; ["fonts", "assets", "widgets"])
+                if (values[2 + i].length) entry[name] = parseJSON(values[2 + i]);
+                else entry.object.remove(name);
+            bool rtl = values[$ - 1] == "1";
+            if (rtl != UiCatalog.isRightToLeft(managedLocale)) entry["rtl"] = rtl;
+            else entry.object.remove("rtl");
+            if (message)
+            {
+                if (!values[1].length) entry["messages"].object.remove(key);
+                else entry["messages"][key] = values[1].startsWith(`{"`) ? parseJSON(values[1]) : JSONValue(values[1]);
+            }
+            catalog.data["locales"][managedLocale] = entry;
+        }, "Saved " ~ managedLocale ~ " translations");
+        if (!saved) managedKey = shown;
+        return saved;
+    }
+
+    private void addLanguage()
+    {
+        import bluelava.modules.ui.localization : canonicalLocale;
+        import std.exception : enforce;
+        import std.json : parseJSON;
+        if (!saveLanguage()) return;
+        string name = canonicalLocale(fieldText(languageNew).strip);
+        string before = managedLocale;
+        managedLocale = name;
+        if (changeLanguages((ref catalog) {
+            enforce(name.length && name != "pseudo", "Enter a language such as fr-CA");
+            enforce(!catalog.locales.canFind!(other => canonicalLocale(other) == name), name ~ " is already in the project");
+            catalog.data["locales"][name] = parseJSON(`{"messages":{}}`);
+        }, "Added " ~ name)) setField(languageNew, "");
+        else managedLocale = before;
+    }
+
+    private void removeLanguage()
+    {
+        import std.exception : enforce;
+        string name = managedLocale;
+        cast(void) changeLanguages((ref catalog) {
+            enforce(name != catalog.fallback, "Choose another project default first");
+            catalog.data["locales"].object.remove(name);
+        }, "Removed " ~ name);
+    }
+
+    /// Opens the interface with the first control that shows the message, and selects the control.
+    private void goToMessage()
+    {
+        import bluelava.cooking.localization : catalogRows, readCatalog;
+        if (!saveLanguage()) return;
+        try
+        {
+            foreach (row; catalogRows(readCatalog(interfaceSourceRoot()), managedLocale))
+            {
+                if (row.key != managedKey || !row.location.length) continue;
+                auto file = uiFiles.countUntil(row.location.findSplit("#")[0]);
+                if (file < 0) break;
+                string locale = managedLocale;
+                if (uiDocument is null || relativeInterfacePath(uiDocument.path) != uiFiles[file])
+                    openInterfaceFile(file);
+                if (uiDocument is null) break;
+                uiDocument.previewLocale = locale;
+                refreshLanguages();
+                string control = row.bindings[0].findSplit("#")[0];
+                foreach (index, node; uiDocument.nodes)
+                    if (uiDocument.identifier() ~ "." ~ node.identifier == control)
+                    {
+                        closeDialog(languageDialog);
+                        selectInterfaceRow(index, false);
+                        return;
+                    }
+            }
+        }
+        catch (Exception ex)
+        {
+            failDialog(languageError, ex.msg);
+            return;
+        }
+        failDialog(languageError, "The control is not in the project any more. Use Extract text to update the list.");
+    }
+
+    private bool handleLanguageEvent(const UiEvent event)
+    {
+        if (applyingFields) return true;
+        if (event.controlIdentifier == languageMessages && event.kind == UiEventKind.collectionSelectionChanged)
+        {
+            if (event.itemId < languageRowBase || event.itemId - languageRowBase >= managedKeys.length) return true;
+            string key = managedKeys[cast(size_t) (event.itemId - languageRowBase)];
+            if (key == managedKey || !saveLanguage()) return true;
+            managedKey = key;
+            cast(void) showLanguages();
+            return true;
+        }
+        if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId)
+        {
+            if (event.itemId > managedLocales.length) return true;
+            string name = managedLocales[cast(size_t) event.itemId - 1];
+            if (event.controlIdentifier == languageLocale && name != managedLocale && saveLanguage())
+            {
+                managedLocale = name;
+                cast(void) showLanguages();
+            }
+            else if (event.controlIdentifier == languageProjectDefault && saveLanguage())
+                cast(void) changeLanguages((ref catalog) { catalog.data["default"] = name; },
+                    "The project default is " ~ name);
+            return true;
+        }
+        if ((event.controlIdentifier == languageFilter && event.kind == UiEventKind.textChanged) ||
+            (event.controlIdentifier == languageUntranslated && event.kind == UiEventKind.checkboxChanged))
+        {
+            if (saveLanguage()) cast(void) showLanguages();
+            return true;
+        }
+        return false;
     }
 
     private void showInterfaceInspector()
@@ -11772,6 +12058,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             return true;
         }
+        if (event.controlIdentifier.startsWith(languageDialog ~ ".") && handleLanguageEvent(event)) return true;
         if (event.controlIdentifier == designerShowHiddenIdentifier && event.kind == UiEventKind.checkboxChanged)
         {
             uiShowHidden = event.value == 1;
@@ -11949,6 +12236,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case languageExtract: editLanguage(true); return true;
             case languageSave: editLanguage(false); return true;
+            case languageManage: openLanguages(null); return true;
+            case languageFind: openLanguages(fieldText(languageKey)); return true;
+            case languageAdd: addLanguage(); return true;
+            case languageRemove: removeLanguage(); return true;
+            case languageGo: goToMessage(); return true;
             case designerNewIdentifier: beginNewInterface(); return true;
             case designerRenameIdentifier: beginRenameInterface(); return true;
             case designerDeleteInterfaceIdentifier: beginDeleteInterface(); return true;

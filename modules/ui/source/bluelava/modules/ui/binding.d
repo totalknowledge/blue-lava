@@ -314,6 +314,31 @@ final class UiBindings : UiControlListener, UiEventListener
         return bindings.remove(handle.value);
     }
 
+    /// Turns a value into the text that a control shows. `plain` is the value as it would otherwise appear.
+    string delegate(UiControlHandle control, const PropertyValue value, string plain) formatText;
+
+    /// Shows each displayed text again at the next `synchronize`, such as after a change of language.
+    void showTextAgain()
+    {
+        foreach (ref binding; bindings)
+            if (binding.description.direction != UiBindingDirection.edit && showsText(binding))
+                binding.shown = false;
+    }
+
+    private static bool showsText(const ref Binding binding)
+    {
+        return (binding.controlKind == UiControlKind.label || binding.controlKind == UiControlKind.button) &&
+            (binding.description.controlProperty == UiDefinitionBindingProperty.text ||
+            binding.description.controlProperty == UiDefinitionBindingProperty.automatic);
+    }
+
+    private string shownText(const ref Binding binding, const PropertyValue value)
+    {
+        string plain = text(value);
+        return formatText !is null && showsText(binding)
+            ? formatText(binding.description.control, value, plain) : plain;
+    }
+
     /// The live bindings of `control`.
     UiBindingHandle[] bindingsOf(UiControlHandle control)
     {
@@ -778,7 +803,7 @@ final class UiBindings : UiControlListener, UiEventListener
                 return UiStatus.unsupportedOperation;
             return ui.setEnabled(control, v != 0.0);
         case UiDefinitionBindingProperty.text:
-            return ui.setText(control, text(current));
+            return ui.setText(control, shownText(binding, current));
         case UiDefinitionBindingProperty.selected:
             double v;
             if (!toNumber(current, v))
@@ -812,7 +837,7 @@ final class UiBindings : UiControlListener, UiEventListener
             if (binding.controlKind == UiControlKind.label ||
                 binding.controlKind == UiControlKind.button ||
                 binding.controlKind == UiControlKind.textField)
-                return ui.setText(control, text(current));
+                return ui.setText(control, shownText(binding, current));
             if (binding.controlKind == UiControlKind.radioButton)
             {
                 double v;

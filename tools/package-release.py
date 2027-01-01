@@ -204,7 +204,7 @@ def stage(root, package, programs):
     (root / "share/bluelava").mkdir(parents=True)
     (root / "share/bluelava/VERSION").write_text(VERSION + "\n")
     copy("project.md", root / "README.md")
-    for name in ("LICENSE.md", "LICENSES/MIT.txt"):
+    for name in ("LICENSE.md", "LICENSES/MIT.txt", "LICENSES/Unicode-3.0.txt"):
         copy(name, root / name)
     if package in ("sdk", "sdk-layout"):
         sdk(root)

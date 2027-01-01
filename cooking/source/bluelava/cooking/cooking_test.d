@@ -1795,3 +1795,53 @@ unittest
     write(buffer, positions[]);
     accepted();
 }
+
+// Translation catalogs: what extraction finds, and what validation reports about it.
+unittest
+{
+    import bluelava.cooking.localization;
+
+    string root = buildPath(environment.get("TEST_TMPDIR", "."), "catalog-" ~ randomUUID().toString());
+    scope (exit) rmdirRecurse(root);
+    mkdirRecurse(buildPath(root, "ui"));
+    write(buildPath(root, "ui", "options.json"), `{"identifier":"options","root":{"kind":"column","identifier":"root",
+        "children":[{"kind":"textField","identifier":"name","accessibilityName":"Pilot name",
+            "textField":{"placeholder":"Your name"}},
+        {"kind":"dropdown","identifier":"size","dropdown":{"items":[{"id":4,"label":"Small"},{"id":7,"label":"Big"}]}},
+        {"kind":"modal","identifier":"ask","modal":{"title":"Quit?","text":"Progress is lost",
+            "actions":[{"id":1,"label":"Yes"}]}},
+        {"kind":"label","identifier":"score","text":"0"}]}}`);
+    auto catalog = readCatalog(root);
+    extractCatalog(root, catalog);
+    string[string] sources;
+    foreach (id, binding; catalog.data["bindings"].object) sources[id] = binding["source"].str;
+    assert(sources == ["options.name#placeholder": "Your name", "options.name#name": "Pilot name",
+        "options.size#item.4": "Small", "options.size#item.7": "Big", "options.ask#title": "Quit?",
+        "options.ask#message": "Progress is lost", "options.ask#action.1": "Yes", "options.score": "0"],
+        sources.to!string);
+    assert(!catalogProblems(root, catalog).length);
+
+    // A plural form may leave out an argument, but not invent one. Messages of scripts are checked too.
+    JSONValue* english = &catalog.data["locales"]["en"]["messages"];
+    (*english)["options.score"] = "Score: {value, number}";
+    (*english)["lives"] = parseJSON(`{"one":"Last life","other":"{count} lives"}`);
+    assert(!catalogProblems(root, catalog).length, catalogProblems(root, catalog).to!string);
+    (*english)["lives"] = parseJSON(`{"one":"{wrong} life","other":"{count, volume} lives"}`);
+    auto problems = catalogProblems(root, catalog).to!string;
+    assert(problems.canFind("one placeholder mismatch") && problems.canFind("unknown format {count, volume}"), problems);
+    (*english)["lives"] = "Lives";
+
+    catalog.data["locales"]["fr"] = parseJSON(`{"messages":{"options.ask#title":"Quitter ?"}}`);
+    saveCatalog(root, catalog);
+    foreach (row; catalogRows(readCatalog(root), "fr"))
+    {
+        bool translated = row.key == "options.ask#title";
+        assert(row.origin == (translated ? "fr" : "en"), row.to!string);
+        string shown = translated ? "Quitter ?" : row.key == "lives" ? "Lives" :
+            row.key == "options.score" ? "Score: {value, number}" : row.source;
+        assert(row.shown == shown, row.to!string);
+        string[] bindings = row.key == "lives" ? null : [row.key];
+        assert(row.bindings == bindings);
+        if (row.key != "lives") assert(row.location.canFind("ui/options.json#/root/children/"), row.location);
+    }
+}

@@ -36,6 +36,7 @@ filegroup(
     srcs = [
         "LICENSE.md",
         "LICENSES/MIT.txt",
+        "LICENSES/Unicode-3.0.txt",
     ],
 )
 

@@ -46,6 +46,7 @@ enum string settingVideoMuted = "video.muted";
 enum string settingCutsceneGain = "cutscene.gain";
 enum string settingCutsceneMuted = "cutscene.muted";
 
+enum string settingUiLanguage = "ui.language";
 enum string settingUiScale = "ui.scale";
 enum string settingUiTextScale = "ui.textScale";
 enum string settingUiTheme = "ui.theme";
@@ -241,6 +242,8 @@ public void registerRuntimeSettings(ConfigurationManager configuration)
     add(settingCutsceneMuted, "Cutscene Mute", "cutscene", makeBool(false));
 
     // UI
+    // A locale such as "fr-CA". Empty follows the operating system.
+    add(settingUiLanguage, "Language", "ui", makeString(""));
     add(settingUiScale, "UI Scale", "ui", makeFloat(1.0), true, 0.5, true, 3.0);
     add(settingUiTextScale, "Text Scale", "ui", makeFloat(1.0), true, 0.5, true, 3.0);
     add(settingUiTheme, "UI Theme", "ui", makeString("dark"), false, 0, false, 0, ["dark", "light"]);
