@@ -2424,9 +2424,115 @@ private bool parseUiDefinitionValueJson(const ref JSONValue val, out UiDefinitio
     }
 }
 
-/// Parses an editable UI definition JSON file (`ui/*.json`) into a `UiDefinition`.
+/// Project themes are authoring inputs. Resolve them before parsing a screen so the same
+/// ordinary UiDefinition, including its asset references, works in every Player.
+public string projectThemePath(string screen, string name)
+{
+    import std.ascii : isAlphaNum;
+    import std.exception : enforce;
+    import std.path : baseName, buildPath, dirName;
+    enforce(name.length && name.length <= 80, "Enter a theme name of 1 to 80 characters.");
+    foreach (c; name) enforce(isAlphaNum(c) || c == '-' || c == '_', "Use letters, numbers, - or _ in theme names.");
+    auto folder = dirName(screen);
+    while (baseName(folder) != "ui" && folder != dirName(folder)) folder = dirName(folder);
+    enforce(baseName(folder) == "ui", "A project theme needs a screen in ui/.");
+    return buildPath(dirName(folder), ".bluelava", "themes", name ~ ".json");
+}
+
+public enum themeKeys = ["style", "padding", "gap", "skin", "skins"];
+
+private string slot(JSONValue item, bool artwork)
+{
+    if (!artwork) return "state" in item ? item["state"].str : "normal";
+    return ("layer" in item ? item["layer"].str : "background") ~ "/" ~
+        ("appearance" in item ? item["appearance"].str : "normal") ~
+        ("selected" in item && item["selected"].boolean ? "/selected" : "");
+}
+
+private JSONValue mergeSlots(JSONValue[] base, JSONValue[] edits, bool artwork)
+{
+    JSONValue[] result;
+    foreach (item; base ~ edits)
+    {
+        string id = slot(item, artwork);
+        bool replaced;
+        foreach (ref prior; result)
+        {
+            if (slot(prior, artwork) != id) continue;
+            if (artwork) prior = item;
+            else foreach (key, value; item.object) prior.object[key] = value;
+            replaced = true;
+            break;
+        }
+        if (!replaced) result ~= item;
+    }
+    return JSONValue(result);
+}
+
+/// Merge only visual fields. Never share identity, layout coordinates, text, actions or children.
+public void overlayAppearance(ref JSONValue target, JSONValue layer)
+{
+    import std.exception : enforce;
+    enforce(layer.type == JSONType.object, "A theme rule must be an object.");
+    foreach (key; themeKeys)
+    {
+        auto source = key in layer;
+        if (source is null) continue;
+        // Copy before mutation so one control's local overrides cannot change another's defaults.
+        auto value = parseJSON(source.toString());
+        if (key == "style")
+        {
+            if (!("style" in target)) target.object["style"] = parseJSON("{}");
+            foreach (field, setting; value.object)
+            {
+                auto style = &target["style"];
+                if (field == "states")
+                    setting = mergeSlots("states" in *style ? (*style)["states"].array : null, setting.array, false);
+                style.object[field] = setting;
+            }
+        }
+        else if (key == "skins")
+            target.object[key] = mergeSlots(key in target ? target[key].array : null, value.array, true);
+        else target.object[key] = value;
+    }
+}
+
+public JSONValue inheritedAppearance(JSONValue theme, string kind, string variant)
+{
+    auto result = parseJSON("{}");
+    if (auto rule = kind in theme)
+    {
+        if (auto defaults = "defaults" in *rule) overlayAppearance(result, *defaults);
+        if (variant.length && "variants" in *rule)
+            if (auto style = variant in (*rule)["variants"]) overlayAppearance(result, *style);
+    }
+    return result;
+}
+
+private void resolveAppearance(ref JSONValue control, JSONValue theme)
+{
+    string variant = "themeVariant" in control ? control["themeVariant"].str : "";
+    auto appearance = inheritedAppearance(theme, control["kind"].str, variant);
+    if (appearance.object.length)
+    {
+        overlayAppearance(appearance, control);
+        foreach (key, value; appearance.object) control.object[key] = value;
+    }
+    if (auto children = "children" in control)
+        foreach (ref child; children.array) resolveAppearance(child, theme);
+}
+
+public string screenThemeSource(string path, JSONValue screen)
+{
+    import std.file : readText;
+    if (auto name = "projectTheme" in screen)
+        return readText(projectThemePath(path, name.str));
+    return null;
+}
+
+/// Parses an editable UI definition, resolving project styles relative to the source screen.
 public bool parseUiDefinitionJson(string jsonText, string fallbackId,
-    out UiDefinition def, out string error)
+    out UiDefinition def, out string error, string screenPath = null)
 {
     def = UiDefinition.init;
     try
@@ -2436,6 +2542,11 @@ public bool parseUiDefinitionJson(string jsonText, string fallbackId,
         {
             error = "UI definition source file must be a JSON object";
             return false;
+        }
+        if ("projectTheme" in root)
+        {
+            auto theme = parseJSON(screenThemeSource(screenPath, root));
+            resolveAppearance(root["root"], theme);
         }
         def.identifier = fallbackId;
         if (!readOptStr(root, "identifier", def.identifier, error, "id") ||

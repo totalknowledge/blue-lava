@@ -42,6 +42,12 @@ enum groupFlags = "designer.ui.common";
 enum groupVisible = groupFlags ~ ".visible";
 enum groupEnabled = groupFlags ~ ".enabled";
 enum designerSelectionIdentifier = "designer.ui.selection";
+enum themeNameField = "designer.ui.theme.name";
+enum themeVariantField = "designer.ui.theme.variant";
+enum themeApply = "designer.ui.theme.apply";
+enum themePublish = "designer.ui.theme.publish";
+enum themeReset = "designer.ui.theme.reset";
+enum themeSummary = "designer.ui.theme.summary";
 enum languageSelector = "designer.ui.locale";
 enum languageExtract = "designer.ui.extract";
 enum languageManage = "designer.ui.languages";
@@ -158,6 +164,9 @@ enum layoutHorizontal = layoutDialog ~ ".horizontal";
 enum layoutVertical = layoutDialog ~ ".vertical";
 enum layoutSpacing = layoutDialog ~ ".spacing";
 enum layoutGap = layoutDialog ~ ".gap";
+enum styleInsets = layoutDialog ~ ".insets";
+enum styleInsetX = styleInsets ~ ".x";
+enum styleInsetY = styleInsets ~ ".y";
 enum layoutPadding = layoutDialog ~ ".padding";
 enum layoutError = layoutDialog ~ ".error";
 enum typographyButton = "designer.ui.typography";
@@ -839,6 +848,12 @@ private UiControlDescription designerPage()
         common,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,
+        pair("designer.ui.theme.names", designerField(themeNameField, "Screen theme", "Theme name"),
+            designerField(themeVariantField, "Variant", "Type default")),
+        pair("designer.ui.theme.actions", designerButton(themeApply, "Apply", "Use this theme on the screen and this variant on the selected control"),
+            designerButton(themePublish, "Publish style", "Create or update the shared style from this control’s local values")),
+        designerButton(themeReset, "Reset local style", "Clear local style, state artwork, padding and gap"),
+        wrappedLabel(themeSummary, "Using built-in defaults."),
         wrappedLabel(languageStatus, "Localization"),
         designerField(languageName, "Locale", "en, fr-CA, ja, ar"),
         designerField(languageDefault, "Default", "Fallback locale"),
@@ -1067,6 +1082,8 @@ UiControlDescription[] layoutFields()
             select(layoutVertical, "Children vertically")),
         pair(layoutSpacing, designerField(layoutGap, "Gap between children (px)", "0"),
             designerField(layoutPadding, "Padding (px)", "0")),
+        pair(styleInsets, designerField(styleInsetX, "Content padding X (px)", "Inherit"),
+            designerField(styleInsetY, "Content padding Y (px)", "Inherit")),
         wrappedLabel(layoutError, ""),
     ];
 }

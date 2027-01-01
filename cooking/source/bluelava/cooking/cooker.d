@@ -2331,7 +2331,7 @@ final class ContentCooker
             case "ui":
             {
                 UiDefinition uiDef;
-                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error))
+                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error, f.absolutePath))
                 {
                     return false;
                 }
@@ -2610,7 +2610,7 @@ final class ContentCooker
                         producedPointers, producedDigests, error);
                 }
                 UiDefinition uiDef;
-                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error))
+                if (!parseUiDefinitionJson(readText(f.absolutePath), stem, uiDef, error, f.absolutePath))
                 {
                     return false;
                 }
@@ -3028,7 +3028,13 @@ final class ContentCooker
                 item.sha256Hex = hashSourceFile(entry, known);
                 // Recompile UI definitions cached before labels inherited the flat style.
                 if (item.category == "ui" && extension(rel).toLower() == ".json")
-                    item.sha256Hex = sha256HexString(cast(const(ubyte)[]) ("ui-v2:" ~ item.sha256Hex));
+                {
+                    import std.json : parseJSON;
+                    string dependency;
+                    try { dependency = screenThemeSource(entry.name, parseJSON(readText(entry.name))); }
+                    catch (Exception) { dependency = "invalid"; } // Normal parsing reports the screen and cause.
+                    item.sha256Hex = sha256HexString(cast(const(ubyte)[]) ("ui-v2:" ~ item.sha256Hex ~ dependency));
+                }
                 files ~= item;
             }
         }

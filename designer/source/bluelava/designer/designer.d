@@ -10397,6 +10397,71 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return false;
     }
 
+    private void showThemeFields()
+    {
+        bool single = uiDocument !is null && uiRows.length == 1;
+        foreach (id; [themeNameField, themeVariantField, themePublish, themeApply, themeReset])
+            cast(void) ui.setEnabled(ui.findControl(id), single);
+        setField(themeNameField, uiDocument is null ? null : uiDocument.projectTheme);
+        setField(themeVariantField, single ? uiDocument.themeVariant(uiSelected) : null);
+        string summary = "Select one control to edit a shared style.";
+        if (single)
+        {
+            try
+            {
+                summary = uiDocument.appearanceSummary(uiSelected);
+                string folder = buildPath(uiDocument.sourceRoot(), ".bluelava", "themes");
+                import std.file : dirEntries, SpanMode;
+                import std.array : join;
+                string[] names;
+                if (exists(folder))
+                    foreach (entry; dirEntries(folder, "*.json", SpanMode.shallow))
+                        names ~= stripExtension(baseName(entry.name));
+                if (names.length) summary = "Themes · " ~ names.sort().join(", ") ~ "\n" ~ summary;
+            }
+            catch (Exception ex) { summary = ex.msg; }
+        }
+        setField(themeSummary, summary);
+    }
+
+    private void themeAction(string action)
+    {
+        import bluelava.cooking.source_parser : projectThemePath, parseUiDefinitionJson;
+        import bluelava.modules.ui.api : UiDefinition, validateUiDefinition;
+        import std.exception : enforce;
+        if (uiDocument is null || uiRows.length != 1) return;
+        string name = fieldText(themeNameField).strip;
+        string variant = fieldText(themeVariantField).strip;
+        bool publish = action == themePublish;
+        commitInterfaceFields();
+        if (uiDirty) return;
+        string error;
+        try
+        {
+            auto path = uiDocument.path;
+            auto draft = InterfaceDocument.load(path, error);
+            enforce(draft !is null, error);
+            auto before = captureFiles([path, publish ? projectThemePath(path, name) : null]);
+            scope (failure) foreach (state; before) state.restore(error);
+            if (action == themeReset) draft.resetAppearance(uiSelected);
+            else draft.applyTheme(uiSelected, name, variant, publish);
+            UiDefinition definition;
+            enforce(parseUiDefinitionJson(draft.toJsonText(), baseName(path), definition, error, path), error);
+            UiFailure failure;
+            enforce(validateUiDefinition(definition, failure) == UiStatus.success, failure.describe());
+            enforce(draft.save(error), error);
+            string label = publish ? "Publish shared style" : action == themeApply ? "Apply theme" : "Reset local style";
+            cast(void) history("ui:" ~ path).record(label, before);
+            reloadInterface();
+            showStatus(label ~ " saved.");
+        }
+        catch (Exception ex)
+        {
+            setField(designerProblemIdentifier, ex.msg);
+            showStatus(ex.msg);
+        }
+    }
+
     private void showInterfaceInspector()
     {
         applyingFields = true;
@@ -10443,6 +10508,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
         }
         setField(designerSelectionIdentifier, selection);
+        showThemeFields();
         setField(designerIdentifierField, identifier);
         showLanguageFields(identifier, text);
         setField(designerTextField, text);
@@ -11542,6 +11608,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             uiDirty = true;
             saveInterface("Change button style");
+            showThemeFields();
             if (canvas !is null)
             {
                 canvas.show(uiDocument, uiSelected, uiShowHidden, buttonPreview, uiRows);
@@ -11771,6 +11838,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         setField(layoutGap, layoutText(value.gap));
         setField(layoutPadding, layoutText(value.padding));
+        cast(void) ui.setVisible(ui.findControl(styleInsets), kind == "button" || kind == "label");
+        setField(styleInsetX, uiDocument.stylePadding(uiSelected, "paddingX"));
+        setField(styleInsetY, uiDocument.stylePadding(uiSelected, "paddingY"));
         setField(layoutError, "");
         openDialog(layoutDialog);
     }
@@ -11891,9 +11961,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        bool insets = kind == "button" || kind == "label";
+        string x = fieldText(styleInsetX).strip, y = fieldText(styleInsetY).strip;
+        double checked;
+        if (insets && ((x.length && !layoutNumber(styleInsetX, "Content padding X", checked)) ||
+            (y.length && !layoutNumber(styleInsetY, "Content padding Y", checked)))) return;
         closeDialog(layoutDialog);
         editInterface((out string error) {
-            return uiDocument.setLayout(uiSelected, value, error) ? uiSelected : size_t.max;
+            bool changed = uiDocument.setLayout(uiSelected, value, error);
+            if (!error.length && insets) changed |= uiDocument.setStylePadding(uiSelected, x, y);
+            return changed ? uiSelected : size_t.max;
         }, "Changed layout.");
     }
 
@@ -12276,6 +12353,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 auto active = rows.canFind(hit) ? hit : rows.length ? rows[$-1] : size_t.max;
                 selectInterfaceRow(active, true, rows);
             }
+            return true;
+        }
+        if (event.kind == UiEventKind.activated &&
+            [themeApply, themePublish, themeReset].canFind(event.controlIdentifier))
+        {
+            themeAction(event.controlIdentifier);
             return true;
         }
         if (event.controlIdentifier == languageSelector && event.kind == UiEventKind.dropdownSelectionChanged)
