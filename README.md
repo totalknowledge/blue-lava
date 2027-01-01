@@ -176,6 +176,30 @@ Each paste assigns new IDs and takes one undo step. Designer reports skipped
 links to missing targets. Selecting both a parent and its child copies the
 child once.
 
+### Adjust lighting, fog and post-processing
+
+In Domain Modeler, select the entity that owns the scene and choose
+**Fog and post-processing**. This adds or opens `bluelava.scene.effects`.
+**Inherit** keeps the scene's global fog. Choose **off**, **linear** or
+**exponential** to override it. Visibility range uses scene units and RGB
+channels run from 0 to 1. Local fog in the scene still takes precedence.
+
+Sulfur applies the built-in effects in a fixed order. Adjust ambient
+occlusion and bloom, choose **none**, **reinhard** or **aces** for tone
+mapping, then set brightness, contrast, saturation and tint. The effects
+start disabled. Use **Game camera** to check the result from the Player's
+viewpoint.
+
+Add a point or directional light and select **Light settings** to open
+`bluelava.scene.light`. Choose point, directional, spot, ambient or area.
+Move the entity to position the light. Direction is a nonzero vector,
+spot angles are in radians, and area lights support rectangle, disk and
+sphere shapes. Shadows also depend on the Player's graphics settings.
+
+Changes save to the prefab and refresh the viewport. Ctrl+Z and Ctrl+Y
+undo and redo each change. Scenes without the new components keep their
+existing settings. These are real-time effects and require no light bake.
+
 ### Edit a material while looking at the mesh
 
 In the Domain Modeler select an entity, open **Entity preview** and choose **All sections** or a section number. A number selects that section on each mesh of the entity. Enter a color such as `#CF9343` and drag the sliders. The preview updates before you release the slider.

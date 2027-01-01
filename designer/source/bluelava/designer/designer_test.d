@@ -9460,6 +9460,94 @@ unittest
     assert(readProjectComposition(project).nodes.length > composition.nodes.length);
 }
 
+unittest
+{
+    string root = scratchDirectory("appearance");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "room");
+    writeBareProject(project, "room", "Room");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"room","startupDomains":[{"identifier":"world"}],
+        "startupInstances":[{"domainIdentifier":"world","prefabIdentifier":"room"}]}`);
+    string path = buildPath(game, "prefab", "room.json");
+    string original = `{"identifier":"room","entities":[{"localId":"room","name":"Room","components":[
+        {"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:room.x3d"}}]},
+        {"localId":"sun","name":"Sun","components":[{"typeIdentifier":"bluelava.scene.mount",
+        "properties":{"scene":"content://@scene:designer/directional-light.x3d"}}]}]}`;
+    write(path, original);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    void select(string name)
+    {
+        auto projectData = readProjectComposition(project);
+        foreach (i, node; projectData.nodes)
+            if (node.kind == CompositionNodeKind.entity && node.name == name)
+            {
+                controller.viewportSelected(i);
+                return;
+            }
+        assert(false);
+    }
+    string field(string type, string key)
+    {
+        foreach (i, property; componentProperties(type, JSONValue.init, false))
+            if (property.key == key) return DesignerController.propertyFieldIdentifier(i);
+        assert(false, key);
+    }
+    select("Room");
+    assert(readText(path) == original && ui.visible[editEffects]);
+    controller.onUiEvent(buttonEvent(editEffects));
+    UiEvent change;
+    change.controlIdentifier = field(effectsType, "fogMode");
+    assert(ui.created[change.controlIdentifier].kind == UiControlKind.dropdown);
+    change.kind = UiEventKind.dropdownSelectionChanged;
+    change.itemId = 4;
+    controller.onUiEvent(change);
+    auto saved = readText(path);
+    assert(parseJSON(saved)["entities"][0]["components"][1]["properties"]["fogMode"].str == "exponential", saved);
+    change.kind = UiEventKind.focusLost;
+    change.controlIdentifier = field(effectsType, "occlusionSamples");
+    ui.texts[change.controlIdentifier] = "3.5";
+    controller.onUiEvent(change);
+    assert(readText(path) == saved);
+    ui.texts[change.controlIdentifier] = "12";
+    controller.onUiEvent(change);
+    auto updated = readText(path);
+    assert(parseJSON(updated)["entities"][0]["components"][1]["properties"]["occlusionSamples"].integer == 12);
+    InputActionState action;
+    action.phase = InputActionPhase.pressed;
+    action.action = "designer.edit.undo";
+    controller.onInputAction(action);
+    assert(readText(path) == saved);
+    action.action = "designer.edit.redo";
+    controller.onInputAction(action);
+    assert(readText(path) == updated);
+    select("Sun");
+    assert(ui.visible[editLight]);
+    controller.onUiEvent(buttonEvent(editLight));
+    change.controlIdentifier = field(lightType, "lightType");
+    change.kind = UiEventKind.dropdownSelectionChanged;
+    change.itemId = 3;
+    controller.onUiEvent(change);
+    auto reopened = readProjectComposition(project);
+    bool found;
+    foreach (node; reopened.nodes)
+        if (node.name == lightType)
+        {
+            assert(node.properties["lightType"].str == "spot");
+            found = true;
+        }
+    assert(found);
+    foreach (invalid; [`{"innerCone":1,"outerCone":0.5}`, `{"directionZ":0}`, `{"red":2}`])
+        assert(appearanceProblem(lightType, parseJSON(invalid)).length);
+    foreach (invalid; [`{"visibilityRange":0}`, `{"bloomSpread":8}`, `{"occlusionSamples":33}`])
+        assert(appearanceProblem(effectsType, parseJSON(invalid)).length);
+}
+
 // Edits keep the hierarchy's expanded branches, scroll position and selection, and new objects come
 // into view with the least scrolling.
 unittest

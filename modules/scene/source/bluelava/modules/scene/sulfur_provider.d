@@ -45,6 +45,8 @@ enum sulfurSceneResourceClass = "bluelava.scene.sulfur";
 /// render an instance through Sulfur's Scene and Graphics APIs.
 interface SulfurSceneAccess
 {
+    SceneEffectsComponent effects(SceneInstanceHandle handle);
+    bool requestsShadows(SceneInstanceHandle handle);
     /// Borrowed: valid until the instance is destroyed, and used by one host caller at a time on
     /// the runtime owner thread. Never destroy it.
     sulfur_scene_instance* nativeInstance(SceneInstanceHandle instance);
@@ -475,6 +477,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         sulfur_scene_instance* native;
         sulfur_scene_document_runtime* behavior;
         InstanceEnvironment environment;
+        SceneEffectsComponent effects;
+        uint fogDefinition = uint.max;
         float aspect = 1;
         SulfurSceneAudioAccess audio;
         sulfur_audio_renderer* audioRenderer;
@@ -647,6 +651,13 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         SceneEnvironmentComponent* environmentComponent;
         SceneParticlesComponent* particlesComponent;
         SceneMaterialComponent* materialComponent;
+        SceneEffectsComponent* effectsComponent;
+        SceneLightComponent* lightComponent;
+        SceneLightComponent appliedLight;
+        bool effectsApplied, lightApplied;
+        SceneInstanceHandle lightHost;
+        ulong lightRevision;
+        uint lightRoot;
 
         /// What the entity's associations were last brought up to date with; see `upToDate`.
         bool refreshed;
@@ -772,7 +783,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
     private SceneEntity[] sceneEntityList;
     /// This frame's entities whose associations were refreshed, that play a mounted clip, that hold a
     /// particle component, and that hold or held a material component.
-    private SceneEntity[] refreshedEntities, animatedEntities, particleEntities, materialEntities;
+    private SceneEntity[] refreshedEntities, animatedEntities, particleEntities, materialEntities, appearanceEntities;
     /// Entities that gained a scene component since their placements were last settled.
     private SceneEntity[] followedEntities;
     /// The entities a pass over the placements found without one, and the mounts it attaches together.
@@ -810,6 +821,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         if (!registerComponentType!SceneInstanceComponent() || !registerComponentType!SceneNodeComponent() ||
             !registerComponentType!SceneMountComponent() || !registerComponentType!SceneTransformComponent() ||
             !registerComponentType!SceneParticlesComponent() || !registerComponentType!SceneEnvironmentComponent() ||
+            !registerComponentType!SceneEffectsComponent() || !registerComponentType!SceneLightComponent() ||
             !registerComponentType!SceneViewComponent() || !registerComponentType!SceneMaterialComponent())
             return false;
         events = context.eventContext();
@@ -2211,6 +2223,146 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         return true;
     }
 
+    SceneEffectsComponent effects(SceneInstanceHandle handle)
+    {
+        auto target = find(handle);
+        return target is null ? SceneEffectsComponent.init : target.effects;
+    }
+
+    bool requestsShadows(SceneInstanceHandle handle)
+    {
+        foreach (record; appearanceEntities)
+            if (record.lightApplied && record.lightHost == handle && record.appliedLight.enabled &&
+                record.appliedLight.shadows) return true;
+        return false;
+    }
+
+    private static sulfur_status updateFog(Instance target, SceneEffectsComponent next)
+    {
+        enum binding = sulfur_scene_bindable_kind.SULFUR_SCENE_BIND_FOG;
+        // Bind a separate global fog so removing the component restores the document's stack.
+        auto native = target.native;
+        auto old = target.effects;
+        if (old.fogMode == next.fogMode && old.visibilityRange == next.visibilityRange &&
+            old.fogRed == next.fogRed && old.fogGreen == next.fogGreen && old.fogBlue == next.fogBlue)
+            return SULFUR_STATUS_SUCCESS;
+        if (next.fogMode == "inherit")
+        {
+            if (target.fogDefinition == uint.max) return SULFUR_STATUS_SUCCESS;
+            uint occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(native),
+                target.fogDefinition, uint.max);
+            return sulfur_scene_instance_bind(native, binding, occurrence, false, 0);
+        }
+        sulfur_fog fog;
+        fog.enabled = next.fogMode != "off";
+        fog.visibility_range = next.visibilityRange;
+        fog.color = sulfur_vec3f(next.fogRed, next.fogGreen, next.fogBlue);
+        fog.mode = next.fogMode == "exponential" ? sulfur_fog_mode.SULFUR_FOG_EXPONENTIAL :
+            sulfur_fog_mode.SULFUR_FOG_LINEAR;
+        uint occurrence;
+        if (target.fogDefinition == uint.max)
+        {
+            auto node = sulfur_scene_node_default();
+            node.has_fog = true;
+            node.fog = fog;
+            uint definition;
+            auto status = sulfur_scene_instance_add_definition(native, &node, &definition);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            status = sulfur_scene_instance_instantiate(native, definition, uint.max, &occurrence);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            target.fogDefinition = definition;
+        }
+        else
+        {
+            auto status = sulfur_scene_instance_set_definition_fog(native, target.fogDefinition, &fog);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(native),
+                target.fogDefinition, uint.max);
+        }
+        return sulfur_scene_instance_bind(native, binding, occurrence, true, 0);
+    }
+
+    private static sulfur_scene_light makeLight(const SceneLightComponent c)
+    {
+        alias Type = sulfur_light_type;
+        alias Shape = sulfur_light_area_shape;
+        auto light = sulfur_scene_light_default(c.lightType == "directional" ? Type.SULFUR_LIGHT_DIRECTIONAL :
+            c.lightType == "spot" ? Type.SULFUR_LIGHT_SPOT : c.lightType == "ambient" ? Type.SULFUR_LIGHT_AMBIENT :
+            c.lightType == "area" ? Type.SULFUR_LIGHT_AREA : Type.SULFUR_LIGHT_POINT);
+        light.enabled = c.enabled;
+        light.color = sulfur_vec3f(c.red, c.green, c.blue);
+        light.intensity = c.intensity;
+        light.range = c.range;
+        light.range_limited = c.range > 0;
+        light.minimum_distance = c.minimumDistance;
+        light.direction = sulfur_vec3f(c.directionX, c.directionY, c.directionZ);
+        if (c.directionX == 0 && c.directionZ == 0) light.up = sulfur_vec3f(0, 0, 1);
+        light.inner_cone = c.innerCone;
+        light.outer_cone = c.outerCone;
+        light.area_shape = c.areaShape == "disk" ? Shape.SULFUR_LIGHT_AREA_DISK :
+            c.areaShape == "sphere" ? Shape.SULFUR_LIGHT_AREA_SPHERE : Shape.SULFUR_LIGHT_AREA_RECTANGLE;
+        light.width = c.width;
+        light.height = c.height;
+        light.radius = c.radius;
+        light.area_double_sided = c.doubleSided;
+        light.shadow.requested = c.shadows;
+        light.shadow.intensity = c.shadowIntensity;
+        return light;
+    }
+
+    private sulfur_status applyAppearance()
+    {
+        foreach (record; appearanceEntities)
+        {
+            auto effects = componentOf!"effectsComponent"(record);
+            if (auto instance = find(record.instance))
+            {
+                auto next = effects is null ? SceneEffectsComponent.init : *effects;
+                if (instance.effects != next)
+                {
+                    if (next.problem.length) return SULFUR_STATUS_INVALID_ARGUMENT;
+                    auto status = updateFog(instance, next);
+                    if (status != SULFUR_STATUS_SUCCESS) return status;
+                    instance.effects = next;
+                }
+                record.effectsApplied = effects !is null;
+            }
+            auto component = componentOf!"lightComponent"(record);
+            if (component is null && !record.lightApplied) continue;
+            uint root;
+            auto target = representation(record, root);
+            if (target is null) continue;
+            auto revision = sulfur_scene_instance_structure_revision(target.native);
+            if (component !is null && record.lightApplied && record.appliedLight == *component &&
+                record.lightHost == target.handle && record.lightRoot == root && record.lightRevision == revision)
+                continue;
+            if (component !is null && component.problem.length) return SULFUR_STATUS_INVALID_ARGUMENT;
+            auto asset = sulfur_scene_instance_get_asset(target.native);
+            foreach (uint i; 0 .. asset.node_count)
+            {
+                if (root != uint.max && !sulfur_scene_instance_within(target.native, i, root)) continue;
+                sulfur_scene_light* current;
+                if (sulfur_scene_instance_get_occurrence_light_description(target.native, i, &current) !=
+                    SULFUR_STATUS_SUCCESS || current is null) continue;
+                sulfur_scene_light light;
+                if (component !is null)
+                {
+                    light = makeLight(*component);
+                    light.position = current.position;
+                }
+                auto status = sulfur_scene_instance_set_occurrence_light(target.native, i,
+                    component is null ? null : &light);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+            record.lightApplied = component !is null;
+            if (component !is null) record.appliedLight = *component;
+            record.lightHost = target.handle;
+            record.lightRevision = revision;
+            record.lightRoot = root;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
     SceneStatus setLightColor(EntityReference entity, float red, float green, float blue, out SceneFailure failure)
     {
         uint scope_;
@@ -2329,6 +2481,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             record.transformComponent = components.get!SceneTransformComponent(record.entity);
             record.environmentComponent = components.get!SceneEnvironmentComponent(record.entity);
             record.particlesComponent = components.get!SceneParticlesComponent(record.entity);
+            record.effectsComponent = components.get!SceneEffectsComponent(record.entity);
+            record.lightComponent = components.get!SceneLightComponent(record.entity);
             record.materialComponent = components.get!SceneMaterialComponent(record.entity);
             record.componentLayout = layout;
         }
@@ -3351,6 +3505,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         refreshedEntities = refreshedEntities[0 .. 0].assumeSafeAppend();
         animatedEntities = animatedEntities[0 .. 0].assumeSafeAppend();
         particleEntities = particleEntities[0 .. 0].assumeSafeAppend();
+        appearanceEntities = appearanceEntities[0 .. 0].assumeSafeAppend();
         materialEntities = materialEntities[0 .. 0].assumeSafeAppend();
         cast(void) takeFollowedEntities();
         detachMounts();
@@ -3362,6 +3517,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 animatedEntities ~= record;
             if (componentOf!"particlesComponent"(record) !is null)
                 particleEntities ~= record;
+            if (record.lightApplied || record.effectsApplied || record.lightComponent !is null ||
+                record.effectsComponent !is null) appearanceEntities ~= record;
             if (record.colored || componentOf!"materialComponent"(record) !is null)
                 materialEntities ~= record;
         }
@@ -4107,6 +4264,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         {
             SulfurSceneModule self = cast(SulfurSceneModule) user;
             self.refreshAssociations();
+            auto appearance = self.applyAppearance();
+            if (appearance != SULFUR_STATUS_SUCCESS) return appearance;
             self.bindCameras();
             sulfur_status colored = self.applyMaterials();
             if (colored != SULFUR_STATUS_SUCCESS)
