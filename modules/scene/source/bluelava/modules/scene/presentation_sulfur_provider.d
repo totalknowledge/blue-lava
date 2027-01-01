@@ -15,7 +15,7 @@ import bluelava.modules.graphics.api;
 import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsAccess, SulfurGraphicsFrame,
     sulfurGraphicsModuleIdentifier;
 import bluelava.modules.scene.api;
-import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneViewComponent;
+import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneViewComponent, SceneEffectsComponent;
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SceneInstanceDestroyingEvent, SulfurSceneAccess, SulfurSceneDocumentAccess,
     sceneInstanceDestroyingEventType, sulfurSceneModuleIdentifier;
@@ -65,6 +65,8 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         ScenePresentationHandle handle;
         SceneInstanceHandle instance;
         sulfur_scene_instance* nativeInstance;
+        SceneEffectsComponent effects;
+        bool postWasActive;
         sulfur_graphics_scene_renderer* renderer;
         GraphicsHandle surface;
         ScenePresentationDescription description;
@@ -920,6 +922,12 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
             cameraOccurrence(instance, presentation.description.camera), 1, &cameraPose);
         // Particles move every simulation step while any emitter has particles or emission, so a
         // surface showing them is drawn again, and once more after the effects complete.
+        auto effects = scene.effects(presentation.instance);
+        if (effects != presentation.effects)
+        {
+            presentation.effects = effects;
+            cast(void) graphics.invalidate(presentation.surface);
+        }
         bool particlesLive = sulfur_scene_instance_particles_pending(instance);
         bool readsLive = graphicsAccess.nativePane(presentation.surface) !is null && readsLiveResources(presentation);
         if (!presentation.prepared || presentation.previewChanged || presentation.cameraChanged || readsLive || revision != presentation.revision ||
@@ -958,6 +966,18 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         return SULFUR_STATUS_SUCCESS;
     }
 
+    private static sulfur_post_process postProcess(const SceneEffectsComponent c)
+    {
+        auto post = sulfur_post_process_default();
+        post.ambient_occlusion = sulfur_ambient_occlusion(c.ambientOcclusion, c.occlusionRadius,
+            c.occlusionIntensity, c.occlusionBias, c.occlusionSamples, c.depthAwareFilter);
+        post.bloom = sulfur_bloom(c.bloom, c.bloomThreshold, c.bloomKnee, c.bloomIntensity,
+            c.bloomSpread, c.bloomPasses);
+        post.color = sulfur_color_adjustment(c.colorAdjustment, c.brightness, c.contrast, c.saturation,
+            sulfur_vec3f(c.tintRed, c.tintGreen, c.tintBlue), 0);
+        return post;
+    }
+
     /// The surface's graphics renderer: clears the surface and draws the prepared scene through the
     /// camera at the surface's aspect ratio. A failure is returned from the present phase.
     private void draw(Presentation presentation, GraphicsFrame frame)
@@ -985,7 +1005,17 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         command.depth.write = true;
         command.depth.cull = sulfur_graphics_cull_mode.SULFUR_GRAPHICS_CULL_BACK;
         command.draw_background = presentation.description.drawBackground;
+        auto post = postProcess(presentation.effects);
+        bool active = sulfur_post_process_active(&post);
+        if (active || presentation.postWasActive) command.post_process = &post;
+        presentation.postWasActive = active;
+        alias Tone = sulfur_graphics_tone_map;
+        if (presentation.effects.toneMap == "aces") command.tone_map = Tone.SULFUR_GRAPHICS_TONE_MAP_ACES;
+        if (presentation.effects.toneMap == "reinhard") command.tone_map = Tone.SULFUR_GRAPHICS_TONE_MAP_REINHARD;
         uint effectiveShadowAtlas = presentation.description.shadowAtlasSize;
+        // Match the Modeler atlas for authored light overrides. Player graphics settings still win.
+        if (effectiveShadowAtlas == 0 && scene.requestsShadows(presentation.instance))
+            effectiveShadowAtlas = 1024;
         if (hasConfiguredShadowOverride)
         {
             if (!configuredShadowsEnabled)

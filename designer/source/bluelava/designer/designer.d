@@ -27,6 +27,7 @@ import bluelava.designer.projects : CompositionNode, CompositionNodeKind, Entity
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
     compositionLabel, createSelectionPrefab, createPrefabFile, duplicateEntity,
     designerSceneDirectory, assignTimeline, enableManifestAudio, ensureManifestCapability, ensureSourceFile, newComponent, newEntity,
+    effectsType, lightType, appearanceChoices, appearanceProblem,
     sceneMountComponentType, slugIdentifier, baseColorText, sceneMaterialComponentType, writeBaseColor, writeSceneCamera,
     imageExtensions, importProjectIcon, importInterfaceFont, importScreenBackground, validateScreenArtwork, projectPrefabFiles, removeEntity,
     ComponentProperty, PropertyEditor, appendComponent, audioSourceComponentType, audioSourceProblem,
@@ -5305,6 +5306,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showPhysicsButtons();
         size_t entity = compositionEntity(composition, selectedNode);
         size_t instance;
+        cast(void) ui.setVisible(ui.findControl(editEffects), entity != size_t.max &&
+            entityComponent(composition, entity, sceneInstanceComponentType, instance));
+        string resource = lightResource(entity);
+        cast(void) ui.setVisible(ui.findControl(editLight), entity != size_t.max &&
+            (entityComponent(composition, entity, lightType, instance) ||
+            resource.endsWith("/point-light.x3d") || resource.endsWith("/directional-light.x3d")));
         cast(void) ui.setVisible(ui.findControl(modelerSceneViewIdentifier), entity != size_t.max &&
             entityComponent(composition, entity, sceneInstanceComponentType, instance));
         setField(modelerSceneViewIdentifier, entity != size_t.max && sceneShown(composition, entity) ?
@@ -5331,6 +5338,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         setField(modelerDetailsIdentifier, "");
         UiControlHandle parent = ui.findControl(modelerPropertiesIdentifier);
+        if (!notice.length && node.name == effectsType)
+            notice = "Sulfur applies occlusion, bloom, tone mapping, then color adjustment. Fog range is in scene units.";
         if (notice.length != 0)
         {
             UiControlHandle row;
@@ -5349,7 +5358,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             ulong chosen;
             if (property.kind == PropertyEditor.choice)
             {
-                items = soundChoices(property.value.str, choices, chosen);
+                if (node.name == effectsType || node.name == lightType)
+                {
+                    choices = appearanceChoices(property.key);
+                    foreach (i, option; choices)
+                    {
+                        items ~= UiDropdownItem(i + 1, 0, i + 1, option);
+                        if (property.value.type == JSONType.string && option == property.value.str) chosen = i + 1;
+                    }
+                }
+                else items = soundChoices(property.value.str, choices, chosen);
             }
             UiControlHandle row;
             UiFailure failure;
@@ -5555,6 +5573,46 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// Adds an audio source to the selected entity, or to a new entity when a domain or prefab is
     /// selected. An entity has one component of each type, so its own audio source is selected
     /// instead when it has one.
+    private string lightResource(size_t entity)
+    {
+        size_t mount;
+        return entity != size_t.max && (entityComponent(composition, entity, sceneMountComponentType, mount) ||
+            entityComponent(composition, entity, sceneInstanceComponentType, mount)) ?
+            mountedScene(composition.nodes[mount]) : null;
+    }
+
+    private void editAppearance(string type)
+    {
+        auto entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max) return;
+        auto node = composition.nodes[entity];
+        size_t row, index;
+        if (entityComponent(composition, entity, type, row))
+            index = composition.nodes[row].componentIndex;
+        else
+        {
+            bool directional = lightResource(entity).endsWith("/directional-light.x3d");
+            auto component = type == effectsType ? newComponent(type, "fogMode", "inherit") :
+                newComponent(type, "lightType", directional ? "directional" : "point");
+            if (type == lightType && directional)
+            {
+                import bluelava.designer.json_text : setMember;
+                import std.json : JSONOptions;
+                setMember(component, "properties", parseJSON(`{"lightType":"directional","directionX":-0.3,
+                    "directionY":-1,"directionZ":-0.4}`, JSONOptions.preserveObjectOrder));
+            }
+            auto before = modelerSnapshot();
+            string error;
+            if (!appendComponent(node.prefabPath, node.localId, component, index, error))
+            {
+                showStatus(error);
+                return;
+            }
+            recordModeler("Add " ~ type, before);
+        }
+        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, index);
+    }
+
     private void addAudioSource()
     {
         size_t entity = compositionEntity(composition, selectedNode);
@@ -6128,6 +6186,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 break;
         }
         bool audioSource = node.name == audioSourceComponentType;
+        if (!problem.length && (node.name == effectsType || node.name == lightType))
+        {
+            auto preview = parseJSON(node.properties.type == JSONType.object ? node.properties.toString() : "{}");
+            preview.object[key] = value;
+            problem = appearanceProblem(node.name, preview);
+        }
         if (problem.length == 0 && audioSource)
         {
             string reason = audioSourceProblem(key, value);
@@ -8475,6 +8539,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     addMissingScene();
                 }
                 return true;
+            case editEffects: editAppearance(effectsType); return true;
+            case editLight: editAppearance(lightType); return true;
             case modelerAudioSourceIdentifier:
                 if (selectedAudioSource())
                 {

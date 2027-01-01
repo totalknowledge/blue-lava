@@ -53,6 +53,83 @@ struct SceneViewComponent
     @Editable int stackingOrder = -10;
 }
 
+/// Optional per-instance overrides. Sulfur applies occlusion, bloom, tone mapping and
+/// display color adjustment in that order. "inherit" leaves the document's fog binding alone.
+@Component("bluelava.scene.effects")
+struct SceneEffectsComponent
+{
+    @Editable string fogMode = "inherit";
+    @Editable float visibilityRange = 50;
+    @Editable float fogRed = 1, fogGreen = 1, fogBlue = 1;
+    @Editable bool ambientOcclusion;
+    @Editable float occlusionRadius = 0.5f, occlusionIntensity = 1, occlusionBias = 0.02f;
+    @Editable uint occlusionSamples = 16;
+    @Editable bool depthAwareFilter = true;
+    @Editable bool bloom;
+    @Editable float bloomThreshold = 1, bloomKnee = 0.5f, bloomIntensity = 0.6f, bloomSpread = 3;
+    @Editable uint bloomPasses = 2;
+    @Editable string toneMap = "none";
+    @Editable bool colorAdjustment;
+    @Editable float brightness = 1, contrast = 1, saturation = 1;
+    @Editable float tintRed = 1, tintGreen = 1, tintBlue = 1;
+
+    string problem() const
+    {
+        import std.algorithm : canFind;
+        if (!["inherit", "off", "linear", "exponential"].canFind(fogMode)) return "Unknown fog mode.";
+        if (!["none", "reinhard", "aces"].canFind(toneMap)) return "Unknown tone map.";
+        if (!(visibilityRange > 0 && visibilityRange <= 1e30f)) return "Use a fog range above zero and at most 1e30.";
+        foreach (v; [fogRed, fogGreen, fogBlue])
+            if (!(v >= 0 && v <= 1)) return "Fog color channels must be between 0 and 1.";
+        if (!(occlusionRadius > 0 && occlusionRadius <= 1e6f && occlusionBias >= 0 && occlusionBias <= 1e6f))
+            return "Occlusion radius must be positive and bias nonnegative, both at most 1000000.";
+        if (!(occlusionIntensity >= 0 && occlusionIntensity <= 8 && occlusionSamples >= 4 && occlusionSamples <= 32))
+            return "Use occlusion intensity 0–8 and 4–32 samples.";
+        if (!(bloomThreshold >= 0 && bloomThreshold <= 1e6f && bloomKnee >= 0 && bloomKnee <= 1e6f))
+            return "Bloom threshold and knee must be between 0 and 1000000.";
+        if (!(bloomIntensity >= 0 && bloomIntensity <= 64 && bloomSpread >= 0.5 && bloomSpread <= 6 &&
+            bloomPasses >= 1 && bloomPasses <= 4)) return "Use bloom intensity 0–64, spread 0.5–6 and 1–4 passes.";
+        foreach (v; [brightness, contrast, saturation, tintRed, tintGreen, tintBlue])
+            if (!(v >= 0 && v <= 16)) return "Color adjustments must be between 0 and 16.";
+        return null;
+    }
+}
+
+/// Override the lights in an entity's representation. The transform positions the light.
+@Component("bluelava.scene.light")
+struct SceneLightComponent
+{
+    @Editable bool enabled = true;
+    @Editable string lightType = "point";
+    @Editable float red = 1, green = 1, blue = 1, intensity = 1;
+    @Editable float range = 10, minimumDistance = 0;
+    @Editable float directionX = 0, directionY = 0, directionZ = -1;
+    @Editable float innerCone = 0.3f, outerCone = 0.6f;
+    @Editable string areaShape = "rectangle";
+    @Editable float width = 1, height = 1, radius = 0.5f;
+    @Editable bool doubleSided, shadows;
+    @Editable float shadowIntensity = 1;
+
+    string problem() const
+    {
+        import std.algorithm : canFind;
+        import std.math : isFinite;
+        if (!["point", "directional", "spot", "ambient", "area"].canFind(lightType)) return "Unknown light type.";
+        if (!["rectangle", "disk", "sphere"].canFind(areaShape)) return "Unknown area shape.";
+        static foreach (field; this.tupleof)
+            static if (is(typeof(field) : float))
+                if (!isFinite(cast(float) field)) return "Light values must be finite.";
+        foreach (v; [red, green, blue, shadowIntensity])
+            if (!(v >= 0 && v <= 1)) return "Light color and shadow strength must be between 0 and 1.";
+        if (intensity < 0 || range < 0 || minimumDistance < 0) return "Intensity and distances cannot be negative.";
+        if (directionX == 0 && directionY == 0 && directionZ == 0) return "Light direction cannot be zero.";
+        if (innerCone < 0 || outerCone < innerCone || outerCone > 1.5707964f)
+            return "Use cone angles in radians from zero to pi/2, inner no larger than outer.";
+        if (width <= 0 || height <= 0 || radius <= 0) return "Area dimensions must be positive.";
+        return null;
+    }
+}
+
 /// Represents an entity by the authored node named `node` in the scene instance of its host. The
 /// node stays part of the host's scene: binding it neither creates nor removes anything in the scene.
 @Component("bluelava.scene.node")

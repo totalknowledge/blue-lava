@@ -1802,6 +1802,78 @@ enum string physicsCapabilityName = physicsCapability;
 enum string gameplayTransformAuthority = "gameplay";
 enum string physicsTransformAuthority = "physics";
 
+enum effectsType = "bluelava.scene.effects";
+enum lightType = "bluelava.scene.light";
+
+string[] appearanceChoices(string key)
+{
+    switch (key)
+    {
+        case "fogMode": return ["inherit", "off", "linear", "exponential"];
+        case "toneMap": return ["none", "reinhard", "aces"];
+        case "lightType": return ["point", "directional", "spot", "ambient", "area"];
+        case "areaShape": return ["rectangle", "disk", "sphere"];
+        default: return null;
+    }
+}
+
+// Use the runtime's field types and initial values even for properties absent from the prefab.
+private ComponentProperty[] appearanceFields(T)(JSONValue[string] saved)
+{
+    import std.ascii : isUpper, toLower, toUpper;
+    ComponentProperty[] result;
+    T defaults;
+    static foreach (i; 0 .. T.tupleof.length)
+    {{
+        enum key = __traits(identifier, T.tupleof[i]);
+        string label;
+        foreach (j, c; key)
+        {
+            if (j && isUpper(c)) label ~= " ";
+            label ~= j ? toLower(c) : toUpper(c);
+        }
+        if (key == "innerCone" || key == "outerCone") label ~= " (rad)";
+        auto initial = JSONValue(defaults.tupleof[i]);
+        auto kind = appearanceChoices(key).length ? PropertyEditor.choice : propertyEditor(initial);
+        result ~= ComponentProperty(key, label, saved.get(key, initial), kind);
+    }}
+    return result;
+}
+
+private string checkAppearance(T)(JSONValue properties)
+{
+    T component;
+    static foreach (i; 0 .. T.tupleof.length)
+    {{
+        enum key = __traits(identifier, T.tupleof[i]);
+        if (auto value = key in properties)
+        {
+            static if (is(typeof(component.tupleof[i]) == bool)) component.tupleof[i] = value.boolean;
+            else static if (is(typeof(component.tupleof[i]) == string)) component.tupleof[i] = value.str;
+            else static if (is(typeof(component.tupleof[i]) == uint))
+            {
+                auto number = value.get!double;
+                if (!(number >= 0 && number <= uint.max) || cast(uint) number != number)
+                    return key ~ " must be a nonnegative whole number.";
+                component.tupleof[i] = cast(uint) number;
+            }
+            else component.tupleof[i] = cast(float) value.get!double;
+        }
+    }}
+    return component.problem();
+}
+
+string appearanceProblem(string type, JSONValue properties)
+{
+    import bluelava.modules.scene.entity_api : SceneEffectsComponent, SceneLightComponent;
+    try
+    {
+        return type == effectsType ? checkAppearance!SceneEffectsComponent(properties) :
+            checkAppearance!SceneLightComponent(properties);
+    }
+    catch (Exception ex) { return ex.msg; }
+}
+
 /// The properties of a component of type `typeIdentifier` holding `properties`: the saved ones
 /// sorted by name, or for an audio source every setting it has, with the runtime's default for
 /// each one that is not saved. `placed` is whether the audio source's entity shows a scene, which
@@ -1814,6 +1886,9 @@ ComponentProperty[] componentProperties(string typeIdentifier, JSONValue propert
     {
         saved = properties.object;
     }
+    import bluelava.modules.scene.entity_api : SceneEffectsComponent, SceneLightComponent;
+    if (typeIdentifier == effectsType) return appearanceFields!SceneEffectsComponent(saved);
+    if (typeIdentifier == lightType) return appearanceFields!SceneLightComponent(saved);
     if (typeIdentifier == audioSourceComponentType)
     {
         void setting(T)(string key, string label, T initial)
