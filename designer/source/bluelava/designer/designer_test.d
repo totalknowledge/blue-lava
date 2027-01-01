@@ -10448,6 +10448,115 @@ unittest
     assert(!exists(trace));
 }
 
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport, NavigationPainter, NavigationOverlay;
+    import bluelava.modules.scene.entity_api : SceneNavigationComponent;
+    import bluelava.core.navigation : Navigation;
+    import bluelava.core.prefab_model : Prefab;
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+
+    static final class View : BlackHole!DomainViewport, NavigationPainter
+    {
+        NavigationOverlay overlay;
+        void navigation(NavigationOverlay value) { overlay = value; }
+    }
+
+    string root = scratchDirectory("navigation");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    auto game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"yard","title":"Yard","version":"1.0.0",
+        "license":"MIT","supportedEnvironments":["headless"],"requiredCapabilities":["bluelava.scene"],
+        "startupDomains":[{"identifier":"level","stepMode":"fixed"}],
+        "startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"yard"}]}`);
+    auto file = buildPath(game, "prefab", "yard.json");
+    write(file, `{"identifier":"yard","entities":[{"localId":"floor","name":"Floor","components":[
+        {"typeIdentifier":"bluelava.scene.mount","properties":{"scene":"content://@scene:floor.x3d"}},
+        {"typeIdentifier":"bluelava.scene.transform","properties":{"translationX":3}}]}]}`);
+    mkdirRecurse(buildPath(game, "scene"));
+    write(buildPath(game, "scene", "floor.x3d"), `<X3D profile="Interchange" version="3.3"><Scene><Shape><Box size="10 1 10"/></Shape></Scene></X3D>`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto viewport = new View;
+    controller.attachViewport(viewport);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    UiEvent selection;
+    selection.controlIdentifier = modelerHierarchyIdentifier;
+    selection.kind = UiEventKind.collectionSelectionChanged;
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text == "Floor") selection.itemId = id;
+    controller.onUiEvent(selection);
+    void press(string action) { controller.onUiEvent(buttonEvent(navPrefix ~ action)); }
+    press("toggle");
+    assert(viewport.overlay !is null);
+    ui.texts[navPrefix ~ "basis"] = "xyz";
+    ui.texts[navPrefix ~ "unitMeters"] = "0.5";
+    viewport.overlay.stroke([-4,-3], [4,3]);
+    press("Block");
+    viewport.overlay.stroke([0,-3], [0,3]);
+    press("Walk");
+    viewport.overlay.stroke([0,0], [0,0]);
+    press("Ceiling");
+    viewport.overlay.stroke([0,0], [0,0]);
+    press("Start");
+    viewport.overlay.stroke([-2,0], [-2,0]);
+    press("End");
+    viewport.overlay.stroke([2,0], [2,0]);
+    assert(!viewport.overlay.cooked);
+    press("Cook & save");
+    assert(viewport.overlay !is null && viewport.overlay.route.status == "ok", ui.texts[navPrefix ~ "status"]);
+    auto preview = viewport.overlay.route.waypoints;
+    assert(preview.length == 5);
+    press("toggle");
+    press("toggle");
+    assert(viewport.overlay.route.waypoints == preview);
+    ui.texts[navPrefix ~ "radius"] = "0.6";
+    press("Cook & save");
+    assert(viewport.overlay.route.status == "unreachable", ui.texts[navPrefix ~ "status"]);
+    press("Link");
+    viewport.overlay.stroke([-2,0], [2,0]);
+    assert(!viewport.overlay.cooked && !viewport.overlay.route.waypoints.length);
+    auto grid = viewport.overlay.grid;
+    assert(grid.path(grid.start, grid.goal, 0.6, 1).waypoints.length == 2);
+    assert(grid.path(grid.goal, grid.start, 0.6, 1).status == "unreachable");
+    press("Undo stroke");
+    press("Cook & save");
+    press("toggle");
+    write(buildPath(game, "scene", "floor.x3d"), readText(buildPath(game, "scene", "floor.x3d")).replace("10 1 10", "9 1 9"));
+    press("toggle");
+    assert(!viewport.overlay.cooked && !viewport.overlay.route.waypoints.length);
+    press("Cook & save");
+    auto report = (new ContentCooker).cookProject(project);
+    assert(report.ok, report.diagnostics.to!string);
+    auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+    assert(db !is null);
+    scope (exit) db.destroy();
+    Prefab prefab;
+    string error;
+    assert(db.loadPrefab("yard", prefab, error), error);
+    auto surface = prefab.entities[0].components[2].properties[0].value.stringValue;
+    assert(!surface.canFind("strokes"));
+    auto cooked = Navigation.load(surface);
+    assert(cooked.basis == "xyz" && cooked.unitMeters == 0.5);
+    auto weighted = Navigation.paint(parseJSON(`{"basis":"xzy","unitMeters":1,"step":1,"elevation":0,
+        "strokes":[["Walk",[0,0],[2,1],1],["Cost",[1,0],[1,0],9]]}`));
+    assert(Navigation.load(weighted.cook()).path([0,0], [2,0], 0.25, 1).waypoints.length == 5);
+    auto component = SceneNavigationComponent(surface);
+    auto a = preview[0], b = preview[$-1];
+    assert(component.query(a, b, 0.25, 1.8).waypoints == preview);
+    assert(component.query(a, b, 0.6, 1.8).status == "unreachable");
+    assert(component.query(a, b, 0.25, 2.1).status == "unreachable");
+    assert(component.query(a, b, -1, 1).status == "invalid");
+    assert(parseJSON(component.query(a, b, 0.25, 1).json())["waypoints"].array.length == 5);
+}
+
+
 // The dragged edge follows the pointer and the opposite one stays, within the size limits.
 unittest
 {
