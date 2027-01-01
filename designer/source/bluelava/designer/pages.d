@@ -563,6 +563,7 @@ private UiControlDescription designerPage()
         minHeight: 120,
     };
     tree.collection.allowEmpty = true;
+    tree.collection.multiple = true;
     tree.collection.emptyText = "Choose or create an interface file.";
     tree.collection.tree = true;
     UiControlDescription palette = sideColumn("designer.ui.palette", "Palette",

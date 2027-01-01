@@ -157,6 +157,25 @@ Select an action to see what triggers it and what uses it. **Triggered by** list
 
 In **Script Editor**, suggestions for Blue Lava functions and your project's functions appear under the code as you type JavaScript or Python. Click one, or press Ctrl+Space for the first. Inside a call, Designer shows the current argument and which API the function needs. It tells you when the script does not request that API or the project does not allow it, and never changes either. **Go to definition** (F12) opens the project function at the caret, and the button beside **Registered handlers** opens the function of a handler. **Find in project** (Ctrl+Shift+F) lists every line that holds the name, with its file and line number. Definitions cover JavaScript, TypeScript, Python, Java and D. Search covers every script file the page lists, up to 256 KB each. Save a file to find its new functions from other files. Designer reads the files without running them.
 
+### Copy a selection to another domain or screen
+
+In Domain Modeler, select entities in the hierarchy or viewport. In UI
+Designer, select controls in the Controls tree. Use **Edit → Copy** (Ctrl+C),
+choose a destination in the same project, then **Edit → Paste** (Ctrl+V).
+Ctrl+D still duplicates in place. While typing, clipboard commands and
+Select All apply to the text field.
+
+- Select a destination prefab or scene for entities. Copying a scene host
+  includes its placed entities. When moving a mount to a different scene,
+  Designer places it at the scene root and reports any named parent it cleared.
+- Select a container to paste controls inside it, or a leaf to paste after it.
+  The screen root itself cannot be copied. Bindings, actions, handlers and
+  layout travel with each copied subtree.
+
+Each paste assigns new IDs and takes one undo step. Designer reports skipped
+links to missing targets. Selecting both a parent and its child copies the
+child once.
+
 ### Edit a material while looking at the mesh
 
 In the Domain Modeler select an entity, open **Entity preview** and choose **All sections** or a section number. A number selects that section on each mesh of the entity. Enter a color such as `#CF9343` and drag the sliders. The preview updates before you release the slider.

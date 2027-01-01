@@ -21,7 +21,7 @@ import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInt
 import core.time : MonoTime;
 import bluelava.designer.pages;
 import bluelava.designer.particles;
-import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityEdit, ModFilesystemAccess,
+import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityClipboard, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
     appendEntity, appendStartupDomain, appendStartupInstance, compositionDomain, compositionEntity,
@@ -121,6 +121,8 @@ enum moveBrowseIdentifier = "designer.dialog.move.browse";
 enum directoryBrowseIdentifier = "designer.dialog.directory.browse";
 enum browseDialogIdentifier = "designer.dialog.browse";
 private enum editContextIdentifier = "designer.edit";
+private enum copyAction = "designer.edit.copy";
+private enum pasteAction = "designer.edit.paste";
 private enum undoAction = "designer.edit.undo";
 private enum redoAction = "designer.edit.redo";
 private enum scriptContextIdentifier = "designer.script";
@@ -1683,10 +1685,103 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return true;
     }
 
+    private EntityClipboard entityClip;
+    private ControlClipboard controlClip;
+    private string clipProject;
+
+    private uint hierarchyEdits()
+    {
+        if (previewOpen || openModals.length || designerModalOpen()) return 0;
+        uint edits;
+        bool sameProject = clipProject == projects.openProjectPath();
+        if (shownPage == modelerPageIdentifier)
+        {
+            if (selectedEntities.length) edits |= UiTextEdit.copy;
+            if (sameProject && entityClip.entries.length && selectedNode < composition.nodes.length &&
+                composition.nodes[selectedNode].kind != CompositionNodeKind.manifest && targetPrefab() != size_t.max)
+                edits |= UiTextEdit.paste;
+        }
+        else if (shownPage == designerPageIdentifier && uiDocument !is null)
+        {
+            if (uiSelected > 0 && uiSelected < uiDocument.nodes.length) edits |= UiTextEdit.copy;
+            if (sameProject && controlClip.roots.length) edits |= UiTextEdit.paste;
+        }
+        return edits;
+    }
+
+    private void hierarchyEdit(UiTextEdit edit)
+    {
+        if (!(hierarchyEdits() & edit))
+        {
+            showStatus(edit == UiTextEdit.copy ? "Select entities or non-root controls to copy." :
+                "Choose a compatible prefab or interface in the same project.");
+            return;
+        }
+        bool modeler = shownPage == modelerPageIdentifier;
+        string error;
+        if (edit == UiTextEdit.copy)
+        {
+            EntityClipboard entities;
+            ControlClipboard controls;
+            if (modeler)
+            {
+                entities = EntityClipboard.capture(composition, selectedEntities, error);
+                if (error.length) { showStatus(error); return; }
+            }
+            else
+            {
+                commitInterfaceFields();
+                size_t[] rows;
+                foreach (id; ui.collectionSelectedItems(ui.findControl(designerTreeIdentifier)))
+                    if (id > uiTreeIdBase && id - uiTreeIdBase <= uiDocument.nodes.length)
+                        rows ~= cast(size_t)(id - uiTreeIdBase - 1);
+                if (!rows.length) rows ~= uiSelected;
+                controls = uiDocument.copyControls(rows);
+                if (!controls.roots.length) { showStatus("Select controls below the root."); return; }
+            }
+            clipProject = projects.openProjectPath();
+            entityClip = entities;
+            controlClip = controls;
+            showStatus(modeler ? "Copied entities." : "Copied controls.");
+            return;
+        }
+        if (!modeler)
+        {
+            string warning;
+            editInterface((out string issue) {
+                auto row = uiDocument.pasteControls(controlClip, uiSelected, issue);
+                if (row == size_t.max) return row;
+                warning = issue;
+                // Repeated pastes of a container should be siblings, never recursively nested.
+                return uiDocument.nodes[row].container ? uiDocument.nodes[row].parent : row;
+            }, "Pasted controls.");
+            if (warning.length) showStatus(warning);
+            return;
+        }
+        auto prefab = targetPrefab();
+        string path = composition.nodes[prefab].prefabPath;
+        auto selected = compositionEntity(composition, selectedNode);
+        string host;
+        if (selected < composition.nodes.length)
+        {
+            auto node = composition.nodes[selected];
+            host = prefabScenes(composition, prefab).canFind(selected) ? node.localId : node.sceneHost;
+        }
+        if (!host.length) host = sceneHost(prefab);
+        auto before = captureFiles([path]);
+        string first;
+        if (!entityClip.paste(path, host, first, error)) { showStatus(error); return; }
+        recordModeler("Paste entities", before);
+        reloadComposition(path, first, CompositionNodeKind.entity);
+        showStatus("Pasted entities. " ~ error);
+    }
+
     private void showEditMenu()
     {
         uint edits;
-        if (auto editing = cast(UiTextEditing) ui)
+        if (!editFieldIdentifier.length)
+            edits = hierarchyEdits();
+        else if (auto editing = cast(UiTextEditing) ui)
         {
             restoreEditField();
             cast(void) editing.textEdits(editField, edits);
@@ -1708,6 +1803,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case editPasteItem: edit = UiTextEdit.paste; break;
             case editSelectAllItem: edit = UiTextEdit.selectAll; break;
             default: return;
+        }
+        if (!editFieldIdentifier.length && (edit == UiTextEdit.copy || edit == UiTextEdit.paste))
+        {
+            hierarchyEdit(edit);
+            return;
         }
         auto editing = cast(UiTextEditing) ui;
         if (editing is null)
@@ -2981,7 +3081,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
-        foreach (identifier, name; [undoAction: "Undo", redoAction: "Redo"])
+        foreach (identifier, name; [undoAction: "Undo", redoAction: "Redo", copyAction: "Copy", pasteAction: "Paste"])
         {
             InputActionDefinition action;
             action.identifier = identifier;
@@ -3007,6 +3107,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         enum uint control = InputModifier.control, shift = InputModifier.shift, alt = InputModifier.alt;
         foreach (key; [
+            Key("designer.edit.copy.ctrl-c", editContextIdentifier, copyAction, "key.c", control, shift | alt),
+            Key("designer.edit.paste.ctrl-v", editContextIdentifier, pasteAction, "key.v", control, shift | alt),
             Key("designer.edit.undo.ctrl-z", editContextIdentifier, undoAction, "key.z", control, shift),
             Key("designer.edit.redo.ctrl-y", editContextIdentifier, redoAction, "key.y", control, shift),
             Key("designer.edit.redo.ctrl-shift-z", editContextIdentifier, redoAction, "key.z", control | shift, 0),
@@ -3164,6 +3266,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        if (state.action == copyAction || state.action == pasteAction)
+        {
+            if (!editingText(ui) && !editFieldFocused && !openModals.length &&
+                (shownPage == designerPageIdentifier || shownPage == modelerPageIdentifier))
+                hierarchyEdit(state.action == copyAction ? UiTextEdit.copy : UiTextEdit.paste);
+            return;
+        }
+        if (shownPage == designerPageIdentifier && (editFieldFocused || editingText(ui))) return;
         if (state.action == undoAction)
         {
             undo();
@@ -9789,6 +9899,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             selectingInterfaceTree = true;
             scope (exit) selectingInterfaceTree = false;
             UiControlHandle tree = ui.findControl(designerTreeIdentifier);
+            foreach (id; ui.collectionSelectedItems(tree))
+                if (id > uiTreeIdBase && id != uiTreeIdBase + row + 1)
+                    cast(void) ui.selectCollectionItem(tree, id, false);
             cast(void) ui.selectCollectionItem(tree, uiTreeIdBase + row + 1, true);
             cast(void) ui.scrollCollectionToItem(tree, uiTreeIdBase + row + 1);
         }
@@ -11643,7 +11756,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (!selectingInterfaceTree && event.itemId > uiTreeIdBase)
             {
                 commitInterfaceFields();
-                selectInterfaceRow(cast(size_t) (event.itemId - uiTreeIdBase - 1), true);
+                auto ids = ui.collectionSelectedItems(ui.findControl(designerTreeIdentifier));
+                ulong active = ids.length && !ids.canFind(event.itemId) ? ids[$-1] : event.itemId;
+                selectInterfaceRow(cast(size_t) (active - uiTreeIdBase - 1), true);
             }
             return true;
         }
@@ -11913,10 +12028,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void canvasSelected(size_t row)
     {
-        if (row == uiSelected)
-        {
-            return;
-        }
+        if (editingText(ui)) cast(void) ui.focusControl(UiControlHandle.init);
+        editFieldIdentifier = null;
+        editFieldFocused = false;
         commitInterfaceFields();
         selectInterfaceRow(row, false);
     }
@@ -11964,6 +12078,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// shortcuts such as Undo work on the project.
     void viewportPressed()
     {
+        scope (exit) editFieldIdentifier = null;
         if (!editFieldFocused || applyingFields)
         {
             return;
@@ -12156,6 +12271,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void viewportCommand(ViewportCommand command)
     {
+        if (editingText(ui) || editFieldFocused || openModals.length) return;
         final switch (command)
         {
             case ViewportCommand.deleteSelection: deleteSelection(); break;
