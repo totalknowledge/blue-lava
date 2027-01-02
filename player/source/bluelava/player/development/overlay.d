@@ -11,9 +11,12 @@ import bluelava.modules.graphics.sulfur_provider : SulfurGraphicsFrame;
 import bluelava.player.options : MovieOptions;
 import bluelava.modules.input.sulfur_provider : SulfurInputAccess, sulfurInputModuleIdentifier;
 import bluelava.modules.ui.api;
+import bluelava.modules.ui.rows : Row = UiRow, RowList = UiRowList;
 import bluelava.modules.ui.sulfur_provider : SulfurUiModule;
 import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.player.development.debugger;
+import bluelava.player.development.describe;
+import bluelava.player.development.editing : PropertyEdit;
 import bluelava.player.development.inspector;
 import bluelava.player.development.profile;
 import bluelava.player.development.session;
@@ -26,6 +29,8 @@ import std.string : strip;
 /// The key that hides and shows the overlay, as a Linux input event code.
 enum uint overlayKey = 68;
 enum overlayKeyName = "F10";
+private enum uint enterKey = 28;
+private enum uint keypadEnterKey = 96;
 
 private enum ulong overlayContextIdentifier = 3;
 private enum int overlayStackingOrder = 1_000_000;
@@ -141,87 +146,6 @@ unittest
     assert(routing.keeps(event, true) && !routing.keeps(event, false));
 }
 
-private struct Row
-{
-    ulong id;
-    ulong parent;
-    string text;
-    uint flags;
-}
-
-/// A list control and the rows it shows. Only what changed reaches the control, so it keeps its scroll
-/// position, selection and open branches.
-private struct RowList
-{
-    UiCapability ui;
-    UiControlHandle control;
-    Row[] shown;
-
-    void show(Row[] rows)
-    {
-        size_t[ulong] wanted;
-        foreach (index, row; rows)
-            wanted[row.id] = index;
-        Row[] kept;
-        foreach (row; shown)
-        {
-            if (row.id in wanted)
-                kept ~= row;
-            else
-                // A branch takes its rows with it.
-                cast(void) ui.removeCollectionItem(control, row.id);
-        }
-        bool inOrder = kept.length <= rows.length;
-        foreach (index, row; kept)
-            inOrder = inOrder && rows[index].id == row.id && rows[index].parent == row.parent;
-        if (!inOrder && !appendsPerParent(kept, rows))
-        {
-            foreach_reverse (row; kept)
-                cast(void) ui.removeCollectionItem(control, row.id);
-            kept = null;
-        }
-        Row[ulong] known;
-        foreach (row; kept)
-            known[row.id] = row;
-        foreach (row; rows)
-        {
-            UiCollectionItem item;
-            item.id = row.id;
-            item.parentId = row.parent;
-            item.value = row.id;
-            item.text = row.text;
-            item.flags = row.flags;
-            auto before = row.id in known;
-            if (before is null)
-            {
-                cast(void) ui.insertCollectionItem(control, item);
-                if ((row.flags & UiCollectionItemFlag.branch) != 0)
-                    cast(void) ui.expandCollectionItem(control, row.id, true);
-            }
-            else if (*before != row)
-                cast(void) ui.updateCollectionItem(control, item);
-        }
-        shown = rows;
-    }
-
-    /// Whether adding the new rows at the end of their branches gives the wanted order.
-    static bool appendsPerParent(const Row[] kept, const Row[] rows)
-    {
-        ulong[][ulong] before, after;
-        foreach (row; kept)
-            before[row.parent] ~= row.id;
-        foreach (row; rows)
-            after[row.parent] ~= row.id;
-        foreach (parent, children; before)
-        {
-            auto now = parent in after;
-            if (now is null || now.length < children.length || (*now)[0 .. children.length] != children)
-                return false;
-        }
-        return true;
-    }
-}
-
 unittest
 {
     Row row(ulong id, ulong parent = 0) { return Row(id, parent); }
@@ -253,6 +177,12 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
     private bool[string] flags;
     private RowList instances, components, programs, source, variables, frameList;
     private InstanceKey[ulong] instanceKeys;
+    /// The rows of the selected instance that hold a value.
+    private InspectionRow[ulong] valueRows;
+    private InstanceKey editedInstance;
+    private string editedComponent, editedProperty;
+    private string typedValue;
+    private string shownResult;
     private string filter;
     private string shownProgram;
     private string shownSource;
@@ -435,6 +365,11 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         const bool gameHeld = session.simulation().held();
         if (!visible)
             return routing.keeps(event, gameHeld);
+        if (event.kind == SULFUR_INPUT_KEY_PRESSED && editing() && isKey(event, enterKey, keypadEnterKey))
+        {
+            applyValue();
+            return routing.keeps(event, true);
+        }
 
         bool wanted = gameHeld;
         switch (event.kind)
@@ -498,14 +433,26 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             (kind == UiControlKind.textField || kind == UiControlKind.collection);
     }
 
+    private bool editing()
+    {
+        UiControlHandle focused;
+        return ui.focusedControl(focused) == UiStatus.success && focused.isValid() &&
+            focused == ui.findControl("overlay.edit.value");
+    }
+
     private bool isOverlayKey(const ref sulfur_input_event event)
     {
         if (event.kind != SULFUR_INPUT_KEY_PRESSED && event.kind != SULFUR_INPUT_KEY_RELEASED &&
             event.kind != SULFUR_INPUT_KEY_REPEATED)
             return false;
+        return isKey(event, overlayKey);
+    }
+
+    private bool isKey(const ref sulfur_input_event event, const uint[] codes...)
+    {
         sulfur_input_control control;
         return sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &control) ==
-            SULFUR_STATUS_SUCCESS && (control.meaning != 0 ? control.meaning : control.native_code) == overlayKey;
+            SULFUR_STATUS_SUCCESS && codes.canFind(control.meaning != 0 ? control.meaning : control.native_code);
     }
 
     private bool isPointer(const ref sulfur_input_event event)
@@ -530,6 +477,8 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             }
             else if (event.controlIdentifier == "overlay.scripts.find")
                 findLine(event.text);
+            else if (event.controlIdentifier == "overlay.edit.value")
+                typedValue = event.text;
             break;
         case UiEventKind.collectionSelectionChanged:
         case UiEventKind.collectionActivated:
@@ -537,6 +486,16 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             {
                 if (auto key = event.itemId in instanceKeys)
                     session.select(*key);
+            }
+            else if (event.controlIdentifier == "overlay.instances.components")
+            {
+                if (auto row = event.itemId in valueRows)
+                    openValue(*row);
+                else if (event.itemId != 0)
+                {
+                    editedProperty = null;
+                    seen = 0;
+                }
             }
             else if (event.controlIdentifier == "overlay.scripts.list")
             {
@@ -623,6 +582,9 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
             break;
         case "overlay.stop":
             session.stopGame();
+            break;
+        case "overlay.edit.apply":
+            applyValue();
             break;
         case "overlay.scripts.continue":
             session.continueScript(ScriptStep.resume);
@@ -754,8 +716,9 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         foreach (domain; session.domains())
         {
             const ulong parent = domain.id << 40;
+            keys[parent] = InstanceKey(domain.id);
             rows ~= Row(parent, 0, domain.identifier ~ "  (" ~ domain.instances.length.to!string ~ ", " ~
-                domain.state ~ ")", UiCollectionItemFlag.branch);
+                domain.state ~ ", " ~ describeMode(domain.mode) ~ ")", UiCollectionItemFlag.branch);
             foreach (row; domain.instances)
             {
                 if (!matches(row, filter) || ++count > maximumRows)
@@ -777,12 +740,17 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
 
     private void showDetails()
     {
+        auto domain = session.selectedDomain();
+        setText("overlay.instances.clock", domain is null ? "" : describeClock(*domain, session.paused()));
         auto details = session.details();
+        valueRows = null;
         if (details is null)
         {
-            setText("overlay.instances.title", "Select an instance to see its values.");
+            setText("overlay.instances.title", domain is null
+                ? "Select an instance to see its values, or a domain to see its clock." : "");
             setText("overlay.instances.prefab", "");
             components.show(null);
+            showEditor();
             return;
         }
         setText("overlay.instances.title", details.name ~ "  #" ~ details.key.entity.to!string ~
@@ -790,16 +758,75 @@ private final class DesignerOverlay : DevelopmentView, UiEventListener
         setText("overlay.instances.prefab", details.prefab.length == 0 ? "Source prefab unknown"
             : "Prefab: " ~ details.prefab ~ (details.localId.length == 0 ? "" : ", part " ~ details.localId));
         Row[] rows;
-        // Rows of another instance are other rows, so they start at the top.
-        ulong next = (details.key.domain << 52) ^ (details.key.entity << 20);
-        foreach (component; details.components)
+        foreach (row; describeInstance(context, *details))
         {
-            const ulong parent = ++next;
-            rows ~= Row(parent, 0, component.name, UiCollectionItemFlag.branch);
-            foreach (property; component.properties)
-                rows ~= Row(++next, parent, property.name ~ ": " ~ property.value);
+            rows ~= Row(row.id, row.parent, row.text, row.branch ? UiCollectionItemFlag.branch : 0);
+            if (row.property.length != 0)
+                valueRows[row.id] = row;
         }
         components.show(rows);
+        showEditor();
+    }
+
+    // --- Editor ---
+
+    private void openValue(const InspectionRow row)
+    {
+        auto details = session.details();
+        if (details is null)
+            return;
+        editedInstance = details.key;
+        editedComponent = row.component;
+        editedProperty = row.property;
+        shownResult = null;
+        enterValue(describeEditor(details, editedComponent, editedProperty).input);
+        seen = 0;
+    }
+
+    /// Puts a value into the field, in place of what was typed.
+    private void enterValue(string text)
+    {
+        typedValue = text;
+        cast(void) ui.setText(ui.findControl("overlay.edit.value"), text);
+    }
+
+    private void applyValue()
+    {
+        if (editedProperty.length != 0)
+            session.edit(PropertyEdit(editedInstance, editedComponent, editedProperty, typedValue));
+    }
+
+    private void showEditor()
+    {
+        auto details = session.details();
+        if (details is null || details.key != editedInstance)
+            editedProperty = null;
+        const editor = editedProperty.length == 0 ? EditorText.init
+            : describeEditor(details, editedComponent, editedProperty);
+        // The editor keeps its place while nothing is chosen, so that the list does not move under the pointer.
+        cast(void) ui.setVisible(ui.findControl("overlay.edit"), details !is null);
+        foreach (identifier; ["overlay.edit.value", "overlay.edit.apply"])
+            cast(void) ui.setEnabled(ui.findControl(identifier), editor.editable);
+        if (editor.title.length == 0)
+        {
+            setText("overlay.edit.title", "No value selected");
+            setText("overlay.edit.hint", "Select a value to change it in this run only.");
+            if (typedValue.length != 0)
+                enterValue(null);
+            return;
+        }
+        setText("overlay.edit.title", editor.title);
+        const result = session.lastEdit();
+        const bool own = result.edit.component == editedComponent && result.edit.property == editedProperty;
+        const string message = own ? result.message : null;
+        if (message != shownResult)
+        {
+            shownResult = message;
+            // The field takes the value the instance really holds.
+            if (own && result.applied)
+                enterValue(editor.input);
+        }
+        setText("overlay.edit.hint", message.length != 0 ? message : editor.hint);
     }
 
     private static string programName(string resource)
@@ -1073,6 +1100,15 @@ private UiControlDescription describePanel()
         button("overlay.tab.movie", "Movie", true)]);
     tabs.children[0].selected = true;
 
+    auto value = control(UiControlKind.textField, "overlay.edit.value");
+    value.accessibilityName = "New value";
+    value.placement.width = fill;
+    auto apply = button("overlay.edit.apply", "Apply");
+    apply.placement.width = sized(UiSizeMode.content);
+    auto editor = container(UiControlKind.column, "overlay.edit", [label("overlay.edit.title"),
+        container(UiControlKind.row, "overlay.edit.row", [value, apply]), label("overlay.edit.hint", null, true)]);
+    editor.visible = false;
+
     auto filter = control(UiControlKind.textField, "overlay.instances.filter");
     filter.textField.placeholder = "Filter by name or prefab";
     filter.accessibilityName = "Filter instances";
@@ -1081,7 +1117,9 @@ private UiControlDescription describePanel()
         list("overlay.instances.list", "Live instances", true, sized(UiSizeMode.fill, 1)),
         label("overlay.instances.more", null, true), label("overlay.instances.title"),
         label("overlay.instances.prefab", null, true),
-        list("overlay.instances.components", "Component values", true, sized(UiSizeMode.fill, 1.2))], fill);
+        label("overlay.instances.clock", null, true),
+        list("overlay.instances.components", "Physics and component values", true, sized(UiSizeMode.fill, 1.8), 22),
+        editor], fill);
 
     auto find = control(UiControlKind.textField, "overlay.scripts.find");
     find.textField.placeholder = "Go to a line number or text";

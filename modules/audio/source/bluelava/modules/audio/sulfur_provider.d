@@ -6,6 +6,7 @@ module bluelava.modules.audio.sulfur_provider;
 import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.audio.script : ScriptAudioApi, audioScriptEvents;
 import bluelava.core.context : EngineContext;
+import bluelava.core.development : ComponentSettings;
 import bluelava.core.domain : Domain;
 import bluelava.core.domain_types : DomainLifecycleState;
 import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState, PersistentEntityId;
@@ -151,7 +152,8 @@ private final class Voice
 }
 
 private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
-    SulfurSceneAudioAccess, SulfurAudioContextAccess, SulfurAudioRouteAccess, GameAudioCapture, PersistenceParticipant
+    SulfurSceneAudioAccess, SulfurAudioContextAccess, SulfurAudioRouteAccess, GameAudioCapture, PersistenceParticipant,
+    ComponentSettings
 {
     private struct PendingVoiceRestore
     {
@@ -1305,6 +1307,18 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         }
         else
             return AudioStatus.unavailable;
+    }
+
+    override bool usesComponent(string typeIdentifier)
+    {
+        return typeIdentifier == componentIdentifierOf!SoundSourceComponent ||
+            typeIdentifier == componentIdentifierOf!AudioListenerComponent;
+    }
+
+    override string takeComponents(EntityReference entity)
+    {
+        auto audio = entity.domainName in domains;
+        return audio is null || (*audio).domain is null || synchronize(*audio) ? null : "Audio cannot use this value.";
     }
 
     private bool synchronize(DomainAudio audio)

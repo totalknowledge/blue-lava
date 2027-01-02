@@ -5,6 +5,8 @@
 /// unless a development build sets it, and the engine then runs as it does without them.
 module bluelava.core.development;
 
+import bluelava.core.entity_model : EntityReference;
+
 /// Where the engine spends processor time.
 enum ProfileSection
 {
@@ -110,6 +112,17 @@ interface ScriptDebugging
     /// The target for `program`, or null when it cannot be debugged.
     DebugTarget open(const DebugProgram program);
     void close(DebugTarget target);
+}
+
+/// A module that can take the components of one entity between two updates. Its next update would fail on values
+/// it cannot use, which ends the game, so a development host asks first.
+interface ComponentSettings
+{
+    /// Whether the module reads components of this type.
+    bool usesComponent(string typeIdentifier);
+    /// Takes the components of `entity` as they are now. No time passes. Returns null, or why they were refused.
+    /// After a refusal, put the earlier values back and call it again.
+    string takeComponents(EntityReference entity);
 }
 
 struct DevelopmentHooks

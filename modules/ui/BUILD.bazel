@@ -14,6 +14,7 @@ d_library(
         "source/bluelava/modules/ui/locale_data.d",
         "source/bluelava/modules/ui/locale_format.d",
         "source/bluelava/modules/ui/localization.d",
+        "source/bluelava/modules/ui/rows.d",
     ],
     imports = ["source"],
 )

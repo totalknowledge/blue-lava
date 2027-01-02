@@ -1407,7 +1407,7 @@ unittest
     controller.onUiEvent(menuEvent(buildRunOverlayItem));
     assert(runner.started.canFind(["--designer-overlay", "--designer-link"]));
     assert(!ui.visible[runLiveIdentifier]);
-    controller.appendOutput("cooked\n\x1e{\"kind\":\"started\",\"version\":1,\"overlay\":true}\n");
+    controller.appendOutput("cooked\n\x1e{\"kind\":\"started\",\"version\":1,\"overlay\":true,\"run\":\"one\"}\n");
     assert(ui.visible[runLiveIdentifier]);
     assert(ui.texts[logIdentifier].canFind("cooked") && !ui.texts[logIdentifier].canFind("started"));
     assert(runner.sent.length == 1 && runner.sent[0].canFind("fish.js"));
@@ -1434,10 +1434,69 @@ unittest
     controller.onUiEvent(buttonEvent(runProfile ~ "previous"));
     assert(runner.sent[$-1].canFind("framePrevious"));
 
+    // Live instances are listed only while they are shown. An edit names the instance and the run it was chosen in.
+    assert(!runner.sent.canFind!(line => line.canFind("inspect")));
+    controller.onUiEvent(buttonEvent(runInspect ~ "toggle"));
+    assert(ui.visible[runInspect ~ "panel"] && runner.sent[$ - 1].canFind(`"on":true`));
+    controller.appendOutput("\x1e" ~ `{"kind":"instances","more":0,"domains":[{"domain":2,"text":"level  (2)",` ~
+        `"instances":[{"entity":7,"generation":3,"text":"Crate  #7"},{"entity":8,"generation":1,"text":"Crate  #8"}]}]}` ~
+        "\n");
+    void choose(string list, string text)
+    {
+        UiEvent chosen;
+        chosen.kind = UiEventKind.collectionSelectionChanged;
+        chosen.controlIdentifier = runInspect ~ list;
+        foreach (id; ui.itemsByControl[chosen.controlIdentifier])
+            if (ui.items[id].text == text)
+                chosen.itemId = id;
+        assert(chosen.itemId != 0, text);
+        controller.onUiEvent(chosen);
+    }
+    string inspection(ulong entity, string mass, string applied, string message)
+    {
+        return "\x1e" ~ `{"kind":"inspection","domain":2,"entity":` ~ entity.to!string ~ `,"generation":3,` ~
+            `"title":"Crate  #7","clock":"level: fixed clock","rows":[{"id":900001,"parent":0,"text":"Body",` ~
+            `"branch":true},{"id":900002,"parent":900001,"text":"mass: ` ~ mass ~ `","branch":false,` ~
+            `"component":"body","property":"mass","title":"Body mass","hint":"Enter a number.","input":"` ~ mass ~
+            `","editable":true},{"id":900003,"parent":900001,"text":"mesh: box","branch":false,"component":"body",` ~
+            `"property":"mesh","title":"Body mesh","hint":"Read-only.","input":"box","editable":false}],` ~
+            `"editedComponent":"body","editedProperty":"mass","editApplied":` ~ applied ~ `,"editMessage":"` ~
+            message ~ "\"}\n";
+    }
+    choose("instances", "Crate  #7");
+    assert(runner.sent[$ - 1].canFind(`"select"`) && runner.sent[$ - 1].canFind(`"entity":7`) &&
+        runner.sent[$ - 1].canFind(`"run":"one"`));
+    controller.appendOutput(inspection(7, "1", "false", ""));
+    assert(ui.texts[runInspect ~ "clock"] == "level: fixed clock" && !ui.visible[runInspect ~ "edit"]);
+    choose("values", "mesh: box");
+    assert(!ui.visible[runInspect ~ "value"] && ui.texts[runInspect ~ "hint"] == "Read-only.");
+    const size_t before = runner.sent.length;
+    controller.onUiEvent(buttonEvent(runInspect ~ "apply"));
+    assert(runner.sent.length == before);
+    choose("values", "mass: 1");
+    assert(ui.visible[runInspect ~ "value"] && ui.texts[runInspect ~ "value"] == "1");
+    ui.texts[runInspect ~ "value"] = "-4";
+    controller.onUiEvent(buttonEvent(runInspect ~ "apply"));
+    assert(runner.sent[$ - 1].canFind(`"edit"`) && runner.sent[$ - 1].canFind(`"text":"-4"`) &&
+        runner.sent[$ - 1].canFind(`"generation":3`));
+    controller.appendOutput(inspection(7, "1", "false", "mass was not changed."));
+    assert(ui.texts[runInspect ~ "result"] == "mass was not changed." && ui.texts[runInspect ~ "value"] == "-4");
+    controller.appendOutput(inspection(7, "4", "true", "mass is now 4."));
+    assert(ui.texts[runInspect ~ "value"] == "4");
+    // A line without a value closes the editor, and so does another instance.
+    choose("values", "Body");
+    assert(!ui.visible[runInspect ~ "edit"]);
+    choose("values", "mass: 4");
+    assert(ui.visible[runInspect ~ "edit"]);
+    controller.appendOutput(inspection(8, "1", "false", ""));
+    assert(!ui.visible[runInspect ~ "edit"]);
+
     // The state goes with the run, and the project keeps its files.
     runner.running = false;
     controller.buildFinished(0);
     assert(!ui.visible[runLiveIdentifier]);
+    assert(!ui.visible[runInspect ~ "panel"] && ui.itemsByControl[runInspect ~ "instances"].length == 0 &&
+        ui.itemsByControl[runInspect ~ "values"].length == 0);
     ui.values[headlessIdentifier] = 1;
     runner.started = null;
     controller.onUiEvent(menuEvent(buildRunOverlayItem));
