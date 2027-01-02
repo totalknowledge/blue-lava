@@ -13,6 +13,7 @@ interface RoomPainter
 interface RoomEditor
 {
     RoomPiece[] roomPalette();
+    int roomUpAxis();
     void commitRoom(RoomStroke stroke);
 }
 
@@ -21,6 +22,38 @@ struct RoomPiece
     string scene;
     string thumbnail;
     Point size = [1,1,1];
+}
+
+/// Import records name the same scene resources as local meshes. A linked
+/// source can live outside scene/, so enumerate logical names and deduplicate.
+string[] roomMeshNames(string sourceRoot, const(string)[] extensions)
+{
+    import std.algorithm : canFind, sort;
+    import std.file : dirEntries, exists, isDir, SpanMode;
+    import std.path : buildPath, extension, relativePath, stripExtension;
+    import std.string : replace, toLower;
+
+    if (!sourceRoot.length) return null;
+    bool[string] names;
+    foreach (folder; ["scene", ".bluelava/imports"])
+    {
+        auto root = buildPath(sourceRoot, folder);
+        if (!exists(root) || !isDir(root)) continue;
+        foreach (entry; dirEntries(root, SpanMode.depth, false))
+        {
+            if (entry.isSymlink || !entry.isFile) continue;
+            auto name = relativePath(entry.name, root).replace("\\", "/");
+            if (folder != "scene")
+            {
+                if (extension(name) != ".json") continue;
+                name = stripExtension(name);
+            }
+            if (extensions.canFind(extension(name).toLower)) names[name] = true;
+        }
+    }
+    auto keys = names.keys;
+    keys.sort();
+    return keys;
 }
 
 /// Full world-space AABB dimensions for a box with a unit quaternion.
