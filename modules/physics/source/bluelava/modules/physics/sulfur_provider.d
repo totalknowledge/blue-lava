@@ -116,6 +116,24 @@ private bool shapeOf(ColliderComponent collider, scope const(JSONValue)* data, o
         case PhysicsShape.convexHull, PhysicsShape.triangleMesh:
             if (data is null)
                 return false;
+            if (auto terrain = "heightfield" in data.object)
+            {
+                import bluelava.core.terrain : Heightfield;
+                auto field = Heightfield.parse(*terrain);
+                auto samples = new sulfur_vec3d[field.heights.length];
+                foreach (index, ref sample; samples)
+                {
+                    auto point = field.vertex(cast(int) (index % field.columns), cast(int) (index / field.columns));
+                    sample = sulfur_vec3d(point[0], point[1], point[2]);
+                }
+                auto triangles = field.indices();
+                native.kind = SULFUR_PHYSICS_TRIANGLE_MESH;
+                native.mesh.vertices = samples.ptr;
+                native.mesh.vertex_count = cast(uint) samples.length;
+                native.mesh.indices = triangles.ptr;
+                native.mesh.index_count = cast(uint) triangles.length;
+                break;
+            }
             auto vertexData = "vertices" in data.object;
             if (vertexData is null || vertexData.array.length > uint.max)
                 return false;

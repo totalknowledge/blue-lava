@@ -5,11 +5,6 @@ import std.math : abs, round, sqrt, isFinite;
 
 alias Point = double[3];
 
-interface RoomPainter
-{
-    void nextRoomPiece();
-}
-
 interface RoomEditor
 {
     RoomPiece[] roomPalette();
@@ -22,6 +17,8 @@ struct RoomPiece
     string scene;
     string thumbnail;
     Point size = [1,1,1];
+    /// A collision resource, for a piece that a box does not fit, such as a generated door.
+    string collision;
 }
 
 /// Import records name the same scene resources as local meshes. A linked
@@ -75,7 +72,7 @@ enum RoomMode { paint, replace, erase }
 
 struct RoomStroke
 {
-    string scene;
+    string scene, collision;
     Point size = [1,1,1];
 
     Point extent() const

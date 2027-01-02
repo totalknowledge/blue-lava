@@ -20,6 +20,7 @@ import bluelava.core.content_package : ContentPackageRecord, ContentPackageState
 import bluelava.core.content_verification : canonicalManifestBytes, ContentDigest,
     SignedContentManifest;
 import bluelava.core.domain : DomainConfig, validateDomainConfig;
+import bluelava.core.navigation : navigationType;
 import bluelava.core.manifest : ConfigurationEntry, ConfigurationLayer, ConfigurationScope, ContentPackageKind,
     GameManifest, ManifestStatus, validateGameManifest;
 import bluelava.core.module_descriptors : BlueLavaEngineVersion, ModuleVersion;
@@ -1585,6 +1586,13 @@ final class ContentCooker
             return rep;
         }
 
+        foreach (ref f; files)
+            if (f.category == "prefab" && extension(f.relativePathStr).toLower() == ".json")
+                foreach (entity; staleNavigation(f.absolutePath))
+                    rep.diagnostics ~= CookDiagnostic(false, rep.packageIdentifier, f.relativePathStr,
+                        "The ground of " ~ entity ~ " changed after its navigation was made. In Designer, select it, " ~
+                        "open Paint navigation and press Cook & save.");
+
         bool fullRecook = options.forceRecook || !hasPrevState || !priorDbExists ||
             prevState.fingerprint != fingerprint;
 
@@ -2381,9 +2389,63 @@ final class ContentCooker
                 return true;
             }
 
+            case "terrain":
+            case "scene":
+                return validateTerrain(f.relativePathStr, layout.sourceDirectory, error);
+
             default:
                 return true;
         }
+    }
+
+    /// The names of a prefab's entities whose navigation Designer marked as older than the ground under it.
+    private static string[] staleNavigation(string path)
+    {
+        string[] names;
+        try
+        {
+            string text = readText(path);
+            if (!text.canFind("stale"))
+                return null;
+            foreach (entity; parseJSON(text)["entities"].array)
+                foreach (component; "components" in entity ? entity["components"].array : null)
+                {
+                    if (component["typeIdentifier"].str != navigationType)
+                        continue;
+                    auto surface = parseJSON(component["properties"]["surface"].str);
+                    if (auto stale = "stale" in surface)
+                        if (stale.type == JSONType.true_)
+                            names ~= entity["name"].str;
+                }
+        }
+        catch (Exception)
+        {
+            // What is wrong with the file is reported where it is cooked.
+        }
+        return names;
+    }
+
+    /// The collider reads `terrain/<name>.json` and the Player draws `scene/terrain/<name>.x3d`. A game in which one
+    /// of them is from another version would have invisible or missing ground.
+    private static bool validateTerrain(string relative, string sourceDirectory, out string error)
+    {
+        import bluelava.core.terrain : Terrain;
+        if (!relative.startsWith("terrain/") && !relative.startsWith("scene/terrain/")) return true;
+        string name = stripExtension(baseName(relative));
+        if (relative != "terrain/" ~ name ~ ".json" && relative != "scene/terrain/" ~ name ~ ".x3d") return true;
+        string data = buildPath(sourceDirectory, "terrain", name ~ ".json");
+        string scene = buildPath(sourceDirectory, "scene", "terrain", name ~ ".x3d");
+        try
+        {
+            // A scene without height data is an ordinary scene in a folder of this name.
+            if (!exists(data)) return true;
+            auto terrain = Terrain.parse(readText(data));
+            if (exists(scene) && readText(scene).replace("\r\n", "\n") == terrain.scene()) return true;
+            error = "The surface of terrain '" ~ name ~ "' does not match its heights, so it would not match its " ~
+                "collision. In Designer, open Build, choose the terrain's definition and press Apply settings.";
+        }
+        catch (Exception ex) { error = "Invalid terrain '" ~ name ~ "': " ~ ex.msg; }
+        return false;
     }
 
     private bool cookSingleFile(const SourceFileEntry f, const SourcePackageLayout layout,
@@ -2399,6 +2461,8 @@ final class ContentCooker
         }
         string stem = stripExtension(relInsideCat).replace("\\", "/");
         string ext = extension(f.relativePathStr).toLower();
+        if (!validateTerrain(f.relativePathStr, layout.sourceDirectory, error))
+            return false;
 
         switch (f.category)
         {

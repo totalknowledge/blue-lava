@@ -200,6 +200,17 @@ final class EditHistory
         return true;
     }
 
+    /// The files that the next undo, or redo, writes.
+    const(string)[] nextPaths(bool backward) const
+    {
+        const stack = backward ? undoStack : redoStack;
+        string[] paths;
+        if (stack.length)
+            foreach (state; stack[$ - 1].before)
+                paths ~= state.path;
+        return paths;
+    }
+
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
     /// changed nothing is not recorded. A new edit clears what could be redone.

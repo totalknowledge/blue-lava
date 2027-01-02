@@ -7,7 +7,10 @@ import bluelava.designer.designer : DesignerController;
 import bluelava.designer.modeling;
 import bluelava.designer.particles;
 import bluelava.modules.scene.entity_api : SceneParticlesComponent;
+import bluelava.designer.build;
+import bluelava.designer.build_edit;
 import bluelava.designer.room;
+import bluelava.designer.terrain : SculptMode, SculptStroke;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import core.time : MonoTime, msecs;
@@ -37,6 +40,7 @@ import bluelava.modules.scene.entity_api : SceneEntityAssociation, SceneTransfor
 import bluelava.modules.scene.presentation_api;
 import bluelava.modules.scene.sulfur_provider : SulfurSceneAccess, SulfurSceneDocumentAccess,
     sulfurSceneModuleIdentifier;
+import bluelava.modules.window.sulfur_provider : SulfurWindowAccess, sulfurWindowModuleIdentifier;
 import bluelava.modules.ui.api : UiCapability, UiControlGeometry, UiControlHandle, UiStatus;
 import bluelava.sulfur.native;
 import std.algorithm.searching : canFind, startsWith;
@@ -494,7 +498,7 @@ final class ButtonSkinPreviewProvider : ResourceProvider, DesignerController.But
 /// scene through `bluelava.scene.presentation` in a pane over the Modeler's center column, and
 /// draws the ground grid, axes, selection and gizmos in a transparent pane above it, which also
 /// takes the pointer and keyboard while the pointer is over the viewport.
-final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainter, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
+final class SulfurDomainViewport : DomainViewport, NavigationPainter, BuildPainter, EntityPreview, ParticlePreview, TilePainter, SpritePreview, TimelinePreview
 {
     private EngineContext context;
     private UiCapability ui;
@@ -652,6 +656,8 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
 
     void setVisible(bool visible)
     {
+        if (!visible)
+            focusNext = false;
         wantVisible = visible;
         updatePanes();
     }
@@ -729,9 +735,798 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         }
     }
 
+    // --- Build tools ---
+    // All of them open with B, place on the same plane, snap with the toolbar's grid, show what a press would do and
+    // leave one step to undo. `build` is what the panel shows too.
+
+    private BuildState build_;
     private RoomStroke brush;
-    private bool roomActive, hovering;
+    private bool hovering;
     private Point roomCursor;
+    /// Where a drag of a wall, room, building or terrain began, and where it is.
+    private Point areaFrom, areaTo;
+    private bool areaDragged;
+    private BuildPlan areaPlan;
+    private string areaProblem;
+    private BuiltArea[] areas;
+    private TerrainSurface[] surfaces;
+    /// Whether `areas` and `surfaces` are of the scene shown.
+    private bool targetsRead;
+    private size_t hoveredArea = size_t.max, hoveredSurface = size_t.max;
+    private SculptStroke sculpture;
+    private Point sculptCursor;
+    private bool sculptHover;
+    /// The grid was turned on by opening the tools, and closing them turns it off again.
+    private bool lentGrid;
+
+    private bool roomActive() const { return build_.open; }
+    private bool brushing() const { return build_.open && build_.tool == BuildTool.pieces; }
+    private bool sculpting() const { return build_.open && sculpts(build_.tool, build_.mode); }
+    /// The mode drags an area out, rather than acting on what is under the pointer.
+    private bool placing() const { return build_.open && build_.tool != BuildTool.pieces && build_.mode == 0; }
+
+    BuildState buildState()
+    {
+        return build_;
+    }
+
+    bool build(BuildState state)
+    {
+        if (state.open && (flat() || previewing || instance is null))
+        {
+            report("Open a 3D domain to build.");
+            return false;
+        }
+        auto editor = cast(RoomEditor) listener;
+        if (state.open && editor is null)
+            return false;
+        if (!state.open)
+        {
+            closeBuild();
+            redrawOverlay();
+            return true;
+        }
+        bool opened = !build_.open, changed = opened || state.tool != build_.tool;
+        if (changed)
+        {
+            cancelBuild();
+            targetsRead = false;
+            brush.normal = editor.roomUpAxis();
+            brush.turns = 0;
+        }
+        build_ = state;
+        brush.mode = state.tool == BuildTool.pieces ? cast(RoomMode) state.mode : RoomMode.paint;
+        hoveredArea = hoveredSurface = size_t.max;
+        sculptHover = false;
+        if (opened)
+        {
+            try
+                palette = editor.roomPalette();
+            catch (Exception ex)
+            {
+                palette = null;
+                report(ex.msg);
+            }
+            piece = piece < palette.length ? piece : 0;
+            if (palette.length)
+                selectRoomPiece(piece);
+            if (!snapping.grid)
+            {
+                lentGrid = true;
+                auto settings = snapping;
+                settings.grid = true;
+                shareSnapping(settings);
+            }
+        }
+        useSnapping();
+        grid.release();
+        redrawOverlay();
+        describeBrush();
+        return true;
+    }
+
+    private void cancelBuild()
+    {
+        brush.points = null;
+        areaDragged = false;
+        areaPlan = BuildPlan.init;
+        areaProblem = null;
+        sculpture = null;
+        if (drag == Drag.room)
+            drag = Drag.none;
+    }
+
+    private void closeBuild()
+    {
+        if (!build_.open)
+            return;
+        cancelBuild();
+        releaseThumb();
+        build_.open = hovering = false;
+        grid.release();
+        if (lentGrid)
+        {
+            lentGrid = false;
+            auto settings = snapping;
+            settings.grid = false;
+            shareSnapping(settings);
+        }
+    }
+
+    /// Changes the toolbar's snapping, which every tool of the viewport follows.
+    private void shareSnapping(SnapSettings settings)
+    {
+        snapping = settings;
+        useSnapping();
+        if (auto editor = cast(BuildEditor) listener)
+            editor.buildSnapping(settings);
+    }
+
+    private void useSnapping()
+    {
+        import std.math : round;
+        bool changed = brush.snap != snapping.grid || brush.step != snapping.gridSize;
+        brush.snap = snapping.grid;
+        brush.step = snapping.gridSize;
+        if (brush.snap)
+            brush.level = round(brush.level / brush.step) * brush.step;
+        if (changed)
+        {
+            grid.release();
+            redrawOverlay();
+        }
+    }
+
+    /// Reads what can be picked, once for each scene shown.
+    private void readTargets()
+    {
+        if (targetsRead)
+            return;
+        targetsRead = true;
+        areas = null;
+        surfaces = null;
+        auto editor = cast(BuildEditor) listener;
+        if (editor is null)
+            return;
+        try
+        {
+            if (build_.tool == BuildTool.terrain)
+                surfaces = editor.buildTerrains();
+            else
+                areas = editor.buildAreas();
+        }
+        catch (Exception ex)
+            report(ex.msg);
+    }
+
+    private string[2] buildCaption()
+    {
+        string modeName = buildModes(build_.tool)[build_.mode];
+        string title = buildToolNames[build_.tool] ~ "   " ~ modeName;
+        if (brushing())
+            title ~= palette.length ? "   " ~ (piece + 1).to!string ~ "/" ~ palette.length.to!string ~ "  " ~
+                brush.scene["content://@scene:".length .. $] : "   Add a model file to the project's scene folder first";
+        else if (placing())
+            title ~= "   " ~ build_.definition;
+        string plane = (brush.snap ? "Grid " : "Free ") ~ brush.step.to!string ~ "   " ~
+            ["YZ","XZ","XY"][brush.normal] ~ "   Level " ~ brush.level.to!string;
+        if (brushing())
+        {
+            if (!brush.snap && brush.mode == RoomMode.paint && brush.alignEdges)
+                plane = "Edge aligned   " ~ ["YZ","XZ","XY"][brush.normal] ~ "   Level " ~ brush.level.to!string;
+            return [title, plane ~ "   " ~ (brush.turns * 90).to!string ~ " deg"];
+        }
+        if (sculpting())
+            return [title, "Radius " ~ build_.radius.to!string ~ "   Strength " ~ build_.strength.to!string ~
+                (!surfaces.length ? "   Place a terrain first" : "")];
+        if (placing())
+        {
+            if (areaProblem.length)
+                return [title, areaProblem];
+            if (!areaDragged)
+                return [title, plane ~ "   Drag over the floor"];
+            return [title, areaSize()];
+        }
+        if (build_.tool == BuildTool.terrain)
+            return [title, hoveredSurface < surfaces.length ? surfaces[hoveredSurface].name : "Click a terrain"];
+        return [title, hoveredArea < areas.length ? areas[hoveredArea].area.definition ~ " " ~
+            areas[hoveredArea].area.number.to!string : "Click something that was generated"];
+    }
+
+    private string buildKeys() const
+    {
+        if (brushing())
+            return "B next   M mode   T tool   R rotate   P plane   G grid   E edges   +/- step   [ ] level   Esc exit";
+        if (sculpting())
+            return "M mode   T tool   [ ] radius   +/- strength   Esc cancel or exit";
+        return "B next definition   M mode   T tool   G grid   +/- step   [ ] level   Esc cancel or exit";
+    }
+
+    private string areaSize()
+    {
+        import std.format : format;
+        int a = alongAxis(brush.normal), b = acrossAxis(brush.normal);
+        double wide = abs(areaTo[a] - areaFrom[a]), deep = abs(areaTo[b] - areaFrom[b]);
+        if (build_.tool == BuildTool.wall)
+            return format("%.9g units   %s pieces", wide > deep ? wide : deep, areaPlan.pieces.length);
+        if (build_.tool == BuildTool.terrain)
+            return format("%.9g by %.9g units   %.0f by %.0f heights", wide, deep, wide / build_.cell + 1,
+                deep / build_.cell + 1);
+        return format("%.9g by %.9g units   %s pieces", wide, deep, areaPlan.pieces.length);
+    }
+
+    private size_t piece;
+
+    private void describeBrush()
+    {
+        auto caption = buildCaption();
+        report(caption[0] ~ " | " ~ caption[1] ~ " | " ~ buildKeys());
+    }
+
+    private bool roomKey(uint code)
+    {
+        import std.math : round;
+        if (flat() || (!roomActive && code != 48))
+            return false;
+        auto editor = cast(BuildEditor) listener;
+        if (drag != Drag.none && (!roomActive || code != keyEscape))
+            return roomActive;
+        if (!roomActive)
+        {
+            if (editor is null)
+                return false;
+            editor.openBuild();
+            return true;
+        }
+        bool state;
+        auto steps = snapping;
+        switch (code)
+        {
+            case 48: // B
+                if (!brushing())
+                {
+                    editor.nextDefinition();
+                    return true;
+                }
+                if (palette.length)
+                    selectRoomPiece((piece + 1) % palette.length);
+                return true;
+            case 20: // T
+                auto next = build_;
+                next.tool = cast(BuildTool) ((next.tool + 1) % (BuildTool.max + 1));
+                next.mode = 0;
+                build(next);
+                editor.buildChanged(build_);
+                return true;
+            case 50: // M
+                auto turned = build_;
+                turned.mode = (turned.mode + 1) % cast(int) buildModes(turned.tool).length;
+                build(turned);
+                editor.buildChanged(build_);
+                return true;
+            case keyE:
+                if (!brushing() || brush.snap || brush.mode != RoomMode.paint)
+                    return false;
+                brush.alignEdges = !brush.alignEdges;
+                break;
+            case 34: // G
+                lentGrid = false;
+                steps.grid = !steps.grid;
+                shareSnapping(steps);
+                break;
+            case 25: // P
+                if (!brushing())
+                    return false;
+                brush.normal = (brush.normal + 1) % 3;
+                break;
+            case 12, 13:
+                if (sculpting())
+                {
+                    build_.strength = resized(build_.strength, code == 13);
+                    state = true;
+                    break;
+                }
+                if (code == 12 ? steps.gridSize > 0.001 : steps.gridSize < 1024)
+                {
+                    steps.gridSize = code == 12 ? steps.gridSize / 2 : steps.gridSize * 2;
+                    shareSnapping(steps);
+                }
+                break;
+            case 26, 27:
+                if (sculpting())
+                {
+                    build_.radius = resized(build_.radius, code == 27);
+                    state = true;
+                    break;
+                }
+                brush.level += code == 27 ? brush.step : -brush.step;
+                break;
+            case keyR:
+                if (!brushing())
+                    return false;
+                brush.turns = (brush.turns + 1) % 4;
+                break;
+            case keyEscape:
+                if (drag == Drag.room)
+                {
+                    cancelBuild();
+                    redrawOverlay();
+                    describeBrush();
+                    return true;
+                }
+                drag = Drag.none;
+                closeBuild();
+                redrawOverlay();
+                editor.buildChanged(build_);
+                report("Build tools closed.");
+                return true;
+            default: return false;
+        }
+        if (brush.snap)
+            brush.level = round(brush.level / brush.step) * brush.step;
+        hovering = false;
+        grid.release();
+        redrawOverlay();
+        if (state)
+            editor.buildChanged(build_);
+        describeBrush();
+        return true;
+    }
+
+    /// The next of 1, 2, 5, 10 and so on, in either direction.
+    private static double resized(double value, bool larger)
+    {
+        import std.math : floor, log10;
+        double power = pow(10.0, floor(log10(value) + 1e-9));
+        double digit = value / power;
+        double next = larger ? (digit < 1.99 ? 2 : digit < 4.99 ? 5 : 10) : (digit > 5.01 ? 5 : digit > 2.01 ? 2 :
+            digit > 1.01 ? 1 : 0.5);
+        next *= power;
+        return next < 0.01 || next > 100_000 ? value : next;
+    }
+
+    private void pointerRay(double x, double y, out Point eye, out Point ray)
+    {
+        Point right, up, back;
+        cameraBasis(eye, right, up, back);
+        double scale = projection().unitsPerPixel(1);
+        double dx = (x - bounds.width * 0.5) * scale;
+        double dy = (bounds.height * 0.5 - y) * scale;
+        foreach (i, ref v; ray)
+            v = dx*right[i] + dy*up[i] - back[i];
+    }
+
+    private void roomPointer(double x, double y)
+    {
+        Point eye, ray;
+        pointerRay(x, y, eye, ray);
+        scope (exit) redrawOverlay();
+        if (!brushing())
+            readTargets();
+        if (build_.tool == BuildTool.terrain && build_.mode != 0)
+        {
+            terrainPointer(eye, ray);
+            return;
+        }
+        int n = brush.normal;
+        double t = (brush.level - eye[n]) / ray[n];
+        hovering = isFinite(t) && t > 0 && t < distance * 100;
+        if (!hovering)
+            return;
+        foreach (i, ref v; roomCursor)
+            v = eye[i] + t * ray[i];
+        if (brushing())
+        {
+            if (drag == Drag.room)
+                brush.sample(roomCursor);
+        }
+        else if (!placing())
+            hoveredArea = areaUnder(eye, ray);
+        else if (drag == Drag.room)
+            stretchArea();
+    }
+
+    /// The generated area that a ray meets first, on the floor that each of them has.
+    private size_t areaUnder(const Point eye, const Point ray)
+    {
+        size_t best = size_t.max;
+        double nearest = double.infinity;
+        foreach (index, built; areas)
+        {
+            int up = built.area.up;
+            double t = (built.area.from[up] - eye[up]) / ray[up];
+            if (!isFinite(t) || t <= 0 || t >= nearest)
+                continue;
+            Point at;
+            foreach (i, ref v; at)
+                v = eye[i] + t * ray[i];
+            if (!built.area.contains(at, 0.5))
+                continue;
+            nearest = t;
+            best = index;
+        }
+        return best;
+    }
+
+    /// Brings the far corner of the area to a whole number of cells from the first one.
+    private void stretchArea()
+    {
+        import std.math : round;
+        auto end = brush.anchor(roomCursor);
+        int a = alongAxis(brush.normal), b = acrossAxis(brush.normal);
+        double cell = build_.cell > 0 ? build_.cell : brush.step;
+        double wide = (end[a] - areaFrom[a]) / cell, deep = (end[b] - areaFrom[b]) / cell;
+        double whole(double count)
+        {
+            double cells = round(abs(count));
+            return (count < 0 ? -1 : 1) * (cells < 1 ? 1 : cells);
+        }
+        Point to = areaFrom;
+        if (build_.tool == BuildTool.wall)
+        {
+            if (abs(wide) >= abs(deep))
+                to[a] += whole(wide) * cell;
+            else
+                to[b] += whole(deep) * cell;
+        }
+        else
+        {
+            to[a] += whole(wide) * cell;
+            to[b] += whole(deep) * cell;
+        }
+        if (!areaDragged && abs(lastX - pressX) < 4 && abs(lastY - pressY) < 4)
+            return;
+        if (areaDragged && to == areaTo)
+            return;
+        areaDragged = true;
+        areaTo = to;
+        areaProblem = null;
+        areaPlan = BuildPlan.init;
+        try
+            areaPlan = (cast(BuildEditor) listener).buildPreview(areaFrom, areaTo);
+        catch (Exception ex)
+            areaProblem = ex.msg;
+    }
+
+    /// The matrix from a terrain's own axes to the scene, and back.
+    private bool terrainFrame(size_t index, out sulfur_mat4d world, out sulfur_mat4d local)
+    {
+        return index < surfaces.length && entityFrame(surfaces[index].row, world, local);
+    }
+
+    private bool entityFrame(size_t row, out sulfur_mat4d world, out sulfur_mat4d local)
+    {
+        auto reference = row in entities;
+        SceneInstanceHandle owner;
+        SceneNode node;
+        sulfur_mat4d geometry;
+        return reference !is null && instance !is null && association.entityNode(*reference, owner, node) &&
+            sceneAccess.nativeInstance(owner) is instance &&
+            sulfur_scene_instance_get_world_f64(instance, node.value, &world, &geometry) == SULFUR_STATUS_SUCCESS &&
+            sulfur_mat4d_inverse(world, &local) == SULFUR_STATUS_SUCCESS;
+    }
+
+    private static bool moved(const sulfur_mat4d matrix, const Point point, out Point result)
+    {
+        sulfur_vec3d value;
+        if (sulfur_transform_point_f64(matrix, sulfur_vec3d(point[0], point[1], point[2]), &value) !=
+            SULFUR_STATUS_SUCCESS)
+            return false;
+        result = [value.x, value.y, value.z];
+        return true;
+    }
+
+    private void terrainPointer(const Point eye, const Point ray)
+    {
+        sculptHover = false;
+        size_t held = drag == Drag.room ? hoveredSurface : size_t.max;
+        if (drag != Drag.room)
+            hoveredSurface = size_t.max;
+        double nearest = double.infinity;
+        Point ahead;
+        ahead[] = eye[] + ray[];
+        foreach (index, ref surface; surfaces)
+        {
+            sulfur_mat4d world, local;
+            Point from, to, direction, hit;
+            double t;
+            if ((held != size_t.max && index != held) || !terrainFrame(index, world, local) ||
+                !moved(local, eye, from) || !moved(local, ahead, to))
+                continue;
+            direction[] = to[] - from[];
+            // The stroke moves over the ground as it was, so that it does not climb what it raises.
+            if (!surface.terrain.field.raycast(from, direction, hit, t) || t >= nearest)
+                continue;
+            nearest = t;
+            sculptHover = true;
+            sculptCursor = hit;
+            hoveredSurface = index;
+        }
+        if (drag == Drag.room && sculpture !is null && sculptHover)
+            sculpture.moveTo(sculptCursor);
+    }
+
+    /// A press with a Build tool over the scene.
+    private void pressBuild(double x, double y)
+    {
+        cancelBuild();
+        if (brushing() && !palette.length)
+        {
+            describeBrush();
+            return;
+        }
+        drag = Drag.room;
+        roomPointer(x, y);
+        if (placing())
+        {
+            if (!hovering)
+            {
+                drag = Drag.none;
+                return;
+            }
+            areaFrom = areaTo = brush.anchor(roomCursor);
+        }
+        else if (sculpting())
+        {
+            if (!sculptHover)
+            {
+                drag = Drag.none;
+                report(surfaces.length ? "Press on a terrain to sculpt it." : "Place a terrain first. Press M for Place.");
+                return;
+            }
+            try
+            {
+                sculpture = new SculptStroke(surfaces[hoveredSurface].terrain.field,
+                    cast(SculptMode) (build_.mode - 1), build_.radius, build_.strength);
+                sculpture.moveTo(sculptCursor);
+            }
+            catch (Exception ex)
+            {
+                cancelBuild();
+                report(ex.msg);
+            }
+        }
+        redrawOverlay();
+    }
+
+    /// Ends a press. Everything it changes is one step to undo.
+    private void releaseBuild(double x, double y)
+    {
+        roomPointer(x, y);
+        drag = Drag.none;
+        auto editor = cast(BuildEditor) listener;
+        auto stroke = brush;
+        auto sculpted = sculpture;
+        bool dragged = areaDragged;
+        auto from = areaFrom, to = areaTo;
+        auto problem = areaProblem;
+        cancelBuild();
+        scope (exit)
+        {
+            targetsRead = false;
+            redrawOverlay();
+        }
+        if (brushing())
+        {
+            if (stroke.points.length)
+                (cast(RoomEditor) listener).commitRoom(stroke);
+        }
+        else if (placing())
+        {
+            if (problem.length)
+                report(problem);
+            else if (dragged)
+                editor.placeBuild(from, to);
+            else
+                report("Drag over the floor to choose the size.");
+        }
+        else if (sculpting())
+        {
+            if (sculpted is null || !sculpted.changed() || hoveredSurface >= surfaces.length)
+                return;
+            auto surface = surfaces[hoveredSurface];
+            surface.terrain.field = sculpted.field;
+            editor.sculptTerrain(surface, buildModes(build_.tool)[build_.mode]);
+        }
+        else if (build_.tool == BuildTool.terrain)
+        {
+            if (sculptHover && hoveredSurface < surfaces.length)
+                editor.pickTerrain(surfaces[hoveredSurface]);
+            else
+                report("Click a terrain.");
+        }
+        else if (hovering && hoveredArea < areas.length)
+            editor.pickBuild(areas[hoveredArea]);
+        else
+            report("Click something that was generated.");
+    }
+
+    private void drawBuild(sulfur_graphics_target* surface)
+    {
+        auto good = sulfur_graphics_color(0.2f, 1, 0.85f, 1);
+        auto bad = sulfur_graphics_color(1, 0.3f, 0.25f, 1);
+        auto door = sulfur_graphics_color(1, 0.75f, 0.2f, 1), window = sulfur_graphics_color(0.45f, 0.7f, 1, 1);
+        if (brushing())
+        {
+            if (!palette.length)
+                return;
+            foreach (p; brush.points)
+                roomOutline(surface, p);
+            if (hovering && (!brush.points.length || brush.snap || !brush.alignEdges || brush.mode != RoomMode.paint))
+                roomOutline(surface, brush.anchor(roomCursor));
+            return;
+        }
+        void rectangle(Point from, Point to, int up, sulfur_graphics_color color, float thickness)
+        {
+            int a = alongAxis(up);
+            Point second = from, fourth = to;
+            second[a] = to[a];
+            fourth[a] = from[a];
+            to[up] = second[up] = fourth[up] = from[up];
+            line(surface, from, second, thickness, color);
+            line(surface, second, to, thickness, color);
+            line(surface, to, fourth, thickness, color);
+            line(surface, fourth, from, thickness, color);
+        }
+        if (build_.tool == BuildTool.terrain && build_.mode != 0)
+        {
+            drawTerrainBrush(surface, build_.mode == buildModes(build_.tool).length - 1 ? bad : good);
+            return;
+        }
+        if (!placing())
+        {
+            if (hovering && hoveredArea < areas.length)
+                rectangle(areas[hoveredArea].area.from, areas[hoveredArea].area.to, areas[hoveredArea].area.up,
+                    build_.mode == 1 ? good : bad, 3);
+            return;
+        }
+        if (!areaDragged)
+        {
+            if (hovering)
+            {
+                auto center = brush.anchor(roomCursor);
+                foreach (axis; [alongAxis(brush.normal), acrossAxis(brush.normal)])
+                {
+                    Point from = center, to = center;
+                    from[axis] -= 0.3 * brush.step;
+                    to[axis] += 0.3 * brush.step;
+                    line(surface, from, to, 3, good);
+                }
+            }
+            return;
+        }
+        if (build_.tool == BuildTool.wall)
+            line(surface, areaFrom, areaTo, 2, areaProblem.length ? bad : good);
+        else
+            rectangle(areaFrom, areaTo, brush.normal, areaProblem.length ? bad : good, 2);
+        foreach (piece; areaPlan.pieces)
+        {
+            bool isWall = piece.part == "wall", isDoor = piece.part == "door", isWindow = piece.part == "window";
+            if (!isWall && !isDoor && !isWindow)
+                continue;
+            // A wall runs along its first axis, or across it after a quarter turn.
+            int axis = piece.rotation[3] > 0.9 ? alongAxis(brush.normal) : acrossAxis(brush.normal);
+            Point from = piece.position, to = piece.position;
+            from[brush.normal] = to[brush.normal] = piece.position[brush.normal] - areaPlan.definition["height"] / 2;
+            from[axis] -= areaPlan.definition["cell"] / 2;
+            to[axis] += areaPlan.definition["cell"] / 2;
+            auto color = isDoor ? door : isWindow ? window : good;
+            line(surface, from, to, isWall ? 2 : 5, color);
+            if (areaPlan.pieces.length <= 400)
+            {
+                Point top = from, end = to;
+                top[brush.normal] += areaPlan.definition["height"];
+                end[brush.normal] = top[brush.normal];
+                line(surface, from, top, 1, color);
+                line(surface, top, end, 1, color);
+                line(surface, to, end, 1, color);
+            }
+        }
+    }
+
+    /// The brush on the ground, and the heights that the stroke has changed so far.
+    private void drawTerrainBrush(sulfur_graphics_target* surface, sulfur_graphics_color color)
+    {
+        import std.algorithm.comparison : max, min;
+        sulfur_mat4d world, local;
+        if (hoveredSurface >= surfaces.length || !terrainFrame(hoveredSurface, world, local))
+            return;
+        const field = sculpture is null ? surfaces[hoveredSurface].terrain.field : sculpture.field;
+        void connect(const Point from, const Point to, float thickness, sulfur_graphics_color tint)
+        {
+            Point a, b;
+            if (moved(world, from, a) && moved(world, to, b))
+                line(surface, a, b, thickness, tint);
+        }
+        if (sculpture !is null && sculpture.changed())
+        {
+            auto mesh = sulfur_graphics_color(1, 0.75f, 0.2f, 0.8f);
+            int wide = sculpture.lastColumn - sculpture.firstColumn, deep = sculpture.lastRow - sculpture.firstRow;
+            int step = max(1, (max(wide, deep) + 47) / 48);
+            for (int row = sculpture.firstRow; row <= sculpture.lastRow; row += step)
+                for (int column = sculpture.firstColumn; column <= sculpture.lastColumn; column += step)
+                {
+                    auto corner = field.vertex(column, row);
+                    if (column + step < field.columns)
+                        connect(corner, field.vertex(column + step, row), 1, mesh);
+                    if (row + step < field.rows)
+                        connect(corner, field.vertex(column, row + step), 1, mesh);
+                }
+        }
+        if (!sculptHover && sculpture is null)
+            return;
+        if (!sculpting())
+        {
+            // The whole terrain is what a click takes.
+            foreach (row; [0, field.rows - 1])
+                foreach (column; 1 .. field.columns)
+                    connect(field.vertex(column - 1, row), field.vertex(column, row), 3, color);
+            foreach (column; [0, field.columns - 1])
+                foreach (row; 1 .. field.rows)
+                    connect(field.vertex(column, row - 1), field.vertex(column, row), 3, color);
+            return;
+        }
+        Point last;
+        bool known;
+        foreach (index; 0 .. 49)
+        {
+            Point at = sculptCursor;
+            at[field.columnAxis] += build_.radius * cos(index * PI / 24);
+            at[field.rowAxis] += build_.radius * sin(index * PI / 24);
+            double height;
+            bool inside = field.heightAt(at, height);
+            at[field.up] = height;
+            if (inside && known)
+                connect(last, at, 2, color);
+            known = inside;
+            last = at;
+        }
+    }
+
+    private void drawBuildBand(sulfur_graphics_target* surface)
+    {
+        alias Color = sulfur_graphics_color;
+        import std.algorithm.comparison : max;
+        float width = cast(float)bounds.width - 16;
+        if (width <= 0)
+            return;
+        cast(void) sulfur_graphics_fill_rect(surface, 8, 8, width, 64, Color(0.05f,0.07f,0.1f,0.96f));
+        if (brushing() && palette.length)
+            loadThumb();
+        else
+            releaseThumb();
+        foreach (i, thumb; thumbnails)
+        {
+            size_t index = firstPiece + i;
+            float left = 12 + 60 * cast(float)i;
+            auto accent = index == piece ? Color(0.3f,1,0.85f,1) : Color(0.55f,0.62f,0.72f,1);
+            cast(void) sulfur_graphics_fill_rect(surface, left, 12, 56, 56, accent);
+            cast(void) sulfur_graphics_fill_rect(surface, left+2, 14, 52, 52, Color(0.09f,0.12f,0.17f,1));
+            if (thumb.texture !is null && imageQuad !is null)
+                drawRegion(surface, thumb.texture, thumb.region, left+3, 15, 50, 50);
+            else
+            {
+                // No sidecar image: show the reference footprint on the active plane.
+                auto size = palette[index].size;
+                double a = size[(brush.normal + 1) % 3], b = size[(brush.normal + 2) % 3];
+                float w = max(2f, cast(float)(a / max(a,b) * 38));
+                float h = max(2f, cast(float)(b / max(a,b) * 30));
+                cast(void) sulfur_graphics_fill_rect(surface, left+28-w/2, 32-h/2, w, h, accent);
+                cast(void) sulfur_graphics_draw_text(surface, baseName(palette[index].scene).toStringz,
+                    left+4, 61, 10, 48, Color(1,1,1,1));
+            }
+        }
+        float x = 16 + 60 * cast(float)thumbnails.length;
+        if (width <= x)
+            return;
+        auto caption = buildCaption();
+        cast(void) sulfur_graphics_draw_text(surface, caption[0].toStringz, x, 27, 13, width-x, Color(1,1,1,1));
+        cast(void) sulfur_graphics_draw_text(surface, caption[1].toStringz, x, 46, 12, width-x,
+            areaProblem.length ? Color(1,0.55f,0.45f,1) : Color(0.3f,1,0.85f,1));
+        cast(void) sulfur_graphics_draw_text(surface, buildKeys().toStringz, x, 63, 11, width-x,
+            Color(0.82f,0.85f,0.9f,1));
+    }
+
     private RoomPiece[] palette;
     private struct RoomThumbnail
     {
@@ -784,164 +1579,11 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         piece = index;
         brush.scene = palette[piece].scene;
         brush.size = palette[piece].size;
+        brush.collision = palette[piece].collision;
         loadThumb();
         hovering = false;
         redrawOverlay();
         describeBrush();
-    }
-
-    private size_t piece;
-
-    private void describeBrush()
-    {
-        report(brush.mode.to!string ~ " " ~ baseName(brush.scene) ~ " " ~ (piece+1).to!string ~ "/" ~
-            palette.length.to!string ~ " | " ~ (brush.snap ? "Grid " : "Free ") ~ brush.step.to!string ~
-            " | " ~ ["YZ","XZ","XY"][brush.normal] ~ " " ~ brush.level.to!string ~
-            " | B next, G grid, P plane, +/- spacing, [ ] level, R rotate, M mode, Esc exit" ~
-            (!brush.snap && brush.mode == RoomMode.paint ?
-                (brush.alignEdges ? " | E edges on" : " | E edges off") : ""));
-    }
-
-    void nextRoomPiece()
-    {
-        if (flat() || previewing || instance is null)
-            report("Open a 3D domain to paint room pieces.");
-        else
-            roomKey(48);
-    }
-
-    private bool roomKey(uint code)
-    {
-        import std.math : round;
-        if (flat() || (!roomActive && code != 48))
-            return false;
-        if (drag != Drag.none && (!roomActive || code != keyEscape))
-            return roomActive;
-        switch (code)
-        {
-            case 48: // B
-                if (!roomActive)
-                {
-                    auto editor = cast(RoomEditor) listener;
-                    if (editor is null)
-                        return false;
-                    try
-                        palette = editor.roomPalette();
-                    catch (Exception ex)
-                    {
-                        report(ex.msg);
-                        return true;
-                    }
-                    if (!palette.length)
-                    {
-                        report("Add a model file to the project scene folder first.");
-                        return true;
-                    }
-                    brush.mode = RoomMode.paint;
-                    brush.normal = editor.roomUpAxis();
-                    roomActive = true;
-                    grid.release();
-                    selectRoomPiece(0);
-                }
-                else
-                    selectRoomPiece((piece + 1) % palette.length);
-                return true;
-            case keyE:
-                if (brush.snap || brush.mode != RoomMode.paint)
-                    return false;
-                brush.alignEdges = !brush.alignEdges;
-                break;
-            case 34: brush.snap = !brush.snap; break; // G
-            case 25: brush.normal = (brush.normal + 1) % 3; break; // P
-            case 12: if (brush.step > 0.001) brush.step /= 2; break;
-            case 13: if (brush.step < 1024) brush.step *= 2; break;
-            case 26: brush.level -= brush.step; break;
-            case 27: brush.level += brush.step; break;
-            case keyR: brush.turns = (brush.turns + 1) % 4; break;
-            case 50: brush.mode = cast(RoomMode)((brush.mode + 1) % 3); break;
-            case keyEscape:
-                drag = Drag.none;
-                setTool(tool);
-                report("Room brush closed.");
-                return true;
-            default: return false;
-        }
-        if (brush.snap)
-            brush.level = round(brush.level / brush.step) * brush.step;
-        hovering = false;
-        grid.release();
-        redrawOverlay();
-        describeBrush();
-        return true;
-    }
-
-    private void roomPointer(double x, double y)
-    {
-        Point eye, right, up, back, ray;
-        cameraBasis(eye, right, up, back);
-        double scale = projection().unitsPerPixel(1);
-        double dx = (x - bounds.width * 0.5) * scale;
-        double dy = (bounds.height * 0.5 - y) * scale;
-        foreach (i, ref v; ray)
-            v = dx*right[i] + dy*up[i] - back[i];
-        int n = brush.normal;
-        double t = (brush.level - eye[n]) / ray[n];
-        hovering = isFinite(t) && t > 0 && t < distance * 100;
-        if (hovering)
-        {
-            foreach (i, ref v; roomCursor)
-                v = eye[i] + t * ray[i];
-            if (drag == Drag.room)
-                brush.sample(roomCursor);
-        }
-        redrawOverlay();
-    }
-
-    private void drawRoomPalette(sulfur_graphics_target* surface)
-    {
-        alias Color = sulfur_graphics_color;
-        import std.algorithm.comparison : max;
-        loadThumb();
-        float width = cast(float)bounds.width - 16;
-        if (width <= 0)
-            return;
-        cast(void) sulfur_graphics_fill_rect(surface, 8, 8, width, 64, Color(0.05f,0.07f,0.1f,0.96f));
-        foreach (i, thumb; thumbnails)
-        {
-            size_t index = firstPiece + i;
-            float left = 12 + 60 * cast(float)i;
-            auto accent = index == piece ? Color(0.3f,1,0.85f,1) : Color(0.55f,0.62f,0.72f,1);
-            cast(void) sulfur_graphics_fill_rect(surface, left, 12, 56, 56, accent);
-            cast(void) sulfur_graphics_fill_rect(surface, left+2, 14, 52, 52, Color(0.09f,0.12f,0.17f,1));
-            if (thumb.texture !is null && imageQuad !is null)
-                drawRegion(surface, thumb.texture, thumb.region, left+3, 15, 50, 50);
-            else
-            {
-                // No sidecar image: show the reference footprint on the active plane.
-                auto size = palette[index].size;
-                double a = size[(brush.normal + 1) % 3], b = size[(brush.normal + 2) % 3];
-                float w = max(2f, cast(float)(a / max(a,b) * 38));
-                float h = max(2f, cast(float)(b / max(a,b) * 30));
-                cast(void) sulfur_graphics_fill_rect(surface, left+28-w/2, 32-h/2, w, h, accent);
-                cast(void) sulfur_graphics_draw_text(surface, baseName(palette[index].scene).toStringz,
-                    left+4, 61, 10, 48, Color(1,1,1,1));
-            }
-        }
-        float x = 16 + 60 * cast(float)thumbnails.length;
-        if (width <= x)
-            return;
-        string title = brush.mode.to!string ~ "  " ~ (piece+1).to!string ~ "/" ~ palette.length.to!string ~
-            "  " ~ brush.scene["content://@scene:".length .. $];
-        bool edges = !brush.snap && brush.mode == RoomMode.paint && brush.alignEdges;
-        string settings = (edges ? "Edge aligned" : (brush.snap ? "Grid " : "Free ") ~ brush.step.to!string) ~ "   " ~
-            ["YZ","XZ","XY"][brush.normal] ~ "   Level " ~ brush.level.to!string ~
-            "   " ~ (brush.turns * 90).to!string ~ " deg";
-        cast(void) sulfur_graphics_draw_text(surface, title.toStringz, x, 27, 13, width-x, Color(1,1,1,1));
-        cast(void) sulfur_graphics_draw_text(surface, settings.toStringz, x, 46, 12, width-x,
-            Color(0.3f,1,0.85f,1));
-        cast(void) sulfur_graphics_draw_text(surface,
-            "B next   M mode   R rotate   P plane   G grid   E edges   +/- step   [ ] level   Esc exit",
-            x, 63, 11, width-x, Color(0.82f,0.85f,0.9f,1));
     }
 
     private void roomOutline(sulfur_graphics_target* surface, Point center)
@@ -968,12 +1610,9 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
     {
         if (roomActive)
         {
-            releaseThumb();
-            roomActive = hovering = false;
-            brush.points = null;
-            if (drag == Drag.room)
-                drag = Drag.none;
-            grid.release();
+            closeBuild();
+            if (auto editor = cast(BuildEditor) listener)
+                editor.buildChanged(build_);
         }
         this.tool = tool;
         redrawOverlay();
@@ -981,7 +1620,10 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
 
     void setSnapping(SnapSettings settings)
     {
+        if (settings.grid != snapping.grid)
+            lentGrid = false;
         snapping = settings;
+        useSnapping();
     }
 
     void load(const ProjectComposition composition, size_t row)
@@ -992,8 +1634,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
             return;
         if (roomActive && loadedKey != composition.sourceRoot ~ "\n" ~ composition.nodes[row].domainIdentifier)
             setTool(tool);
-        if (roomActive)
-            loadThumb();
+        targetsRead = false;
         domainRow = row;
         loadedKey = composition.sourceRoot ~ "\n" ~ composition.nodes[row].domainIdentifier;
         source.setSourceRoot(composition.sourceRoot);
@@ -1047,7 +1688,9 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
                 transforms[entityRow] = transform;
                 names[entityRow] = entity.name;
                 size_t collider;
-                if (entityComponent(composition, entityRow, physicsColliderComponentType, collider))
+                // A collider with a resource has a shape of its own that handles cannot change.
+                if (entityComponent(composition, entityRow, physicsColliderComponentType, collider) &&
+                    !text(composition.nodes[collider].properties, "resource").length)
                     colliders[entityRow] = readViewportCollider(composition.nodes[collider].properties);
                 // The scene the game shows comes first, so both show the same one.
                 if (!hasHost || (!hostShown && sceneShown(composition, entityRow)))
@@ -1076,8 +1719,25 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
             report("Loading " ~ composition.nodes[row].name ~ "…" ~ (problem.length != 0 ? "\n" ~ problem : ""));
     }
 
+    /// Whether the viewport's pane has the keyboard, and whether the next pane takes it over. Every edit replaces
+    /// the pane, and its keys would otherwise stop until the next click.
+    private bool focused, focusNext;
+
+    private void takeFocus()
+    {
+        auto windows = cast(SulfurWindowAccess) context.modules().activeModule(sulfurWindowModuleIdentifier);
+        auto native = overlay.isValid() ? graphicsAccess.nativePane(overlay) : null;
+        sulfur_pane* root;
+        if (windows is null || native is null || editingText(ui) ||
+            sulfur_window_get_default_pane(windows.nativeWindow(), &root) != SULFUR_STATUS_SUCCESS)
+            return;
+        cast(void) sulfur_pane_focus_input(root, native);
+    }
+
     private void releasePresentation()
     {
+        focusNext = focusNext || focused;
+        focused = false;
         drag = Drag.none;
         if (presented.isValid())
             cast(void) presentation.destroyPresentation(presented);
@@ -2606,6 +3266,9 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
                 cast(void) graphics.setPaneVisible(overlay, visible);
             if (!visible)
                 drag = Drag.none;
+            else if (focusNext)
+                takeFocus();
+            focusNext = false;
             cast(void) context.requestRender();
         }
     }
@@ -2964,6 +3627,8 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         try
         {
             auto self = cast(SulfurDomainViewport) user;
+            if (event.kind == sulfur_input_event_kind.SULFUR_INPUT_FOCUS_CHANGED)
+                self.focused = event.focused;
             self.handleInput(*event, area, *result);
             // Losing the focus ends a press without a release.
             if (self.listener !is null && (event.kind == sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED ||
@@ -3012,15 +3677,11 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
                         if (event.y - area.y < 72)
                         {
                             double x = event.x - area.x - 12;
-                            if (x >= 0 && x < thumbnails.length * 60)
+                            if (brushing() && x >= 0 && x < thumbnails.length * 60)
                                 selectRoomPiece(firstPiece + cast(size_t)(x / 60));
-                            else
-                                nextRoomPiece();
                             return;
                         }
-                        brush.points = null;
-                        drag = Drag.room;
-                        roomPointer(event.x - area.x, event.y - area.y);
+                        pressBuild(event.x - area.x, event.y - area.y);
                         return;
                     }
                     additivePick = control;
@@ -3048,6 +3709,8 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
                 if (roomActive && !flat() && !previewing && (drag == Drag.room || drag == Drag.none))
                 {
+                    lastX = event.x;
+                    lastY = event.y;
                     roomPointer(event.x - area.x, event.y - area.y);
                     return;
                 }
@@ -3094,13 +3757,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
                 }
                 else if (drag == Drag.room)
                 {
-                    roomPointer(event.x - area.x, event.y - area.y);
-                    drag = Drag.none;
-                    auto stroke = brush;
-                    brush.points = null;
-                    if (stroke.points.length)
-                        (cast(RoomEditor) listener).commitRoom(stroke);
-                    redrawOverlay();
+                    releaseBuild(event.x - area.x, event.y - area.y);
                     return;
                 }
                 else if (drag == Drag.pick && abs(event.x - pressX) < 4 && abs(event.y - pressY) < 4)
@@ -3472,6 +4129,16 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         redrawOverlay();
     }
 
+    /// A point of the painting plane in the selection's own coordinates.
+    private NavPoint flatPoint(double a, double b)
+    {
+        NavPoint p;
+        p[navOverlay.grid.axis(0)] = a * navOverlay.grid.step;
+        p[navOverlay.grid.axis(1)] = b * navOverlay.grid.step;
+        p[navOverlay.grid.axis(2)] = navOverlay.grid.elevation;
+        return p;
+    }
+
     // Transform the local painting plane by the same evaluated node matrix as the selection.
     private bool navigationFrame(out NavPoint origin, out NavPoint u, out NavPoint v)
     {
@@ -3484,7 +4151,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         {
             owner = association.entityInstance(*reference);
             if (!owner.isValid() || sceneAccess.nativeInstance(owner) !is instance) return false;
-            origin = navOverlay.grid.point([0,0]);
+            origin = flatPoint(0, 0);
             u[] = 0;
             v[] = 0;
             u[navOverlay.grid.axis(0)] = navOverlay.grid.step;
@@ -3498,7 +4165,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         Cell[3] axes = [[0,0], [1,0], [0,1]];
         foreach (i, c; axes)
         {
-            auto p = navOverlay.grid.point(c);
+            auto p = flatPoint(c[0], c[1]);
             sulfur_vec3d q;
             if (sulfur_transform_point_f64(world, sulfur_vec3d(p[0], p[1], p[2]), &q) != SULFUR_STATUS_SUCCESS)
                 return false;
@@ -3513,6 +4180,8 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
     private bool gridHit(double x, double y, out Cell c)
     {
         import std.math : round;
+        if (navOverlay.ground.columns)
+            return groundHit(x, y, c);
         NavPoint origin, u, v, eye, right, up, back, ray, offset;
         if (!navigationFrame(origin, u, v)) return false;
         cameraBasis(eye, right, up, back);
@@ -3531,13 +4200,42 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         return true;
     }
 
+    /// The cell of the terrain under the pointer.
+    private bool groundHit(double x, double y, out Cell c)
+    {
+        sulfur_mat4d world, local;
+        Point eye, ray, ahead, from, to, hit;
+        double t;
+        pointerRay(x, y, eye, ray);
+        ahead[] = eye[] + ray[];
+        if (!entityFrame(selected, world, local) || !moved(local, eye, from) || !moved(local, ahead, to))
+            return false;
+        to[] -= from[];
+        if (!navOverlay.ground.raycast(from, to, hit, t))
+            return false;
+        c = navOverlay.grid.snap(hit);
+        return true;
+    }
+
     private void drawNavigation(sulfur_graphics_target* target)
     {
         NavPoint origin, u, v;
         if (!navigationFrame(origin, u, v)) return;
+        sulfur_mat4d world, local;
+        bool follows = navOverlay.ground.columns && entityFrame(selected, world, local);
         NavPoint at(double a, double b)
         {
             NavPoint p;
+            if (follows)
+            {
+                // A little above the ground, which would cover it in places.
+                auto place = flatPoint(a, b);
+                double height;
+                if (navOverlay.ground.heightAt(place, height))
+                    place[navOverlay.ground.up] = height + 0.03 * navOverlay.grid.step;
+                if (moved(world, place, p))
+                    return p;
+            }
             p[] = origin[] + u[] * a + v[] * b;
             return p;
         }
@@ -3662,18 +4360,16 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         {
             if (navOverlay !is null) drawNavigation(target);
             if (roomActive && !flat())
-            {
-                foreach (p; brush.points)
-                    roomOutline(target, p);
-                if (hovering && (!brush.points.length || brush.snap || !brush.alignEdges || brush.mode != RoomMode.paint))
-                    roomOutline(target, brush.anchor(roomCursor));
-            }
-            drawColliders(target);
-            drawSelection(target);
-            if (selection.length == 1)
+                drawBuild(target);
+            // The outlines of a whole building would hide what is being built.
+            if (!roomActive)
+                drawColliders(target);
+            if (!roomActive)
+                drawSelection(target);
+            if (selection.length == 1 && !roomActive)
                 drawColliderHandles(target);
             if (roomActive && !flat())
-                drawRoomPalette(target);
+                drawBuildBand(target);
             if (drag == Drag.pick)
             {
                 float x = cast(float)(pressX - paneX), y = cast(float)(pressY - paneY);

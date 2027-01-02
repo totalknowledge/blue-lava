@@ -39,15 +39,23 @@ struct Navigation
     Cell[Cell] links;
     Cell start, goal;
     bool hasStart, hasGoal;
+    /// Where the surface is above each cell, along the normal. Empty for a flat surface at `elevation`.
+    double[Cell] ground;
 
     int axis(int i) const { return basis[i] - 'x'; }
+
+    double height(Cell c) const
+    {
+        auto known = c in ground;
+        return known ? *known : elevation;
+    }
 
     NavPoint point(Cell c) const
     {
         NavPoint p;
         p[axis(0)] = c[0] * step;
         p[axis(1)] = c[1] * step;
-        p[axis(2)] = elevation;
+        p[axis(2)] = height(c);
         return p;
     }
 
@@ -126,7 +134,21 @@ struct Navigation
                 enforce(n.tiles.length + n.blocked.length <= 16384, "Limit a surface to 16,384 cells.");
             }
         }
+        // A surface that follows terrain is walkable only where the Designer found ground to walk on.
+        if (auto ground = "ground" in data)
+        {
+            foreach (v; ground.array)
+                n.setGround(cell(v[0]), v[1].get!double);
+            foreach (c; n.tiles.keys)
+                if (c !in n.ground) n.tiles.remove(c);
+        }
         return n;
+    }
+
+    private void setGround(Cell c, double value)
+    {
+        enforce(isFinite(value), "Invalid ground height.");
+        ground[c] = value;
     }
 
     string cook()
@@ -141,7 +163,9 @@ struct Navigation
         foreach (c; tiles.keys.sort())
         {
             auto t = tiles[c];
-            cells ~= JSONValue([JSONValue(c[]), JSONValue(t.cost), JSONValue(t.headroom)]);
+            auto entry = [JSONValue(c[]), JSONValue(t.cost), JSONValue(t.headroom)];
+            if (auto value = c in ground) entry ~= JSONValue(*value);
+            cells ~= JSONValue(entry);
         }
         foreach (c; links.keys.sort())
         {
@@ -163,6 +187,7 @@ struct Navigation
             Tile t = Tile(v[1].get!double, v[2].get!double);
             enforce(t.cost > 0 && t.cost <= 1e9 && t.headroom >= 0 && isFinite(t.headroom));
             n.tiles[cell(v[0])] = t;
+            if (v.array.length > 3) n.setGround(cell(v[0]), v[3].get!double);
         }
         foreach (v; data["edges"].array) n.links[cell(v[0])] = cell(v[1]);
         return n;
@@ -231,4 +256,13 @@ struct Navigation
         }
         return Route("unreachable");
     }
+}
+
+unittest
+{
+    auto data = parseJSON(`{"basis":"xzy","unitMeters":1,"step":1,"elevation":9,
+        "strokes":[["Walk",[0,0],[3,0],1]],"ground":[[[0,0],0],[[1,0],0.5],[[2,0],1]]}`);
+    auto n = Navigation.load(Navigation.paint(data).cook());
+    assert(n.tiles.length == 3 && n.path([0,0], [2,0], 0, 1).waypoints[$-1] == [2.0, 1.0, 0.0]);
+    assert(n.path([0,0], [3,0], 0, 1).status == "invalid");
 }

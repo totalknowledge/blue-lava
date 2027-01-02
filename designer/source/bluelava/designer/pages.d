@@ -3,6 +3,7 @@
 
 module bluelava.designer.pages;
 
+import bluelava.designer.build : buildFields, buildParts;
 import bluelava.designer.interface_designer : kindLabel, paletteKinds, buttonStates, buttonColors;
 import bluelava.designer.script_languages : ScriptToken;
 import std.uni : toLower;
@@ -1295,6 +1296,91 @@ UiControlDescription[] languageFields()
     ];
 }
 
+/// Controls of the Build panel, which takes the Property Inspector's place while a Build tool is open. A number of a
+/// definition has the identifier `buildPrefix ~ "number." ~ key`, and a mesh `buildPrefix ~ "mesh." ~ part`.
+enum buildPrefix = "designer.modeler.build.";
+
+private UiControlDescription buildPanel()
+{
+    UiControlDescription input(string name, string description)
+    {
+        UiControlDescription control = {
+            kind: UiControlKind.textField, identifier: buildPrefix ~ name,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), accessibilityName: description,
+        };
+        compactField(control);
+        return control;
+    }
+    UiControlDescription choice(string name, string description)
+    {
+        UiControlDescription control = {
+            kind: UiControlKind.dropdown, dropdownKind: UiDropdownKind.select, identifier: buildPrefix ~ name,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), accessibilityName: description,
+        };
+        compactField(control);
+        return control;
+    }
+    UiControlDescription row(string name, string label, UiControlDescription[] controls)
+    {
+        auto made = inspectorRow(label, controls);
+        made.identifier = buildPrefix ~ "row." ~ name;
+        made.children[0].minWidth = made.children[0].maxWidth = label.length ? 82 : 0;
+        return made;
+    }
+    UiControlDescription button(string name, string text, string description)
+    {
+        return modelerButton(buildPrefix ~ name, text, description);
+    }
+    UiControlDescription covered = checkbox(buildPrefix ~ "covered", "Ceiling");
+    compactField(covered);
+    UiControlDescription[] rows = [
+        row("name", "Name", [input("name", "Name of the definition. Another name makes a copy.")]),
+    ];
+    foreach (field; buildFields)
+        rows ~= row("number." ~ field.key, field.label, [input("number." ~ field.key, field.help)]);
+    rows ~= [
+        row("style", "Style", [choice("style", "Shape of the generated ground")]),
+        row("covered", "", [covered]),
+    ];
+    foreach (part; buildParts)
+        rows ~= row("mesh." ~ part, propertyDisplayName(part), [choice("mesh." ~ part, "Mesh of each " ~ part ~ " piece")]);
+    rows ~= [
+        row("color", "Color", [input("color", "#RRGGBB. A texture is multiplied by it.")]),
+        row("roughness", "Roughness", [input("roughness", "0 for a mirror, 1 for a dull surface")]),
+        row("texture", "Texture", [input("texture", "A file of the asset folder, or empty"),
+            button("texture-choose", "…", "Choose a texture from the asset folder")]),
+        row("texture-size", "Tile size", [input("texture-size", "Units that one copy of the texture covers")]),
+    ];
+    UiControlDescription settings = {
+        kind: UiControlKind.column, identifier: buildPrefix ~ "settings", gap: 4, overflow: UiOverflow.scroll,
+        placement: fill(), children: rows ~ verticalScrollbar(buildPrefix ~ "settings.scrollbar"),
+    };
+    UiControlDescription spacer = {
+        kind: UiControlKind.pane, identifier: buildPrefix ~ "spacer", placement: fill(), visible: false,
+    };
+    auto panel = sideColumn(buildPrefix ~ "panel", "Build", [
+        row("tool", "Tool", [choice("tool", "What to build (T)")]),
+        row("mode", "Mode", [choice("mode", "What a press in the viewport does (M)")]),
+        row("radius", "Radius", [input("radius", "Radius of the terrain brush")]),
+        row("strength", "Strength", [input("strength", "How far one stroke moves the ground")]),
+        row("definition", "Definition", [choice("definition", "Saved settings to generate from (B)")]),
+        settings,
+        spacer,
+        row("save", "", [button("save", "Save", "Save the definition without using it"),
+            button("seed", "New seed", "Choose another seed at random")]),
+        row("again", "", [button("again", "Generate again", "Generate every use of this definition again")]),
+        row("terrain", "", [button("apply", "Apply settings", "Give every terrain of this definition its look, scale and walk slope, and keep the sculpted heights"),
+            button("import", "Heightmap…", "Replace the selected terrain's heights with a grayscale image, or add a terrain from it")]),
+        wrappedLabel(buildPrefix ~ "status", ""),
+        button("close", "Close Build", "Return to the Property Inspector (Esc)"),
+    ], modelerInspectorWidth);
+    panel.minWidth = modelerInspectorWidth;
+    panel.padding = 8;
+    panel.gap = 4;
+    panel.visible = false;
+    return panel;
+}
+
 private UiControlDescription modelerPage()
 {
     UiControlDescription hierarchy = {
@@ -1513,7 +1599,7 @@ private UiControlDescription modelerPage()
             modelerButton(modelerMoveToolIdentifier, "Move", "Move tool (W)"),
             modelerButton(modelerRotateToolIdentifier, "Rotate", "Rotate tool (E)"),
             modelerButton(modelerScaleToolIdentifier, "Scale", "Scale tool (R)"),
-            modelerButton(modelerRoomToolIdentifier, "Room", "Paint rooms or choose next mesh (B)"),
+            modelerButton(modelerRoomToolIdentifier, "Build", "Build with pieces, walls, rooms, buildings and terrain (B)"),
         ],
     };
     // How 2D or 3D the viewport is: flat and front-on at 2D, a little depth and tilt at Mostly 2D,
@@ -1621,7 +1707,7 @@ private UiControlDescription modelerPage()
     inspector.padding = 8;
     inspector.gap = 4;
     hierarchyColumn.padding = 8;
-    return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector]);
+    return page(modelerPageIdentifier, "Domain Modeler", [hierarchyColumn, viewport, inspector, buildPanel()]);
 }
 
 /// The narrowest Property Inspector whose transform fields still show an ordinary number whole.
